@@ -54,7 +54,7 @@ func (s *Store) nativeUsageAttribution(ctx context.Context, result agent.NativeR
 	// Do not make the terminal write wait for a full reverse-index rebuild.
 	id := result.Turn.ConsumedInputIDs[0]
 	key := adapterRowID(result.Key.Session, id)
-	positions, paths, err := s.indexes.adapterPositions(ctx, [][]byte{key})
+	positions, paths, err := s.indexes.adapterPositions(ctx, [][]byte{key}, nil)
 	if err != nil || len(positions) != 1 {
 		return nil
 	}

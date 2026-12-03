@@ -34,9 +34,6 @@ func boardReadBranch(db *gorm.DB, branch string, kind constants.WorkOwnerKind, q
 		return db.Raw(branch)
 	}
 	marker, title := "WHERE NOT EXISTS", "chat.title"
-	if kind == constants.WorkOwnerKindTeamThread {
-		marker, title = "WHERE thread.ready_at", "thread.title"
-	}
 	if kind == constants.WorkOwnerKindWorkflowRun {
 		marker, title = "WHERE run.parent_run_id", "(SELECT title FROM workflow_definitions WHERE id=run.definition_id)"
 	}
@@ -53,8 +50,6 @@ func (c *workBoardController) titleOwners(ctx context.Context, kind constants.Wo
 	switch kind {
 	case constants.WorkOwnerKindAutomaticRun:
 		return db.Model(&models.AutomaticRun{}).Select("id").Where("task_id IN (?)", db.Model(&models.AutomaticTask{}).Select("id").Where("name LIKE ? ESCAPE '\\'", boardTitlePattern(query)))
-	case constants.WorkOwnerKindTeamThread:
-		return db.Model(&models.ChannelThread{}).Select("id").Where("title LIKE ? ESCAPE '\\'", boardTitlePattern(query))
 	case constants.WorkOwnerKindWorkflowRun:
 		return db.Model(&models.WorkflowRun{}).Select("id").Where("definition_id IN (?)", db.Model(&models.WorkflowDefinition{}).Select("id").Where("title LIKE ? ESCAPE '\\'", boardTitlePattern(query)))
 	default:
@@ -135,14 +130,14 @@ func (c *workBoardController) listBranchPage(ctx context.Context, q WorkBoardQue
 // Page 只在数字跳页时由 SQL 合并有序身份；深页不向 Go 加载已跳过的正文和历史行。
 func (c *workBoardController) Page(ctx context.Context, q WorkBoardQuery) ([]models.WorkBoardEntry, error) {
 	db := controllerDB(ctx, c.db)
-	kinds := []constants.WorkOwnerKind{constants.WorkOwnerKindChat, constants.WorkOwnerKindTeamThread, constants.WorkOwnerKindWorkflowRun, constants.WorkOwnerKindAutomaticRun}
 	parts := make([]string, 0, 3)
 	args := make([]any, 0, 3)
 	for i, branch := range workBoardBranches() {
-		if !boardKindMatchesSource(kinds[i], q.Source) {
+		kind := workBoardKinds[i]
+		if !boardKindMatchesSource(kind, q.Source) {
 			continue
 		}
-		keys := workBoardScope(db.Table("(?) board", db.Raw(boardCountBranch(boardNativeCandidates(branch, kinds[i], q), kinds[i], q))), q).Select("owner_kind,owner_id,updated_at")
+		keys := workBoardScope(db.Table("(?) board", db.Raw(boardCountBranch(boardNativeCandidates(branch, kind, q), kind, q))), q).Select("owner_kind,owner_id,updated_at")
 		parts = append(parts, "SELECT * FROM (?)")
 		args = append(args, keys)
 	}

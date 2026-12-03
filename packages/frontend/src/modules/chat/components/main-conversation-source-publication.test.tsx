@@ -10,10 +10,17 @@ import type * as ChatEvents from "@/shared/api/events";
 import { MainConversationSource } from "./main-conversation-source";
 
 const getSource = vi.hoisted(() => vi.fn());
+const getDelegation = vi.hoisted(() => vi.fn());
 vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
   ...(await original<typeof SDK>()),
   getMainConversationSource: getSource,
-  getWaker: async () => ({ data: { id: "partner", name: "伙伴" } }),
+  listWorkTicketActivity: getDelegation,
+  getWaker: async ({ path }: { path: { wakerId: string } }) => ({
+    data: {
+      id: path.wakerId,
+      name: path.wakerId === "requester" ? "Nova" : "伙伴",
+    },
+  }),
 }));
 vi.mock("@/shared/api/events", async (original) => ({
   ...(await original<typeof ChatEvents>()),
@@ -23,6 +30,111 @@ vi.mock("./main-conversation-composer", () => ({
   MainConversationComposer: ({ reply }: { reply?: { preview?: string } }) =>
     reply ? <output aria-label="引用预览">{reply.preview}</output> : null,
 }));
+
+it.each([true, false])(
+  "shows only the accepted delegation input as a message from its sender (recent activity %s)",
+  async (recent) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    onTestFinished(() => {
+      getDelegation.mockReset();
+      vi.unstubAllGlobals();
+    });
+    const submitted = Date.UTC(2026, 10, 15, 14, 15);
+    getSource.mockResolvedValue({
+      data: {
+        chat: { id: "work", wakerId: "partner" },
+        resources: [
+          {
+            id: "delegation-input",
+            actor: "work-ticket",
+            submissionId: "child",
+            role: "user",
+            content: "已接纳的完整派单文本。",
+          },
+          {
+            id: "later-input",
+            actor: "user",
+            submissionId: "later",
+            role: "user",
+            content: "用户在工作记录里继续。",
+          },
+        ],
+      },
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const delegation = {
+      ticketId: "child",
+      parentTicketId: "parent",
+      createdAt: submitted,
+      senderWakerId: "requester",
+      sourceSubjectType: "waker",
+      sourceSubjectId: "requester",
+      sourceMessageId: "original",
+      received: true,
+      workChatId: "work",
+    };
+    getDelegation.mockResolvedValue({
+      data: [{ ...delegation, workChatId: "unrelated" }, delegation],
+    });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <MainConversationSource
+              subject={{ subjectType: "waker", subjectId: "partner" }}
+              workChatId="work"
+              delegation={recent ? delegation : undefined}
+              active
+              onOpenFile={vi.fn()}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const label = await screen.findByText("消息来自");
+    const row = label.closest<HTMLElement>("[data-message-id]");
+    if (!row) throw new Error("Missing received delegation row");
+    expect(row).toHaveAttribute("data-message-id", "delegation-input");
+    expect(label.parentElement?.parentElement).toHaveClass("my-3", "px-6");
+    expect(
+      await within(row).findByRole("link", { name: "打开Nova的会话" }),
+    ).toHaveAttribute("href", "/chat/main/waker/requester?message=original");
+    const delegatedBubble = within(row)
+      .getByText("已接纳的完整派单文本。")
+      .closest("[data-chat-message-bubble]");
+    expect(delegatedBubble).toBeVisible();
+    expect(delegatedBubble?.parentElement?.parentElement).toHaveClass(
+      "justify-end",
+    );
+    expect(
+      within(row).queryByRole("button", { name: /展开.*委派消息/ }),
+    ).toBeNull();
+    expect(
+      screen
+        .getByText("用户在工作记录里继续。")
+        .closest("[data-chat-message-bubble]"),
+    ).toBeInTheDocument();
+    if (recent) expect(getDelegation).not.toHaveBeenCalled();
+    else
+      expect(getDelegation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: {
+            subjectType: "waker",
+            subjectId: "partner",
+            ticketId: "child",
+          },
+        }),
+      );
+  },
+);
 
 it.each([true, false])(
   "工作回合优先展示完整原生结尾，只在没有结尾时使用该回合的公开发言（来源内续聊 %s）",

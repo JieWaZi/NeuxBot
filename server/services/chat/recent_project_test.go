@@ -28,7 +28,7 @@ func TestRecentProjectScansBeyondFirstBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []interface{}{&models.Project{ID: "valid", WakerID: "waker", Name: "valid"}, &source, &models.ProjectSourceBinding{ProjectID: "valid", ProjectSourceID: source.ID}} {
+	for _, row := range []interface{}{&models.Project{ID: "valid", Name: "valid"}, &source, &models.ProjectSourceBinding{ProjectID: "valid", ProjectSourceID: source.ID}} {
 		if err := db.DB.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}

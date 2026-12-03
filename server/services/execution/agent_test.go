@@ -128,10 +128,52 @@ func TestWorkflowResultSelectsOnlySupportedTransport(t *testing.T) {
 				if len(request.Connectors) != 1 || !strings.Contains(agentapi.DeveloperInstructions(request.Instructions), "Use the injected bot_capabilities MCP tools") || strings.Contains(request.prompt(), "connection.json") || request.CLIContextFile != "" {
 					t.Fatalf("result worker did not receive its MCP transport: %+v", request)
 				}
-			} else if len(request.Connectors) != 0 || strings.Contains(request.prompt(), "connection.json") || request.thread().Connection.Launch.BotCLIContextFile == "" {
-				t.Fatalf("unsupported runtime lost its actual CLI fallback: %+v", request)
+			} else {
+				if len(request.Connectors) != 0 || strings.Contains(request.prompt(), "connection.json") || request.thread().Connection.Launch.BotCLIContextFile == "" {
+					t.Fatalf("unsupported runtime lost its actual CLI fallback: %+v", request)
+				}
+				instructions := agentapi.DeveloperInstructions(request.Instructions)
+				for _, path := range []string{filepath.Join(manager.systemSkillDirectory, "SKILL.md"), builtinskills.CLIPath(manager.systemSkillDirectory), filepath.Join(manager.systemSkillDirectory, "references", "wiki-guide.md")} {
+					if !strings.Contains(instructions, path) {
+						t.Errorf("CLI instructions lost %q", path)
+					}
+				}
 			}
 		})
+	}
+}
+
+func TestMainConversationWorkerGetsMCPGuidanceWithoutHostPaths(t *testing.T) {
+	manager := agentPreparationFixture(t)
+	chat := manager.journal.(*agentTestJournal).chat
+	bindings := []ToolCapability{{ID: "work", Bindings: []capability.Binding{
+		agentPreparationBinding(t, constants.ConversationMessagePostOperation),
+		agentPreparationBinding(t, constants.WorkTicketReportOperation),
+	}}}
+	request := recordedRun{Runtime: runtimeSelection{RuntimeID: "codex"}}
+	grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, request.Workspace,
+		&request.Skills, &request.Instructions, &request.Connectors, &request.ContextInstructions, chat, "turn",
+		pendingMessage{entryPoint: MainConversationSourceEntryPoint, runtime: request.Runtime, toolCapabilities: bindings}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.finish()
+	if len(request.Connectors) != 1 || request.Connectors[0].RuntimeKey != "bot_capabilities" {
+		t.Fatal("main conversation worker lost its authorized MCP transport")
+	}
+	native := request.thread().Session.DeveloperInstructions
+	if native == nil {
+		t.Fatal("main conversation worker is missing developer instructions")
+	}
+	for _, requirement := range []string{"Use the injected bot_capabilities MCP tools", "use guide with the relevant guideId", "conversations_messages_post", "work_tickets_report"} {
+		if !strings.Contains(*native, requirement) {
+			t.Errorf("main conversation worker is missing guidance for %q", requirement)
+		}
+	}
+	for _, hostReference := range []string{manager.systemSkillDirectory, "SKILL.md", "wiki-guide.md", "botcli capabilities"} {
+		if strings.Contains(*native, hostReference) {
+			t.Errorf("MCP worker still depends on a host shell reference %q", hostReference)
+		}
 	}
 }
 

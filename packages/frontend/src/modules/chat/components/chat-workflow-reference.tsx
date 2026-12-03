@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { AppendMessage, ThreadComposerRuntime } from "@assistant-ui/react";
 import type { JSONContent } from "@tiptap/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { listWorkflowsOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import {
@@ -22,7 +22,7 @@ type ChatComposerDraft = {
 };
 export type ChatComposerDrafts = Map<string, ChatComposerDraft>;
 export type ChatWorkflowPicker = {
-  search: (text: string) => Promise<ChatWorkflowReference[]>;
+  search?: (text: string) => Promise<ChatWorkflowReference[]>;
   onSelectionChange: (
     selection: ChatWorkflowReference | undefined,
     referenceOnly: boolean,
@@ -82,6 +82,7 @@ export function captureTeamComposerDraft(
   key: string,
   message: AppendMessage,
   onRestored: () => void,
+  { renewAttachments = false }: { renewAttachments?: boolean } = {},
 ) {
   const { document, replyTo } = drafts.get(key) ?? {};
   const attachments = (message.attachments ?? []).flatMap((attachment) => {
@@ -112,9 +113,10 @@ export function captureTeamComposerDraft(
     if (rejected) {
       drafts.set(key, {
         document,
-        attachments: replyTo
-          ? attachments.map(fileForFreshSubmission)
-          : attachments,
+        attachments:
+          replyTo || renewAttachments
+            ? attachments.map(fileForFreshSubmission)
+            : attachments,
         replyTo,
         restoredSubmission: pendingSubmission,
       });
@@ -138,23 +140,27 @@ export function useTeamComposerDraftAttachments(
   composer: ThreadComposerRuntime,
   drafts: ChatComposerDrafts,
   scopeKey: string,
+  enabled = true,
 ) {
-  const restoredSubmission = drafts.get(scopeKey)?.restoredSubmission;
-  const [completedRestoration, setCompletedRestoration] = useState<symbol>();
-  const [attachmentsPending, setAttachmentsPending] = useState(() => {
-    const draft = drafts.get(scopeKey);
-    return Boolean(draft?.attachments?.length || draft?.uploads?.size);
-  });
-  const restoration = useRef<{
+  type AttachmentRestoration = {
     composer: ThreadComposerRuntime;
     scopeKey: string;
     submission?: symbol;
     pending: Promise<unknown>;
-    finished: boolean;
-  }>(undefined);
+  };
+  const draft = drafts.get(scopeKey);
+  const restoredSubmission = draft?.restoredSubmission;
+  const [completedRestoration, setCompletedRestoration] =
+    useState<AttachmentRestoration>();
+  const [, refreshUploads] = useReducer((version: number) => version + 1, 0);
+  const restoration = useRef<AttachmentRestoration>(undefined);
   useEffect(() => {
+    if (!enabled) {
+      restoration.current = undefined;
+      return;
+    }
     let active = true;
-    let restoring = false;
+    let restoring = true;
     let previous:
       ReturnType<ThreadComposerRuntime["getState"]>["attachments"] | undefined;
     const save = () => {
@@ -170,58 +176,45 @@ export function useTeamComposerDraftAttachments(
       restoration.current.submission !== restoredSubmission
     ) {
       const draft = drafts.get(scopeKey);
-      if (draft?.attachments?.length || draft?.uploads?.size) {
-        restoration.current = {
-          composer,
-          scopeKey,
-          submission: restoredSubmission,
-          finished: false,
-          pending: (async () => {
-            await Promise.allSettled(draft.uploads ?? []);
-            const currentFiles = new Set(
-              composerFiles(composer).map((file) => file.botSourcePath),
-            );
-            await Promise.allSettled(
-              (drafts.get(scopeKey)?.attachments ?? [])
-                .filter((file) => !currentFiles.has(file.botSourcePath))
-                .map((file) => composer.addAttachment(file)),
-            );
-          })(),
-        };
-      }
+      const next: AttachmentRestoration = {
+        composer,
+        scopeKey,
+        submission: restoredSubmission,
+        pending:
+          draft?.attachments?.length || draft?.uploads?.size
+            ? Promise.allSettled(draft.uploads ?? []).then(async () => {
+                if (restoration.current !== next) return;
+                const currentFiles = new Set(
+                  composerFiles(composer).map((file) => file.botSourcePath),
+                );
+                await Promise.allSettled(
+                  (drafts.get(scopeKey)?.attachments ?? [])
+                    .filter((file) => !currentFiles.has(file.botSourcePath))
+                    .map((file) => composer.addAttachment(file)),
+                );
+              })
+            : Promise.resolve(),
+      };
+      restoration.current = next;
     }
     const restore = restoration.current;
-    if (
-      restore?.composer === composer &&
-      restore.scopeKey === scopeKey &&
-      restore.submission === restoredSubmission
-    ) {
-      restoring = true;
-      void restore.pending.then(() => {
-        restore.finished = true;
-        restoring = false;
-        save();
-        if (active) {
-          setCompletedRestoration(restoredSubmission);
-          if (!drafts.get(scopeKey)?.uploads?.size)
-            setAttachmentsPending(false);
-        }
-      });
-    } else {
+    void restore.pending.then(() => {
+      if (!active) return;
+      restoring = false;
       save();
-    }
+      setCompletedRestoration(restore);
+    });
     const unsubscribe = composer.subscribe(save);
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [composer, drafts, restoredSubmission, scopeKey]);
+  }, [composer, drafts, enabled, restoredSubmission, scopeKey]);
   const addPastedFiles = async (
     files: readonly File[],
     onAdded: () => void,
     onError: () => void,
   ) => {
-    setAttachmentsPending(true);
     const uploads = drafts.get(scopeKey)?.uploads ?? new Set<Promise<void>>();
     // 移交使用同一组未完成的上传。完成时以草稿当前归属为准。
     const owner = () =>
@@ -246,7 +239,7 @@ export function useTeamComposerDraftAttachments(
               ],
             });
           }
-          onAdded();
+          if (draft?.[0] === scopeKey) onAdded();
         } catch {
           onError();
         }
@@ -254,6 +247,7 @@ export function useTeamComposerDraftAttachments(
     })();
     uploads.add(pending);
     updateDraft(drafts, scopeKey, { uploads });
+    refreshUploads();
     try {
       await pending;
     } finally {
@@ -261,18 +255,19 @@ export function useTeamComposerDraftAttachments(
       const draft = owner();
       if (draft && uploads.size === 0)
         updateDraft(drafts, draft[0], { uploads: undefined });
-      if (uploads.size === 0 && restoration.current?.finished !== false)
-        setAttachmentsPending(false);
+      refreshUploads();
     }
   };
   return {
     addPastedFiles,
     attachmentsPending:
-      attachmentsPending ||
+      enabled &&
       Boolean(
-        restoredSubmission &&
-        restoredSubmission !== completedRestoration &&
-        drafts.get(scopeKey)?.attachments?.length,
+        draft?.uploads?.size ||
+        (draft?.attachments?.length &&
+          (completedRestoration?.composer !== composer ||
+            completedRestoration.scopeKey !== scopeKey ||
+            completedRestoration.submission !== restoredSubmission)),
       ),
   };
 }
@@ -288,47 +283,55 @@ export function useChatWorkflowPicker(
     workflow?: ChatWorkflowReference;
     workflowOnly: boolean;
   }>({ workflowOnly: false });
-  const picker: ChatWorkflowPicker | undefined = enabled
-    ? {
-        draft: drafts.get(scopeKey)?.document,
-        restoredSubmission: drafts.get(scopeKey)?.restoredSubmission,
-        preserveTextDraft,
-        saveDraft(document) {
-          updateDraft(drafts, scopeKey, { document });
-        },
-        onSelectionChange(workflow, workflowOnly) {
-          setSelection((current) =>
-            current.workflow?.id === workflow?.id &&
-            current.workflow?.name === workflow?.name &&
-            current.workflowOnly === workflowOnly
-              ? current
-              : { workflow, workflowOnly },
-          );
-        },
-        async search(text) {
-          const search = text.trim().slice(0, 200);
-          const matches: ChatWorkflowReference[] = [];
-          let before: number | undefined;
-          let beforeId: string | undefined;
-          do {
-            const page = await client.fetchQuery({
-              ...listWorkflowsOptions(
-                withLocalErrorSurface({
-                  query: { search, limit: candidateLimit, before, beforeId },
-                }),
-              ),
-              staleTime: 1_000,
-            });
-            for (const item of page.items ?? []) {
-              if (item.id && item.currentRevisionId && item.title)
-                matches.push({ id: item.id, name: item.title });
-            }
-            before = page.nextBefore;
-            beforeId = page.nextBeforeId;
-          } while (matches.length < candidateLimit && before && beforeId);
-          return matches.slice(0, candidateLimit);
-        },
-      }
-    : undefined;
+  const picker: ChatWorkflowPicker | undefined =
+    enabled || preserveTextDraft
+      ? {
+          draft: drafts.get(scopeKey)?.document,
+          restoredSubmission: drafts.get(scopeKey)?.restoredSubmission,
+          preserveTextDraft,
+          saveDraft(document) {
+            updateDraft(drafts, scopeKey, { document });
+          },
+          onSelectionChange(workflow, workflowOnly) {
+            setSelection((current) =>
+              current.workflow?.id === workflow?.id &&
+              current.workflow?.name === workflow?.name &&
+              current.workflowOnly === workflowOnly
+                ? current
+                : { workflow, workflowOnly },
+            );
+          },
+          search: enabled
+            ? async (text) => {
+                const search = text.trim().slice(0, 200);
+                const matches: ChatWorkflowReference[] = [];
+                let before: number | undefined;
+                let beforeId: string | undefined;
+                do {
+                  const page = await client.fetchQuery({
+                    ...listWorkflowsOptions(
+                      withLocalErrorSurface({
+                        query: {
+                          search,
+                          limit: candidateLimit,
+                          before,
+                          beforeId,
+                        },
+                      }),
+                    ),
+                    staleTime: 1_000,
+                  });
+                  for (const item of page.items ?? []) {
+                    if (item.id && item.currentRevisionId && item.title)
+                      matches.push({ id: item.id, name: item.title });
+                  }
+                  before = page.nextBefore;
+                  beforeId = page.nextBeforeId;
+                } while (matches.length < candidateLimit && before && beforeId);
+                return matches.slice(0, candidateLimit);
+              }
+            : undefined,
+        }
+      : undefined;
   return { workflow, workflowOnly, picker };
 }

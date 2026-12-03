@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
@@ -57,6 +58,13 @@ func TestMainReadingOperatorsScopePublicBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	acceptedAt := input.CreatedAt - 1000
+	if err := db.DB.Create(&models.MainConversationInput{
+		ConversationID: work.ConversationID, PublicMessageID: input.ID,
+		Status: constants.MainConversationInputAccepted, CreatedAt: acceptedAt,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	publication, _, err := service.PublishWithReceipt(ctx, work.WorkChatID, "execution", "call", "public result", input.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +91,9 @@ func TestMainReadingOperatorsScopePublicBoundaries(t *testing.T) {
 	timeline := raw.(MainConversationResponse).Messages
 	if len(timeline) != 2 || timeline[0].Readable || !timeline[1].Readable {
 		t.Fatalf("public eligibility = %+v", timeline)
+	}
+	if timeline[0].CreatedAt != acceptedAt || timeline[0].Sequence != input.Sequence || timeline[1].CreatedAt != publication.CreatedAt {
+		t.Fatalf("timeline must keep original input time and public cursors: %+v", timeline)
 	}
 	mark := &MarkMainConversationRead{SubjectType: "waker", SubjectID: "b"}
 	body := `{"throughMessageID":"` + publication.ID + `","observedUnreadGeneration":0,"intent":"explicit"}`

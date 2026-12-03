@@ -49,7 +49,10 @@ export function RunForm({
   // 源码导入的工作流可能没有创作会话，运行配置直接复用共享目录解析。
   const savedConfiguration = Boolean(defaults?.runtimeId);
   const needsRuntimeDefault = revision.manifest?.nodes.some(
-    (node) => node.kind === "worker" && !node.execution.resolve.runtimeId,
+    (node) =>
+      node.kind === "worker" &&
+      node.execution.resolve.kind === "waker" &&
+      !node.execution.resolve.runtimeId,
   );
   const resolveConfiguration = !savedConfiguration && needsRuntimeDefault;
   const execution = useExecutionSelection({

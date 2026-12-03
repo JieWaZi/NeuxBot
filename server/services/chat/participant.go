@@ -101,7 +101,7 @@ func (m *service) AppendParticipantMessages(
 	if err != nil {
 		return err
 	}
-	m.queryIndexes.indexChatCursor(chatID, committed)
+	m.projectChatCursor(chatID, committed)
 	m.eventCommitter.publishCommitted(committed)
 	return nil
 }

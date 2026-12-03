@@ -67,7 +67,7 @@ function show(message: PublicMessage) {
             inTimeline
             active={active}
             select={select}
-            openSource={() => {}}
+            navigateToSource={() => {}}
             openRecord={openRecord}
             openFile={openFile}
             openCodeReference={openCodeReference}

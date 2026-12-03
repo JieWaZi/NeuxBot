@@ -168,7 +168,9 @@ func writeWakerCopy(ctx context.Context, sourceID, id, requestHash string) error
 	}
 	duplicate := models.Waker{
 		ID: id, Name: name, RoleName: source.RoleName, Avatar: source.Avatar, Bio: source.Bio,
-		DefaultModel: source.DefaultModel, Expertise: source.Expertise, WorkStyle: source.WorkStyle,
+		DefaultModel: source.DefaultModel, DelegationModels: source.DelegationModels, Expertise: source.Expertise, WorkStyle: source.WorkStyle,
+		DefaultPermissionLevel: source.DefaultPermissionLevel, BuiltinMemoryDisabled: source.BuiltinMemoryDisabled,
+		BusyInputMode: source.BusyInputMode, AutoRenewDefaultConversation: source.AutoRenewDefaultConversation, PlanBeforeLongWork: source.PlanBeforeLongWork,
 		WorkMethods: source.WorkMethods, CreateRequestHash: requestHash, NavigationGroupID: source.NavigationGroupID,
 		OnboardingStatus: constants.WakerOnboardingStatusReady,
 	}

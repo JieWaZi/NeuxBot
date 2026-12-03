@@ -1,9 +1,11 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { ChatComposerPanel } from "@/modules/chat";
 import { PERSONAL_ASSISTANT_WAKER_ID } from "@/modules/waker";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowCreationSession as ChatSession } from "@/shared/api/generated/types.gen";
+import { applicationErrorKey } from "@/shared/api/error-presentation";
+import { ApiError } from "@/shared/api/errors";
 import { withLocalErrorMutation } from "@/shared/api/local-error-surface";
 import { Badge } from "@/shared/ui/badge";
 import {
@@ -31,17 +33,16 @@ export function PhaseAdjustmentComposer({
   onAccepted: (sessionId: string) => void;
 }) {
   const { t } = useTranslation("workflow");
-  const [isSubmitting, setSubmitting] = useState(false);
   const annotation = useMutation(
     withLocalErrorMutation(createWorkflowAnnotationMutation()),
   );
   const send = useMutation(
     withLocalErrorMutation(sendWorkflowCreationMessageMutation()),
   );
-  const request = useRef<
-    { signature: string; annotation: string; send: string } | undefined
-  >(undefined);
-  const acceptedSession = useRef<string | undefined>(undefined);
+  const requests = useRef(
+    new Map<string, { annotation: string; send: string }>(),
+  );
+  const acceptedSessions = useRef(new WeakMap<object, string>());
 
   return (
     <section
@@ -58,9 +59,9 @@ export function PhaseAdjustmentComposer({
         directoryLabel={t("defaultDirectory")}
         defaults={defaults}
         active={Boolean(revisionId && phase.id)}
-        isSendDisabled={isSubmitting}
-        onAccepted={() => {
-          if (acceptedSession.current) onAccepted(acceptedSession.current);
+        onAccepted={(result) => {
+          const sessionId = acceptedSessions.current.get(result);
+          if (sessionId) onAccepted(sessionId);
         }}
         prepareSubmission={({
           text: messageText,
@@ -87,52 +88,64 @@ export function PhaseAdjustmentComposer({
               text,
             }),
           };
-          const signature = JSON.stringify([revisionId, phase.id, body]);
-          if (request.current?.signature !== signature)
-            request.current = {
-              signature,
-              annotation: crypto.randomUUID(),
-              send: crypto.randomUUID(),
-            };
-          const receipt = request.current;
+          const signature = JSON.stringify([id, revisionId, phase.id, body]);
+          const receipt = requests.current.get(signature) ?? {
+            annotation: crypto.randomUUID(),
+            send: crypto.randomUUID(),
+          };
+          requests.current.set(signature, receipt);
           return {
             submissionId: receipt.send,
             confirmAccepted: () => {
-              if (request.current === receipt) request.current = undefined;
+              if (requests.current.get(signature) === receipt)
+                requests.current.delete(signature);
             },
-            accept: async () => {
+            confirmRejected: (error) => {
+              if (
+                !(error instanceof ApiError) ||
+                applicationErrorKey(error.code) !== "OperationCanceled"
+              )
+                return false;
+              if (requests.current.get(signature) === receipt)
+                requests.current.set(signature, {
+                  ...receipt,
+                  send: crypto.randomUUID(),
+                });
+              return true;
+            },
+            accept: async (_message, signal) => {
               if (!phase.id || !revisionId)
                 throw new Error("workflow_phase_not_available");
-              setSubmitting(true);
-              try {
-                await annotation.mutateAsync({
-                  path: { id },
-                  body: {
-                    requestId: receipt.annotation,
-                    baseRevisionId: revisionId,
-                    nodeId: phase.id,
-                    text,
-                  },
-                });
-                const accepted = await send.mutateAsync({
-                  path: { id },
-                  body: { ...body, requestId: receipt.send },
-                });
-                if (
-                  !accepted.id ||
-                  !accepted.chatId ||
-                  !accepted.acceptedExecutionId
-                )
-                  throw new Error("workflow_conversation_not_accepted");
-                acceptedSession.current = accepted.id;
-                // 交付已接纳的权威快照，阶段批注和定义变化由原领域事件对账。
-                return {
-                  chat: accepted.chat,
-                  execution: accepted.execution,
-                };
-              } finally {
-                setSubmitting(false);
-              }
+              await annotation.mutateAsync({
+                path: { id },
+                body: {
+                  requestId: receipt.annotation,
+                  baseRevisionId: revisionId,
+                  nodeId: phase.id,
+                  text,
+                },
+                signal,
+              });
+              signal?.throwIfAborted();
+              const accepted = await send.mutateAsync({
+                path: { id },
+                body: { ...body, requestId: receipt.send },
+                signal,
+              });
+              signal?.throwIfAborted();
+              if (
+                !accepted.id ||
+                !accepted.chatId ||
+                !accepted.acceptedExecutionId
+              )
+                throw new Error("workflow_conversation_not_accepted");
+              // 交付已接纳的权威快照，阶段批注和定义变化由原领域事件对账。
+              const result = {
+                chat: accepted.chat,
+                execution: accepted.execution,
+              };
+              acceptedSessions.current.set(result, accepted.id);
+              return result;
             },
           };
         }}

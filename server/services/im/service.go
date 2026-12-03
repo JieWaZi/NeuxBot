@@ -35,6 +35,8 @@ type Config struct {
 	Teams channel.Service
 	// Channels 读取团队与成员默认配置。
 	Channels controllers.ChannelController
+	// Projects 核对新会话的项目归属与实际团队伙伴一致。
+	Projects controllers.ProjectController
 	// Threads 读取首发及负责人队列的实际关系。
 	Threads controllers.ChannelThreadController
 	// TeamTasks 读取成员报告已直达或已被负责人消费的权威判定。
@@ -81,12 +83,36 @@ type Service struct {
 	dispatching map[string]bool
 	// dispatchConnections 记录各连接正在接纳的输入数量，删除时保护已开始的接纳。
 	dispatchConnections map[string]int
-	// delivering 标记当前已领取的投递，避免每轮重复启动。
+	// delivering 标记正在发送或补交收据的投递及接收聊天。
 	delivering map[string]bool
+	// deliveryProgress 保留暂未写入的已知平台结果，由 life 保护。
+	deliveryProgress []models.IMDelivery
 	// logins 保存未完成的扫码流程，凭据不进入公开进度。
 	logins map[string]*loginSession
 	// suspended 表示系统已报告休眠，唤醒时重新建立实际平台连接。
 	suspended bool
+	// inboxSweep 由唯一收件节拍持有，轮流访问各取件窗口。
+	inboxSweep inboxSweep
+	// deliverySweep 由唯一节拍持有，轮转待发队首。
+	deliverySweep queueCursor
+}
+
+type inboxSweep struct {
+	// pendingWork 是待路由普通工作的查询位置。
+	pendingWork queueCursor
+	// pendingCommands 是待路由命令的查询位置。
+	pendingCommands queueCursor
+	// routedWork 是已冻结关联的普通工作查询位置。
+	routedWork queueCursor
+	// routedCommands 是已冻结关联的命令查询位置。
+	routedCommands queueCursor
+}
+
+type queueCursor struct {
+	// after 是本轮已检查的最后一个位置。
+	after int64
+	// through 是本轮开始时冻结的最大位置，新增记录等下一轮检查。
+	through int64
 }
 
 // New 构建 IM 生命周期，构造过程不启动后台任务。
@@ -111,6 +137,8 @@ func (s *Service) Start(ctx context.Context) error {
 		return err
 	}
 	s.ctx, s.cancel = context.WithCancel(ctx)
+	s.inboxSweep = inboxSweep{}
+	s.deliverySweep = queueCursor{}
 	projection := &resultProjection{hub: s.config.Events}
 	s.workers.Add(1)
 	go func() {
@@ -191,34 +219,88 @@ func (s *Service) tick(projection *resultProjection) {
 	if suspended {
 		return
 	}
-	for _, state := range []constants.IMInboxState{constants.IMInboxStatePending, constants.IMInboxStateRouted} {
-		inputs, err := s.config.Store.Inbox(s.ctx, state, constants.IMPageSize)
-		if err != nil {
-			continue
-		}
-		seen := map[string]bool{}
-		for _, input := range inputs {
-			if s.ctx.Err() != nil {
-				return
-			}
-			if state == constants.IMInboxStatePending {
-				if err := s.route(s.ctx, input); err != nil {
-					logx.Errorf("im route failed: input_id=%s error=%v", input.ID, err)
-				}
-			} else {
-				command, _ := parseCommand(input.Content)
-				if command == "" && seen[input.LinkID] {
-					continue
-				}
-				if command == "" {
-					seen[input.LinkID] = true
-				}
-				s.dispatch(input)
-			}
-		}
-	}
+	s.processInbox()
 	s.projectResults(projection)
 	s.scheduleDeliveries(configurations)
+}
+
+func (s *Service) processInbox() {
+	upperBound, err := s.config.Store.InboxQueueUpperBound(s.ctx)
+	if err != nil {
+		if s.ctx.Err() == nil {
+			logx.Warnf("im inbox upper bound read deferred: error=%v", err)
+		}
+		return
+	}
+	s.routeInboxWindow(true, &s.inboxSweep.pendingCommands, upperBound)
+	s.dispatchInboxWindow(true, &s.inboxSweep.routedCommands, upperBound)
+	s.routeInboxWindow(false, &s.inboxSweep.pendingWork, upperBound)
+	s.dispatchInboxWindow(false, &s.inboxSweep.routedWork, upperBound)
+}
+
+func (s *Service) inboxWindow(state constants.IMInboxState, commands bool, cursor *queueCursor, upperBound int64) []controllers.IMInboxQueueEntry {
+	if cursor.through == 0 {
+		cursor.through = upperBound
+	}
+	if cursor.through == 0 {
+		return nil
+	}
+	rows, err := s.config.Store.InboxQueue(s.ctx, state, cursor.after, cursor.through, constants.IMPageSize, commands)
+	if err != nil {
+		if s.ctx.Err() == nil {
+			logx.Warnf("im inbox window read deferred: state=%s commands=%t error=%v", state, commands, err)
+		}
+		return nil
+	}
+	if len(rows) < constants.IMPageSize || rows[len(rows)-1].Position == cursor.through {
+		*cursor = queueCursor{}
+	} else {
+		cursor.after = rows[len(rows)-1].Position
+	}
+	return rows
+}
+
+func (s *Service) routeInboxWindow(commands bool, cursor *queueCursor, upperBound int64) {
+	blocked := map[string]bool{}
+	for _, entry := range s.inboxWindow(constants.IMInboxStatePending, commands, cursor, upperBound) {
+		if s.ctx.Err() != nil {
+			return
+		}
+		input := entry.IMInbox
+		if !commands && blocked[input.BindingID] {
+			continue
+		}
+		err := s.config.Store.ReadInboxFiles(s.ctx, &input)
+		var advanced bool
+		if err == nil {
+			advanced, err = s.route(s.ctx, input)
+		}
+		if invalidPendingInbox(err) {
+			err = s.rejectInput(s.ctx, input, err)
+			advanced = err == nil
+		}
+		if err != nil {
+			logx.Errorf("im route failed: input_id=%s error=%v", input.ID, err)
+		}
+		if !commands && !advanced {
+			blocked[input.BindingID] = true
+		}
+	}
+}
+
+func invalidPendingInbox(err error) bool {
+	return hasCode(err, status_error.IMFileInvalid) || unavailableIMChatLog(err, "") ||
+		hasCode(err, status_error.ChannelNotFound) || hasCode(err, status_error.ChannelLeadInvalid) ||
+		hasCode(err, status_error.ProjectNotFound)
+}
+
+func (s *Service) dispatchInboxWindow(commands bool, cursor *queueCursor, upperBound int64) {
+	for _, entry := range s.inboxWindow(constants.IMInboxStateRouted, commands, cursor, upperBound) {
+		if s.ctx.Err() != nil {
+			return
+		}
+		s.dispatch(entry.IMInbox)
+	}
 }
 
 func (s *Service) maintainConnections() ([]models.IMConnection, error) {

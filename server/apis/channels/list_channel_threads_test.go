@@ -31,7 +31,7 @@ func TestChannelThreadCursorRoundTrip(t *testing.T) {
 	}
 }
 
-func TestListChannelThreadsValidatesCursorAndNumberedPagination(t *testing.T) {
+func TestListChannelThreadsValidatesCursorFilters(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(nil)
 	validCursor := ListChannelThreads{
 		PageSize: 30,
@@ -39,15 +39,6 @@ func TestListChannelThreadsValidatesCursorAndNumberedPagination(t *testing.T) {
 	}
 	if err := validCursor.Validate(ctx); err != nil {
 		t.Fatalf("valid cursor filters rejected: %v", err)
-	}
-	validPage := ListChannelThreads{
-		PageNum:        2,
-		PageSize:       10,
-		UpdatedAtStart: 100,
-		UpdatedAtEnd:   200,
-	}
-	if err := validPage.Validate(ctx); err != nil {
-		t.Fatalf("valid numbered page rejected: %v", err)
 	}
 	invalidStatus := ListChannelThreads{Status: constants.ChannelActivityState("unknown")}
 	if err := invalidStatus.Validate(ctx); err == nil {
@@ -57,24 +48,10 @@ func TestListChannelThreadsValidatesCursorAndNumberedPagination(t *testing.T) {
 	if err := invalidCursor.Validate(ctx); err == nil {
 		t.Fatal("invalid cursor was accepted")
 	}
-	invalidRange := ListChannelThreads{PageNum: 1, UpdatedAtStart: 200, UpdatedAtEnd: 100}
-	if err := invalidRange.Validate(ctx); err == nil {
-		t.Fatal("reversed activity range was accepted")
-	}
-	mixedPagination := ListChannelThreads{PageNum: 1, Cursor: encodeChannelThreadCursor(&controllers.ChannelThreadListCursor{
-		UpdatedAt: 100,
-		ID:        "11111111111111111111111111111111",
-	})}
-	if err := mixedPagination.Validate(ctx); err == nil {
-		t.Fatal("mixed cursor and numbered pagination was accepted")
-	}
-	cursorRange := ListChannelThreads{UpdatedAtStart: 100}
-	if err := cursorRange.Validate(ctx); err == nil {
-		t.Fatal("cursor pagination accepted a numbered-page time range")
-	}
+
 }
 
-func TestListChannelThreadsOutputPagesUpdatedRange(t *testing.T) {
+func TestListChannelThreadsOutputIncludesLeadSelections(t *testing.T) {
 	database, err := dbhelper.NewDB(conf.DB{
 		Type:    conf.Sqlite,
 		DBName:  filepath.Join(t.TempDir(), "list-channel-threads.db"),
@@ -147,27 +124,6 @@ func TestListChannelThreadsOutputPagesUpdatedRange(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	output, err := (&ListChannelThreads{
-		ChannelID:      channelID,
-		Query:          "任务",
-		UpdatedAtStart: 150,
-		UpdatedAtEnd:   350,
-		PageNum:        2,
-		PageSize:       1,
-	}).Output(ctx)
-	if err != nil {
-		t.Fatalf("Output() error = %v", err)
-	}
-	response, ok := output.(ListChannelThreadsResponse)
-	if !ok {
-		t.Fatalf("Output() type = %T, want ListChannelThreadsResponse", output)
-	}
-	if response.TotalSize != 2 || response.PageNum != 2 || response.PageSize != 1 {
-		t.Fatalf("pagination response = %+v, want total 2 on page 2", response)
-	}
-	if len(response.Resources) != 1 || response.Resources[0].ID != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
-		t.Fatalf("resources = %+v, want older channel thread", response.Resources)
-	}
 	assertLeadModels := func(t *testing.T, threads []models.ChannelThread) {
 		t.Helper()
 		data, err := json.Marshal(threads)
@@ -186,17 +142,18 @@ func TestListChannelThreadsOutputPagesUpdatedRange(t *testing.T) {
 			t.Fatalf("thread without lead chat inherited a model: %v", resources[0])
 		}
 	}
-	assertLeadModels(t, response.Resources)
-	if chatReads != 1 {
-		t.Fatalf("numbered page read chats %d times, want 1", chatReads)
-	}
-
-	chatReads = 0
-	output, err = (&ListChannelThreads{ChannelID: channelID, PageSize: 2}).Output(ctx)
+	output, err := (&ListChannelThreads{ChannelID: channelID, Query: "任务", PageSize: 2}).Output(ctx)
 	if err != nil {
 		t.Fatalf("cursor list error: %v", err)
 	}
-	assertLeadModels(t, output.(ListChannelThreadsResponse).Resources)
+	response, ok := output.(ListChannelThreadsResponse)
+	if !ok {
+		t.Fatalf("Output() type = %T, want ListChannelThreadsResponse", output)
+	}
+	if len(response.Resources) != 2 || response.Resources[1].ID != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Fatalf("resources = %+v, want both threads in activity order", response.Resources)
+	}
+	assertLeadModels(t, response.Resources)
 	if chatReads != 1 {
 		t.Fatalf("cursor page read chats %d times, want 1", chatReads)
 	}

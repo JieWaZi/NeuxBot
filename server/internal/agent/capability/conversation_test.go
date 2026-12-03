@@ -2,11 +2,13 @@ package capability
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
@@ -37,6 +39,63 @@ func TestConversationPostOnlyAcceptsThePublicBody(t *testing.T) {
 	}
 	if op.Validate(map[string]any{"content": ""}) == nil {
 		t.Fatal("accepted empty public content")
+	}
+}
+
+func TestPublicHistoryPageUsesWireBytesAndPreservesCursor(t *testing.T) {
+	text := strings.Repeat("<&", 10_000)
+	page, err := PublicHistoryPage([]PublicHistoryMessage{
+		{ID: "old", Content: text, Sequence: 10},
+		{ID: "middle", Content: text, Sequence: 20},
+		{ID: "new", Content: text, Sequence: 30},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := page.Data.(map[string]any)
+	rows := data["messages"].([]json.RawMessage)
+	if data["hasMore"] != true || data["nextBeforeSequence"] != int64(20) || len(rows) != 2 {
+		t.Fatalf("expected exactly the newest two rows and the oldest returned cursor, got %d rows, cursor=%v", len(rows), data["nextBeforeSequence"])
+	}
+	var oldest PublicHistoryMessage
+	if err := json.Unmarshal(rows[0], &oldest); err != nil || oldest.ID != "middle" || oldest.Content != text {
+		t.Fatalf("oldest returned row changed: id=%s, error=%v", oldest.ID, err)
+	}
+}
+
+func TestPublicHistoryPageCanReadPastAnOversizedMessage(t *testing.T) {
+	text := strings.Repeat("🧭<&\n\u0000", 500_000)
+	page, err := PublicHistoryPage([]PublicHistoryMessage{
+		{ID: "old", Content: strings.Repeat("<&", 20_000), Sequence: 10},
+		{ID: "large", Content: text, Sequence: 20},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := page.Data.(map[string]any)
+	rows := data["messages"].([]json.RawMessage)
+	if data["hasMore"] != true || data["nextBeforeSequence"] != int64(20) || len(rows) != 1 || len(rows[0]) > PublicHistoryRowsBytes {
+		t.Fatalf("expected a bounded row and both continuation cursors, got %d rows, cursor=%v", len(rows), data["nextBeforeSequence"])
+	}
+	var row PublicHistoryMessage
+	if err := json.Unmarshal(rows[0], &row); err != nil || row.Content == "" || row.NextContentOffset == 0 {
+		t.Fatalf("missing first chunk: id=%s, offset=%d, error=%v", row.ID, row.NextContentOffset, err)
+	}
+	var full strings.Builder
+	full.WriteString(row.Content)
+	for offset := row.NextContentOffset; offset != 0; {
+		chunk, next, valid := PublicMessageChunk(text, offset)
+		if !valid || !utf8.ValidString(chunk) || (next != 0 && next <= offset) {
+			t.Fatalf("invalid chunk at offset %d", offset)
+		}
+		full.WriteString(chunk)
+		offset = next
+	}
+	if full.String() != text {
+		t.Fatal("chunked content did not match the original")
+	}
+	if _, _, valid := PublicMessageChunk(text, 1); valid {
+		t.Fatal("accepted an offset inside a code point")
 	}
 }
 

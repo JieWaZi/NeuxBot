@@ -12,6 +12,41 @@ import (
 	"github.com/JieWaZi/acp-go/pkg/acpmeta"
 )
 
+// TestNativeTextKeepsMessageBoundaries 验证实时和重放都只合并同一原生消息的相邻片段。
+func TestNativeTextKeepsMessageBoundaries(t *testing.T) {
+	builder := NewPublicMessageViewBuilder()
+	builder.SeedNativeLiveMessage("execution", 1)
+	const text = constants.RuntimeEventTypeTextDelta
+	parts := []agent.MessagePart{
+		{Type: text, Text: "1", NativeMessageID: "first"},
+		{Type: text, Text: "2", NativeMessageID: "second"},
+		{Type: text, Text: "。", NativeMessageID: "second"},
+	}
+	var partIDs []string
+	for i, part := range parts {
+		update, err := builder.ApplyNativeIncrement("execution", agent.MessageChange{
+			Kind: agent.MessageAppend, MessageID: part.NativeMessageID, ContentType: part.Type, Text: part.Text, Revision: int64(i + 2),
+		}, 100)
+		if err != nil || len(update.Parts) != 1 {
+			t.Fatalf("increment %d = %+v, %v", i, update, err)
+		}
+		partIDs = append(partIDs, update.Parts[0].PartID)
+	}
+	live := builder.PublicMessage("execution").DisplayParts
+	if len(live) != 2 || live[0].Text != "1" || live[1].Text != "2。" ||
+		partIDs[0] == partIDs[1] || partIDs[1] != partIDs[2] {
+		t.Fatalf("live parts %+v with increment IDs %v", live, partIDs)
+	}
+	if err := builder.ReplaceStoredContent(agent.StoredMessage{
+		ID: "execution", Text: "1\n\n2。", Parts: parts,
+	}, 4, 100); err != nil {
+		t.Fatal(err)
+	}
+	if replayed := builder.PublicMessage("execution").DisplayParts; !reflect.DeepEqual(live, replayed) {
+		t.Fatalf("live and replay differ: live=%+v replay=%+v", live, replayed)
+	}
+}
+
 // TestNativeToolDisplayUsesACPFields 验证原生 ACP 工具按操作和命令展示，排除 cwd 与元数据。
 func TestNativeToolDisplayUsesACPFields(t *testing.T) {
 	tests := []struct {

@@ -72,7 +72,7 @@ func (m *service) wakerInterviewBinding(chat models.Chat, executionID string) ca
 		}
 		// 先登记位置，只有原日志确认有效回答后才允许提交档案草稿。
 		if err := m.wakerController.SetOnboardingInterview(ctx, waker.ID, chat.ID, models.WakerOnboardingInterview{
-			ID: id, ExecutionID: executionID,
+			ID: id, ExecutionID: executionID, ChatID: chat.ID,
 		}); err != nil {
 			return capability.Result{}, err
 		}
@@ -146,7 +146,11 @@ func (m *service) onboardingInterviewAnswer(waker models.Waker) (map[string]any,
 	if interview == nil {
 		return nil, nil
 	}
-	answer, err := m.elicitations.questionSnapshot(waker.OnboardingChatID, interview.ExecutionID, interview.ID)
+	chatID := interview.ChatID
+	if chatID == "" {
+		chatID = waker.OnboardingChatID
+	}
+	answer, err := m.elicitations.questionSnapshot(chatID, interview.ExecutionID, interview.ID)
 	if util.HasStatusCode(err, status_error.AgentReceiptNotFound) || util.HasStatusCode(err, status_error.ExecutionNotFound) || util.HasStatusCode(err, status_error.ChatNotFound) {
 		return nil, nil
 	}

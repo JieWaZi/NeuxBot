@@ -73,8 +73,8 @@ it("selects individual projects without navigation and deletes all selected proj
   await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
   await waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
   expect(remove.mock.calls.map((call) => call[0])).toEqual([
-    expect.objectContaining({ path: { projectId: "a", wakerId: "owner" } }),
-    expect.objectContaining({ path: { projectId: "b", wakerId: "owner" } }),
+    expect.objectContaining({ path: { projectId: "a" } }),
+    expect.objectContaining({ path: { projectId: "b" } }),
   ]);
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),

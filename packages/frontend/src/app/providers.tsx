@@ -18,7 +18,14 @@ export const appQueryClient = new QueryClient({
     onError: (error, query) => bindErrorNoticeRetry(error, () => query.fetch()),
   }),
   defaultOptions: {
-    queries: { retry: 2, staleTime: 10_000, refetchOnWindowFocus: false },
+    // 浏览器联网状态不能判断本机 Core 是否可达。
+    queries: {
+      networkMode: "always",
+      retry: 2,
+      staleTime: 10_000,
+      refetchOnWindowFocus: false,
+    },
+    mutations: { networkMode: "always" },
   },
 });
 

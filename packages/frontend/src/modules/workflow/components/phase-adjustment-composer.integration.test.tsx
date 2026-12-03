@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
@@ -13,7 +19,11 @@ import {
   vi,
 } from "vitest";
 import "@/shared/i18n";
-import { ChatQueueProvider, WorkbenchProvider } from "@/modules/chat";
+import {
+  ChatQueueProvider,
+  WorkbenchProvider,
+  chatMessagesKey,
+} from "@/modules/chat";
 import { MemoryRouter } from "react-router-dom";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import { chatWorkspaceHandlers } from "../test/chat-workspace-handlers";
@@ -149,6 +159,109 @@ afterAll(() => {
   Reflect.deleteProperty(Element.prototype, "releasePointerCapture");
 });
 
+it.each(["annotation", "message"] as const)(
+  "阶段调整可中断迟迟未回执的 %s，原身份可重试且迟到批注不会继续发送",
+  async (stalled) => {
+    const annotations: string[] = [];
+    const messages: string[] = [];
+    const accepted = vi.fn();
+    let pendingSignal: AbortSignal | undefined;
+    const deadline = new AbortController();
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        ms === 120_000 && !deadline.signal.aborted
+          ? deadline.signal
+          : nativeTimeout(ms),
+      );
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.post(
+        `${origin}/api/v1/workflows/flow/annotations`,
+        async ({ request }) => {
+          const body = (await request.json()) as { requestId: string };
+          annotations.push(body.requestId);
+          if (stalled === "annotation" && annotations.length === 1) {
+            pendingSignal = request.signal;
+            await pending;
+          }
+          return HttpResponse.json({ id: "annotation" });
+        },
+      ),
+      http.post(
+        `${origin}/api/v1/workflows/flow/creation/messages`,
+        async ({ request }) => {
+          const body = (await request.json()) as { requestId: string };
+          messages.push(body.requestId);
+          const first = stalled === "message" && messages.length === 1;
+          if (first) {
+            pendingSignal = request.signal;
+            await pending;
+          }
+          return HttpResponse.json({
+            id: first ? "late-session" : "retried-session",
+            chatId: "chat-1",
+            chat: { id: "chat-1" },
+            acceptedExecutionId: "execution-1",
+          });
+        },
+      ),
+    );
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const view = renderComposer(
+      <QueryClientProvider client={client}>
+        <PhaseAdjustmentComposer
+          id="flow"
+          revisionId="revision-1"
+          phase={{ detail: "", id: "prepare", title: "准备会议" }}
+          ordinal={1}
+          onAccepted={accepted}
+        />
+      </QueryClientProvider>,
+    );
+    try {
+      const user = userEvent.setup();
+      await user.type(screen.getByRole("textbox"), "补充发言人");
+      await user.click(screen.getByRole("button", { name: "发送消息" }));
+      await waitFor(() => expect(pendingSignal).toBeDefined());
+      if (stalled === "annotation") {
+        act(() =>
+          deadline.abort(new DOMException("Deadline expired", "TimeoutError")),
+        );
+      } else {
+        await user.click(screen.getByRole("button", { name: "停止执行" }));
+      }
+      const send = await screen.findByRole("button", { name: "发送消息" });
+      await waitFor(() => expect(send).toBeEnabled());
+      expect(pendingSignal?.aborted).toBe(true);
+      await user.click(send);
+      await waitFor(() =>
+        expect(accepted).toHaveBeenCalledWith("retried-session"),
+      );
+      await act(async () => release());
+      expect(annotations).toHaveLength(2);
+      expect(annotations[1]).toBe(annotations[0]);
+      expect(messages).toHaveLength(stalled === "message" ? 2 : 1);
+      expect(new Set(messages).size).toBe(1);
+      expect(accepted).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      view.unmount();
+      client.clear();
+      timeout.mockRestore();
+    }
+  },
+);
+
 it("阶段完整 Composer 的模型、思考、权限与附件选择实际进入创作请求", async () => {
   const user = userEvent.setup();
   const sends: unknown[] = [];
@@ -186,7 +299,7 @@ it("阶段完整 Composer 的模型、思考、权限与附件选择实际进入
         revisionId="version-3"
         phase={{ detail: "", id: "prepare", title: "准备会议" }}
         ordinal={1}
-        defaults={{ runtimeId: "codex" }}
+        defaults={{ runtimeId: "codex", permissionLevel: "default" }}
         onAccepted={accepted}
       />
     </QueryClientProvider>,
@@ -361,51 +474,103 @@ it("阶段账号切换沿用聊天的上下文确认并真实提交，不覆盖�
   expect(screen.queryByText("已有创作需求")).not.toBeInTheDocument();
 });
 
-it("已有创作正在执行时阶段输入等待空闲，仍展示完整配置并保留独立输入", async () => {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  server.use(
-    http.get(`${origin}/api/v1/chats/chat-1`, () =>
-      HttpResponse.json({
-        chat: { id: "chat-1", activeExecutionId: "running-execution" },
-      }),
-    ),
-  );
-  renderComposer(
-    <QueryClientProvider client={queryClient}>
-      <PhaseAdjustmentComposer
-        id="flow"
-        revisionId="version-3"
-        phase={{ detail: "", id: "prepare", title: "准备会议" }}
-        ordinal={1}
-        session={{ id: "session-1", chatId: "chat-1" }}
-        defaults={{ runtimeId: "codex" }}
-        onAccepted={() => {}}
-      />
-    </QueryClientProvider>,
-  );
-  await waitFor(() =>
-    expect(screen.getByTestId("composer-model-control")).toHaveTextContent(
-      "native",
-    ),
-  );
-  await waitFor(() =>
-    expect(screen.getByRole("textbox", { name: /输入消息/ })).toHaveAttribute(
-      "contenteditable",
-      "false",
-    ),
-  );
-  queryClient.setQueryData(getChatQueryKey({ path: { chatId: "chat-1" } }), {
-    chat: { id: "chat-1" },
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("textbox", { name: /输入消息/ })).toHaveAttribute(
-      "contenteditable",
-      "true",
-    ),
-  );
-});
+it.each(["消息历史", "会话摘要"])(
+  "阶段输入按%s中的原执行终态解锁，保留新执行的占用",
+  async (terminalSource) => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    server.use(
+      http.get(`${origin}/api/v1/chats/chat-1`, () =>
+        HttpResponse.json({
+          chat: { id: "chat-1", activeExecutionId: "running-execution" },
+        }),
+      ),
+    );
+    renderComposer(
+      <QueryClientProvider client={queryClient}>
+        <PhaseAdjustmentComposer
+          id="flow"
+          revisionId="version-3"
+          phase={{ detail: "", id: "prepare", title: "准备会议" }}
+          ordinal={1}
+          session={{ id: "session-1", chatId: "chat-1" }}
+          defaults={{ runtimeId: "codex" }}
+          onAccepted={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("composer-model-control")).toHaveTextContent(
+        "native",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: /输入消息/ })).toHaveAttribute(
+        "contenteditable",
+        "false",
+      ),
+    );
+    act(() => {
+      queryClient.setQueryData(chatMessagesKey("chat-1"), {
+        pages: [
+          {
+            latestSequence: 2,
+            resources: [
+              {
+                id: "answer",
+                role: "assistant",
+                executionId: "running-execution",
+                status: terminalSource === "消息历史" ? "completed" : "running",
+                revision: 2,
+              },
+            ],
+          },
+        ],
+        pageParams: [undefined],
+      });
+      if (terminalSource === "会话摘要") {
+        queryClient.setQueryData(
+          getChatQueryKey({ path: { chatId: "chat-1" } }),
+          {
+            chat: {
+              id: "chat-1",
+              lastEndedExecutionId: "running-execution",
+              lastEndedExecutionStatus: "completed",
+              latestSequence: 3,
+            },
+          },
+        );
+      }
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: /输入消息/ })).toHaveAttribute(
+        "contenteditable",
+        "true",
+      ),
+    );
+    act(() => {
+      queryClient.setQueryData(
+        getChatQueryKey({ path: { chatId: "chat-1" } }),
+        {
+          chat: {
+            id: "chat-1",
+            activeExecutionId: "next-execution",
+            lastEndedExecutionId: "running-execution",
+            lastEndedExecutionStatus: "completed",
+            latestSequence: 4,
+          },
+        },
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: /输入消息/ })).toHaveAttribute(
+        "contenteditable",
+        "false",
+      ),
+    );
+  },
+);
 
 it("阶段要求绑定基准版本与稳定阶段，发送失败后保留输入并以同一身份重试", async () => {
   const user = userEvent.setup();

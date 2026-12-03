@@ -101,6 +101,7 @@ func (q *Query) ExecutorSummaries(ctx context.Context, reader string, ids []stri
 	results := make([]models.ExecutorAttentionSummary, 0, len(ids))
 	for _, id := range ids {
 		entry := models.ExecutorAttentionSummary{ExecutorID: id, Kind: "waker", Chats: []models.ExecutorAttentionChat{}, Requests: []models.WorkBoardAttention{}}
+		entry.MainConversationPreview = facts.MainPreviews[id]
 		if source, exists := facts.MainWorkCounts[id]; exists {
 			entry.RunningChatCount = source.RunningCount
 			entry.MainConversationPending = source.HasPendingInput
@@ -118,7 +119,7 @@ func (q *Query) ExecutorSummaries(ctx context.Context, reader string, ids []stri
 			if !slices.Contains(kinds[work], request.Kind) {
 				kinds[work] = append(kinds[work], request.Kind)
 			}
-			if work.Kind == constants.WorkOwnerKindTeamThread {
+			if request.ChannelID == id {
 				entry.Kind = "team"
 			}
 		}
@@ -138,7 +139,7 @@ func (q *Query) ExecutorSummaries(ctx context.Context, reader string, ids []stri
 			}
 			reading := facts.Readings[item.ChatID]
 			work := models.WorkRef{Kind: constants.WorkOwnerKind(item.OwnerKind), ID: item.OwnerID}
-			if work.Kind == constants.WorkOwnerKindTeamThread {
+			if item.ChannelID == id {
 				entry.Kind = "team"
 			}
 			if item.Activity == constants.ChannelActivityStateRunning {

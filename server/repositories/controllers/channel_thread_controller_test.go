@@ -384,14 +384,7 @@ func TestChannelThreadListUsesServerFiltersAndCursor(t *testing.T) {
 	if err != nil || len(filtered.Threads) != 1 || filtered.Threads[0].ActivityState != constants.ChannelActivityStateWaiting {
 		t.Fatalf("filtered page = %+v, error = %v", filtered, err)
 	}
-	rangePage, err := controller.ListByChannelUpdatedRange(ctx, channelID, "", 150, 250, 1, 0)
-	if err != nil || len(rangePage) != 1 || rangePage[0].ID != threads[0].ID {
-		t.Fatalf("updated range page = %+v, error = %v", rangePage, err)
-	}
-	rangeTotal, err := controller.CountByChannelUpdatedRange(ctx, channelID, "", 150, 250)
-	if err != nil || rangeTotal != 1 {
-		t.Fatalf("updated range total = %d, error = %v", rangeTotal, err)
-	}
+
 }
 
 func TestChannelThreadControllerFencesProvisioningAndListsInitializing(t *testing.T) {

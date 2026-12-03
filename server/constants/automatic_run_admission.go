@@ -14,7 +14,7 @@ const (
 	AutomaticRunAdmissionAccepted AutomaticRunAdmission = "accepted"
 	// AutomaticRunAdmissionFailed 表示接纳前的配置或执行准备失败。
 	AutomaticRunAdmissionFailed AutomaticRunAdmission = "failed"
-	// AutomaticRunAdmissionInterrupted 表示接纳过程中重启且未建立 Chat。
+	// AutomaticRunAdmissionInterrupted 表示接纳中断，或无法安全核验原接纳结果。
 	AutomaticRunAdmissionInterrupted AutomaticRunAdmission = "interrupted"
 	// AutomaticRunAdmissionSkipped 表示该计划机会因忙碌或错过被跳过。
 	AutomaticRunAdmissionSkipped AutomaticRunAdmission = "skipped"

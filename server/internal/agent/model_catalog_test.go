@@ -58,6 +58,22 @@ func TestGeminiCatalogUsesNativeDataLeaseWithoutAccountEndpoint(t *testing.T) {
 	}
 }
 
+func TestCursorCatalogKeepsHandshakeWhenManagementFails(t *testing.T) {
+	request := providerTestRequest(t, "cursor")
+	runtime := NewProviderRuntime(ProviderRuntimeOptions{AcquireAccount: providerTestAccount})
+	t.Cleanup(func() { _ = runtime.Close(context.Background()) })
+	catalog := NewModelCatalog(runtime)
+	result := catalog.ReadForRuntime(t.Context(), "cursor", request, "", "", true)
+	if result.State != CatalogUnavailable || !result.NativeInitialized || result.Capabilities.Version != "" {
+		t.Fatalf("unknown version or failed account read erased the handshake: %+v", result)
+	}
+	request.Launch.Environment["FIXTURE_REJECT"] = "1"
+	result = catalog.ReadForRuntime(t.Context(), "cursor", request, "", "", true)
+	if result.NativeInitialized {
+		t.Fatalf("rejected handshake was reported as initialized: %+v", result)
+	}
+}
+
 func TestWorkBuddyCatalogConfirmsNativeLoginWithoutAuthenticationJob(t *testing.T) {
 	for _, mode := range []string{"available", "signed-out"} {
 		t.Run(mode, func(t *testing.T) {

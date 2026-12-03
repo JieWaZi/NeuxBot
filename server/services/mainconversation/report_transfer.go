@@ -36,7 +36,7 @@ func (s *Service) ReadOnlyReportSource(ctx context.Context, kind, id, chatID, pu
 }
 
 // PublishTransferredWorkReport 将当前工单回件送回已验证的原主会话。
-func (s *Service) PublishTransferredWorkReport(ctx context.Context, ticket models.WorkTicket, executionID, reportID, content string) (msg models.MainConversationMessage, replay bool, err error) {
+func (s *Service) PublishTransferredWorkReport(ctx context.Context, ticket models.WorkTicket, executionID, reportID, content, replyID string) (msg models.MainConversationMessage, replay bool, err error) {
 	if !ticket.Transferred || ticket.OriginKind != constants.WorkTicketOriginMain || ticket.CurrentExecutionID != executionID ||
 		executionID == "" || reportID == "" || strings.TrimSpace(content) == "" {
 		return msg, false, status_error.WorkTicketAttemptUnavailable
@@ -56,17 +56,41 @@ func (s *Service) PublishTransferredWorkReport(ctx context.Context, ticket model
 		if _, err := s.subjectActor(tx, origin.SubjectType, origin.SubjectID); err != nil {
 			return err
 		}
-		input, err := s.store.Message(tx, origin.ID, ticket.ID)
-		if err != nil || input.Role != string(constants.MessageRoleUser) || input.AdmissionPending {
+		existing, found, err := s.store.FindMessage(tx, origin.ID, reportID)
+		if err != nil {
+			return err
+		}
+		if found {
+			replyID = existing.ReplyToMessageID
+		} else if replyID == "" {
+			replyID, err = s.WorkInputMessage(tx, origin.ID, ticket.WorkChatID, executionID)
+			if err != nil {
+				return err
+			}
+		}
+		if replyID == "" {
+			replyID = ticket.ID
+		}
+		input, err := s.store.Message(tx, origin.ID, replyID)
+		if err != nil || input.Role != string(constants.MessageRoleUser) ||
+			(replyID != ticket.ID && (!input.SourceReadOnly || input.SourceChatID != ticket.WorkChatID || input.SourceExecutionID == "")) {
 			if err == nil {
 				err = status_error.ChatReplyTargetUnavailable
 			}
 			return err
 		}
+		if input.AdmissionPending {
+			if input.SourceExecutionID != executionID || input.SourceChatID != ticket.WorkChatID {
+				return status_error.ChatReplyTargetUnavailable
+			}
+			if _, err := s.store.ConfirmUserAdmission(tx, origin.ID, input.ID); err != nil {
+				return err
+			}
+		}
 		msg, replay, err = s.store.Append(tx, models.MainConversationMessage{
 			ID: reportID, ConversationID: origin.ID,
-			Role: string(constants.MessageRoleAssistant), Content: content, ReplyToMessageID: ticket.ID, SourceWakerID: ticket.OwnerWakerID,
-			SourceChatID: ticket.WorkChatID, SourceExecutionID: executionID, SourceReadOnly: true,
+			Role: string(constants.MessageRoleAssistant), Content: content, ReplyToMessageID: input.ID, SourceWakerID: ticket.OwnerWakerID,
+			SourceChatID: ticket.WorkChatID, SourceExecutionID: executionID, SourceReadOnly: true, DefaultConversation: input.DefaultConversation,
 		}, origin.SubjectType, origin.SubjectID)
 		return err
 	})

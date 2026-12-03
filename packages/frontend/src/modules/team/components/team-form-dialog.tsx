@@ -27,6 +27,10 @@ import { Input } from "@/shared/ui/input";
 import { FieldLabel } from "@/shared/ui/field-label";
 import { SearchField } from "@/shared/ui/search-field";
 import { useExecutionSelection } from "@/shared/hooks/use-execution-selection";
+import {
+  defaultNewChatPermission,
+  permissionLevelOf,
+} from "@/shared/lib/runtime-permissions";
 import { ExecutionConfigurationFields } from "@/shared/ui/execution-configuration-fields";
 import { Textarea } from "@/shared/ui/textarea";
 
@@ -77,10 +81,6 @@ type TeamFormDialogProps = {
   open: boolean;
 };
 
-function permissionLevel(value?: string): TeamMemberValues["permissionLevel"] {
-  return value === "default" || value === "full-access" ? value : "auto";
-}
-
 function initialValues(detail?: ChannelDetail): TeamFormValues {
   return {
     name: detail?.channel?.name ?? "",
@@ -96,7 +96,9 @@ function initialValues(detail?: ChannelDetail): TeamFormValues {
               model: member.model ?? "",
               reasoning: member.reasoning ?? "",
               fast: member.fast,
-              permissionLevel: permissionLevel(member.permissionLevel),
+              permissionLevel:
+                permissionLevelOf(member.permissionLevel) ??
+                defaultNewChatPermission,
             },
           ]
         : [],
@@ -142,7 +144,9 @@ export function TeamFormDialog({
   const wakersQuery = useInfiniteQuery(
     teamWakersInfiniteOptions(deferredSearch),
   );
-  const defaultExecution = useExecutionSelection({ value: {} });
+  const defaultExecution = useExecutionSelection({
+    value: { permissionLevel: defaultNewChatPermission },
+  });
   const runtimesQuery = defaultExecution.runtimesQuery;
   const create = useMutation(withLocalErrorMutation(createChannelMutation()));
   const update = useMutation(withLocalErrorMutation(updateChannelMutation()));

@@ -27,7 +27,7 @@ describe("应用模块归属", () => {
       "/wakers/w1/plugins/p1",
     ],
     ["/wakers/w1/automatic-tasks/task1", "partners", "partners", "/wakers/w1"],
-    ["/teams/t1/threads/c1", "partners", "partners", "/teams/t1/chats"],
+    ["/teams/t1/threads/c1", "partners", "partners", "/chat/main/team/t1"],
     ["/teams", "partners", "partners", "/chat"],
     ["/wakers?tab=teams", "partners", "partners", "/chat"],
     ["/chats/c1?wakerId=w1", "partners", "partners", "/chat"],
@@ -109,11 +109,6 @@ describe("应用模块归属", () => {
 });
 
 describe("模块入口目标", () => {
-  it("没有已验证最近聊天时保留当前伙伴的聊天入口", () => {
-    expect(
-      resolveAppModuleHref("partners", { partnerHref: "/chat?wakerId=w2" }),
-    ).toBe("/chat?wakerId=w2");
-  });
   it.each([
     ["partners", "/chat"],
     ["work-board", "/work-board"],
@@ -124,13 +119,6 @@ describe("模块入口目标", () => {
     ["settings", "/settings/general"],
   ] as const)("%s 首次或已删除目标使用模块默认入口", (moduleId, href) => {
     expect(resolveAppModuleHref(moduleId)).toBe(href);
-  });
-
-  it.each([
-    "/chats/c1?wakerId=w1&search=demo",
-    "/teams/t1/threads/c1?search=demo",
-  ])("恢复已有有效聊天 %s 并保留参数", (partnerHref) => {
-    expect(resolveAppModuleHref("partners", { partnerHref })).toBe(partnerHref);
   });
 
   it("旧设置入口恢复有效分区并保留参数", () => {
@@ -146,18 +134,6 @@ describe("模块入口目标", () => {
     ).toBe(
       "/settings/integrations?search=demo&connection=conn+one&binding=binding1&tab=im",
     );
-  });
-
-  it.each([
-    "/resources",
-    "/unknown",
-    "/wakers/w1/projects/p1",
-    "/chat?draftId=d1",
-    "https://example.com/chats/c1",
-    "//example.com/chats/c1",
-    "/\\example.com/chats/c1",
-  ])("非法或非聊天伙伴目标 %s 回聊天入口", (partnerHref) => {
-    expect(resolveAppModuleHref("partners", { partnerHref })).toBe("/chat");
   });
 
   it.each(["/resources", "/unknown", "https://example.com/settings/general"])(

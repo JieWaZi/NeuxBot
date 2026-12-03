@@ -160,6 +160,47 @@ func TestReadingProjectionKeepsNewerCheckpointForNextWindow(t *testing.T) {
 	}
 }
 
+func TestExecutionFactProjectionCatchesUpCommittedNativeMessage(t *testing.T) {
+	ctx := t.Context()
+	db, chats := newRecoveryTestService(t, t.TempDir())
+	chats.queryIndexes.reading = controllers.NewChatReadingController(db)
+	const chatID = "402495d6e67643ec9070ddb6670fa716"
+	const executionID = "execution"
+	workspace := t.TempDir()
+	if _, err := chats.CreateDormantChats(ctx, []DormantChat{{Chat: models.Chat{
+		ID: chatID, WakerID: "reader", WorkspaceDirectory: workspace, AdditionalWorkingDirectories: []string{workspace},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chats.AppendExecutionFacts(ctx, chatID, []eventlog.AppendInput{{
+		Type: constants.ChatEventTypeExecutionCreated, ExecutionID: executionID, Data: []byte("{}"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	store := chats.logStore.(*conversationJournal).Store
+	change := conversationfixture.NativeMessage(t, store, chatID, executionID, agent.MessageChange{
+		Kind: agent.MessageAppend, ContentType: constants.RuntimeEventTypeTextDelta, Text: "本轮答复",
+	})
+	if _, err := conversationfixture.Commit(ctx, store, chatID, []agent.ConversationChange{change}); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := chats.AppendExecutionFacts(ctx, chatID, []eventlog.AppendInput{{
+		Type: constants.ChatEventTypeFileChanges, MessageID: executionID, ExecutionID: executionID,
+		Data: marshalData(eventlog.FileChangesData{RecordID: "file-results", Version: 1, State: "pending"}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexed, err := chats.queryIndexes.chatController.Get(ctx, chatID)
+	if err != nil || indexed.LatestSequence != facts[0].Sequence {
+		t.Fatalf("execution fact left the durable tail unprojected: sequence=%d, err=%v", indexed.LatestSequence, err)
+	}
+	reading, err := chats.queryIndexes.reading.Get(ctx, constants.LocalReaderID, chatID)
+	if err != nil || reading.UnreadMessageCount != 1 || reading.FirstUnreadMessageID != executionID {
+		t.Fatalf("execution fact skipped the preceding answer: %+v, %v", reading, err)
+	}
+}
+
 func TestReadingProjectionAtomicRecovery(t *testing.T) {
 	ctx := context.Background()
 	db, m := newRecoveryTestService(t, t.TempDir())
@@ -316,6 +357,41 @@ func TestReadingInitializationIsolatesBrokenChat(t *testing.T) {
 	state, err := m.queryIndexes.reading.Get(ctx, constants.LocalReaderID, healthy)
 	if err != nil || state.ThroughSequence != 2 || state.UnreadMessageCount != 0 {
 		t.Fatalf("healthy history was lost: %+v %v", state, err)
+	}
+}
+
+func TestReadingInitializationRebuildsMalformedChatProjection(t *testing.T) {
+	ctx := t.Context()
+	db, m := newRecoveryTestService(t, t.TempDir())
+	m.queryIndexes.reading = controllers.NewChatReadingController(db)
+	m.readingRepair = newReadingRepair()
+	const chatID = "91919191919191919191919191919194"
+	workspace := t.TempDir()
+	records, err := m.logStore.Create(chatID, []eventlog.AppendInput{
+		{Type: constants.ChatEventTypeCreated, Data: marshalData(eventlog.ChatCreatedData{WakerID: "reader", WorkspaceDirectory: workspace, AdditionalWorkingDirectories: []string{workspace}})},
+		{Type: constants.ChatEventTypeUserMessageCreated, MessageID: "existing-message", Data: marshalData(eventlog.MessageCreatedData{Role: constants.MessageRoleUser, Content: "existing user input"})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	if err := db.Model(&models.Chat{}).Where("id = ?", chatID).UpdateColumn("pending_approvals", "[broken_projection").Error; err != nil {
+		t.Fatal(err)
+	}
+	m.readingRepair = newReadingRepair()
+	m.beforeRecovery = func(ctx context.Context, module Module) error { return module.InitializeReadingBaseline(ctx) }
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := m.GetChatSummary(ctx, chatID)
+	if err != nil || summary.Chat.LatestSequence != records[len(records)-1].Sequence || len(summary.Chat.PendingApprovals) != 0 {
+		t.Fatalf("malformed derived row was not rebuilt: %+v / %v", summary, err)
+	}
+	if reason := m.ReadingIncompleteReason([]string{chatID}); reason != "" {
+		t.Fatalf("rebuilt chat remained isolated: %q", reason)
 	}
 }
 

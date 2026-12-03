@@ -66,7 +66,16 @@ botcli knowledge pages search --library-id library-example --query "部署流程
 | 操作标识                     | 用途                                   | 影响       | 完成语义    |
 | ---------------------------- | -------------------------------------- | ---------- | ----------- |
 | `conversations.messages.list` | 分页读取当前工作绑定的公开主会话消息。 | `read` | `immediate` |
+| `conversations.messages.get` | 按消息标识和字节游标读取公开消息正文。 | `read` | `immediate` |
 | `conversations.messages.post` | 立即向当前工作绑定的公开主会话发送一条发言，可选择引用原输入。 | `mutation` | `immediate` |
+
+### Router 提案
+
+Router 使用本轮给出的候选序号和冻结范围提交决定，宿主在回合结束后处理已接纳的提案。
+
+| 操作标识 | 用途 | 影响 | 完成语义 |
+| --- | --- | --- | --- |
+| `routing.decisions.submit` | 提交本轮经范围校验的路由提案。 | `mutation` | `candidate` |
 
 ### 工单报告
 
@@ -170,6 +179,16 @@ botcli knowledge pages search --library-id library-example --query "部署流程
 | `routine.rules.create` | 新建伙伴或工作流的定时任务并返回管理链接。 | `mutation` | `immediate` |
 | `routine.rules.update` | 修订指定规则，或暂停和恢复后续触发。 | `mutation` | `immediate` |
 | `routine.rules.delete` | 经用户明确要求后删除指定规则与关联运行。 | `mutation` | `immediate` |
+| `routine.reports.submit` | 提交当前自动运行的报告或已核实的无变化结果。 | `mutation` | `immediate` |
+
+### 后台复盘
+
+私有复盘只获得当前阶段的提交操作。候选接纳后，Core 沿实际来源、审批与版本边界核对最终提交。
+
+| 操作标识 | 用途 | 影响 | 完成语义 |
+| --- | --- | --- | --- |
+| `review.decisions.submit` | 提交记忆变更建议及可选的技能建议。 | `mutation` | `candidate` |
+| `review.drafts.submit` | 提交获授权的新技能文档或局部修订。 | `mutation` | `candidate` |
 
 ### 团队协作
 

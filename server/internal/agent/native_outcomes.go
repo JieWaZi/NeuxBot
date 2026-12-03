@@ -68,12 +68,8 @@ func (l *ThreadLifecycle) commitAndAcknowledge(ctx context.Context, client Agent
 		if ref.ChatID == "" {
 			continue
 		}
-		receipt, err := l.linkNativeConsumption(ctx, item, result)
-		if err != nil {
+		if err := recordNativeConsumption(ctx, l.store, item, result, committed); err != nil {
 			return err
-		}
-		if committed != nil {
-			committed(receipt)
 		}
 	}
 	if err := l.store.ConfirmNativeResult(ctx, key, refs); err != nil {
@@ -85,13 +81,30 @@ func (l *ThreadLifecycle) commitAndAcknowledge(ctx context.Context, client Agent
 	return err
 }
 
-func (l *ThreadLifecycle) linkNativeConsumption(ctx context.Context, item DurableHostInput, result NativeResult) (CommitReceipt, error) {
+func recordNativeConsumption(ctx context.Context, store ConversationStore, item DurableHostInput, result NativeResult, committed func(CommitReceipt)) error {
+	if item.Input.SteeredMessage != nil {
+		receipt, err := resolveSteeredInput(ctx, store, item.Ref.ChatID, item.Input, true)
+		if err != nil {
+			return err
+		}
+		if committed != nil {
+			committed(receipt)
+		}
+	}
+	receipt, err := linkNativeConsumption(ctx, store, item, result)
+	if err == nil && committed != nil {
+		committed(receipt)
+	}
+	return err
+}
+
+func linkNativeConsumption(ctx context.Context, store ConversationStore, item DurableHostInput, result NativeResult) (CommitReceipt, error) {
 	key, ref := result.Key, item.Ref
 	changes := []ConversationChange{{Consumption: &InputConsumption{HostInvocationID: ref.HostInvocationID, Result: key}}}
 	if id := item.Input.AssistantMessageID; id != "" {
 		changes = append(changes, terminalMessageChanges(key, id, item.Input.ExecutionID, result.FinalMessage != nil)...)
 	}
-	return commitConversation(ctx, l.store, ConversationBatch{
+	return commitConversation(ctx, store, ConversationBatch{
 		ChatID: ref.ChatID, Key: stableTurnKey("consume", key.Session.Provider, key.Session.Subject, key.Session.SessionID, ref.HostInvocationID, key.InvocationID),
 		Changes: changes,
 	})

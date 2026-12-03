@@ -1,10 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
+import { Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
+import {
+  getChannelOptions,
+  getWakerOptions,
+} from "@/shared/api/generated/@tanstack/react-query.gen";
 import { Avatar } from "@/shared/ui/avatar";
 import { record } from "../model/types";
 
-/** 使用真实目录展示伙伴身份，定义上的模型未覆盖时明确显示继承语义。 */
+/** 使用真实目录展示步骤所选主体，普通伙伴显示其模型选择。 */
 export function WorkerReference({
   resolve,
   showModel = true,
@@ -14,6 +18,13 @@ export function WorkerReference({
 }) {
   const { t } = useTranslation("workflow");
   const binding = record(resolve);
+  const teamId = typeof binding?.teamId === "string" ? binding.teamId : "";
+  const team = useQuery({
+    ...getChannelOptions({ path: { channelId: teamId } }),
+    enabled: Boolean(teamId),
+    staleTime: 30_000,
+    retry: false,
+  });
   const wakerId = typeof binding?.wakerId === "string" ? binding.wakerId : "";
   const waker = useQuery({
     ...getWakerOptions({ path: { wakerId } }),
@@ -22,6 +33,21 @@ export function WorkerReference({
     retry: false,
   });
   const model = typeof binding?.model === "string" ? binding.model : "";
+  if (teamId) {
+    return (
+      <span className="text-muted-foreground type-caption flex min-w-0 items-center gap-2">
+        <Users
+          className="size-icon-md shrink-0"
+          strokeWidth={1.5}
+          aria-hidden
+        />
+        <span className="truncate">
+          {team.data?.channel?.name ||
+            t(team.isError ? "unresolvedTeam" : "loadingTeam")}
+        </span>
+      </span>
+    );
+  }
   return (
     <span className="text-muted-foreground type-caption flex min-w-0 items-center gap-2">
       {waker.data ? (

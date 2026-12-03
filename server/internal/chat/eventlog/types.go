@@ -101,6 +101,8 @@ type ChatCreatedData struct {
 	ForkSourceExecutionID string `json:"forkSourceExecutionId,omitempty"`
 	// WakerID 是 Chat 永久绑定的伙伴标识。
 	WakerID string `json:"wakerId"`
+	// TeamID 是拥有这个普通 Chat 的团队；个人 Chat 留空。
+	TeamID string `json:"teamId,omitempty"`
 	// ClientRequestID 是普通 Chat 首次发送用于确定重放的客户端标识；团队成员 Chat 为空。
 	ClientRequestID string `json:"clientRequestId,omitempty"`
 	// ClientRequestHash 是普通 Chat 首次发送规范化业务内容的摘要；团队成员 Chat 为空。

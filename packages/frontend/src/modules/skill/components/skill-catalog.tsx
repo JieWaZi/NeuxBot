@@ -28,7 +28,7 @@ export function SkillCatalog({
   wakerId: string;
   paginationKey: string;
   category: string | null;
-  onCategoryChange: (category: string | null) => void;
+  onCategoryChange?: (category: string | null) => void;
   disabled?: boolean;
   onEnabledChange: (skill: SkillSummary, enabled: boolean) => void;
   onInstall?: (id: string, name: string) => void;
@@ -123,7 +123,7 @@ export function SkillCatalog({
               count={items.length}
               aria-label={title}
               actions={
-                items.length > GROUP_LIMIT ? (
+                items.length > GROUP_LIMIT && onCategoryChange ? (
                   <Button
                     variant="catalog-ghost"
                     size="catalog"

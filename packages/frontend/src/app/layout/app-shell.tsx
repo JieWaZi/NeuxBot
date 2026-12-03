@@ -14,7 +14,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -56,10 +55,6 @@ import type {
   GetChatResponse,
   GetChannelThreadResponse,
 } from "@/shared/api/generated/types.gen";
-import {
-  getWakerQueryKey,
-  getChannelQueryKey,
-} from "@/shared/api/generated/@tanstack/react-query.gen";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import {
   nativeModelCatalogQueryKey,
@@ -77,15 +72,16 @@ import {
   useAppSceneWorkspace,
 } from "@/shared/workspace/app-scene-workspace";
 import {
-  chatEntryHref,
-  chatHref,
   chatLastActiveFromLocation,
-  getChatLastActiveSnapshot,
+  readChatLastWakerId,
   rememberChatLastActive,
-  subscribeChatNavigation,
 } from "@/shared/lib/chat-navigation";
 import { cn } from "@/shared/lib/cn";
 import {
+  conversationSubject,
+  mainConversationAddress,
+  mainConversationDefaultView,
+  mainConversationHref,
   mainConversationRecordId,
   mainConversationSourceId,
 } from "@/shared/lib/main-conversation-navigation";
@@ -105,8 +101,13 @@ import {
 import { PartnerConversationTabStrip } from "./partner-conversation-tab-strip";
 import {
   chatOwnerForScene,
-  chatScenesForOwner,
+  chatScenesForPanel,
 } from "./entity-navigation-history";
+import {
+  chatPanelOwnerFromState,
+  sameChatOwner,
+  withChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
 import { Toaster } from "@/shared/ui/sonner";
 import {
   useSceneWorkspace,
@@ -171,7 +172,12 @@ const showConversationTabAttention = false;
 function selectChatNavigation(data: GetChatResponse) {
   const chat = data.chat;
   return {
-    chat: chat && { id: chat.id, title: chat.title, wakerId: chat.wakerId },
+    chat: chat && {
+      id: chat.id,
+      title: chat.title,
+      wakerId: chat.wakerId,
+      teamId: chat.teamId,
+    },
   };
 }
 
@@ -246,6 +252,16 @@ function AppShellContent({
       : activeScene?.kind === "workspace"
         ? activeScene.ownerTabId
         : undefined;
+  const activeRouteTab = appScenes.snapshot.tabs.find(
+    (tab) => tab.id === activeRouteSceneId,
+  );
+  const routePanel = chatPanelOwnerFromState(location.state);
+  const panelOverride =
+    routePanel !== undefined
+      ? routePanel
+      : activeRouteTab?.id === appScenes.routeSceneId
+        ? chatPanelOwnerFromState(activeRouteTab.navigationState)
+        : undefined;
   const settingsOpen = appScenes.snapshot.activeTabId === "settings";
   const [creatingTeam, setCreatingTeam] = useState(false);
   const [lastSettingsSection, setSettingsSection] =
@@ -271,32 +287,70 @@ function AppShellContent({
   const [chatRightPanel, setChatRightPanel] = useState<
     ChatRightPanel | undefined
   >(undefined);
-  const lastActiveChat = useSyncExternalStore(
-    subscribeChatNavigation,
-    getChatLastActiveSnapshot,
-    getChatLastActiveSnapshot,
-  );
   const wakersQuery = useQuery({
     ...listWakersOptions({ query: { pageNum: 1, pageSize: 100 } }),
   });
-  const wakers = wakersQuery.data?.resources ?? [];
+  const [requestedWakerPages, setRequestedWakerPages] = useState(1);
+  const wakerPageCount = Math.max(
+    1,
+    Math.ceil((wakersQuery.data?.totalSize ?? 0) / 100),
+  );
+  const otherWakerPages = useQueries({
+    queries: Array.from(
+      { length: Math.min(requestedWakerPages, wakerPageCount) - 1 },
+      (_, index) =>
+        listWakersOptions({ query: { pageNum: index + 2, pageSize: 100 } }),
+    ),
+  });
+  const wakers = [wakersQuery, ...otherWakerPages].flatMap(
+    (page) => page.data?.resources ?? [],
+  );
   const channelsQuery = useInfiniteQuery({
     ...teamChannelsInfiniteOptions(),
   });
   const channels =
     channelsQuery.data?.pages.flatMap((page) => page.resources ?? []) ?? [];
-  const entityStatus =
-    preferences.entityMode === "waker"
-      ? wakersQuery.isPending
-        ? "loading"
-        : wakersQuery.isError
-          ? "error"
-          : "ready"
-      : channelsQuery.isPending
-        ? "loading"
-        : channelsQuery.isError
-          ? "error"
-          : "ready";
+  const failedWakerPages = [wakersQuery, ...otherWakerPages].filter(
+    (page) => page.isLoadingError,
+  );
+  const taskOwnerPagePending =
+    otherWakerPages.some((page) => page.isPending) ||
+    channelsQuery.isFetchingNextPage;
+  const taskOwnerPagination = {
+    hasMore:
+      taskOwnerPagePending ||
+      requestedWakerPages < wakerPageCount ||
+      Boolean(channelsQuery.hasNextPage) ||
+      failedWakerPages.length > 0 ||
+      channelsQuery.isLoadingError,
+    pending: taskOwnerPagePending,
+    error:
+      failedWakerPages[0]?.error ??
+      (channelsQuery.isLoadingError || channelsQuery.isFetchNextPageError
+        ? channelsQuery.error
+        : undefined),
+    onLoadMore: () => {
+      if (failedWakerPages.length) {
+        for (const page of failedWakerPages) void page.refetch();
+      } else if (requestedWakerPages < wakerPageCount) {
+        setRequestedWakerPages((pages) => Math.min(pages + 1, wakerPageCount));
+      }
+      if (channelsQuery.isLoadingError) void channelsQuery.refetch();
+      else if (channelsQuery.hasNextPage) void channelsQuery.fetchNextPage();
+    },
+  };
+  const entityStatus = {
+    waker: wakersQuery.isPending
+      ? "loading"
+      : wakersQuery.isError
+        ? "error"
+        : "ready",
+    team: channelsQuery.isPending
+      ? "loading"
+      : channelsQuery.isError
+        ? "error"
+        : "ready",
+  } as const;
   const workspaceAttention = useWorkspaceAttention();
   const executorAttention = useExecutorAttention([
     ...wakers.flatMap((waker) => (waker.id ? [waker.id] : [])),
@@ -320,7 +374,7 @@ function AppShellContent({
               main && target?.operation !== "request_opened"
                 ? captureMainConversationOpenIntent(
                     queryClient,
-                    { subjectType: main.kind, subjectId: main.id },
+                    conversationSubject(main),
                     {
                       observedGeneration: target?.unreadGeneration,
                       freezeObservedGeneration: true,
@@ -354,26 +408,44 @@ function AppShellContent({
     resource: { kind: "global" },
     queryKeys: [listRuntimesQueryKey(), nativeModelCatalogQueryKey()],
   });
+  const mainAddress = mainConversationAddress(location.pathname);
   const mainOwner = mainConversationOwner(location.pathname);
   const workSource = mainOwner && mainConversationSourceId(searchParams);
   const publicRecord =
     mainOwner && !workSource
       ? mainConversationRecordId(searchParams)
       : undefined;
+  const showingMainRecord = Boolean(
+    workSource ||
+    publicRecord ||
+    (mainOwner && mainConversationDefaultView(mainOwner.kind, searchParams)),
+  );
   const isChat =
     location.pathname === "/" ||
     location.pathname === "/chat" ||
     location.pathname.startsWith("/chats/");
-  const teamRoute = /^\/teams\/([^/]+)(?:\/threads\/([^/]+)|\/chats)?$/.exec(
+  const teamRoute = /^\/teams\/([^/]+)(?:\/threads\/([^/]+))?$/.exec(
     location.pathname,
   );
+  const currentChatId = /^\/chats\/([^/]+)$/.exec(location.pathname)?.[1];
+  const currentChatQuery = useQuery({
+    ...getChatOptions({ path: { chatId: currentChatId ?? "pending" } }),
+    enabled: Boolean(currentChatId),
+    select: selectChatNavigation,
+  });
+  const resolvedChat = currentChatQuery.data?.chat;
   const teamChannelId =
-    teamRoute?.[1] ?? (mainOwner?.kind === "team" ? mainOwner.id : "");
+    teamRoute?.[1] ??
+    (mainOwner?.kind === "team"
+      ? mainOwner.id
+      : isChat
+        ? resolvedChat
+          ? (resolvedChat.teamId ?? "")
+          : (searchParams.get("teamId")?.trim() ?? "")
+        : "");
   const teamThreadId = teamRoute?.[2];
   const isTeamContext = Boolean(teamChannelId);
-  const isTeamChat = Boolean(
-    teamRoute && !location.pathname.endsWith("/chats"),
-  );
+  const isTeamChat = Boolean(teamRoute);
   const teamChatScope = isTeamChat
     ? `${teamChannelId}:${teamThreadId ?? `draft:${searchParams.get("draftId") ?? "default"}`}`
     : "";
@@ -391,11 +463,15 @@ function AppShellContent({
     defaultedTeamChat.current = teamChatScope;
     setChatRightPanel(undefined);
   }, [teamChatScope]);
-  const isChatSurface = isChat || isTeamChat || Boolean(mainOwner);
+  const isWakerOverview =
+    /^\/wakers\/(?!new(?:\/|$))[^/]+(?:\/overview)?$/.test(location.pathname);
+  const isChatSurface =
+    isChat || isTeamChat || Boolean(mainOwner) || isWakerOverview;
   const activeRightPanel = chatRightPanel;
   const isWakerCreate = location.pathname === "/wakers/new";
   const isWakerDetail =
     !isWakerCreate &&
+    !isWakerOverview &&
     /^\/wakers\/[^/]+(?:\/(?:connectors|memory|overview|projects|skills|resources|plugins)(?:\/.*)?)?$/.test(
       location.pathname,
     );
@@ -405,17 +481,6 @@ function AppShellContent({
       ? location.pathname.split("/")[2]
       : searchParams.get("wakerId")?.trim();
   const currentChatHint = chatLastActiveFromLocation(location);
-  const currentChatId = /^\/chats\/([^/]+)$/.exec(location.pathname)?.[1];
-  const currentChatQuery = useQuery({
-    ...getChatOptions({
-      path: {
-        chatId: currentChatId ?? "pending",
-      },
-    }),
-    enabled: Boolean(currentChatId),
-    select: selectChatNavigation,
-  });
-  const resolvedChat = currentChatQuery.data?.chat;
   const currentChat =
     currentChatId && resolvedChat?.wakerId
       ? { chatId: currentChatId, wakerId: resolvedChat.wakerId }
@@ -440,35 +505,14 @@ function AppShellContent({
       !activeChatWorkspaceTab ||
       activeChatWorkspaceTab.kind === "chat" ||
       activeChatWorkspaceTab.kind === "member");
-  const lastActiveValidationQuery = useQuery({
-    ...getChatOptions({
-      path: {
-        chatId: lastActiveChat?.chatId ?? "pending",
-      },
-    }),
-    enabled:
-      Boolean(lastActiveChat?.chatId) &&
-      lastActiveChat?.chatId !== currentChatId,
-    select: selectChatNavigation,
-  });
-  const validatedChat = lastActiveValidationQuery.data?.chat;
-  const validatedLastActive =
-    lastActiveChat &&
-    lastActiveValidationQuery.isSuccess &&
-    validatedChat?.id === lastActiveChat.chatId &&
-    validatedChat.wakerId === lastActiveChat.wakerId
-      ? lastActiveChat
-      : undefined;
   const availablePartnerIds = new Set(
     wakers.flatMap((waker) => (waker.id ? [waker.id] : [])),
   );
   const storedPartnerId = [
     preferences.currentPartnerId,
-    validatedLastActive?.wakerId,
+    readChatLastWakerId(),
   ].find((partnerId) => partnerId && availablePartnerIds.has(partnerId));
-  const activeRouteOwner = appScenes.snapshot.tabs.find(
-    (tab) => tab.id === activeRouteSceneId,
-  )?.chatOwner;
+  const activeRouteOwner = activeRouteTab?.chatOwner;
   const selectedPartnerId =
     currentChatQuery.data?.chat?.wakerId ||
     (activeRouteOwner?.kind === "waker" ? activeRouteOwner.id : undefined) ||
@@ -480,12 +524,37 @@ function AppShellContent({
     writePartnerNavigationPreferences(preferences);
   }, [preferences]);
 
+  const mainOwnerKind = mainOwner?.kind;
+  const mainOwnerId = mainOwner?.id;
+  useLayoutEffect(() => {
+    if (!mainOwnerKind || !mainOwnerId) return;
+    const key = `${mainOwnerKind}:${mainOwnerId}`;
+    // 历史返回和深链也更新聊天入口所用的主体偏好。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPreferences((current) =>
+      current.currentRailKey === key
+        ? current
+        : {
+            ...current,
+            currentRailKey: key,
+            currentPartnerId:
+              mainOwnerKind === "waker"
+                ? mainOwnerId
+                : current.currentPartnerId,
+          },
+    );
+  }, [mainOwnerKind, mainOwnerId]);
+
   useLayoutEffect(() => {
     if (!currentChat?.chatId || !currentChat.wakerId) {
       return;
     }
     rememberChatLastActive(currentChat.wakerId, currentChat.chatId);
-    // 深链与历史切换同样更新既有最近身份偏好，列表模式仍由用户独立切换。
+    if (
+      panelOverride !== undefined &&
+      !sameChatOwner(panelOverride, { kind: "waker", id: currentChat.wakerId })
+    )
+      return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPreferences((current) =>
       current.currentRailKey === `waker:${currentChat.wakerId}`
@@ -496,7 +565,7 @@ function AppShellContent({
             currentRailKey: `waker:${currentChat.wakerId}`,
           },
     );
-  }, [currentChat?.chatId, currentChat?.wakerId]);
+  }, [currentChat?.chatId, currentChat?.wakerId, panelOverride]);
 
   useLayoutEffect(() => {
     if (!currentChatId) return;
@@ -514,11 +583,13 @@ function AppShellContent({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPreferences((current) => {
       const next = rememberTeamThread(current, teamChannelId, teamThreadId);
-      return next.currentRailKey === `team:${teamChannelId}`
+      return (panelOverride !== undefined &&
+        !sameChatOwner(panelOverride, { kind: "team", id: teamChannelId })) ||
+        next.currentRailKey === `team:${teamChannelId}`
         ? next
         : { ...next, currentRailKey: `team:${teamChannelId}` };
     });
-  }, [teamChannelId, teamThreadId]);
+  }, [teamChannelId, teamThreadId, panelOverride]);
 
   const openPartnerDetail = (partnerId: string) =>
     guardSettingsNavigation(() => {
@@ -541,6 +612,7 @@ function AppShellContent({
       newWaker: t("common:partnerNavigation.createWaker"),
       page: t("common:sceneTabs.page"),
       partner: t("common:sceneTabs.partner"),
+      partnerOverview: t("common:partnerNavigation.sections.overview"),
       settings: t("common:sceneTabs.settings"),
       team: t("common:sceneTabs.team"),
       teamChat: t("common:sceneTabs.teamChat"),
@@ -592,64 +664,19 @@ function AppShellContent({
   const rememberedTeamId = preferences.currentRailKey.startsWith("team:")
     ? preferences.currentRailKey.slice(5)
     : "";
-  const rememberedTeamThreadId = preferences.lastTeamThreads[rememberedTeamId];
+  const rememberedTeamListed = channels.some(
+    ({ channel }) => channel?.id === rememberedTeamId,
+  );
   const lastTeamDetailQuery = useQuery({
     ...getChannelOptions({
       path: { channelId: rememberedTeamId || "pending" },
     }),
-    enabled: Boolean(rememberedTeamId && rememberedTeamThreadId),
+    enabled: Boolean(rememberedTeamId && !rememberedTeamListed),
   });
-  // 分页列表只能证明已读实体；最近目标的存在性由同一团队详情 Query 验证。
   const rememberedTeamExists =
-    lastTeamDetailQuery.isSuccess &&
-    lastTeamDetailQuery.data?.channel?.id === rememberedTeamId;
-  const lastTeamValidationQuery = useQuery({
-    ...getChannelThreadOptions({
-      path: {
-        channelId: rememberedTeamId || "pending",
-        threadId: rememberedTeamThreadId || "pending",
-      },
-    }),
-    enabled: Boolean(rememberedTeamExists && rememberedTeamThreadId),
-    select: selectThreadNavigation,
-  });
-  const validatedPartnerHref = rememberedTeamId
-    ? rememberedTeamExists &&
-      rememberedTeamThreadId &&
-      lastTeamValidationQuery.isSuccess &&
-      lastTeamValidationQuery.data?.thread?.id === rememberedTeamThreadId
-      ? `/teams/${rememberedTeamId}/threads/${rememberedTeamThreadId}`
-      : undefined
-    : validatedLastActive &&
-        validatedLastActive.wakerId === selectedPartnerId &&
-        availablePartnerIds.has(validatedLastActive.wakerId)
-      ? chatHref(validatedLastActive.chatId, validatedLastActive.wakerId)
-      : undefined;
-  const navigateModule = (moduleId: AppModuleId) => {
-    if (moduleId === "settings" && settingsOpen) return;
-    guardSettingsNavigation(() => {
-      if (moduleId === "settings") {
-        openSettings();
-        return;
-      }
-      const href = resolveAppModuleHref(moduleId, {
-        partnerHref: validatedPartnerHref ?? chatEntryHref(selectedPartnerId),
-      });
-      // 路由变化由 Provider 同步打开 Scene，不在同一点击中再提交一遍工作区。
-      if (`${location.pathname}${location.search}` !== href) {
-        navigate(href, { flushSync: true });
-        return;
-      }
-      const [pathname = "/", query] = href.split("?");
-      appScenes.dispatch({
-        type: "open",
-        tab: routeSceneForLocation(
-          { pathname, search: query ? `?${query}` : "" },
-          routeSceneLabels,
-        ),
-      });
-    });
-  };
+    rememberedTeamListed ||
+    (lastTeamDetailQuery.isSuccess &&
+      lastTeamDetailQuery.data?.channel?.id === rememberedTeamId);
   const closeSettings = () =>
     guardSettingsNavigation(() => {
       setSettingsSection(settingsSection);
@@ -684,6 +711,11 @@ function AppShellContent({
       select: selectChatNavigation,
     })),
   });
+  const publicTeamTabs = appScenes.snapshot.tabs.flatMap((tab) => {
+    if (tab.kind !== "route") return [];
+    const address = mainConversationAddress(tab.href?.split("?")[0] ?? "");
+    return address?.conversationId ? [{ tab, address }] : [];
+  });
   const teamThreadTabs = appScenes.snapshot.tabs.flatMap((tab) => {
     const match =
       tab.kind === "route"
@@ -694,9 +726,9 @@ function AppShellContent({
       : [];
   });
   const cachedThreads = useQueries({
-    queries: teamThreadTabs.map(({ channelId, threadId }) => ({
+    queries: teamThreadTabs.map(({ tab, channelId, threadId }) => ({
       ...getChannelThreadOptions({ path: { channelId, threadId } }),
-      enabled: false,
+      enabled: tab.id === activeRouteSceneId,
       select: selectThreadNavigation,
     })),
   });
@@ -720,9 +752,11 @@ function AppShellContent({
       ? {
           ...tab,
           label: chat.title?.trim() || tab.label,
-          chatOwner: chat.wakerId
-            ? { kind: "waker" as const, id: chat.wakerId }
-            : tab.chatOwner,
+          chatOwner: chat.teamId
+            ? { kind: "team" as const, id: chat.teamId }
+            : chat.wakerId
+              ? { kind: "waker" as const, id: chat.wakerId }
+              : tab.chatOwner,
         }
       : thread?.title?.trim()
         ? { ...tab, label: thread.title.trim() }
@@ -735,7 +769,18 @@ function AppShellContent({
     isChat && currentChatQuery.data?.chat?.wakerId
       ? { kind: "waker" as const, id: currentChatQuery.data.chat.wakerId }
       : chatOwnerForScene(activeRouteScene);
-  const ownerTabs = chatScenesForOwner(presentedTabs, activeChatOwner);
+  const chatPanelOwner =
+    panelOverride === undefined ? (activeChatOwner ?? null) : panelOverride;
+  const panelTeam =
+    chatPanelOwner?.kind === "team"
+      ? channels.find(({ channel }) => channel?.id === chatPanelOwner.id)
+      : undefined;
+  const panelTabs = chatScenesForPanel(presentedTabs, chatPanelOwner);
+  const mainInPanel =
+    mainOwner && sameChatOwner(mainOwner, chatPanelOwner)
+      ? mainOwner
+      : undefined;
+  const draftOwner = chatPanelOwner ?? activeChatOwner;
   const memberTabs =
     activeChatOwner?.kind === "team"
       ? appScenes.snapshot.tabs.filter(
@@ -749,7 +794,7 @@ function AppShellContent({
     settingsOpen &&
     settingsSection === "agents" &&
     (searchParams.has("agent") || partnerReviewDetail)
-      ? () => navigate("/settings/agents", { flushSync: true })
+      ? () => navigate("/settings/agents", { flushSync: true, replace: true })
       : settingsOpen && searchParams.has("connection")
         ? () => {
             const next = new URLSearchParams(searchParams);
@@ -757,13 +802,20 @@ function AppShellContent({
             next.delete("binding");
             navigate(`${location.pathname}${next.size ? `?${next}` : ""}`, {
               flushSync: true,
+              replace: true,
             });
           }
-        : undefined;
-  const cache = queryClient.getQueryCache();
+        : mainAddress && showingMainRecord
+          ? () =>
+              navigate(mainConversationHref(mainAddress), {
+                flushSync: true,
+                replace: true,
+              })
+          : undefined;
   const missingQueries = useMissingQueries();
   const subjectNavigation = useSubjectChatNavigation(
-    activeChatOwner,
+    draftOwner,
+    chatPanelOwner,
     setPreferences,
     () => setChatRightPanel(undefined),
   );
@@ -774,38 +826,45 @@ function AppShellContent({
       observedGeneration: executorAttention.get(owner.id)
         ?.mainConversationUnreadGeneration,
     });
-  const navigationHistory = useAppNavigationHistory({
-    owner: mainOwner
-      ? {
-          ...mainOwner,
-          workChatId: workSource,
-          messageId: workSource
-            ? searchParams.get("message") || undefined
-            : undefined,
-          recordMessageId: publicRecord,
-        }
-      : isChatSurface
-        ? activeChatOwner
-        : undefined,
-    includeWorkSources: Boolean(mainOwner),
-    // 历史记录已访问实体；分页缺席或其某个Chat删除不能证明实体失效。
-    available: (owner) =>
-      !cache
-        .findAll({
-          queryKey:
-            owner.kind === "waker"
-              ? getWakerQueryKey({ path: { wakerId: owner.id } })
-              : getChannelQueryKey({ path: { channelId: owner.id } }),
-        })
-        .some((query) => missingQueries.has(query.queryHash)),
-    onSelect: subjectNavigation.openMain,
-    onPageBack: pageBack,
-  });
+  const navigationHistory = useAppNavigationHistory(pageBack);
+  const moduleChatOwner =
+    (isChatSurface ? (chatPanelOwner ?? activeChatOwner) : undefined) ??
+    (rememberedTeamId && rememberedTeamExists
+      ? { kind: "team" as const, id: rememberedTeamId }
+      : selectedPartnerId
+        ? { kind: "waker" as const, id: selectedPartnerId }
+        : undefined);
+  const navigateModule = (moduleId: AppModuleId) => {
+    if (moduleId === "partners" && moduleChatOwner) {
+      openMainConversation(moduleChatOwner);
+      return;
+    }
+    if (moduleId === "settings" && settingsOpen) return;
+    guardSettingsNavigation(() => {
+      if (moduleId === "settings") {
+        openSettings();
+        return;
+      }
+      const href = resolveAppModuleHref(moduleId);
+      // 路由变化由 Provider 同步打开 Scene，不在同一点击中再提交一遍工作区。
+      if (`${location.pathname}${location.search}` !== href) {
+        navigate(href, { flushSync: true });
+        return;
+      }
+      appScenes.dispatch({
+        type: "open",
+        tab: routeSceneForLocation(
+          { pathname: href, search: "" },
+          routeSceneLabels,
+        ),
+      });
+    });
+  };
   const sceneActions =
     hasActiveScene &&
     !settingsOpen &&
     showChatChromeActions &&
-    (!mainOwner || Boolean(workSource) || Boolean(publicRecord)) &&
+    (!mainOwner || showingMainRecord) &&
     activeRightPanel !== "workspace" ? (
       <Button
         aria-label={t("workspace")}
@@ -833,27 +892,42 @@ function AppShellContent({
           renderTitlebar={() =>
             isChatSurface && hasActiveScene ? (
               <PartnerConversationTabStrip
-                showingSource={Boolean(workSource || publicRecord)}
-                owner={activeChatOwner}
+                showingSource={Boolean(mainInPanel && showingMainRecord)}
+                owner={chatPanelOwner ?? undefined}
                 partners={wakers}
                 loadingPartners={wakersQuery.isPending}
+                listedTeam={panelTeam}
+                loadingTeams={channelsQuery.isPending}
                 missingQueries={missingQueries}
                 onOpenMain={openMainConversation}
                 activeTabId={appScenes.snapshot.activeTabId ?? ""}
                 ariaLabel={t("chat:workspace.content")}
                 tabs={[
-                  ...(ownerTabs.length
-                    ? ownerTabs
+                  ...(panelTabs.length
+                    ? panelTabs
                     : activeRouteScene &&
                         !activeRouteScene.id.startsWith("chat-entry:")
                       ? [activeRouteScene]
                       : []),
                   ...memberTabs,
                 ].map((tab) => {
+                  const otherMainOwner =
+                    tab.id.startsWith("main:") &&
+                    !sameChatOwner(tab.chatOwner, chatPanelOwner)
+                      ? tab.chatOwner
+                      : undefined;
+                  const mainName =
+                    otherMainOwner?.kind === "waker"
+                      ? wakers.find((waker) => waker.id === otherMainOwner.id)
+                          ?.name
+                      : otherMainOwner &&
+                        channels.find(
+                          ({ channel }) => channel?.id === otherMainOwner.id,
+                        )?.channel?.name;
                   const presentedTab = {
                     ...tab,
                     separatorBefore: tab.id === memberTabs[0]?.id,
-                    label: tab.customLabel ?? tab.label,
+                    label: tab.customLabel ?? (mainName?.trim() || tab.label),
                   };
                   if (!showConversationTabAttention) return presentedTab;
 
@@ -863,11 +937,20 @@ function AppShellContent({
                   const team = teamThreadTabs.find(
                     (entry) => entry.tab.id === tab.id,
                   );
-                  const reading = direct
-                    ? visibleChatAttention.get(`chat:${direct.chatId}`)
-                    : team
-                      ? visibleChatAttention.get(`team_thread:${team.threadId}`)
-                      : undefined;
+                  const publicTeam = publicTeamTabs.find(
+                    (entry) => entry.tab.id === tab.id,
+                  );
+                  const reading = publicTeam
+                    ? visibleChatAttention.get(
+                        `main_conversation:${publicTeam.address.conversationId}`,
+                      )
+                    : direct
+                      ? visibleChatAttention.get(`chat:${direct.chatId}`)
+                      : team
+                        ? visibleChatAttention.get(
+                            `team_thread:${team.threadId}`,
+                          )
+                        : undefined;
                   const mark = conversationAttentionMark({
                     requestKinds: reading?.requestKinds,
                     running: reading?.activity === "running",
@@ -907,16 +990,35 @@ function AppShellContent({
                     if (chatId && target?.href) {
                       navigate(target.href, {
                         flushSync: true,
-                        state: captureChatOpenIntent(queryClient, chatId),
+                        state: withChatPanelOwner(
+                          captureChatOpenIntent(queryClient, chatId),
+                          chatPanelOwner,
+                        ),
                       });
                     } else {
-                      appScenes.dispatch({ type: "select", tabId });
+                      appScenes.dispatch({
+                        type: "select",
+                        tabId,
+                        chatPanelOwner,
+                      });
                     }
                   });
                 }}
                 onClose={(tabId, fallbackTab) => {
+                  const fallbackTabIds = panelTabs
+                    .filter((tab) => tab.id !== tabId)
+                    .map((tab) => tab.id);
                   const close = () =>
-                    appScenes.dispatch({ type: "close", tabId, fallbackTab });
+                    appScenes.dispatch({
+                      type: "close",
+                      tabId,
+                      fallbackTab,
+                      fallbackTabIds,
+                      chatPanelOwner:
+                        fallbackTab || fallbackTabIds.length
+                          ? chatPanelOwner
+                          : undefined,
+                    });
                   if (tabId === appScenes.snapshot.activeTabId)
                     guardSettingsNavigation(close);
                   else close();
@@ -928,9 +1030,10 @@ function AppShellContent({
                   appScenes.dispatch({
                     type: "close-others",
                     tabId,
+                    chatPanelOwner,
                     candidateTabIds: (memberTabs.some((tab) => tab.id === tabId)
                       ? memberTabs
-                      : ownerTabs
+                      : panelTabs
                     )
                       .filter((tab) => tab.id !== keepId)
                       .map((tab) => tab.id),
@@ -940,12 +1043,12 @@ function AppShellContent({
                   <Button
                     aria-label={subjectNavigation.draftLabel}
                     onClick={subjectNavigation.openDraft}
-                    disabled={!activeChatOwner}
+                    disabled={!draftOwner}
                     size="icon"
                     title={subjectNavigation.draftLabel}
                     type="button"
                     variant={
-                      activeChatOwner?.kind === "waker" ? "plain" : "ghost"
+                      chatPanelOwner?.kind === "waker" ? "plain" : "ghost"
                     }
                   >
                     <Plus />
@@ -978,9 +1081,14 @@ function AppShellContent({
               {...workspaceAttention}
             />
           }
-          activeChatId={currentChat?.chatId}
+          activeChatId={mainAddress?.conversationId ?? currentChat?.chatId}
+          chatPanelOwner={chatPanelOwner}
           contextSidebarHidden={!hasActiveScene || !isWakerDetail}
           entityStatus={entityStatus}
+          entityCounts={{
+            waker: wakersQuery.data?.totalSize,
+            team: channelsQuery.data?.pages[0]?.totalSize,
+          }}
           executorAttention={executorAttention}
           onManageEntities={(mode) => {
             if (mode === "team") setCreatingTeam(true);
@@ -1034,12 +1142,17 @@ function AppShellContent({
             )
           }
           channels={channels}
+          taskOwnerPagination={taskOwnerPagination}
           selectedRailKey={
-            isTeamContext
-              ? `team:${teamChannelId}`
-              : selectedPartnerId
-                ? `waker:${selectedPartnerId}`
-                : preferences.currentRailKey
+            isChatSurface && panelOverride !== undefined
+              ? chatPanelOwner
+                ? `${chatPanelOwner.kind}:${chatPanelOwner.id}`
+                : ""
+              : isTeamContext
+                ? `team:${teamChannelId}`
+                : selectedPartnerId
+                  ? `waker:${selectedPartnerId}`
+                  : preferences.currentRailKey
           }
           selectedPartnerId={hasPartnerContext ? selectedPartnerId : undefined}
           settingsSidebar={

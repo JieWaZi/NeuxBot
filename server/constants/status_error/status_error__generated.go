@@ -233,6 +233,10 @@ func (v StatusError) Key() string {
 		return "OperationCanceled"
 	case OperationTimeout:
 		return "OperationTimeout"
+	case RuntimeSessionPreparationTimeout:
+		return "RuntimeSessionPreparationTimeout"
+	case RuntimeResponseTimeout:
+		return "RuntimeResponseTimeout"
 	case DatabaseOperationCancelled:
 		return "DatabaseOperationCancelled"
 	case RuntimeWatchdogElapsed:
@@ -367,6 +371,8 @@ func (v StatusError) Key() string {
 		return "WorkTicketCannotContinue"
 	case WorkTicketAttemptUnavailable:
 		return "WorkTicketAttemptUnavailable"
+	case TeamConversationLinkedWorkActive:
+		return "TeamConversationLinkedWorkActive"
 	case RuntimeInstallationBusy:
 		return "RuntimeInstallationBusy"
 	case RuntimeRestartBusy:
@@ -431,6 +437,8 @@ func (v StatusError) Key() string {
 		return "RuntimeInstallationUnsupported"
 	case RuntimeMaintenanceUnsupported:
 		return "RuntimeMaintenanceUnsupported"
+	case RuntimeContextTooLarge:
+		return "RuntimeContextTooLarge"
 	case KnowledgeCandidateInvalid:
 		return "KnowledgeCandidateInvalid"
 	case KnowledgeUnsupported:
@@ -587,6 +595,10 @@ func (v StatusError) Key() string {
 		return "BotCLIInstallationFailed"
 	case WakerProfileTokenizationFailed:
 		return "WakerProfileTokenizationFailed"
+	case ConversationReplyDeliveryFailed:
+		return "ConversationReplyDeliveryFailed"
+	case ConversationInputUnconfirmed:
+		return "ConversationInputUnconfirmed"
 	case KnowledgeStorageError:
 		return "KnowledgeStorageError"
 	case IntegrationCredentialError:
@@ -611,6 +623,10 @@ func (v StatusError) Key() string {
 		return "AIAccountModelsResponseInvalid"
 	case MCPConnectorProbeFailed:
 		return "MCPConnectorProbeFailed"
+	case RuntimeNetworkError:
+		return "RuntimeNetworkError"
+	case RuntimeUpstreamUnavailable:
+		return "RuntimeUpstreamUnavailable"
 	case IMPlatformUnavailable:
 		return "IMPlatformUnavailable"
 	case IMProtocolInvalid:
@@ -781,7 +797,9 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			KnowledgeNotFound:                    "knowledge resource not found",
 			IntegrationNotFound:                  "integration record was not found",
 			OperationCanceled:                    "operation canceled",
-			OperationTimeout:                     "operation timed out",
+			OperationTimeout:                     "This operation timed out and its result is unconfirmed. Check whether it took effect before trying again.",
+			RuntimeSessionPreparationTimeout:     "The agent took too long to prepare the conversation. Your message has not reached the agent. Retry once. If it times out again, check that the selected agent can start in Settings → Agents.",
+			RuntimeResponseTimeout:               "The agent received your message but did not return a complete reply in time. Check this turn's messages and work log before trying again.",
 			DatabaseOperationCancelled:           "database operation was cancelled",
 			RuntimeWatchdogElapsed:               "The execution reached its time limit. The host requested a stop. {{if .Confirmed}}The agent confirmed the stop.{{else}}{{if .Settled}}No stop confirmation was received from the agent.{{else}}Waiting for the agent to confirm.{{end}}{{end}}",
 			RuntimeWatchdogStall:                 "The execution stopped making progress. The host requested a stop. {{if .Confirmed}}The agent confirmed the stop.{{else}}{{if .Settled}}No stop confirmation was received from the agent.{{else}}Waiting for the agent to confirm.{{end}}{{end}}",
@@ -793,7 +811,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			SystemRolePresetReadOnly:             "system role preset is read-only",
 			WakerHasRunningWork:                  "waker still has running work",
 			ChatHasActiveExecution:               "chat already has an active execution",
-			ProjectNameConflict:                  "project name already exists for this waker",
+			ProjectNameConflict:                  "project name already exists in this list",
 			SkillNameConflict:                    "skill name already exists in this scope",
 			BuiltInSkillCannotUninstall:          "built-in skill cannot be uninstalled",
 			MCPConnectorNameConflict:             "mcp connector name already exists",
@@ -849,6 +867,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			ChatLogNativeOutcomePending:          "the previous message result is not confirmed yet; try again shortly",
 			WorkTicketCannotContinue:             "the work ticket cannot continue or be stopped in its current state",
 			WorkTicketAttemptUnavailable:         "this execution can no longer update the work ticket",
+			TeamConversationLinkedWorkActive:     "finish or stop the delegated or transferred work in its work conversation before deleting this conversation",
 			RuntimeInstallationBusy:              "this agent program is being maintained; wait or cancel the operation",
 			RuntimeRestartBusy:                   "this agent is executing work and cannot be restarted yet",
 			RuntimeUpdateCheckBusy:               "this agent's version is being checked; retry shortly",
@@ -881,6 +900,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			WorkspaceGitHubUnsupported:           "the selected push remote does not point to a single GitHub repository",
 			RuntimeInstallationUnsupported:       "installing this agent is unsupported on this platform",
 			RuntimeMaintenanceUnsupported:        "this program cannot be safely maintained; use its official installation method",
+			RuntimeContextTooLarge:               "The conversation exceeds the selected model's context limit. Shorten the input or start a new chat.",
 			KnowledgeCandidateInvalid:            "knowledge execution or candidate is not eligible for publication",
 			KnowledgeUnsupported:                 "knowledge provider or runtime does not support this operation",
 			KnowledgeEmbeddingNotConfigured:      "configure this library's embedding service first",
@@ -897,7 +917,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			MemoryEmbeddingTestFailed:            "embedding connection test failed",
 			RuntimePolicyUnsupported:             "the selected agent does not support these permissions; adjust the settings and try again",
 			RuntimeProtocolIncompatible:          "the agent returned an unexpected response; try again or update the app",
-			RuntimeInactivityTimeout:             "the agent has not responded for a long time; try again later",
+			RuntimeInactivityTimeout:             "The agent stopped reporting progress. Check this turn's messages and work log before trying again.",
 			ChatLogCorrupted:                     "authoritative chat log is corrupted or incompatible",
 			ChatLogIndexCorrupted:                "derived chat index is corrupted or incompatible",
 			ChatLogRecordInvalid:                 "chat log facts are invalid",
@@ -928,16 +948,16 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			RuntimeShutdownFailed:                "the agent session could not close properly; try again later",
 			CoreChannelInitializationFailed:      "failed to initialize channel orchestration service",
 			RuntimeSessionNotFound:               "the agent session is no longer available; start a new chat to continue",
-			RuntimeAuthRequired:                  "the selected agent requires signing in again; open account settings to sign in",
-			RuntimeExecutionFailed:               "{{if .ModelUnavailable}}the selected model is unavailable to the current account{{else}}agent execution failed{{end}}",
+			RuntimeAuthRequired:                  "Your current account needs to be signed in again. Open the selected agent's account settings, sign in, then resend your message.",
+			RuntimeExecutionFailed:               "{{if .ModelUnavailable}}Your current account cannot use the selected model. Choose an available model next to the message box and try again.{{else}}The agent could not finish this turn. Check for an existing reply or work result before trying again.{{end}}",
 			AIAccountCredentialError:             "failed to read or save AI account credentials",
 			AIAccountWorkspaceError:              "failed to prepare isolated AI account configuration",
 			AIAccountLoginFailed:                 "account sign-in failed; sign in again",
 			RuntimeHandoffInvalid:                "handoff content is invalid; continue with recent conversation",
 			RuntimeEventQueueOverflow:            "execution events could not be fully delivered; check the execution result before continuing",
-			RuntimeQuotaExhausted:                "current quota is exhausted; switch models or wait for the quota to reset",
-			RuntimeRateLimited:                   "too many requests; try again later",
-			RuntimeModelSelectionFailed:          "the selected model could not be applied; select a model again and retry",
+			RuntimeQuotaExhausted:                "This account has used up its model quota. Wait for it to reset, or switch to an account with quota remaining in the model menu and try again.",
+			RuntimeRateLimited:                   "The model service is temporarily limiting requests. Wait a moment, then try again once.",
+			RuntimeModelSelectionFailed:          "This agent could not use the selected model. Choose an available model next to the message box and try again.",
 			RuntimeSessionStartFailed:            "the agent could not start a new session; try again",
 			RuntimeSessionRestoreFailed:          "the agent could not restore the existing session; try again",
 			AutomaticTaskServiceInvalid:          "automatic task service configuration is invalid",
@@ -959,6 +979,8 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			AgentContextStorageError:             "capability context file could not be safely prepared or read",
 			BotCLIInstallationFailed:             "botcli could not be installed for the current user",
 			WakerProfileTokenizationFailed:       "the partner profile token count could not be calculated",
+			ConversationReplyDeliveryFailed:      "The agent finished this run, but the result could not be delivered. Check the work record before deciding whether to retry.",
+			ConversationInputUnconfirmed:         "The agent did not confirm the previous message. Check the work record. You can continue sending new messages.",
 			KnowledgeStorageError:                "knowledge storage failed",
 			IntegrationCredentialError:           "integration credential generation failed",
 			StoragePolicyInvalid:                 "the storage policy is unavailable",
@@ -971,6 +993,8 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			AIAccountModelsUnavailable:           "model catalog service is unavailable",
 			AIAccountModelsResponseInvalid:       "model catalog response is invalid",
 			MCPConnectorProbeFailed:              "MCP connection test failed. Using the previous configuration.",
+			RuntimeNetworkError:                  "Could not connect to the model service. Check your internet connection and your proxy if you use one. If delivery is uncertain, check the conversation first.",
+			RuntimeUpstreamUnavailable:           "The model service is temporarily unavailable. Try again later or choose another available service in the model menu.",
 			IMPlatformUnavailable:                "The messaging platform is unavailable. Check the connection and verify uncertain delivery before sending again.",
 			IMProtocolInvalid:                    "The messaging platform returned an unsupported response. Inspect the failure details and connection.",
 			PluginAuthorizationFailed:            "plugin authentication did not complete or external authorization expired",
@@ -1090,7 +1114,9 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			KnowledgeNotFound:                    "知识资源不存在",
 			IntegrationNotFound:                  "未找到对应的 API 集成记录",
 			OperationCanceled:                    "操作已取消",
-			OperationTimeout:                     "操作等待超时",
+			OperationTimeout:                     "这次操作超时，暂时无法确认结果。请先查看是否已生效，再决定是否重试。",
+			RuntimeSessionPreparationTimeout:     "智能体准备对话超时，这条消息还没交给智能体。请重试一次。如果仍然超时，请在「设置 → 智能体」检查所选智能体是否能正常启动。",
+			RuntimeResponseTimeout:               "智能体已收到消息，但在时限内没有返回完整回复。请先查看这轮已有的消息和工作记录，再决定是否重试。",
 			DatabaseOperationCancelled:           "数据库操作已取消",
 			RuntimeWatchdogElapsed:               "执行已达到最长用时，宿主已请求停止。{{if .Confirmed}}智能体已确认停止。{{else}}{{if .Settled}}未收到智能体停止确认。{{else}}等待智能体确认。{{end}}{{end}}",
 			RuntimeWatchdogStall:                 "执行长时间没有进展，宿主已请求停止。{{if .Confirmed}}智能体已确认停止。{{else}}{{if .Settled}}未收到智能体停止确认。{{else}}等待智能体确认。{{end}}{{end}}",
@@ -1102,7 +1128,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			SystemRolePresetReadOnly:             "系统角色预设为只读",
 			WakerHasRunningWork:                  "伙伴仍有运行中的工作",
 			ChatHasActiveExecution:               "当前对话已有运行中的执行",
-			ProjectNameConflict:                  "当前伙伴下已存在同名项目",
+			ProjectNameConflict:                  "此项目列表已有同名项目",
 			SkillNameConflict:                    "当前范围内已存在同名技能",
 			BuiltInSkillCannotUninstall:          "内置技能不能卸载",
 			MCPConnectorNameConflict:             "MCP 连接器名称已存在",
@@ -1158,6 +1184,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			ChatLogNativeOutcomePending:          "上一条消息的执行结果尚未确认，请稍后重试",
 			WorkTicketCannotContinue:             "工单当前无法继续或停止",
 			WorkTicketAttemptUnavailable:         "这轮执行已无权更新工单",
+			TeamConversationLinkedWorkActive:     "请先在工单的工作会话中结束受托或已移交的工作，再删除此对话",
 			RuntimeInstallationBusy:              "此智能体的程序维护尚未完成，请等待或取消",
 			RuntimeRestartBusy:                   "当前智能体正在执行工作，暂不能重启",
 			RuntimeUpdateCheckBusy:               "正在检查此智能体的版本，请稍后重试",
@@ -1190,6 +1217,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			WorkspaceGitHubUnsupported:           "所选推送远端未指向唯一的 GitHub 仓库",
 			RuntimeInstallationUnsupported:       "当前平台暂不支持安装此智能体",
 			RuntimeMaintenanceUnsupported:        "无法安全维护此程序，请使用其官方安装方式操作",
+			RuntimeContextTooLarge:               "当前对话已超过所选模型的上下文上限，请缩短输入或新建对话",
 			KnowledgeCandidateInvalid:            "知识执行或候选未满足发布条件",
 			KnowledgeUnsupported:                 "当前知识服务或智能体不支持此操作",
 			KnowledgeEmbeddingNotConfigured:      "请先配置此知识库的独立嵌入服务",
@@ -1206,7 +1234,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			MemoryEmbeddingTestFailed:            "Embedding 连接测试失败",
 			RuntimePolicyUnsupported:             "所选智能体不支持当前权限设置，请调整后重试",
 			RuntimeProtocolIncompatible:          "智能体返回了无法识别的响应，请重试或更新应用",
-			RuntimeInactivityTimeout:             "智能体长时间未响应，请稍后重试",
+			RuntimeInactivityTimeout:             "智能体长时间没有更新进度。请先查看这轮已有的消息和工作记录，再决定是否重试。",
 			ChatLogCorrupted:                     "对话权威日志内容已损坏或不兼容",
 			ChatLogIndexCorrupted:                "对话派生索引内容已损坏或不兼容",
 			ChatLogRecordInvalid:                 "待写入的对话日志事实不合法",
@@ -1237,16 +1265,16 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			RuntimeShutdownFailed:                "智能体会话未能正常关闭，请稍后重试",
 			CoreChannelInitializationFailed:      "无法初始化团队编排服务",
 			RuntimeSessionNotFound:               "智能体会话已失效，请新建对话后继续",
-			RuntimeAuthRequired:                  "所选智能体需要重新登录，请前往账号设置登录",
-			RuntimeExecutionFailed:               "{{if .ModelUnavailable}}当前账号无法使用所选模型{{else}}智能体执行失败{{end}}",
+			RuntimeAuthRequired:                  "当前账号需要重新登录。请打开所选智能体的账号设置，重新登录后再发送。",
+			RuntimeExecutionFailed:               "{{if .ModelUnavailable}}当前账号无法使用所选模型。请在输入框旁的模型菜单中选择可用模型，再重试。{{else}}智能体未完成这轮处理。请先查看这轮是否已有回复或执行结果，确认后再决定是否重试。{{end}}",
 			AIAccountCredentialError:             "无法读取或保存 AI 账号凭据",
 			AIAccountWorkspaceError:              "无法准备 AI 账号隔离配置",
 			AIAccountLoginFailed:                 "账号登录失败，请重新登录",
 			RuntimeHandoffInvalid:                "交接内容无效，请改用近期对话继续",
 			RuntimeEventQueueOverflow:            "执行事件未能完整交付，请先检查执行结果",
-			RuntimeQuotaExhausted:                "当前额度已用尽，请切换模型或等待额度恢复后重试",
-			RuntimeRateLimited:                   "请求过于频繁，请稍后重试",
-			RuntimeModelSelectionFailed:          "无法切换到所选模型，请重新选择模型后重试",
+			RuntimeQuotaExhausted:                "当前账号的模型额度已用尽。请等额度恢复，或在模型菜单中切换到仍有额度的账号再试。",
+			RuntimeRateLimited:                   "模型服务暂时限制了请求频率。请等一会儿，再重试一次。",
+			RuntimeModelSelectionFailed:          "当前智能体无法使用所选模型。请在输入框旁的模型菜单中换一个可用模型，再重试。",
 			RuntimeSessionStartFailed:            "无法新建智能体会话，请重试",
 			RuntimeSessionRestoreFailed:          "无法恢复已有的智能体会话，请重试",
 			AutomaticTaskServiceInvalid:          "自动任务服务配置不合法",
@@ -1268,6 +1296,8 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			AgentContextStorageError:             "软件能力连接文件无法安全准备或读取",
 			BotCLIInstallationFailed:             "无法为当前用户安装 botcli",
 			WakerProfileTokenizationFailed:       "暂时无法计算伙伴档案的 token 数",
+			ConversationReplyDeliveryFailed:      "智能体已结束这轮执行，结果未能回传。请先查看工作记录里的已有内容，再决定是否重试。",
+			ConversationInputUnconfirmed:         "无法确认上一条消息是否被智能体接收。请先查看工作记录。你可以继续发送新消息。",
 			KnowledgeStorageError:                "知识存储访问失败",
 			IntegrationCredentialError:           "无法生成 API Key，请稍后重试",
 			StoragePolicyInvalid:                 "存储策略不可用",
@@ -1280,6 +1310,8 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			AIAccountModelsUnavailable:           "模型目录服务暂时不可用",
 			AIAccountModelsResponseInvalid:       "模型目录响应不合法",
 			MCPConnectorProbeFailed:              "MCP 连接测试失败，继续使用原配置",
+			RuntimeNetworkError:                  "无法连接模型服务。请检查网络，使用代理时也检查代理连接。若不确定消息是否已发出，请先查看对话记录。",
+			RuntimeUpstreamUnavailable:           "模型服务暂时不可用。请稍后重试，或在模型菜单中切换到其他可用服务。",
 			IMPlatformUnavailable:                "消息平台暂时不可用，请检查连接状态；发送结果不确定时先核对是否已收到。",
 			IMProtocolInvalid:                    "消息平台返回了无法识别的响应，请查看失败详情并检查连接。",
 			PluginAuthorizationFailed:            "插件认证未完成或外部授权失效",

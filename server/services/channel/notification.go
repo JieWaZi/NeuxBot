@@ -76,7 +76,7 @@ func (s *service) drainNotifications(ctx context.Context, threadID string) error
 	if err != nil {
 		return err
 	}
-	if direct {
+	if direct && thread.WorkflowWorker == nil {
 		return s.commitLeadDispatch(ctx, thread, func(transactionContext context.Context) error {
 			consumed, consumeErr := s.tasks.ConsumePendingNotification(
 				transactionContext, entries[0].NotificationID, time.Now().UnixMilli(),
@@ -126,6 +126,12 @@ func (s *service) drainNotifications(ctx context.Context, threadID string) error
 	// 在准备原生执行前发布处理中状态，屏蔽任务结束到负责人接纳之间的空闲窗口。
 	processing := leaderProcessingEvent{Active: true, AgentID: thread.LeadWakerID, Tasks: len(entries), ExecutionID: leadExecutionID}
 	if err := s.commitLeadDispatch(ctx, thread, func(ctx context.Context) error {
+		if thread.WorkflowWorker != nil {
+			// 工作流重启仍按原负责人执行消费这组回件。先保存绑定，再接纳原生执行。
+			if err := s.tasks.UpdateNotifications(ctx, ids, constants.ChannelNotificationStatusDelivering, leadExecutionID, time.Now().UnixMilli()); err != nil {
+				return err
+			}
+		}
 		_, err := s.appendEvent(ctx, thread.ChannelID, thread.ID, constants.ChannelEventTeamLeaderProcessing, processing)
 		return err
 	}); err != nil {
@@ -146,6 +152,10 @@ func (s *service) drainNotifications(ctx context.Context, threadID string) error
 	for _, entry := range projectedEntries {
 		options.HistoryMessageIDsToOmit = append(options.HistoryMessageIDsToOmit, entry.NotificationID)
 	}
+	instructions := []workinput.Instruction{leaderTurnInstruction(false), resultContext}
+	if thread.WorkflowWorker != nil {
+		instructions = append(instructions, workflowTeamResultInstruction(thread.WorkflowWorker))
+	}
 	accepted, err := s.startThreadExecution(ctx, thread, execution.WorkIntent{AutomaticRunID: automaticRunID,
 		ExecutionID: leadExecutionID,
 		Chat:        execution.ChatTarget{ChatID: thread.LeadChatID},
@@ -153,12 +163,36 @@ func (s *service) drainNotifications(ctx context.Context, threadID string) error
 			Actor:               string(constants.ChannelMessageActorSystem),
 			Content:             agent.TeamNotificationTask,
 			IMReplyLinkID:       replyLinkID,
-			ContextInstructions: []workinput.Instruction{leaderTurnInstruction(false), resultContext},
+			ContextInstructions: instructions,
 		},
 		Options:   options,
 		Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
 	})
 	if err != nil {
+		if thread.WorkflowWorker != nil {
+			receipt, readErr := s.chats.ReadExecution(ctx, thread.LeadChatID, leadExecutionID)
+			if readErr == nil {
+				s.watchLeadExecution(thread, receipt.ID, ids, nil, capabilityToken)
+				return nil
+			}
+			s.capabilities.Revoke(capabilityToken)
+			if !hasStatusErrorCode(readErr, status_error.ExecutionNotFound.Code()) {
+				return readErr
+			}
+			notificationStatus := constants.ChannelNotificationStatusPending
+			if rejectedLeadInput(err) {
+				notificationStatus = constants.ChannelNotificationStatusConsumed
+				processing.Reason = util.ErrorCode(err, status_error.WorkflowEffectFailed.Key())
+			}
+			if resetErr := s.finishWorkflowNotification(ctx, thread, processing, ids, notificationStatus, time.Now().UnixMilli()); resetErr != nil {
+				return resetErr
+			}
+			s.watchRecoveryDrain(thread.ID)
+			if isChatBusy(err) {
+				return nil
+			}
+			return err
+		}
 		s.closeLeaderProcessing(ctx, thread, processing)
 		s.capabilities.Revoke(capabilityToken)
 		s.watchRecoveryDrain(thread.ID)
@@ -166,6 +200,10 @@ func (s *service) drainNotifications(ctx context.Context, threadID string) error
 			return nil
 		}
 		return err
+	}
+	if thread.WorkflowWorker != nil {
+		s.watchLeadExecution(thread, accepted.Execution.ID, ids, nil, capabilityToken)
+		return nil
 	}
 	now := time.Now().UnixMilli()
 	if err := s.commitLeadDispatch(ctx, thread, func(ctx context.Context) error {
@@ -186,6 +224,17 @@ func (s *service) drainNotifications(ctx context.Context, threadID string) error
 	}
 	s.watchLeadExecution(thread, accepted.Execution.ID, ids, nil, capabilityToken)
 	return nil
+}
+
+func (s *service) finishWorkflowNotification(ctx context.Context, thread models.ChannelThread, processing leaderProcessingEvent, ids []string, status constants.ChannelNotificationStatus, now int64) error {
+	processing.Active = false
+	return s.commitLeadDispatch(ctx, thread, func(tx context.Context) error {
+		if err := s.tasks.UpdateNotifications(tx, ids, status, processing.ExecutionID, now); err != nil {
+			return err
+		}
+		_, err := s.appendEvent(tx, thread.ChannelID, thread.ID, constants.ChannelEventTeamLeaderProcessing, processing)
+		return err
+	})
 }
 
 func (s *service) closeLeaderProcessing(ctx context.Context, thread models.ChannelThread, processing leaderProcessingEvent) {
@@ -509,10 +558,14 @@ func (s *service) exhaustLeadWatcher(
 		if _, err := s.threads.Get(transactionContext, thread.ID); err != nil {
 			return err
 		}
+		notificationStatus := constants.ChannelNotificationStatusPending
+		if thread.WorkflowWorker != nil {
+			notificationStatus = constants.ChannelNotificationStatusConsumed
+		}
 		if err := s.tasks.UpdateNotifications(
 			transactionContext,
 			notificationIDs,
-			constants.ChannelNotificationStatusPending,
+			notificationStatus,
 			executionID,
 			now,
 		); err != nil {
@@ -566,7 +619,7 @@ func (s *service) completeLeadExecution(
 		return false, nil
 	}
 	notificationStatus := constants.ChannelNotificationStatusConsumed
-	if event.ExecutionStatus != constants.ExecutionStatusCompleted {
+	if event.ExecutionStatus != constants.ExecutionStatusCompleted && thread.WorkflowWorker == nil {
 		notificationStatus = constants.ChannelNotificationStatusPending
 	}
 	now := time.Now().UnixMilli()

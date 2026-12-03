@@ -441,7 +441,7 @@ func TestThreadContinuedTextRestoresClaudeWithTheSameToolRestrictions(t *testing
 	if err != nil || result.FinalMessage != nil || result.Turn.Usage == nil {
 		t.Fatalf("private Claude usage lost its privacy boundary: %+v %v", result, err)
 	}
-	request.Connection.Account.Provider = "cursor"
+	request.Connection.Account.Provider = constants.RuntimeIDGemini
 	if _, err := lifecycle.GenerateText(t.Context(), request); !errors.Is(err, status_error.RuntimePolicyUnsupported) {
 		t.Fatalf("provider without verified private retention accepted %v", err)
 	}
@@ -498,6 +498,17 @@ func chatPorts(chatID string, input agent.TurnRequest, first bool) agent.TurnPor
 			return agent.ConversationBatch{ChatID: chatID, Key: "admit-" + input.HostInvocationID, Changes: changes}, nil
 		},
 	}
+}
+
+func steerChatTurn(chatID string, parent agent.TurnRequest, id, content string) (agent.TurnRequest, agent.TurnPorts) {
+	input := agent.TurnRequest{HostInvocationID: id, ExecutionID: parent.ExecutionID, Text: content}
+	ports := agent.TurnPorts{Admit: func(context.Context, agent.TurnAdmission) (agent.ConversationBatch, error) {
+		data, _ := json.Marshal(map[string]string{"role": "user", "content": content})
+		return agent.ConversationBatch{ChatID: chatID, Key: "admit-" + id, Changes: []agent.ConversationChange{{Fact: &agent.ChatFact{
+			Type: constants.ChatEventTypeUserMessageCreated, MessageID: "user-" + id, ExecutionID: parent.ExecutionID, Data: data,
+		}}}}, nil
+	}}
+	return input, ports
 }
 
 func configureThreadFixture(req *agent.ThreadRequest, trace string) {
@@ -765,6 +776,10 @@ func fixtureClaudeFrame(out *json.Encoder, frame map[string]any, session, cwd st
 			response["models"] = []map[string]any{{"value": "sonnet", "displayName": "Sonnet"}}
 		case "get_settings":
 			response["applied"] = map[string]any{"model": "sonnet"}
+		case "mcp_status":
+			if status := os.Getenv("THREAD_FIXTURE_ROUTING_MCP"); status != "" {
+				response["mcpServers"] = []map[string]string{{"name": constants.AgentCLIMCPServerName, "status": status}}
+			}
 		}
 		_ = out.Encode(map[string]any{"type": "control_response", "response": map[string]any{
 			"subtype": "success", "request_id": frame["request_id"], "response": response,
@@ -1062,7 +1077,25 @@ func TestThreadTurnReplacementSeedsFiveCompleteTurns(t *testing.T) {
 }
 
 func TestThreadTurnSteerAdmitsSecondInputOnSameNativeResult(t *testing.T) {
+	t.Run("adapter acknowledgment", func(t *testing.T) { testThreadTurnSharedSteering(t, false) })
+	t.Run("canonical consumption after a lost decision write", func(t *testing.T) { testThreadTurnSharedSteering(t, true) })
+}
+
+func testThreadTurnSharedSteering(t *testing.T, loseDecision bool) {
+	t.Helper()
 	lifecycle, store, req, trace := newTurnFixture(t, "codex")
+	if loseDecision {
+		wrapped := &threadSteeringDecisionFault{ConversationStore: store}
+		provider := agent.NewProviderRuntime(agent.ProviderRuntimeOptions{AcquireAccount: func(context.Context, agent.AccountRequest) (agent.AccountLease, error) {
+			return agent.AccountLease{}, nil
+		}})
+		lifecycle = agent.NewThreadLifecycle(provider, wrapped)
+		defer func() {
+			if err := errors.Join(lifecycle.Close(context.Background()), provider.Close(context.Background())); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
 	configureThreadFixture(&req, trace)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -1089,8 +1122,8 @@ func TestThreadTurnSteerAdmitsSecondInputOnSameNativeResult(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	steer := chatTurn(1, "only one steering input")
-	denied := chatPorts(req.ChatID, steer, false)
+	steer, steerPorts := steerChatTurn(req.ChatID, first, "host-1", "only one steering input")
+	denied := steerPorts
 	denied.Admit = func(context.Context, agent.TurnAdmission) (agent.ConversationBatch, error) {
 		return agent.ConversationBatch{}, status_error.AgentOperationForbidden
 	}
@@ -1099,8 +1132,9 @@ func TestThreadTurnSteerAdmitsSecondInputOnSameNativeResult(t *testing.T) {
 		t.Fatalf("steering gate denial = %+v %v", receipt, err)
 	}
 	rejectedInput := receipt.Receipt.Input.InputID
-	receipt, err = turn.Steer(ctx, steer, chatPorts(req.ChatID, steer, false))
-	if err != nil || receipt.Outcome != "injected" || receipt.Receipt == nil || receipt.Receipt.Submission != "sent" || receipt.Receipt.Admission != "confirmed" {
+	receipt, err = turn.Steer(ctx, steer, steerPorts)
+	if receipt.Outcome != "injected" || receipt.Receipt == nil || receipt.Receipt.Submission != "sent" || receipt.Receipt.Admission != "confirmed" ||
+		(loseDecision && !errors.Is(err, status_error.ChatLogError)) || (!loseDecision && err != nil) {
 		t.Fatalf("steering receipt = %+v %v", receipt, err)
 	}
 	var result agent.TurnResult
@@ -1118,7 +1152,12 @@ func TestThreadTurnSteerAdmitsSecondInputOnSameNativeResult(t *testing.T) {
 	if err := store.ConfirmNativeResult(ctx, key, refs); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := turn.Steer(ctx, chatTurn(2, "stale steering"), chatPorts(req.ChatID, steer, false)); !errors.Is(err, status_error.RuntimeUnavailable) {
+	stored, consumption, err := store.ReadHostInputConsumption(ctx, refs[1])
+	if err != nil || consumption == nil || stored.SteeringDecision == nil || !*stored.SteeringDecision {
+		t.Fatalf("shared outcome did not publish the consumed steering input: %+v, %+v, %v", stored, consumption, err)
+	}
+	stale, stalePorts := steerChatTurn(req.ChatID, first, "host-2", "stale steering")
+	if _, err := turn.Steer(ctx, stale, stalePorts); !errors.Is(err, status_error.RuntimeUnavailable) {
 		t.Fatalf("old turn issued another steer: %v", err)
 	}
 	data, err := os.ReadFile(trace)
@@ -1128,9 +1167,24 @@ func TestThreadTurnSteerAdmitsSecondInputOnSameNativeResult(t *testing.T) {
 	}
 }
 
+type threadSteeringDecisionFault struct {
+	// ConversationStore supplies the durable journal for every subsequent write.
+	agent.ConversationStore
+	// failed remembers the injected failure of the first steering decision write.
+	failed atomic.Bool
+}
+
+func (s *threadSteeringDecisionFault) Commit(ctx context.Context, batch agent.ConversationBatch) (agent.CommitReceipt, error) {
+	if len(batch.Changes) > 0 && batch.Changes[0].Steering != nil && s.failed.CompareAndSwap(false, true) {
+		return agent.CommitReceipt{}, status_error.ChatLogError
+	}
+	return s.ConversationStore.Commit(ctx, batch)
+}
+
 func TestThreadTurnCursorUsesExactAdapterConsumptionWithoutNativeInputID(t *testing.T) {
 	lifecycle, store, req, _ := newTurnFixture(t, "cursor")
 	input := chatTurn(0, "cursor prompt")
+	input.HostInvocationID, input.AssistantMessageID = input.ExecutionID, input.ExecutionID
 	turn, err := lifecycle.Prepare(t.Context(), req, input, chatPorts(req.ChatID, input, true))
 	if err != nil {
 		t.Fatal(err)
@@ -1143,6 +1197,38 @@ func TestThreadTurnCursorUsesExactAdapterConsumptionWithoutNativeInputID(t *test
 	key := agent.NativeResultKey{Session: result.Binding.Session, InvocationID: result.Outcome.Turn.InvocationID}
 	if err := store.ConfirmNativeResult(t.Context(), key, []agent.HostInputRef{{ChatID: req.ChatID, HostInvocationID: input.HostInvocationID}}); err != nil {
 		t.Fatal(err)
+	}
+	if result.Outcome.FinalMessage != nil {
+		t.Fatalf("expected Cursor to finish with streamed text only: %+v", result.Outcome.FinalMessage)
+	}
+	const want = "native answer"
+	if answer, err := lifecycle.DirectAnswer(t.Context(), req.ChatID, input.HostInvocationID, result); err != nil || answer != want {
+		t.Fatalf("direct answer = %q, %v", answer, err)
+	}
+	if complete, answer, err := lifecycle.RecoverCompletedAnswer(t.Context(), req.ChatID, input.HostInvocationID); err != nil || !complete || answer != want {
+		t.Fatalf("recovered answer = %t, %q, %v", complete, answer, err)
+	}
+}
+
+func TestThreadTurnCursorDeliversClosingAnswerAfterSearch(t *testing.T) {
+	lifecycle, _, req, trace := newTurnFixture(t, "cursor")
+	configureThreadFixture(&req, trace)
+	input := chatTurn(0, "cursor search before answer")
+	input.HostInvocationID, input.AssistantMessageID = input.ExecutionID, input.ExecutionID
+	turn, err := lifecycle.Prepare(t.Context(), req, input, chatPorts(req.ChatID, input, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := turn.Run(t.Context())
+	if result.Outcome == nil || result.Outcome.FinalMessage != nil || result.OperationError != nil || result.StorageError != nil || result.DeliveryError != nil {
+		t.Fatalf("expected a completed stream without a separate final answer: %+v", result)
+	}
+	const want = "native Cursor answer"
+	if answer, err := lifecycle.DirectAnswer(t.Context(), req.ChatID, input.ExecutionID, result); err != nil || answer != want {
+		t.Fatalf("direct answer = %q, %v", answer, err)
+	}
+	if complete, answer, err := lifecycle.RecoverCompletedAnswer(t.Context(), req.ChatID, input.ExecutionID); err != nil || !complete || answer != want {
+		t.Fatalf("recovered answer = %t, %q, %v", complete, answer, err)
 	}
 }
 
@@ -1293,8 +1379,7 @@ func TestThreadTurnAuthorizeRejectedSteerRevokesWithoutWaitingForParent(t *testi
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	input := chatTurn(1, "rejected-steer")
-	steerPorts := chatPorts(req.ChatID, input, false)
+	input, steerPorts := steerChatTurn(req.ChatID, first, "host-1", "rejected-steer")
 	revoked := make(chan struct{})
 	steerPorts.Authorize = func(context.Context, agent.TurnAdmission, agent.CommitReceipt) (func(), error) {
 		return func() { close(revoked) }, status_error.AgentOperationForbidden
@@ -1689,6 +1774,12 @@ func fixtureCursorFrame(out *json.Encoder, frame map[string]any, session string,
 		}
 		if params, ok := frame["params"].(map[string]any); ok {
 			body, _ := json.Marshal(params["prompt"])
+			if strings.Contains(string(body), "cursor search before answer") {
+				notify(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "I'll check the fixture."}})
+				notify(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "fixture-search", "title": "Search files", "kind": "search", "status": "in_progress"})
+				notify(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "fixture-search", "status": "completed"})
+				notify(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "Fixture checked."}})
+			}
 			if strings.Contains(string(body), "tool-collection-presence") {
 				oldContent := []any{map[string]any{"type": "diff", "path": "/fixture/old.go", "oldText": "old", "newText": "before"}}
 				notify(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "presence-fixture", "title": "edit file", "kind": "edit", "status": "in_progress",
@@ -2327,7 +2418,7 @@ func TestThreadTurnLargeToolFrameSpansBatchesWithoutRowBudgetOverflow(t *testing
 type threadSlowFragmentStore struct {
 	// ConversationStore remains the only durable authority.
 	agent.ConversationStore
-	// entered captures the first synchronous native fragment write.
+	// entered reports when the first native fragment write starts.
 	entered chan struct{}
 	// release permits that write after the adapter's delivery deadline is exceeded.
 	release chan struct{}
@@ -2346,7 +2437,7 @@ func (s *threadSlowFragmentStore) CommitNativeFragments(ctx context.Context, bat
 	return s.ConversationStore.CommitNativeFragments(ctx, batch)
 }
 
-func TestThreadTurnSlowStoreReportsDeliveryFailureWithoutChangingNativeTerminal(t *testing.T) {
+func TestThreadTurnSlowStoreDrainsCursorOutputBeforeNativeTerminal(t *testing.T) {
 	_, store, req, trace := newTurnFixture(t, "cursor")
 	configureThreadFixture(&req, trace)
 	slow := &threadSlowFragmentStore{ConversationStore: store, entered: make(chan struct{}), release: make(chan struct{})}
@@ -2367,7 +2458,10 @@ func TestThreadTurnSlowStoreReportsDeliveryFailureWithoutChangingNativeTerminal(
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	input := chatTurn(0, "long-independent-terminal-output")
-	turn, err := lifecycle.Prepare(ctx, req, input, chatPorts(req.ChatID, input, true))
+	returned := make(chan struct{})
+	ports := chatPorts(req.ChatID, input, true)
+	ports.PromptReturned = func() { close(returned) }
+	turn, err := lifecycle.Prepare(ctx, req, input, ports)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2378,26 +2472,49 @@ func TestThreadTurnSlowStoreReportsDeliveryFailureWithoutChangingNativeTerminal(
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	// This deliberately crosses the existing ACP delivery deadline (500ms).
-	// It is a failure-boundary test, not pacing used to make a stream pass.
+	// The journal remains blocked past the ACP delivery deadline (500ms).
 	deadline := time.NewTimer(750 * time.Millisecond)
 	defer deadline.Stop()
 	select {
+	case result := <-done:
+		t.Fatalf("turn settled before observations drained: %+v", result)
 	case <-deadline.C:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	select {
+	case <-returned:
+	case <-ctx.Done():
+		t.Fatal("journal I/O blocked ACP delivery")
 	}
 	unblock()
 	select {
 	case result := <-done:
 		if result.Outcome == nil || result.Outcome.Turn.Status != acpmeta.NativeTurnCompleted || result.Outcome.NativeFailure != nil ||
-			result.StorageError != nil || result.OperationError != nil || !errors.Is(result.DeliveryError, context.DeadlineExceeded) {
-			t.Fatalf("slow persistence was misreported as native failure: %+v", result)
+			result.StorageError != nil || result.OperationError != nil || result.DeliveryError != nil {
+			t.Fatalf("slow persistence changed the delivered outcome: %+v", result)
 		}
 		durable, err := store.ReadNativeResult(ctx, agent.NativeResultKey{Session: result.Binding.Session, InvocationID: result.Outcome.Turn.InvocationID})
 		if err != nil || durable.Turn.Status != acpmeta.NativeTurnCompleted || durable.Failure != nil {
-			t.Fatalf("delivery failure replaced canonical native facts: %+v %v", durable, err)
+			t.Fatalf("canonical native result: %+v %v", durable, err)
 		}
+		message, err := store.ReadMessage(ctx, req.ChatID, input.AssistantMessageID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range message.Parts {
+			if part.ToolCallID != "terminal-fixture" {
+				continue
+			}
+			var fields map[string]json.RawMessage
+			var output, status string
+			if json.Unmarshal(part.Data, &fields) != nil || json.Unmarshal(fields["terminalOutput"], &output) != nil ||
+				output != strings.Repeat("terminal-line\n", 4000) || json.Unmarshal(fields["status"], &status) != nil || status != "completed" {
+				t.Fatalf("terminal output was incomplete after draining: bytes=%d status=%q", len(output), status)
+			}
+			return
+		}
+		t.Fatal("missing terminal output")
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}

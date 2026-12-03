@@ -34,6 +34,7 @@ export function TaskFormDialog({
   wakerId = "",
   task,
   initialConfiguration,
+  fixedWaker = false,
 }: {
   open: boolean;
   onOpenChange: (value: boolean) => void;
@@ -41,6 +42,7 @@ export function TaskFormDialog({
   wakerId?: string;
   task?: TaskView;
   initialConfiguration?: Partial<TaskConfiguration>;
+  fixedWaker?: boolean;
 }) {
   const { t } = useTranslation("automaticTask");
   const close = () => onOpenChange(false);
@@ -58,6 +60,7 @@ export function TaskFormDialog({
               task={task}
               initialConfiguration={initialConfiguration}
               wakerId={wakerId}
+              fixedWaker={fixedWaker}
               onSaved={onSaved}
               onCancel={close}
             />

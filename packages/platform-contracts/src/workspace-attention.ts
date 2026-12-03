@@ -60,6 +60,7 @@ export const workspaceAttentionTargetSchema = z.object({
   chatId: optionalId,
   wakerId: optionalId,
   channelId: optionalId,
+  conversationId: optionalId,
   threadId: optionalId,
   definitionId: optionalId,
   runId: optionalId,

@@ -13,6 +13,7 @@ import {
 import { ConnectorAddPage } from "@/modules/connector";
 import { SkillAddPage } from "@/modules/skill";
 import { ResourcesPage } from "@/app/pages/resources-page";
+import { PartnerSettingsPanel } from "@/app/pages/partner-settings-panel";
 import { KnowledgeScene } from "./knowledge-scene";
 import {
   PluginDetailPage,
@@ -27,13 +28,16 @@ import { WorkBoardPage } from "@/modules/work-board";
 
 import type { ChatRightPanel } from "@/modules/chat";
 import {
+  legacyPartnerSettingsHref,
+  type PartnerSettingsPaneComponent,
+} from "@/shared/lib/partner-settings-navigation";
+import {
   AutomaticTaskDetailPage,
   AutomaticTaskListPage,
 } from "@/modules/automatic-task";
 import { WorkflowDetailPage, WorkflowListPage } from "@/modules/workflow";
 
 import {
-  ChatTaskListPage,
   ConnectorDetailPage,
   ProjectDetailPage,
   ProjectListPage,
@@ -51,13 +55,13 @@ import { MainConversationPage } from "@/modules/chat/pages/main-conversation-pag
 import { ChatEntryPage } from "@/modules/chat/pages/chat-entry-page";
 import { PartnerManagementPage } from "@/app/pages/partner-management-page";
 import { TeamThreadPage } from "@/app/pages/team-thread-page";
-import { TeamThreadListPage } from "@/modules/team/pages/team-thread-list-page";
 
 export type AppRouteOutletContext = {
   chatRightPanel: ChatRightPanel | undefined;
   onTeamThreadDeleted: (channelId: string, threadId: string) => void;
   setChatRightPanel: Dispatch<SetStateAction<ChatRightPanel | undefined>>;
   renderTeamMembers?: (onMemberOpened: () => void) => ReactNode;
+  renderPartnerSettings?: PartnerSettingsPaneComponent;
 };
 
 export type AppRouteSceneProps = {
@@ -67,7 +71,14 @@ export type AppRouteSceneProps = {
 };
 
 function RouteSceneOutlet({ context }: { context: AppRouteOutletContext }) {
-  return <Outlet context={context} />;
+  return (
+    <Outlet
+      context={{
+        ...context,
+        renderPartnerSettings: PartnerSettingsPanel,
+      }}
+    />
+  );
 }
 
 function UsageScene() {
@@ -116,6 +127,15 @@ export function AppRouteScene({
   const routeCurrent =
     location === `${currentLocation.pathname}${currentLocation.search}`;
   const parsed = parsePath(location);
+  const partnerSettingsHref = legacyPartnerSettingsHref(
+    parsed.pathname ?? "",
+    parsed.search ?? "",
+  );
+  if (partnerSettingsHref) {
+    return routeCurrent ? (
+      <Navigate replace to={partnerSettingsHref} state={locationState} />
+    ) : null;
+  }
   const defaultConversation =
     (parsed.pathname === "/" || parsed.pathname === "/chat") &&
     !new URLSearchParams(parsed.search).get("draftId");
@@ -224,7 +244,6 @@ export function AppRouteScene({
           path="wakers/:wakerId/projects/:projectId"
           element={<ProjectDetailPage />}
         />
-        <Route path="wakers/:wakerId/chats" element={<ChatTaskListPage />} />
         <Route path="wakers/:wakerId/memory" element={<WakerMemoryPage />} />
         <Route path="wakers/:wakerId/skills" element={<WakerSkillsPage />} />
         <Route
@@ -244,7 +263,6 @@ export function AppRouteScene({
           <Route index element={<></>} />
           <Route path="threads/:threadId" element={<></>} />
         </Route>
-        <Route path="teams/:channelId/chats" element={<TeamThreadListPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

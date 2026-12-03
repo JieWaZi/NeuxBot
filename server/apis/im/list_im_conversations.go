@@ -26,7 +26,7 @@ func (o *ListIMConversations) Output(ctx *gin.Context) (interface{}, error) {
 		if value.ChatID == "" {
 			continue
 		}
-		resource := IMConversationResource{IMConversationLink: value}
+		resource := IMConversationResource{IMConversationLink: value, ChannelID: value.Configuration.ChannelID}
 		chatIDs := []string{value.ChatID}
 		if value.ThreadID != "" {
 			thread, err := global.ChannelThreadControllerManager.Get(ctx, value.ThreadID)

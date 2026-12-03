@@ -88,12 +88,14 @@ func workBoardActivityResources(ctx context.Context, database *gorm.DB, resource
 			ID string
 			// WakerID 是原会话所属伙伴。
 			WakerID string
+			// TeamID 是普通团队会话的归属。
+			TeamID string
 			// HiddenFromWakerHistory 表示该会话从其他产品入口进入。
 			HiddenFromWakerHistory bool
 			// VisibleExternal 表示自动任务或 IM 已绑定伙伴可见会话。
 			VisibleExternal bool
 		}
-		projection := `id,waker_id,hidden_from_waker_history,
+		projection := `id,waker_id,team_id,hidden_from_waker_history,
    CASE WHEN hidden_from_waker_history AND NOT EXISTS(SELECT 1 FROM workflow_effects WHERE chat_id=chats.id)
     AND (EXISTS(SELECT 1 FROM automatic_runs WHERE chat_id=chats.id AND thread_id='' AND admission='accepted')
      OR EXISTS(SELECT 1 FROM im_conversation_links WHERE chat_id=chats.id AND thread_id='')) THEN 1 ELSE 0 END AS visible_external`
@@ -107,8 +109,12 @@ func workBoardActivityResources(ctx context.Context, database *gorm.DB, resource
 			return nil, nil, err
 		}
 		if thread.ID == "" {
-			if chat.ID != "" && chat.WakerID != "" && (!chat.HiddenFromWakerHistory || chat.VisibleExternal) {
-				entityResources = append(entityResources, eventsResource("waker", chat.WakerID))
+			if chat.ID != "" && (!chat.HiddenFromWakerHistory || chat.VisibleExternal) {
+				if chat.TeamID != "" {
+					entityResources = append(entityResources, eventsResource("channel", chat.TeamID))
+				} else if chat.WakerID != "" {
+					entityResources = append(entityResources, eventsResource("waker", chat.WakerID))
+				}
 			}
 			runs = runs.Where("chat_id=?", resource.ID)
 		} else {

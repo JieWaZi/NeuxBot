@@ -289,6 +289,10 @@ export function useWorkbench(scopeKey: string) {
     () => store.getSnapshot(scopeKey),
     [scopeKey, store],
   );
+  const dispatch = useCallback(
+    (command: WorkbenchCommand) => store.dispatch(scopeKey, command),
+    [scopeKey, store],
+  );
   const snapshot = useSyncExternalStore(
     subscribe,
     getSnapshot,
@@ -299,7 +303,7 @@ export function useWorkbench(scopeKey: string) {
     getSnapshot,
     // 异步关闭完成前沿用同一份内存标签身份，切换范围时仍可核对原标签。
     retainScope: () => store.subscribe(scopeKey, () => {}),
-    dispatch: (command: WorkbenchCommand) => store.dispatch(scopeKey, command),
+    dispatch,
     bindToChat: (chatId: string) => store.bindScope(scopeKey, `chat:${chatId}`),
   };
 }

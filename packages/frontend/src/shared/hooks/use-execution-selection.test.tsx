@@ -14,7 +14,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { client } from "@/shared/api/generated/client.gen";
 import { listRuntimesOptions } from "@/shared/api/runtime-queries";
-import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { ExecutionConfigurationControls } from "@/shared/ui/execution-configuration-controls";
 import {
   useExecutionSelection,
@@ -1033,6 +1032,62 @@ it("已选受管账号仍等待账号目录并保留读取失败边界", async (
   expect(result.current.valid).toBe(false);
 });
 
+it("目录暂时不可用时保留已确认的账号和运行时配置", async () => {
+  const { result } = selection({ runtimeId: "codex", accountId: "work" });
+  await waitFor(() => expect(result.current.valid).toBe(true));
+  server.use(
+    http.get(`${origin}/api/v1/ai-accounts`, () =>
+      HttpResponse.json({ code: "DATABASE_ERROR" }, { status: 503 }),
+    ),
+    http.get(`${origin}/api/v1/runtimes`, () =>
+      HttpResponse.json({ code: "DATABASE_ERROR" }, { status: 503 }),
+    ),
+  );
+  await act(async () => {
+    await result.current.accountsQuery.refetch();
+    await result.current.runtimesQuery.refetch();
+  });
+  await waitFor(() => expect(result.current.accountsQuery.isError).toBe(true));
+  expect(result.current.runtimesQuery.isError).toBe(true);
+  expect(result.current.accounts).toContainEqual(
+    expect.objectContaining({ id: "work", hasCredential: true }),
+  );
+  expect(result.current.valid).toBe(true);
+
+  server.use(
+    http.get(`${origin}/api/v1/ai-accounts`, () =>
+      HttpResponse.json({ resources: [] }),
+    ),
+  );
+  await act(async () => {
+    await result.current.accountsQuery.refetch();
+  });
+  await waitFor(() => expect(result.current.valid).toBe(false));
+  server.use(
+    http.get(`${origin}/api/v1/runtimes`, () =>
+      HttpResponse.json({ resources: [{ id: "codex", enabled: false }] }),
+    ),
+    http.get(`${origin}/api/v1/ai-accounts`, () =>
+      HttpResponse.json({
+        resources: [
+          {
+            id: "work",
+            runtimeId: "codex",
+            authMode: "api-key",
+            hasCredential: true,
+          },
+        ],
+      }),
+    ),
+  );
+  await act(async () => {
+    await result.current.accountsQuery.refetch();
+    await result.current.runtimesQuery.refetch();
+  });
+  await waitFor(() => expect(result.current.runtime?.enabled).toBe(false));
+  expect(result.current.valid).toBe(false);
+});
+
 it("固定智能体不被共享智能体目录的既有错误阻断", async () => {
   server.use(
     http.get(`${origin}/api/v1/runtimes`, () =>
@@ -1042,9 +1097,7 @@ it("固定智能体不被共享智能体目录的既有错误阻断", async () =
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  await queryClient
-    .fetchQuery(listRuntimesOptions(withLocalErrorSurface({})))
-    .catch(() => undefined);
+  await queryClient.fetchQuery(listRuntimesOptions()).catch(() => undefined);
   const { result } = renderHook(
     () =>
       useExecutionSelection({

@@ -16,16 +16,23 @@ func (c *MainConversationController) ReserveWork(ctx context.Context, convID, wa
 	return c.reserveWork(ctx, convID, wakerID, scope, "")
 }
 
-// ActiveScopedSources 分页读取重启时仍占用执行槽的指定来源。
-func (c *MainConversationController) ActiveScopedSources(ctx context.Context, scope, after string, limit int) ([]models.Chat, error) {
-	db := controllerDB(ctx, c.db)
-	owned := db.Model(&models.MainConversationWork{}).Select("work_chat_id").Where("scope_key = ? AND work_chat_id > ?", scope, after)
-	var rows []models.Chat
-	if err := db.Select("id", "active_execution_id").Where("id IN (?) AND hidden_from_waker_history AND active_execution_id <> ''", owned).
-		Order("id").Limit(limit).Find(&rows).Error; err != nil {
-		return nil, databaseError("list_active_main_scoped_sources", "", err)
-	}
-	return rows, nil
+// ReplaceDefaultWork 在同一事务退出指定旧默认来源并保留下一次发送使用的来源。
+func (c *MainConversationController) ReplaceDefaultWork(ctx context.Context, previous models.MainConversationWork) (models.MainConversationWork, error) {
+	var replacement models.MainConversationWork
+	err := c.transaction.Transaction(ctx, func(tx context.Context) error {
+		db := controllerDB(tx, c.db)
+		result := db.Model(&models.MainConversationWork{}).
+			Where("work_chat_id = ? AND conversation_id = ? AND waker_id = ? AND scope_key = ?",
+				previous.WorkChatID, previous.ConversationID, previous.WakerID, models.MainConversationDefaultScope).
+			UpdateColumn("scope_key", previous.RetiredDefaultScope())
+		if result.Error != nil {
+			return databaseError("retire_main_default_work", previous.ConversationID, result.Error)
+		}
+		var err error
+		replacement, err = c.ReserveWork(tx, previous.ConversationID, previous.WakerID, models.MainConversationDefaultScope)
+		return err
+	})
+	return replacement, err
 }
 
 // ReserveExactWork 将已有持久派工身份与授权的来源工作绑定。
@@ -40,12 +47,9 @@ func (c *MainConversationController) ReserveExactWork(ctx context.Context, convI
 func (c *MainConversationController) reserveWork(ctx context.Context, convID, wakerID, scope, chatID string) (models.MainConversationWork, error) {
 	db := controllerDB(ctx, c.db)
 	filter := models.MainConversationWork{ConversationID: convID, WakerID: wakerID, ScopeKey: scope}
-	var row models.MainConversationWork
-	if err := db.Where(&filter).Limit(1).Find(&row).Error; err != nil {
-		return row, databaseError("find_main_work_scope", convID, err)
-	}
-	if row.WorkChatID != "" {
-		return row, nil
+	row, err := c.FindScopedWork(ctx, convID, wakerID, scope)
+	if err != nil || row.WorkChatID != "" {
+		return row, err
 	}
 	row = filter
 	row.WorkChatID = chatID
@@ -61,6 +65,15 @@ func (c *MainConversationController) reserveWork(ctx context.Context, convID, wa
 		if err := db.Where(&filter).Take(&row).Error; err != nil {
 			return row, databaseError("resolve_main_work", convID, err)
 		}
+	}
+	return row, nil
+}
+
+// FindScopedWork 只读取主体和伙伴已分配的来源，不因读取分配新工作。
+func (c *MainConversationController) FindScopedWork(ctx context.Context, convID, wakerID, scope string) (models.MainConversationWork, error) {
+	var row models.MainConversationWork
+	if err := controllerDB(ctx, c.db).Where("conversation_id = ? AND waker_id = ? AND scope_key = ?", convID, wakerID, scope).Limit(1).Find(&row).Error; err != nil {
+		return row, databaseError("find_main_work_scope", convID, err)
 	}
 	return row, nil
 }
@@ -100,12 +113,9 @@ func (c *MainConversationController) OwnedWorkChatIDs(ctx context.Context, conve
 // ListMainWorkChatIDs 列出整队删除时应按 Chat 归属安全清理的工作记录。
 func (c *channelController) ListMainWorkChatIDs(ctx context.Context, id string) ([]string, error) {
 	db := controllerDB(ctx, c.db)
-	convID, err := publicSubjectConversationID(db, "team", id)
-	if err != nil || convID == "" {
-		return nil, err
-	}
+	conversations := db.Model(&models.MainConversation{}).Select("id").Where("subject_type = 'team' AND subject_id = ? AND removed_at = 0", id)
 	var ids []string
-	if err := db.Model(&models.MainConversationWork{}).Where("conversation_id = ?", convID).Pluck("work_chat_id", &ids).Error; err != nil {
+	if err := db.Model(&models.MainConversationWork{}).Where("conversation_id IN (?)", conversations).Pluck("work_chat_id", &ids).Error; err != nil {
 		return nil, databaseError("list_team_main_work", id, err)
 	}
 	return ids, nil
@@ -138,7 +148,7 @@ func mainWorkRequestTargets(db *gorm.DB, sources []models.MainConversationWork) 
 	for _, source := range sources {
 		conversationIDs = append(conversationIDs, source.ConversationID)
 	}
-	owners, err := readRelatedRows[models.MainConversation](db, "id", "id,subject_type,subject_id", conversationIDs)
+	owners, err := readRelatedRows[models.MainConversation](db, "id", "id,subject_type,subject_id,scope_id,title", conversationIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +199,9 @@ func mainWorkRequestTargets(db *gorm.DB, sources []models.MainConversationWork) 
 		case "team":
 			if team := teamsByID[owner.SubjectID]; team.AuthorizesWorkActor(source.WakerID, membersByTeam[team.ID]) {
 				target.Title = &team.Name
+				if owner.Title != "" {
+					target.Title = &owner.Title
+				}
 			}
 		}
 		targets[source.WorkChatID] = target

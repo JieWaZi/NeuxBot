@@ -53,6 +53,9 @@ func (s *service) CreateTask(
 	if err != nil {
 		return TaskResult{}, err
 	}
+	if thread.WorkflowWorker != nil && input.SenderWakerID != thread.LeadWakerID {
+		return TaskResult{}, status_error.ChannelTaskStateConflict
+	}
 	if thread.ReadyAt == nil {
 		return TaskResult{}, status_error.ChannelTaskStateConflict
 	}
@@ -293,9 +296,13 @@ func (s *service) schedule(
 			if !leadIdleKnown {
 				leadSummary, summaryErr := s.chats.GetChatSummary(ctx, thread.LeadChatID)
 				if summaryErr != nil {
-					return result, summaryErr
+					if !unavailableMemberChat(thread.LeadChatID, summaryErr) {
+						return result, summaryErr
+					}
+					s.watchRecoveryDrain(thread.ID)
+				} else {
+					leadIdle = leadSummary.Chat.ActiveExecutionID == ""
 				}
-				leadIdle = leadSummary.Chat.ActiveExecutionID == ""
 				leadIdleKnown = true
 			}
 			if !leadIdle {
@@ -342,6 +349,11 @@ func (s *service) dispatchTask(
 	}
 	summary, err := s.chats.GetChatSummary(ctx, member.ChatID)
 	if err != nil {
+		if unavailableMemberChat(member.ChatID, err) {
+			// 原任务仍在队列，来源恢复后可用同一身份继续。
+			s.watchRecoveryDrain(thread.ID)
+			return nil, nil
+		}
 		return nil, err
 	}
 	if summary.Chat.ActiveExecutionID != "" {

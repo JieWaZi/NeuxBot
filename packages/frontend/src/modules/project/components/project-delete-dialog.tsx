@@ -17,7 +17,6 @@ type Props = {
   onDeleted?: () => void;
   onOpenChange: (open: boolean) => void;
   project: Project;
-  wakerId: string;
 };
 
 export function ProjectDeleteDialog({
@@ -25,7 +24,6 @@ export function ProjectDeleteDialog({
   onOpenChange,
   open,
   project,
-  wakerId,
 }: Props) {
   const { t } = useTranslation("project");
   const queryClient = useQueryClient();
@@ -35,10 +33,10 @@ export function ProjectDeleteDialog({
     if (!project.id) return;
     try {
       await remove.mutateAsync({
-        path: { projectId: project.id, wakerId },
+        path: { projectId: project.id },
       });
       await queryClient.invalidateQueries({
-        queryKey: listProjectsQueryKey({ path: { wakerId } }),
+        queryKey: listProjectsQueryKey(),
       });
       onOpenChange(false);
       onDeleted?.();

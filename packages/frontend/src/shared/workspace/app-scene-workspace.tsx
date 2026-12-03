@@ -1,5 +1,6 @@
 import { i18n } from "@/shared/i18n";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
+import type { ChatPanelOwner } from "./chat-panel-navigation";
 
 import {
   type AppSceneCommand,
@@ -25,7 +26,10 @@ export type AppWorkspaceContribution = {
 };
 
 export type AppSceneWorkspace = {
-  openNewChat?: (owner?: ChatSceneOwner) => boolean;
+  openNewChat?: (
+    owner?: ChatSceneOwner,
+    chatPanelOwner?: ChatPanelOwner,
+  ) => boolean;
   dispatch: (command: AppSceneCommand) => void;
   routeSceneId: string;
   snapshot: AppSceneSnapshot;

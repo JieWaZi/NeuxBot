@@ -61,6 +61,7 @@ func init() {
 	desktopRouter.Register(automatic_tasks.Router)
 	desktopRouter.Register(automatic_tasks.GlobalRouter)
 	desktopRouter.Register(projects.Router)
+	desktopRouter.Register(projects.PartnerSelectionRouter)
 	desktopRouter.Register(role_presets.Router)
 	desktopRouter.Register(chats.Router)
 	desktopRouter.Register(main_conversations.Router)

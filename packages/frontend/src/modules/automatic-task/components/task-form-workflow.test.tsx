@@ -192,7 +192,9 @@ it("全局定时工作流默认关闭回报，选择团队后保存收件主体"
   const recipient = screen.getByRole("combobox", { name: "收件人" });
   await user.click(recipient);
   await user.click(await screen.findByRole("option", { name: "审核团队" }));
-  await user.click(screen.getByRole("combobox", { name: "汇报频率" }));
+  const reportPolicy = screen.getByRole("combobox", { name: "汇报频率" });
+  expect(reportPolicy).toHaveTextContent("每次运行都汇报");
+  await user.click(reportPolicy);
   await user.click(
     await screen.findByRole("option", { name: "仅在有变化时汇报" }),
   );

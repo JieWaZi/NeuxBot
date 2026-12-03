@@ -1,10 +1,13 @@
 import { hashKey, useQuery } from "@tanstack/react-query";
+import { UsersRound } from "lucide-react";
 import type { ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { mainConversationOptions } from "@/modules/chat/api/main-conversation";
+import { getChannelOptions, TeamAvatarStack } from "@/modules/team";
 import type { Waker } from "@/modules/waker";
 import { ApiError } from "@/shared/api/errors";
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
+import type { GetChannelResponse } from "@/shared/api/generated/types.gen";
 import { StaticAvatar } from "@/shared/ui/avatar";
 import { SceneTabStrip } from "@/shared/ui/scene-tab-strip";
 import type {
@@ -20,6 +23,8 @@ type Props = Omit<
   owner?: ChatSceneOwner;
   partners: readonly Waker[];
   loadingPartners: boolean;
+  listedTeam?: GetChannelResponse;
+  loadingTeams: boolean;
   showingSource: boolean;
   missingQueries: ReadonlySet<string>;
   onCloseOthers: (id: string, keepId?: string) => void;
@@ -27,11 +32,24 @@ type Props = Omit<
   onClose: (id: string, fallbackTab?: Omit<AppSceneTab, "lastUsed">) => void;
 };
 
-/** 在同一个键盘可导航的页签栏中保留伙伴入口；普通聊天沿用现有 Scene。 */
+function selectTeamIdentity({ channel, members }: GetChannelResponse) {
+  return {
+    channel: channel && { name: channel.name },
+    members: members?.flatMap(({ waker }) =>
+      waker?.id
+        ? [{ waker: { id: waker.id, name: waker.name, avatar: waker.avatar } }]
+        : [],
+    ),
+  };
+}
+
+/** 在同一个键盘可导航的页签栏中保留主会话入口。 */
 export function PartnerConversationTabStrip({
   owner,
   partners,
   loadingPartners,
+  listedTeam,
+  loadingTeams,
   showingSource,
   missingQueries,
   onOpenMain,
@@ -46,7 +64,13 @@ export function PartnerConversationTabStrip({
     ...getWakerOptions({ path: { wakerId: partnerId ?? "" } }),
     enabled: Boolean(partnerId && !listed && !loadingPartners),
   });
-  if (owner?.kind !== "waker")
+  const teamId = owner?.kind === "team" ? owner.id : undefined;
+  const teamDetail = useQuery({
+    ...getChannelOptions({ path: { channelId: teamId ?? "" } }),
+    enabled: Boolean(teamId && !listedTeam && !loadingTeams),
+    select: selectTeamIdentity,
+  });
+  if (!owner)
     return (
       <SceneTabStrip
         {...strip}
@@ -56,7 +80,11 @@ export function PartnerConversationTabStrip({
     );
 
   const partner = listed ?? detail.data;
-  const label = partner?.name?.trim() || t("mainConversation");
+  const team = listedTeam ?? teamDetail.data;
+  const members = team?.members ?? [];
+  const label =
+    (owner.kind === "waker" ? partner?.name : team?.channel?.name)?.trim() ||
+    t("mainConversation");
   const main = mainConversationTab(owner, label);
   const ordinary = strip.tabs.filter((tab) => tab.id !== main.id);
   if (
@@ -94,9 +122,18 @@ export function PartnerConversationTabStrip({
           closeable: false,
           iconOnly: true,
           description: t("mainConversation"),
-          indicator: (
-            <StaticAvatar name={label} src={partner?.avatar} size="xs" />
-          ),
+          indicator:
+            owner.kind === "waker" ? (
+              <StaticAvatar name={label} src={partner?.avatar} size="xs" />
+            ) : (
+              <span aria-hidden="true" className="inline-flex">
+                {members.some(({ waker }) => waker?.id) ? (
+                  <TeamAvatarStack animated={false} members={members} />
+                ) : (
+                  <UsersRound className="size-icon-md" strokeWidth={1.5} />
+                )}
+              </span>
+            ),
         },
         ...ordinary,
       ]}

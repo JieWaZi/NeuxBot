@@ -2,10 +2,13 @@ package channel
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 )
@@ -21,8 +24,26 @@ type threadWorkSnapshot struct {
 }
 
 func (s *service) startThreadExecution(ctx context.Context, thread models.ChannelThread, intent execution.WorkIntent) (execution.AcceptedExecution, error) {
+	if thread.WorkflowWorker != nil {
+		applyWorkflowWorkerOptions(&intent.Options, thread.WorkflowWorker)
+	}
 	ctx = context.WithValue(ctx, threadWorkSnapshotKey{}, threadWorkSnapshot{thread.ID, thread.StopGeneration})
 	return s.executions.Start(ctx, intent)
+}
+
+func applyWorkflowWorkerOptions(options *execution.WorkOptions, worker *models.ChannelWorkflowWorker) {
+	domains := []string{"memory", "interaction"}
+	options.AllowedAgentDomains = &domains
+	options.WorkspaceReadOnly = worker.WorkspaceReadOnly
+}
+
+func workflowTeamResultInstruction(worker *models.ChannelWorkflowWorker) workinput.Instruction {
+	content := agent.WorkflowTeamResultInstructions
+	if len(worker.ResultSchema) > 0 {
+		schema, _ := json.Marshal(worker.ResultSchema)
+		content += agent.WorkflowTeamResultSchemaPrefix + string(schema)
+	}
+	return workinput.Instruction{Name: constants.WorkflowResultsInstructionFileName, Content: content}
 }
 
 // acquireThreadAdmission 只串行化单个团队对话的执行占位交接与停止捕获。
@@ -60,6 +81,9 @@ func (s *service) AcquireChatInput(ctx context.Context, chatID string, userInput
 	}
 	if !exists {
 		return ctx, func() {}, nil
+	}
+	if userInput && thread.WorkflowWorker != nil {
+		return nil, nil, status_error.ChannelTaskStateConflict
 	}
 	if thread.LeadChatID == chatID && teamwork.IsMemberReplyRoute(ctx) {
 		return nil, nil, status_error.ChatReplyTargetUnavailable

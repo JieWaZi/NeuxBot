@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
@@ -24,11 +24,12 @@ import { ChatReplyMessage, UserMessage } from "./chat-thread";
 import { MessageReplyAction, MessageReplyQuote } from "./chat-message-reply";
 import { ChatMessageActions } from "./chat-message-actions";
 import { PublicMessageForkMenuItem } from "./chat-fork";
-import {
-  MainConversationAvatar,
-  type OpenMainConversationSource,
-} from "./main-conversation-avatar";
-import type { ChatReplyReference } from "../runtime/chat-projection";
+import { MainConversationAvatar } from "./main-conversation-avatar";
+import { chatMessageReferenceChipClass } from "./chat-reference-chip";
+import type {
+  BotChatMessage,
+  ChatReplyReference,
+} from "../runtime/chat-projection";
 import type { ChatCodeReference } from "../runtime/chat-queue-store";
 import type { ChatCodeReferenceOpenScope } from "./use-chat-workspace-bindings";
 
@@ -89,7 +90,7 @@ export function quotePublicMessage(
   };
 }
 
-export function PublicConversationMessage({
+function PublicConversationMessageView({
   subject,
   row,
   quoted,
@@ -97,11 +98,13 @@ export function PublicConversationMessage({
   inTimeline = true,
   continued,
   active,
+  deferLayout,
   select,
-  openSource,
+  navigateToSource,
   openRecord,
   showWorkRecord,
   sourceBusy,
+  defaultSource,
   onMarkUnread,
   onDelete,
   openLink,
@@ -115,11 +118,17 @@ export function PublicConversationMessage({
   inTimeline?: boolean;
   continued?: boolean;
   active: boolean;
+  deferLayout?: boolean;
   select?: (quote: ChatReplyReference) => void;
-  openSource?: OpenMainConversationSource;
-  openRecord?: () => void;
+  navigateToSource?: (
+    workChatId: string,
+    messageId?: string,
+    publicationId?: string,
+  ) => void;
+  openRecord?: (messageId: string) => void;
   showWorkRecord?: boolean;
   sourceBusy?: boolean;
+  defaultSource?: boolean;
   onMarkUnread?: (messageId: string) => void;
   onDelete?: (messageId: string, trigger: HTMLButtonElement) => void;
   openLink?: (url: string) => boolean;
@@ -131,12 +140,25 @@ export function PublicConversationMessage({
 }) {
   const { t } = useTranslation("chat");
   const workChatId = row.sourceChatId || "";
+  const openSource =
+    navigateToSource && !(row.sourceReadOnly && row.role === "user")
+      ? (chatId: string) =>
+          navigateToSource(
+            chatId,
+            row.id,
+            row.sourceReadOnly && row.role === "assistant" ? row.id : undefined,
+          )
+      : undefined;
   const showIdentity = row.role === "assistant" && !continued;
-  const author = useQuery({
-    ...getWakerOptions({ path: { wakerId: row.sourceWakerId || "" } }),
-    enabled: active && showIdentity && Boolean(row.sourceWakerId),
+  const memberWakerId = row.role === "user" ? row.memberWakerId : undefined;
+  const partner = useQuery({
+    ...getWakerOptions({
+      path: { wakerId: memberWakerId || row.sourceWakerId || "" },
+    }),
+    enabled:
+      active && Boolean(memberWakerId || (showIdentity && row.sourceWakerId)),
   });
-  const name = author.data?.name || t("wakerFallback");
+  const name = partner.data?.name || t("wakerFallback");
   const originalWork = row.role === "assistant" ? row.originalWork : undefined;
   const originalTitle = originalWork?.title?.trim();
   const content =
@@ -174,22 +196,26 @@ export function PublicConversationMessage({
     ? (file: ChatFileOpenRequest) =>
         openFile({ ...file, sourceChatId: workChatId })
     : undefined;
-  const ref = quotePublicMessage(row);
-  if (!ref) return null;
+  const { id, role } = row;
+  if (!id || (role !== "user" && role !== "assistant")) return null;
   const selectReply =
-    select && (row.sequence || ref.role === "assistant")
-      ? () => select(ref)
+    select && (row.sequence || role === "assistant")
+      ? () => {
+          const reply = quotePublicMessage(row);
+          if (reply) select(reply);
+        }
       : undefined;
   const deleteAction =
     row.sequence && onDelete
-      ? (trigger: HTMLButtonElement) => onDelete(ref.messageId, trigger)
+      ? (trigger: HTMLButtonElement) => onDelete(id, trigger)
       : undefined;
-  const message = {
-    id: row.id,
-    role: ref.role,
+  const message: BotChatMessage = {
+    id,
+    role,
     content,
     createdAt: row.createdAt,
     createdSequence: row.sequence,
+    status: row.failureCode ? "failed" : undefined,
     readable: row.readable,
     automaticTaskReceipts: row.automaticTaskReceipts,
     attachments: row.attachments,
@@ -200,8 +226,8 @@ export function PublicConversationMessage({
   // 助手发言默认只关联原交办，显式引用时才在公开时间线展示原话。
   const replyQuote =
     row.replyToMessageId &&
-    (ref.role === "user" ||
-      (ref.role === "assistant" && inTimeline && row.quoteReply === true)) ? (
+    (role === "user" ||
+      (role === "assistant" && inTimeline && row.quoteReply === true)) ? (
       <>
         <MessageReplyQuote
           replyTo={
@@ -210,7 +236,7 @@ export function PublicConversationMessage({
             }
           }
           replyingMessageId={row.id}
-          variant={ref.role}
+          variant={role}
         />
         {quoteFeedback}
       </>
@@ -221,16 +247,15 @@ export function PublicConversationMessage({
       <ChatMessageActions
         copyText={content ?? ""}
         onOpenWorkRecord={
-          (showWorkRecord ||
-            (row.sourceReadOnly && ref.role === "assistant")) &&
+          (showWorkRecord || (row.sourceReadOnly && role === "assistant")) &&
           workChatId &&
           openSource &&
-          (!row.sourceReadOnly || ref.role === "assistant")
-            ? (trigger) => openSource(workChatId, trigger)
+          (!row.sourceReadOnly || role === "assistant")
+            ? () => openSource(workChatId)
             : undefined
         }
         forkItem={
-          ref.role === "assistant" &&
+          role === "assistant" &&
           openSource &&
           workChatId &&
           row.sourceWakerId &&
@@ -244,8 +269,8 @@ export function PublicConversationMessage({
           ) : undefined
         }
         onMarkUnread={
-          ref.role === "assistant" && row.readable && onMarkUnread
-            ? () => onMarkUnread(ref.messageId)
+          role === "assistant" && row.readable && onMarkUnread
+            ? () => onMarkUnread(id)
             : undefined
         }
         onDelete={deleteAction}
@@ -255,13 +280,16 @@ export function PublicConversationMessage({
   const identity = showIdentity ? (
     <MainConversationAvatar
       name={name}
-      src={author.data?.avatar}
+      src={partner.data?.avatar}
       workChatId={workChatId}
       openSource={openSource}
-      defaultConversation={!workChatId && !originalWork}
+      defaultConversation={defaultSource || (!workChatId && !originalWork)}
       openRecord={
-        active && !workChatId && (row.replyToMessageId || originalWork)
-          ? openRecord
+        active &&
+        !workChatId &&
+        (row.replyToMessageId || originalWork) &&
+        openRecord
+          ? () => openRecord(id)
           : undefined
       }
     />
@@ -283,10 +311,11 @@ export function PublicConversationMessage({
       }
     >
       <MarkdownVisibility value={active}>
-        {ref.role === "user" ? (
+        {role === "user" ? (
           <>
             <UserMessage
               message={message}
+              deferLayout={deferLayout}
               onOpenFile={openSourceFile}
               onOpenCodeReference={
                 source && openCodeReference
@@ -299,12 +328,20 @@ export function PublicConversationMessage({
               }
               sideAction={inTimeline ? actions : undefined}
               replyQuote={replyQuote}
+              memberMention={
+                memberWakerId && (
+                  <span className={chatMessageReferenceChipClass}>
+                    <span className="truncate">@{name}</span>
+                  </span>
+                )
+              }
             />
             {runLink && <div className="flex justify-end px-6">{runLink}</div>}
           </>
         ) : (
           <ChatReplyMessage
             message={message}
+            deferLayout={deferLayout}
             variant={inTimeline ? "post" : undefined}
             name={inTimeline && showIdentity ? name : undefined}
             continued={continued}
@@ -353,3 +390,7 @@ export function PublicConversationMessage({
     </FileReferenceProvider>
   );
 }
+
+export const PublicConversationMessage = memo<
+  typeof PublicConversationMessageView
+>(PublicConversationMessageView);

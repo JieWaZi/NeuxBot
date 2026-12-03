@@ -11,6 +11,7 @@ type Props = {
   category?: string;
   onInstall?: () => void;
   disabled?: boolean;
+  headingLevel?: 2 | 3 | 4;
   skill: SkillSummary;
   wakerId: string;
   onEnabledChange: (enabled: boolean) => void;
@@ -19,6 +20,7 @@ type Props = {
 export function SkillCard({
   category,
   disabled,
+  headingLevel,
   onInstall,
   onEnabledChange,
   skill,
@@ -31,6 +33,7 @@ export function SkillCard({
   return (
     <ResourceListItem
       appearance="row"
+      headingLevel={headingLevel}
       title={skill.name}
       description={
         wakerId && !skill.enabled ? t("disabled") : skill.description

@@ -1,61 +1,58 @@
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { ConversationDestination } from "@/shared/lib/main-conversation-navigation";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { Button } from "@/shared/ui/button";
 import { SceneChromeLayout } from "@/shared/ui/scene-chrome-portal";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
-import {
-  nearestEntityHistory,
-  sameChatOwner,
-  recordEntityHistory,
-  type EntityHistory,
-} from "./entity-navigation-history";
-
-/** 主会话的前进后退包含工作来源，其他页面沿用主体之间的导航。 */
-export function useAppNavigationHistory({
-  owner,
-  available,
-  onSelect,
-  onPageBack,
-  includeWorkSources = false,
-}: {
-  owner?: ConversationDestination;
-  includeWorkSources?: boolean;
-  available: (owner: ConversationDestination) => boolean;
-  onSelect: (owner: ConversationDestination) => void;
-  onPageBack?: () => void;
-}) {
-  const [{ history, pendingTarget }, setHistory] = useState<{
-    history: EntityHistory;
-    pendingTarget?: number;
-  }>(() => ({
-    history: recordEntityHistory({ entries: [], index: -1 }, owner),
-  }));
-  const recorded = recordEntityHistory(history, owner, pendingTarget);
-  if (recorded !== history) {
-    setHistory({ history: recorded });
-  }
-  const reachable = (destination: ConversationDestination) =>
-    available(destination) &&
-    (includeWorkSources ||
-      (!destination.workChatId &&
-        !destination.recordMessageId &&
-        !sameChatOwner(recorded.entries[recorded.index], destination)));
-  const back = nearestEntityHistory(recorded, -1, reachable);
-  const forward = nearestEntityHistory(recorded, 1, reachable);
-  const go = (index: number | undefined) => {
-    if (index === undefined) return;
-    const entry = recorded.entries[index];
-    if (!entry) return;
-    setHistory({ history: recorded, pendingTarget: index });
-    onSelect(entry);
+/** 用已观察到的路由记录确定可达页，实际前进后退交给 Router。 */
+export function useAppNavigationHistory(onPageBack?: () => void) {
+  const location = useLocation();
+  const action = useNavigationType();
+  const navigate = useNavigate();
+  const visit = {
+    key: location.key,
+    href: `${location.pathname}${location.search}${location.hash}`,
   };
+  const [history, setHistory] = useState(() => ({
+    entries: [visit],
+    index: 0,
+  }));
+  let current = history;
+  if (history.entries[history.index]?.key !== visit.key) {
+    if (action === "POP") {
+      const index = history.entries.findIndex(({ key }) => key === visit.key);
+      current =
+        index < 0 ? { entries: [visit], index: 0 } : { ...history, index };
+    } else if (action === "REPLACE") {
+      current = {
+        ...history,
+        entries: history.entries.map((entry, index) =>
+          index === history.index ? visit : entry,
+        ),
+      };
+    } else {
+      current = {
+        entries: [...history.entries.slice(0, history.index + 1), visit],
+        index: history.index + 1,
+      };
+    }
+    setHistory(current);
+  }
+  const step = (direction: -1 | 1) => {
+    let index = current.index + direction;
+    while (current.entries[index]?.href === visit.href) index += direction;
+    return current.entries[index] ? index - current.index : 0;
+  };
+  const back = step(-1);
+  const forward = step(1);
   return {
-    canGoBack: Boolean(onPageBack) || back !== undefined,
-    canGoForward: forward !== undefined,
-    onGoBack: () => (onPageBack ? onPageBack() : go(back)),
-    onGoForward: () => go(forward),
+    canGoBack: Boolean(back || onPageBack),
+    canGoForward: Boolean(forward),
+    onGoBack: () => (back ? navigate(back) : onPageBack?.()),
+    onGoForward: () => {
+      if (forward) navigate(forward);
+    },
   };
 }
 
@@ -120,7 +117,6 @@ export function pageOwnsSceneHeader(pathname: string) {
   return (
     /^\/settings(?:\/|$)/.test(pathname) ||
     (pathname !== "/wakers/new" && /^\/wakers\/[^/]+(?:\/|$)/.test(pathname)) ||
-    /^\/teams\/[^/]+\/chats$/.test(pathname) ||
     /^\/resources(?:\/|$)/.test(pathname) ||
     /^\/knowledge\/[^/]+$/.test(pathname) ||
     /^\/workflows\/[^/]+(?:\/runs\/[^/]+)?$/.test(pathname) ||

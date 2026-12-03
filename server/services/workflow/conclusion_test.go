@@ -2,13 +2,18 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	workflowtool "github.com/JieWaZi/NeuxBot/server/internal/workflow/capability"
+	workflowdsl "github.com/JieWaZi/NeuxBot/server/internal/workflow/dsl"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
@@ -154,26 +159,148 @@ func TestWorkflowRestartDeliversAnAlreadySettledScheduledRunOnce(t *testing.T) {
 	}
 }
 
-func TestScheduledWorkflowQuietlySettlesNoChangesInMainConversation(t *testing.T) {
+func TestWorkflowMainStepOutputAndConclusionSurviveRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "main-steps.db")
+	before, closeBefore := openRecoveryWorkflow(t, path)
+	source := `export const meta={sdk:'bot.workflow',title:'步骤回件',phases:[{id:'work',title:'发送',detail:'独立步骤产出',canExit:true}],
+actions:[{id:'send',label:'步骤通知',risk:'external',type:'builtin',handler:'send',connectorIds:['main_conversation_output']}]};
+const actions={send:async(ctx,input)=>await ctx.callTool({callId:'output',connectorId:'main_conversation_output',toolName:'main_conversation_output',input})};
+await action('send',{id:'progress',label:'过程成果',phase:'work',input:{mode:'step',content:'独立步骤'}});
+await action('send',{id:'final',label:'汇总成果',phase:'work',input:{mode:'conclusion',content:'已核验整图结论'}});
+return '过程中的模型正文';`
+	definition := savedTestWorkflow(t, before, source)
+	recipient := &models.MainConversationRecipient{SubjectType: "team", SubjectID: "original-team"}
+	var stepSends atomic.Int64
+	before.publishMainStep = func(ctx context.Context, run models.WorkflowRun, key, content string) error {
+		if run.ConclusionRecipient != nil && run.ConclusionRecipient.SubjectID == "withdrawn-team" {
+			_, err := before.store.AppendEvent(ctx, models.WorkflowEvent{
+				StreamID: run.ID, EventID: "step-before-rollback", Type: constants.WorkflowLogEvent, EntityID: run.ID,
+			})
+			if err != nil {
+				return err
+			}
+			return status_error.AgentOperationForbidden
+		}
+		if key == "" || run.ConclusionRecipient == nil || *run.ConclusionRecipient != *recipient || content != "独立步骤" {
+			t.Errorf("step did not preserve its identity, text and destination: %q %q %+v", key, content, run.ConclusionRecipient)
+		}
+		stepSends.Add(1)
+		return nil
+	}
+	run, err := before.StartRun(ctx, StartRunCommand{
+		DefinitionID: definition.ID, RequestID: "scheduled", AutomaticRunID: "automatic-run",
+		TriggerSource: string(constants.AutomaticRunSourceSchedule), ConclusionRecipient: recipient,
+		Defaults: models.WorkflowExecutionDefaults{PermissionLevel: constants.PermissionLevelFullAccess},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canvas, err := before.StartRun(ctx, StartRunCommand{DefinitionID: definition.ID, RequestID: "canvas",
+		Defaults: models.WorkflowExecutionDefaults{PermissionLevel: constants.PermissionLevelFullAccess}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withdrawn, err := before.StartRun(ctx, StartRunCommand{
+		DefinitionID: definition.ID, RequestID: "withdrawn", AutomaticRunID: "withdrawn-run",
+		TriggerSource:       string(constants.AutomaticRunSourceSchedule),
+		ConclusionRecipient: &models.MainConversationRecipient{SubjectType: "team", SubjectID: "withdrawn-team"},
+		Defaults:            models.WorkflowExecutionDefaults{PermissionLevel: constants.PermissionLevelFullAccess},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := before.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(before.Close)
+	for _, id := range []string{run.ID, canvas.ID} {
+		state := waitWorkflow(t, before, id, func(state controllers.WorkflowRunState) bool {
+			return state.Run.Status == constants.WorkflowRunStatusSucceeded || state.Run.Status == constants.WorkflowRunStatusFailed
+		})
+		if state.Run.Status != constants.WorkflowRunStatusSucceeded || state.Run.ConclusionFinishedAt != nil {
+			t.Fatalf("workflow did not settle before the delivery worker: status=%s failure=%+v effects=%+v", state.Run.Status, state.Run.Failure, state.Effects)
+		}
+	}
+	if stepSends.Load() != 1 {
+		t.Fatalf("expected only the scheduled step publication, got %d", stepSends.Load())
+	}
+	waitWorkflow(t, before, withdrawn.ID, func(state controllers.WorkflowRunState) bool {
+		return state.Run.Status == constants.WorkflowRunStatusFailed
+	})
+	events, err := before.store.ListEvents(ctx, withdrawn.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.EventID == "step-before-rollback" {
+			t.Fatal("publication survived a rolled back action receipt")
+		}
+	}
+	before.Close()
+	closeBefore()
+	after, _ := openRecoveryWorkflow(t, path)
+	reportSends := 0
+	after.publishMainConclusion = func(_ context.Context, settled models.WorkflowRun, content string) error {
+		if settled.ID == withdrawn.ID && settled.Status == constants.WorkflowRunStatusFailed {
+			return nil
+		}
+		if settled.ID != run.ID || content != "已核验整图结论" {
+			t.Fatalf("report did not preserve the staged output: %q %q", settled.ID, content)
+		}
+		reportSends++
+		return nil
+	}
+	for range 2 {
+		after.drainConclusions(ctx, "")
+	}
+	if err := after.RetryConclusion(ctx, run.ID); err != nil || reportSends != 1 {
+		t.Fatalf("recovery did not publish exactly one staged result: sends=%d error=%v", reportSends, err)
+	}
+}
+
+func TestScheduledWorkflowAppliesFrozenReportPolicy(t *testing.T) {
+	const noChangeSource = runtimeTestMeta + `return {automaticReport:{outcome:'no_changes'}};`
 	for _, tc := range []struct {
-		name, source string
-		policy       constants.AutomaticReportPolicy
-		want         int
+		name, source, wantsText string
+		policy                  constants.AutomaticReportPolicy
+		want                    int
 	}{
-		{"no-change-always", "return '[NEUX_NO_CHANGES]';", constants.AutomaticReportPolicyAlways, 0},
-		{"no-change-changes-only", "return '[NEUX_NO_CHANGES]';", constants.AutomaticReportPolicyChangesOnly, 0},
-		{"empty", "return null;", constants.AutomaticReportPolicyAlways, 0},
-		{"blank", "return '  ';", constants.AutomaticReportPolicyAlways, 0},
-		{"changed", "return 'New item #2';", constants.AutomaticReportPolicyAlways, 1},
-		{"failed", "throw new Error('check failed');", constants.AutomaticReportPolicyChangesOnly, 1},
+		{"no-change-always", noChangeSource, "没有需要汇报的变化", constants.AutomaticReportPolicyAlways, 1},
+		{"no-change-changes-only", noChangeSource, "", constants.AutomaticReportPolicyChangesOnly, 0},
+		{"empty", runtimeTestMeta + "return null;", "运行已完成", constants.AutomaticReportPolicyAlways, 1},
+		{"blank", runtimeTestMeta + "return '  ';", "运行已完成", constants.AutomaticReportPolicyAlways, 1},
+		{"empty-changes-only", runtimeTestMeta + "return null;", "", constants.AutomaticReportPolicyChangesOnly, 0},
+		{"changed", runtimeTestMeta + "return 'New item #2';", "New item #2", constants.AutomaticReportPolicyAlways, 1},
+		{"literal-marker", runtimeTestMeta + "return '[NEUX_NO_CHANGES]';", "[NEUX_NO_CHANGES]", constants.AutomaticReportPolicyChangesOnly, 1},
+		{"legacy-marker", runtimeTestMeta + "return '[NEUX_NO_CHANGES]';", "没有需要汇报的变化", constants.AutomaticReportPolicyAlways, 1},
+		{"failed", runtimeTestMeta + "throw new Error('check failed');", "运行失败", constants.AutomaticReportPolicyChangesOnly, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "monitor.db")
 			before, closeBefore := openRecoveryWorkflow(t, path)
-			definition := savedTestWorkflow(t, before, runtimeTestMeta+tc.source)
+			definition := savedTestWorkflow(t, before, tc.source)
+			revisionID := definition.CurrentRevisionID
+			if tc.name == "legacy-marker" {
+				revision, err := before.store.GetRevision(ctx, definition.ID, revisionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				revision.ID, revision.Ordinal = util.New(), revision.Ordinal+1
+				revision.Bundle.StructuredConclusion = false
+				program, err := json.Marshal(revision.Bundle)
+				if err != nil {
+					t.Fatal(err)
+				}
+				revision.IRDigest = workflowdsl.Digest(program)
+				if err := before.store.CreateRevision(ctx, revision); err != nil {
+					t.Fatal(err)
+				}
+				revisionID = revision.ID
+			}
 			run, err := before.StartRun(ctx, StartRunCommand{
-				DefinitionID: definition.ID, RequestID: "fixed-occurrence", AutomaticRunID: "automatic-run",
+				DefinitionID: definition.ID, RevisionID: revisionID, RequestID: "fixed-occurrence", AutomaticRunID: "automatic-run",
 				TriggerSource:       string(constants.AutomaticRunSourceSchedule),
 				ConclusionRecipient: &models.MainConversationRecipient{SubjectType: "team", SubjectID: "recipient"},
 				ConclusionPolicy:    tc.policy,
@@ -186,7 +313,7 @@ func TestScheduledWorkflowQuietlySettlesNoChangesInMainConversation(t *testing.T
 			after, _ := openRecoveryWorkflow(t, path)
 			publications := 0
 			after.publishMainConclusion = func(_ context.Context, _ models.WorkflowRun, content string) error {
-				if tc.name == "changed" && !strings.Contains(content, "New item #2") {
+				if !strings.Contains(content, tc.wantsText) {
 					t.Fatalf("missing report content: %q", content)
 				}
 				publications++

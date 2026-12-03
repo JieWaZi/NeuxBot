@@ -208,7 +208,8 @@ func TestMainWorkTicketReportsBackToTheOriginalPublicRequest(t *testing.T) {
 			Ticket: WorkTicketInput{Start: first, Address: address, OwnerKind: "waker", OwnerID: "waker-1", PublicMessageID: publicID,
 				PublicReplyID: quote, MainConversation: publisher},
 			AdmissionBoundary: func(ctx context.Context, commit func(context.Context) error) error {
-				_, err := publisher.AdmitUser(ctx, "waker", "waker-1", submission, content, quote, work.WorkChatID, publicID, "", "", "", commit)
+				_, err := publisher.AdmitUser(ctx, "waker", "waker-1", submission, content, quote, work.WorkChatID, publicID, "", "", "", commit,
+					mainconversation.UserAdmissionOptions{DefaultConversation: !first})
 				return err
 			},
 		}
@@ -232,9 +233,17 @@ func TestMainWorkTicketReportsBackToTheOriginalPublicRequest(t *testing.T) {
 	result := runTicketReportCLI(t, core, ongoing.Execution.ID, "main-report", "completed", "Verified this week's results.")
 	reportID, _ := result.Data.(map[string]any)["messageId"].(string)
 	message, err := publisher.Message(ctx, conversation.ID, reportID)
-	if err != nil || message.ReplyToMessageID != origin.Execution.ID || message.SourceChatID != work.WorkChatID ||
+	if err != nil || message.ReplyToMessageID != ongoing.Execution.ID || !message.DefaultConversation || message.SourceChatID != work.WorkChatID ||
 		message.SourceExecutionID != ongoing.Execution.ID || message.Content != "Verified this week's results." {
-		t.Fatalf("report did not keep original public address and current source: %+v, %v", message, err)
+		t.Fatalf("report did not keep original public address and current input: %+v, %v", message, err)
+	}
+	public, _, err := publisher.Messages(ctx, conversation.ID, 0, 10)
+	if err != nil || len(public) != 3 || public[2].ID != reportID {
+		t.Fatalf("public history leaked the private input or lost the response: %+v, %v", public, err)
+	}
+	private, _, err := publisher.Messages(ctx, conversation.ID, 0, 10, true)
+	if err != nil || len(private) != 2 || private[0].ID != ongoing.Execution.ID || private[1].ID != reportID {
+		t.Fatalf("default history lost the reply to the current turn: %+v, %v", private, err)
 	}
 	ticket, found, err := core.workTickets.ForMessage(ctx, address, message.ID)
 	if err != nil || !found || ticket.ID != origin.Execution.ID || ticket.Status != constants.WorkTicketStatusCompleted {
@@ -242,6 +251,94 @@ func TestMainWorkTicketReportsBackToTheOriginalPublicRequest(t *testing.T) {
 	}
 	if err := core.CancelExecutionAndWait(ctx, work.WorkChatID, ongoing.Execution.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMainTeamWorkTicketContinuationUsesCurrentDelegationCandidates(t *testing.T) {
+	ctx := t.Context()
+	manager := newTicketExecutionFixture(t)
+	core := manager.execution.(*service)
+	core.resolveDelegationTarget = func(context.Context, string, string, string, string) (workticket.DelegationInput, error) {
+		return workticket.DelegationInput{}, status_error.AgentOperationForbidden
+	}
+	for id, name := range map[string]string{"member-z": "Lumi", "member-a": "Mira", "outsider": "Nova"} {
+		if err := manager.wakers.Create(ctx, models.Waker{ID: id, Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	teams := controllers.NewChannelController(manager.db)
+	tx := controllers.NewTransactionController(dbhelper.NewGormTransactionManager(manager.db))
+	publisher := mainconversation.New(controllers.NewMainConversationController(manager.db), tx, manager.wakers, teams)
+	team := models.Channel{ID: "team", Name: "Research", LeadWakerID: "waker-1"}
+	lead := models.ChannelMember{ChannelID: team.ID, WakerID: team.LeadWakerID}
+	members := []models.ChannelMember{lead, {ChannelID: team.ID, WakerID: "member-z", Position: 1}, {ChannelID: team.ID, WakerID: "member-a", Position: 2}}
+	if err := teams.Create(ctx, team, members); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := publisher.Ensure(ctx, "team", team.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := publisher.ReserveWork(ctx, "team", team.ID, team.LeadWakerID, "managed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(submission, content, reply string) {
+		t.Helper()
+		id := mainconversation.UserMessageID(conv.ID, submission)
+		intent := WorkIntent{ExecutionID: id, Input: WorkInput{Actor: "user", SubmissionID: submission, Content: content},
+			Chat: ChatTarget{ChatID: work.WorkChatID}, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
+			Options: WorkOptions{EntryPoint: MainConversationEntryPoint, RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.PermissionLevelAuto,
+				ToolCapabilities: MainConversationTools(work.WorkChatID, id, id, publisher)},
+			Ticket: WorkTicketInput{Start: reply == "", Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conv.ID},
+				OwnerKind: "team", OwnerID: team.ID, PublicMessageID: id, PublicReplyID: reply, MainConversation: publisher},
+			AdmissionBoundary: func(ctx context.Context, commit func(context.Context) error) error {
+				_, err := publisher.AdmitUser(ctx, "team", team.ID, submission, content, reply, work.WorkChatID, id, "", "", "", commit)
+				return err
+			},
+		}
+		if reply == "" {
+			intent.Chat.MainConversationSource = &CreateChatSpec{WakerID: team.LeadWakerID}
+		}
+		if _, err := core.Start(ctx, intent); err != nil {
+			t.Fatal(err)
+		}
+		waitForChatTerminal(t, manager, work.WorkChatID)
+	}
+	const original, followup = "Ask teammates for sources.", "Have a team member check the dates."
+	send("first", original, "")
+	if err := tx.Transaction(ctx, func(txCtx context.Context) error { return teams.Update(txCtx, team, []models.ChannelMember{lead}) }); err != nil {
+		t.Fatal(err)
+	}
+	send("second", followup, mainconversation.UserMessageID(conv.ID, "first"))
+
+	starts := manager.nativeCalls(t, "thread/start")
+	if len(starts) != 1 || !strings.Contains(string(starts[0]), "Earlier rosters and global workflow resource listings do not establish team membership") {
+		t.Fatal("the reused team session did not receive the scoped delegation rule")
+	}
+	turns := manager.nativeCalls(t, "turn/start")
+	if len(turns) != 2 {
+		t.Fatalf("native turns = %d, want 2", len(turns))
+	}
+	for index, expected := range []string{`[{"id":"member-z","name":"Lumi"},{"id":"member-a","name":"Mira"}]`, `[]`} {
+		var params struct {
+			// Input 保存原生发给智能体的正文与当前事实块。
+			Input []struct {
+				// Text 是当前原生输入块的文本。
+				Text string `json:"text"`
+			} `json:"input"`
+		}
+		if err := json.Unmarshal(turns[index], &params); err != nil || len(params.Input) != 2 {
+			t.Fatalf("turn %d did not send one context block: %s, %v", index+1, turns[index], err)
+		}
+		var facts map[string]json.RawMessage
+		_, encoded, _ := strings.Cut(params.Input[1].Text, "<neuxbot-turn-context>\n")
+		if err := json.Unmarshal([]byte(strings.TrimSuffix(encoded, "\n</neuxbot-turn-context>")), &facts); err != nil {
+			t.Fatal(err)
+		}
+		if params.Input[0].Text != []string{original, followup}[index] || string(facts[constants.TeamDelegationCandidatesContext]) != expected {
+			t.Fatalf("turn %d sent the wrong input or roster: %+v", index+1, params.Input)
+		}
 	}
 }
 
@@ -417,7 +514,7 @@ func newTicketExecutionFixture(t *testing.T) messageTestService {
 func ticketExecutionProject(t *testing.T, manager messageTestService) string {
 	t.Helper()
 	ctx := t.Context()
-	project := models.Project{ID: "ticket-project", WakerID: "waker-1", Name: "Work ticket fixture"}
+	project := models.Project{ID: "ticket-project", Name: "Work ticket fixture"}
 	if err := manager.projects.Create(ctx, project); err != nil {
 		t.Fatal(err)
 	}

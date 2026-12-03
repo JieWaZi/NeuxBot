@@ -26,12 +26,15 @@ import {
 } from "vitest";
 import { ApiError } from "@/shared/api/errors";
 import type * as SDK from "@/shared/api/generated/sdk.gen";
+import { listWakersQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
 import type {
   GetMainConversationData,
   GetMainConversationResponse,
+  ListWorkTicketActivityData,
 } from "@/shared/api/generated/types.gen";
 import type * as GlobalEvents from "@/shared/api/global-events";
 import type * as SharedPlatform from "@/shared/platform";
+import { createCoreUploads } from "@/shared/platform/core-uploads";
 import "@/app/workspace-i18n";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import {
@@ -39,13 +42,19 @@ import {
   sourceHistoryOptions,
   sourceScopeOptions,
   type ConversationSubject,
+  type PublicMessage,
 } from "../api/main-conversation";
 import { MainConversationPage } from "./main-conversation-page";
 
 type HistoryRequest = Pick<GetMainConversationData, "path" | "query">;
 type HistoryPage = Pick<
   GetMainConversationResponse,
-  "messages" | "hasMore" | "nextBeforeSequence"
+  | "messages"
+  | "hasMore"
+  | "nextBeforeSequence"
+  | "pendingInputs"
+  | "activeWork"
+  | "defaultSource"
 >;
 
 const calls = vi.hoisted(() => ({
@@ -72,11 +81,14 @@ const calls = vi.hoisted(() => ({
     >(),
   resolveFile: vi.fn(),
   selectFiles: vi.fn<typeof SharedPlatform.selectFiles>(),
+  stageAttachment: vi.fn<typeof SharedPlatform.stageAttachment>(),
 }));
 vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
   ...(await original<typeof SDK>()),
   listWorkTickets: async () => ({ data: [] }),
-  listWorkTicketActivity: async () => ({ data: calls.ticketActivity() ?? [] }),
+  listWorkTicketActivity: async (options: ListWorkTicketActivityData) => ({
+    data: calls.ticketActivity(options) ?? [],
+  }),
   getMainConversation: async (options: HistoryRequest) => {
     if (calls.history.getMockImplementation()) return calls.history(options);
     return {
@@ -146,6 +158,7 @@ vi.mock("@/shared/platform", async (original) => ({
   ...(await original<typeof SharedPlatform>()),
   resolveWorkspaceResourceReference: calls.resolveFile,
   selectFiles: calls.selectFiles,
+  stageAttachment: calls.stageAttachment,
 }));
 vi.mock("../components/workspace-file-viewer", () => ({
   WorkspaceFileViewer: ({
@@ -163,6 +176,10 @@ vi.mock("../components/workspace-file-viewer", () => ({
   ),
 }));
 const originalScroll = HTMLElement.prototype.scrollTo;
+const mainSubscriptions = new Map<
+  Parameters<typeof GlobalEvents.subscribeGlobalEvents>[2],
+  Parameters<typeof GlobalEvents.subscribeGlobalEvents>[1]
+>();
 beforeAll(() => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal(
@@ -194,9 +211,17 @@ beforeEach(() => {
   calls.ordinaryApprove.mockReset();
   calls.activity.mockReset();
   calls.ticketActivity.mockReset();
-  calls.subscribe.mockReset().mockReturnValue(() => {});
+  mainSubscriptions.clear();
+  calls.subscribe
+    .mockReset()
+    .mockImplementation((topic, resource, observer) => {
+      if (topic === "main-conversations")
+        mainSubscriptions.set(observer, resource);
+      return () => mainSubscriptions.delete(observer);
+    });
   calls.answer.mockReset();
   calls.selectFiles.mockReset().mockResolvedValue([]);
+  calls.stageAttachment.mockReset();
 });
 function show(
   source?: string,
@@ -245,36 +270,68 @@ function show(
       }),
   };
 }
+it("在实际工作台的设置页签切换右栏，并保留聊天草稿和入口焦点", async () => {
+  const user = userEvent.setup();
+  const { router } = show();
+  const editor = await screen.findByRole("textbox", { name: "输入消息" });
+  await user.type(editor, "待发送的主会话草稿");
+  const toggle = screen.getByRole("button", { name: "展开伙伴设置" });
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const tab = screen.getByRole("tab", { name: "伙伴设置" });
+  expect(tab).toHaveAttribute("aria-selected", "true");
+  const panel = screen.getByRole("tabpanel");
+  const host = screen.getByTestId("chat-right-panel-host");
+  expect(host).toHaveAttribute("id", toggle.getAttribute("aria-controls"));
+  expect(host).toContainElement(panel);
+  expect(host.previousElementSibling?.tagName).toBe("MAIN");
+  expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(editor);
+  await user.keyboard("{Escape}");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.click(toggle);
+  expect(screen.getByRole("tab", { name: "伙伴设置" })).toBe(tab);
+  fireEvent.keyDown(panel, { key: "Escape" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveFocus();
+  expect(editor).toHaveTextContent("待发送的主会话草稿");
+  await user.click(toggle);
+  await act(async () => {
+    await router.navigate("/chat/main/waker/w?record=m1");
+  });
+  expect(screen.queryByRole("tab", { name: "伙伴设置" })).toBeNull();
+  expect(host).toHaveAttribute("aria-hidden", "true");
+});
+
 function mainConversationChanged(
   sequence: number,
   kind: ConversationSubject["subjectType"] = "waker",
 ) {
   const resource = { kind, id: "w" };
-  const listener = calls.subscribe.mock.calls.find(
-    ([topic, subject]) =>
-      topic === "main-conversations" &&
-      subject.kind === resource.kind &&
-      subject.id === resource.id,
-  )?.[2];
-  if (!listener) throw new Error("主会话没有订阅伙伴的公开状态");
-  act(() =>
-    listener.onEvent({
-      protocolVersion: 1,
-      epoch: "epoch",
-      connectionId: "connection",
-      deliverySequence: sequence,
-      topic: "main-conversations",
-      type: "main-conversations.changed",
-      resource,
-      eventId: String(sequence),
-      payload: {},
-    }),
+  const listeners = [...mainSubscriptions].filter(
+    ([, subject]) =>
+      subject.kind === resource.kind && subject.id === resource.id,
   );
+  if (!listeners.length) throw new Error("主会话没有订阅伙伴的公开状态");
+  act(() => {
+    for (const [listener] of listeners)
+      listener.onEvent({
+        protocolVersion: 1,
+        epoch: "epoch",
+        connectionId: "connection",
+        deliverySequence: sequence,
+        topic: "main-conversations",
+        type: "main-conversations.changed",
+        resource,
+        eventId: String(sequence),
+        payload: {},
+      });
+  });
 }
 describe("公开主会话", () => {
   it.each(["waker", "team"] as const)(
     "在%s的发起消息下只展示由此发出的子单",
     async (kind) => {
+      const user = userEvent.setup();
       const input = turnInput("请让伙伴核对发布说明", 1, "root-work");
       calls.timeline.mockReturnValue({ messages: [input] });
       const child = {
@@ -283,24 +340,46 @@ describe("公开主会话", () => {
         sourceMessageId: input.id,
         title: "独立执行的委派",
         state: "completed",
+        executorWakerId: "receiver",
         workChatId: "child-work",
         workSubjectType: "waker",
         workSubjectId: "receiver",
         received: false,
       };
-      calls.ticketActivity.mockReturnValue([
-        child,
-        {
-          ...child,
-          ticketId: "received",
-          title: "不可插入主会话的受托工作",
-          received: true,
-        },
-      ]);
-      show(undefined, "", kind);
+      calls.ticketActivity.mockImplementation(({ query }) =>
+        query?.rootMessageId?.includes(input.id)
+          ? [
+              child,
+              {
+                ...child,
+                ticketId: "received",
+                title: "不可插入主会话的受托工作",
+                received: true,
+              },
+              {
+                ...child,
+                ticketId: "other-child",
+                sourceMessageId: "other-root",
+              },
+            ]
+          : [],
+      );
+      const { client } = show(undefined, "", kind);
+      act(() => {
+        client.setQueryData(
+          listWakersQueryKey({ query: { pageNum: 1, pageSize: 100 } }),
+          { resources: [{ id: "receiver", name: "接手伙伴" }] },
+        );
+      });
       expect(
-        await screen.findByRole("link", { name: /独立执行的委派/ }),
+        await screen.findByRole("link", { name: "打开接手伙伴的会话" }),
       ).toHaveAttribute("href", "/chat/main/waker/receiver?source=child-work");
+      expect(screen.getAllByText("已发消息给")).toHaveLength(1);
+      expect(screen.queryByText("独立执行的委派")).not.toBeInTheDocument();
+      await user.click(
+        screen.getByRole("button", { name: "展开与接手伙伴的委派消息" }),
+      );
+      expect(screen.getByText("独立执行的委派")).toBeVisible();
       expect(screen.queryByText("不可插入主会话的受托工作")).toBeNull();
     },
   );
@@ -560,7 +639,8 @@ describe("公开主会话", () => {
       ],
     });
     mainConversationChanged(1);
-    const reason = "当前额度已用尽，请切换模型或等待额度恢复后重试";
+    const reason =
+      "当前账号的模型额度已用尽。请等额度恢复，或在模型菜单中切换到仍有额度的账号再试。";
     const error = await screen.findByRole("alert");
     expect(error).toHaveTextContent(reason);
     expect(error.closest("[data-chat-composer-frame]")).toBeInTheDocument();
@@ -630,7 +710,7 @@ describe("公开主会话", () => {
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "添加附件" })).toBeEnabled();
     expect(
-      screen.getByRole("button", { name: "执行权限：默认权限" }),
+      screen.getByRole("button", { name: "执行权限：完全访问" }),
     ).toBeEnabled();
     expect(screen.queryByTestId("composer-workspace-control")).toBeNull();
     await user.type(
@@ -704,7 +784,11 @@ describe("公开主会话", () => {
     );
     show();
     await user.click(
-      await screen.findByRole("button", { name: "capture.png" }),
+      await screen.findByRole(
+        "button",
+        { name: "capture.png" },
+        { timeout: 5000 },
+      ),
     );
     expect(calls.resolveFile).toHaveBeenCalledWith("work-a", path, "");
     expect(
@@ -770,9 +854,15 @@ describe("公开主会话", () => {
       code: "RuntimeSessionRestoreFailed",
       reply: "来源答复",
     },
+    {
+      view: "主会话",
+      code: "RuntimeSessionPreparationTimeout",
+      status: 408,
+      reply: "发现 A",
+    },
   ])(
     "$view 会话准备失败时可从原样重试返回编辑",
-    async ({ view, code, reply }) => {
+    async ({ view, code, reply, status = 500 }) => {
       const user = userEvent.setup();
       const source = view === "来源记录";
       const path = "/tmp/recover-composer.png";
@@ -792,7 +882,7 @@ describe("公开主会话", () => {
         },
       }));
       const request = source ? calls.sendSource : calls.send;
-      const failure = new ApiError("private diagnostic", code, 500);
+      const failure = new ApiError("private diagnostic", code, status);
       request
         .mockRejectedValueOnce(failure)
         .mockRejectedValueOnce(failure)
@@ -1395,6 +1485,29 @@ it("团队主题事件撤下已打开来源中被撤销成员的待处理请求"
   expect(client.getQueryState(otherSource)?.isInvalidated).toBe(false);
 });
 
+it("点击头像先进入工作记录，来源已不可用时可回到原公开发言", async () => {
+  calls.source.mockRejectedValue(
+    new ApiError("工作会话不存在", "ChatNotFound", 404),
+  );
+  const { router } = show();
+  await screen.findByText("发现 A");
+  await userEvent.click(
+    within(timelineRow("发现 A")).getByRole("button", { name: "打开工作会话" }),
+  );
+  expect(new URLSearchParams(router.state.location.search).get("source")).toBe(
+    "work-a",
+  );
+  expect(
+    await screen.findByRole("heading", { name: "工作会话已不可用" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("textbox", { name: "输入消息" }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("link", { name: "返回主会话" }));
+  expect(router.state.location.search).toBe("?message=m1");
+  expect(screen.getByText("发现 A")).toBeVisible();
+});
+
 it("来源的最近一次核验被拒后收回审批、输入与键盘操作", async () => {
   calls.source.mockResolvedValue({
     data: {
@@ -1774,6 +1887,171 @@ it("主会话的并发结构化提问在原交办后展示，回答只提交对�
   expect(other).toBeVisible();
 });
 
+it("在主会话直接发送首条消息，完成建档后读到原问题的答复", async () => {
+  const chatId = "partner-default";
+  const executionId = "setup-execution";
+  const originalRequest = "请帮我复核日志";
+  const question = {
+    elicitationId: "setup-interview",
+    message: "确认伙伴职责",
+    mode: "form",
+    requestedSchema: {
+      type: "object",
+      properties: { role: { type: "string", title: "主要职责" } },
+      required: ["role"],
+    },
+  };
+  const setupMessage = {
+    id: "setup-message",
+    sequence: 2,
+    role: "assistant",
+    content: "正在设置伙伴",
+    sourceChatId: chatId,
+    sourceWakerId: "w",
+    forkExecutionId: executionId,
+  };
+  let originalId = "";
+  let queuedSetup: HistoryPage = {};
+  calls.timeline.mockReturnValue({ messages: [] });
+  calls.send.mockImplementation(
+    async ({ body }: Parameters<typeof SDK.sendMainConversationMessage>[0]) => {
+      expect(body.message?.text).toBe(originalRequest);
+      originalId = createHash("sha256")
+        .update(JSON.stringify(["user", "main", body.submissionId]))
+        .digest("hex")
+        .slice(0, 32);
+      const queuedInput = {
+        id: originalId,
+        content: originalRequest,
+        workChatId: chatId,
+        fromMain: true,
+      };
+      queuedSetup = {
+        messages: [
+          { ...turnInput(originalId, 1, chatId), content: originalRequest },
+        ],
+        defaultSource: { id: chatId },
+        pendingInputs: [queuedInput],
+      };
+      calls.timeline.mockReturnValue(queuedSetup);
+      return { data: { queuedInput } };
+    },
+  );
+  calls.source.mockResolvedValue({
+    data: {
+      chat: {
+        ...work,
+        id: chatId,
+        activeExecutionId: executionId,
+        pendingElicitations: [question],
+      },
+      resources: [],
+    },
+  });
+  calls.answer.mockImplementation(async () => {
+    calls.timeline.mockReturnValue({
+      messages: [
+        ...(queuedSetup.messages ?? []),
+        { ...setupMessage, questions: [{ ...question, result: "accepted" }] },
+        {
+          ...setupMessage,
+          id: "setup-completed",
+          sequence: 3,
+          content: "伙伴设置成功",
+        },
+        turnReply("我会检查日志里的错误。", 4, originalId, chatId),
+      ],
+      defaultSource: { id: chatId },
+      activeWork: [],
+    });
+    return { data: {} };
+  });
+  const { router } = show();
+  const user = userEvent.setup();
+  const composer = await screen.findByRole("textbox", { name: "输入消息" });
+  expect(screen.queryByRole("button", { name: "继续设置" })).toBeNull();
+  await user.type(composer, originalRequest);
+  await user.keyboard("{Enter}");
+  const waiting = await screen.findByText("正在等待回复");
+  expect(timelineRow(originalRequest).compareDocumentPosition(waiting)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  await waitFor(() =>
+    expect(timelineRow(originalRequest).getAttribute("data-message-id")).toBe(
+      originalId,
+    ),
+  );
+  calls.timeline.mockReturnValue({
+    ...queuedSetup,
+    messages: [...(queuedSetup.messages ?? []), setupMessage],
+    activeWork: [
+      {
+        workChatId: chatId,
+        sourceWakerId: "w",
+        executionId,
+        waitingElicitation: true,
+      },
+    ],
+  });
+  mainConversationChanged(1);
+  const answer = await screen.findByRole("textbox", { name: "主要职责" });
+  expect(router.state.location.pathname).toBe("/chat/main/waker/w");
+  expect(screen.getByText(originalRequest)).toBeVisible();
+  expect(
+    timelineRow(originalRequest).compareDocumentPosition(
+      timelineRow("正在设置伙伴"),
+    ),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(timelineRow("正在设置伙伴").compareDocumentPosition(answer)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  await user.type(answer, "复核日志");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls.answer).toHaveBeenCalledOnce());
+  expect(calls.answer.mock.calls[0]?.[0]).toMatchObject({
+    path: {
+      ...workPath,
+      workChatId: chatId,
+      elicitationId: question.elicitationId,
+    },
+    body: { content: { role: "复核日志" }, declined: false },
+  });
+  expect(await screen.findByText("伙伴设置成功")).toBeVisible();
+  expect(await screen.findByText("我会检查日志里的错误。")).toBeVisible();
+  expect(screen.getAllByText(originalRequest)).toHaveLength(1);
+  expect(screen.getAllByText(question.message)).toHaveLength(1);
+  expect(screen.queryByText("正在等待回复")).toBeNull();
+  expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(composer);
+});
+
+it("重新打开主会话时按发送时间展示尚未入历史的建档消息和等待状态", async () => {
+  calls.timeline.mockReturnValue({
+    messages: [
+      {
+        ...turnReply("正在设置伙伴", 1, "", "original-default"),
+        createdAt: 2_000,
+      },
+    ],
+    pendingInputs: [
+      {
+        id: "original",
+        content: "你好",
+        fromMain: true,
+        workChatId: "original-default",
+        createdAt: 1_000,
+      },
+    ],
+  });
+  show();
+  const waiting = await screen.findByText("正在等待回复");
+  expect(timelineRow("你好").compareDocumentPosition(waiting)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  expect(timelineRow("正在设置伙伴").compareDocumentPosition(waiting)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+});
+
 it("公开交办的已失效提问在重新加载后仍显示原问题与状态", async () => {
   const input = turnInput("审核待发布内容", 2, "interrupted-work");
   const question = {
@@ -1838,14 +2116,17 @@ it("工作看板深链只定位指定来源中同名的待回答请求", async (
   const picked = turnInput("看板选中的交办", 2, "picked-request-work");
   const requestId = "reused-native-request-id";
   const label = "看板应定位的输入";
-  calls.timeline.mockReturnValue({ messages: [first, picked] });
-  calls.activity.mockReturnValue(
-    [first, picked].map((row) => ({
+  const publicPage = {
+    messages: [first, picked],
+    activeWork: [first, picked].map((row) => ({
       workChatId: row.sourceChatId,
       executionId: row.sourceChatId + "-execution",
       inputMessageId: row.id,
       waitingElicitation: true,
     })),
+  };
+  serveMainHistory(({ query }) =>
+    query?.defaultConversation ? { messages: [] } : publicPage,
   );
   calls.source.mockImplementation(async ({ path: { workChatId } }) => ({
     data: {
@@ -1879,6 +2160,13 @@ it("工作看板深链只定位指定来源中同名的待回答请求", async (
       undefined,
       "?request=" + requestId + "&requestChat=" + picked.sourceChatId,
     );
+    await waitFor(() =>
+      expect(
+        calls.source.mock.calls.map(([options]) => options.path.workChatId),
+      ).toEqual(
+        expect.arrayContaining([first.sourceChatId, picked.sourceChatId]),
+      ),
+    );
     const other = await screen.findByRole("textbox", { name: "另一份输入" });
     const answer = await screen.findByRole("textbox", { name: label });
     const card = answer.closest("[data-chat-interaction-id]");
@@ -1886,6 +2174,98 @@ it("工作看板深链只定位指定来源中同名的待回答请求", async (
     await waitFor(() => expect(jump.mock.contexts).toContain(card));
     expect(jump.mock.contexts).not.toContain(staleCard);
     expect(calls.answer).not.toHaveBeenCalled();
+  } finally {
+    jump.mockRestore();
+  }
+});
+
+it("工作看板的私有待答定位到默认会话的原交办和确切来源", async () => {
+  const publicInput = turnInput("公开的主会话输入", 20, "public-work");
+  const other = turnInput("默认会话另一项工作", 10, "other-private-work");
+  const picked = turnInput("默认会话较早的原交办", 1, "picked-private-work");
+  const requestId = "same-default-question";
+  const activeWork = [other, picked].map((row) => ({
+    workChatId: row.sourceChatId,
+    executionId: row.sourceChatId + "-execution",
+    inputMessageId: row.id,
+    defaultConversation: true,
+    waitingElicitation: true,
+  }));
+  serveMainHistory(({ query }) =>
+    query?.defaultConversation
+      ? query.beforeSequence === other.sequence
+        ? { messages: [picked], activeWork }
+        : {
+            messages: [other],
+            activeWork,
+            hasMore: true,
+            nextBeforeSequence: other.sequence,
+          }
+      : { messages: [publicInput] },
+  );
+  calls.source.mockImplementation(async ({ path: { workChatId } }) => ({
+    data: {
+      chat: {
+        id: workChatId,
+        activeExecutionId: workChatId + "-execution",
+        pendingElicitations: [
+          {
+            elicitationId: requestId,
+            message: "请补充条件",
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                answer: {
+                  type: "string",
+                  title:
+                    workChatId === picked.sourceChatId
+                      ? "本次请求的输入"
+                      : "另一项请求的输入",
+                },
+              },
+              required: ["answer"],
+            },
+          },
+        ],
+      },
+    },
+  }));
+  const jump = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  try {
+    const { router } = show();
+    await screen.findByText(publicInput.content);
+    expect(
+      calls.history.mock.calls.every(
+        ([{ query }]) => !query?.defaultConversation,
+      ),
+    ).toBe(true);
+    expect(calls.source).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await router.navigate(
+        "?request=" + requestId + "&requestChat=" + picked.sourceChatId,
+      );
+    });
+    const record = within(
+      await screen.findByRole("region", { name: "默认会话" }),
+    );
+    const pickedRow = (await record.findByText(picked.content)).closest(
+      "[data-message-id]",
+    );
+    const answer = await record.findByRole("textbox", {
+      name: "本次请求的输入",
+    });
+    const otherAnswer = await record.findByRole("textbox", {
+      name: "另一项请求的输入",
+    });
+    const card = answer.closest("[data-chat-interaction-id]");
+    await waitFor(() => expect(jump.mock.contexts).toContain(card));
+    expect(jump.mock.contexts).not.toContain(
+      otherAnswer.closest("[data-chat-interaction-id]"),
+    );
+    expect(pickedRow?.nextElementSibling).toContainElement(answer);
+    expect(screen.getByText(publicInput.content)).not.toBeVisible();
   } finally {
     jump.mockRestore();
   }
@@ -1966,6 +2346,74 @@ const turnReply = (
   replyToMessageId,
 });
 
+it("主会话连续发送按原发送时间显示，排队与派发交接只显示一条等待提示", async () => {
+  const first = { ...turnInput("在安排他处理下", 2), createdAt: 1_000 };
+  const second = {
+    ...turnInput("科技新闻", 1, "work-b"),
+    createdAt: 2_000,
+  };
+  const queued = ({ id, content, createdAt }: typeof first) => ({
+    id,
+    content,
+    createdAt,
+    fromMain: true,
+  });
+  const active = ({ id, sourceChatId }: typeof first) => ({
+    workChatId: sourceChatId,
+    sourceWakerId: "w",
+    executionId: id,
+    inputMessageId: id,
+    hasPublicReply: false,
+  });
+  calls.timeline.mockReturnValue({
+    messages: [],
+    pendingInputs: [queued(first), queued(second)],
+  });
+  show();
+  await screen.findByText(second.content);
+  const firstBubble = timelineRow(first.content);
+  const secondBubble = timelineRow(second.content);
+  const expectSendOrder = () => {
+    expect(timelineRow(first.content)).toBe(firstBubble);
+    expect(timelineRow(second.content)).toBe(secondBubble);
+    expect(firstBubble.compareDocumentPosition(secondBubble)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  };
+  expectSendOrder();
+  expect(screen.getAllByText("正在等待回复")).toHaveLength(1);
+
+  calls.timeline.mockReturnValue({
+    messages: [second],
+    pendingInputs: [queued(first)],
+    activeWork: [active(second)],
+  });
+  mainConversationChanged(1);
+  const waiting = await screen.findByRole("button", { name: "打开工作会话" });
+  expect(waiting.closest("[data-role=assistant]")?.previousElementSibling).toBe(
+    secondBubble,
+  );
+  expectSendOrder();
+  expect(screen.getAllByText("正在等待回复")).toHaveLength(1);
+
+  const reply = {
+    ...turnReply("已重新安排处理", 3, first.id),
+    createdAt: 3_000,
+  };
+  calls.timeline.mockReturnValue({
+    messages: [second, first, reply],
+    activeWork: [active(second)],
+  });
+  mainConversationChanged(2);
+  expect(await screen.findByText(reply.content)).toBeVisible();
+  expectSendOrder();
+  expect(screen.getAllByText("正在等待回复")).toHaveLength(1);
+  expect(
+    screen.getByText("正在等待回复").closest("[data-role=assistant]")
+      ?.previousElementSibling,
+  ).toBe(timelineRow(reply.content));
+});
+
 function timelineRow(id: string, selector?: string) {
   const row = screen
     .getByText(id, { selector })
@@ -2034,7 +2482,9 @@ it("主会话显示首条、跨天和超过十五分钟的时间分隔，早页�
     );
     const laterTime = screen.getByText("今天 00:33", { selector: "time" });
     expect(laterTime.nextElementSibling).toBe(timelineRow(afterGap.id));
-    expect(within(timelineRow(afterGap.id)).getByText("伙伴 A")).toBeVisible();
+    expect(
+      await within(timelineRow(afterGap.id)).findByText("伙伴 A"),
+    ).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
     const previousTime = await screen.findByText("昨天 23:54", {
@@ -2045,6 +2495,42 @@ it("主会话显示首条、跨天和超过十五分钟的时间分隔，早页�
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("较早的发送失败随历史加载，按提交时间显示并标记失败", async () => {
+  const previous = { ...turnInput("上午交办", 1), createdAt: 1_000 };
+  const latest = { ...turnInput("会话", 2), createdAt: 3_000 };
+  const failed = {
+    id: "failed-greeting",
+    content: "你好呀",
+    createdAt: 2_000,
+    failureCode: "RuntimeModelSelectionFailed",
+  };
+  serveMainHistory(({ query }) =>
+    query?.beforeSequence === latest.sequence
+      ? { messages: [previous] }
+      : {
+          messages: [latest],
+          pendingInputs: [failed],
+          hasMore: true,
+          nextBeforeSequence: latest.sequence,
+        },
+  );
+  const { container } = show();
+  await screen.findByText(latest.content);
+  expect(screen.queryByText(failed.content)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
+  await screen.findByText(failed.content);
+  expect(
+    [...container.querySelectorAll("[data-message-id]")].map((node) =>
+      node.getAttribute("data-message-id"),
+    ),
+  ).toEqual([previous.id, failed.id, latest.id]);
+  expect(
+    within(timelineRow(failed.content)).getByText("发送失败"),
+  ).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 function earlierCursors() {
@@ -2071,7 +2557,7 @@ function conversationViewport(message: string) {
   return viewport;
 }
 
-it("无工作来源的回复头像进入完整工作记录，自动查找旧页的实际交办", async () => {
+it("默认会话头像定位旧页，途经两个输入区时保留各自的草稿", async () => {
   const original = turnReply("上轮公开的交付问题", 1, undefined, "");
   const request = {
     ...turnInput("请对照上轮的问题", 2, ""),
@@ -2109,29 +2595,208 @@ it("无工作来源的回复头像进入完整工作记录，自动查找旧页�
     await record.findByText(request.content, { selector: "p" }),
   ).toBeVisible();
   expect(record.getByText(reply.content)).toBeVisible();
-  expect(record.getByRole("textbox", { name: "输入消息" })).toBe(editor);
-  expect(editor).toHaveTextContent("沿用这份草稿");
+  const defaultEditor = record.getByRole("textbox", { name: "输入消息" });
+  expect(defaultEditor).not.toBe(editor);
+  expect(defaultEditor).not.toHaveTextContent("沿用这份草稿");
+  await user.type(defaultEditor, "默认会话草稿");
 
   await user.click(record.getByRole("button", { name: /定位原消息/ }));
-  expect(new URLSearchParams(router.state.location.search).get("message")).toBe(
-    original.id,
+  expect(
+    await record.findByText(original.content, { selector: "p" }),
+  ).toBeVisible();
+  expect(new URLSearchParams(router.state.location.search).get("record")).toBe(
+    reply.id,
   );
-  expect(timelineRow(original.id, "p")).toBeVisible();
   await back();
-  expect(await screen.findByRole("region", { name: "默认会话" })).toBeVisible();
+  expect(screen.queryByRole("region", { name: "默认会话" })).toBeNull();
   expect(editor).toHaveTextContent("沿用这份草稿");
+  await user.click(
+    within(timelineRow(reply.id, "p")).getByRole("button", {
+      name: "打开默认会话",
+    }),
+  );
+  expect(await screen.findByRole("region", { name: "默认会话" })).toBeVisible();
+  expect(defaultEditor).toHaveTextContent("默认会话草稿");
   expect(earlierCursors()).toEqual([reply.sequence]);
   expect(calls.source).not.toHaveBeenCalled();
 });
 
-it("旧直答地址保留原定位，并展示同一伙伴的多轮公开问答", async () => {
+it("默认会话在原交办后保持接纳后的等待，并就地处理来源审批", async () => {
+  const opener = turnInput("已有默认交谈", 1, "");
+  const answer = turnReply("打开默认会话的答复", 2, opener.id, "");
+  const input = turnInput("仅在默认会话里派出的交办", 3, "private-work");
+  const workActivity = {
+    workChatId: input.sourceChatId,
+    inputMessageId: input.id,
+    executionId: "private-execution",
+    sourceWakerId: "w",
+    hasPublicReply: false,
+  };
+  let waitingApproval = false;
+  serveMainHistory(({ query }) => ({
+    messages: query?.defaultConversation
+      ? [opener, answer, input]
+      : [opener, answer],
+    activeWork: query?.defaultConversation
+      ? [{ ...workActivity, waitingApproval }]
+      : [],
+  }));
+  const sourceChat = {
+    ...work,
+    id: input.sourceChatId,
+    activeExecutionId: workActivity.executionId,
+  };
+  calls.source.mockResolvedValue({
+    data: {
+      chat: { ...sourceChat, pendingApprovals: [approval] },
+      resources: [],
+    },
+  });
+  show(undefined, `?record=${encodeURIComponent(answer.id)}`);
+  const record = within(
+    await screen.findByRole("region", { name: "默认会话" }),
+  );
+  const waiting = await record.findByText("正在等待回复");
+  const inputRow = timelineRow(input.id);
+  expect(inputRow.compareDocumentPosition(waiting)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  expect(calls.source).not.toHaveBeenCalled();
+
+  waitingApproval = true;
+  mainConversationChanged(1);
+  const request = await record.findByRole("region", { name: "等待工具审批" });
+  expect(inputRow.compareDocumentPosition(request)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  expect(record.queryByText("正在等待回复")).toBeNull();
+  calls.approve.mockImplementation(async () => {
+    waitingApproval = false;
+    return { data: {} };
+  });
+  await userEvent.click(
+    within(request).getByRole("button", { name: /^允许本次/ }),
+  );
+  await waitFor(() => expect(request).not.toBeInTheDocument());
+  expect(calls.approve.mock.lastCall?.[0]).toMatchObject({
+    path: {
+      ...workPath,
+      workChatId: input.sourceChatId,
+      approvalId: approval.approvalId,
+    },
+    body: { optionId: "allow" },
+  });
+  expect(calls.ordinaryApprove).not.toHaveBeenCalled();
+});
+
+it("伙伴答复头像打开固定默认 Chat", async () => {
+  const defaultSource = { id: "default-chat" };
+  const reply = turnReply(
+    "固定默认 Chat 的答复",
+    2,
+    undefined,
+    defaultSource.id,
+  );
+  serveMainHistory(() => ({ messages: [reply], defaultSource }));
+  calls.source.mockResolvedValue({
+    data: { chat: { ...work, id: defaultSource.id }, resources: [] },
+  });
+  const { router } = show();
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "打开默认会话" }),
+  );
+  expect(new URLSearchParams(router.state.location.search).get("source")).toBe(
+    defaultSource.id,
+  );
+  await waitFor(() =>
+    expect(calls.source).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: { ...workPath, workChatId: defaultSource.id },
+      }),
+    ),
+  );
+});
+
+it("默认 Chat 的待办入口打开原始会话与审批", async () => {
+  const defaultSource = { id: "default-chat" };
+  serveMainHistory(({ query }) => ({
+    messages: [],
+    defaultSource,
+    activeWork: query?.defaultConversation
+      ? [
+          {
+            workChatId: defaultSource.id,
+            executionId: "private-execution",
+            defaultConversation: true,
+            defaultSource: true,
+            waitingApproval: true,
+          },
+        ]
+      : [],
+  }));
+  calls.source.mockResolvedValue({
+    data: {
+      chat: {
+        ...work,
+        id: defaultSource.id,
+        activeExecutionId: "private-execution",
+        pendingApprovals: [approval],
+        waitingApproval: true,
+      },
+      resources: [],
+    },
+  });
+
+  show(
+    undefined,
+    `?request=${approval.approvalId}&requestChat=${defaultSource.id}`,
+  );
+  await waitFor(() =>
+    expect(calls.source).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: { ...workPath, workChatId: defaultSource.id },
+      }),
+    ),
+  );
+  expect(
+    await screen.findByRole("region", { name: "等待工具审批" }),
+  ).toBeVisible();
+});
+
+it("默认会话的同一交办的两条回复只在第一条旁显示头像", async () => {
+  const opener = turnInput("打开默认聊天", 1, "");
+  const answer = turnReply("默认聊天答复", 2, opener.id, "");
+  const input = turnInput("默认会话中的新交办", 3, "private-work");
+  const progress = turnReply("我来处理这次交办", 4, input.id, "private-work");
+  const result = turnReply("这是这次交办的结果", 5, input.id, "private-work");
+  serveMainHistory(({ query }) => ({
+    messages: query?.defaultConversation
+      ? [opener, answer, input, progress, result]
+      : [opener, answer, progress, result],
+  }));
+  show(undefined, `?record=${encodeURIComponent(answer.id)}`);
+  const record = within(
+    await screen.findByRole("region", { name: "默认会话" }),
+  );
+  const first = (await record.findByText(progress.content)).closest(
+    "[data-message-id]",
+  );
+  const last = record.getByText(result.content).closest("[data-message-id]");
+  expect(first?.nextElementSibling).toBe(last);
+  expect(first?.querySelector("[data-avatar-hover]")).toBeVisible();
+  expect(last?.querySelector("[data-avatar-hover]")).toBeNull();
+});
+
+it("团队默认记录定位早页，并保留负责人变更前后的问答", async () => {
   const newerInput = turnInput("新问答的输入", 130, "");
   const latest = turnReply("更新的一条回复", 150, newerInput.id, "");
   const other = turnReply("另一项工作的结果", 140, undefined, "other-work");
+  const olderOwnerInput = turnInput("旧负责人接收的输入", 144, "");
   const olderOwner = turnReply(
     "旧负责人的一条回复",
     145,
-    newerInput.id,
+    olderOwnerInput.id,
     "",
     "old",
   );
@@ -2141,7 +2806,7 @@ it("旧直答地址保留原定位，并展示同一伙伴的多轮公开问答"
     [
       undefined,
       {
-        messages: [newerInput, other, olderOwner, latest],
+        messages: [newerInput, other, olderOwnerInput, olderOwner, latest],
         nextBeforeSequence: 130,
         hasMore: true,
       },
@@ -2152,9 +2817,14 @@ it("旧直答地址保留原定位，并展示同一伙伴的多轮公开问答"
   serveMainHistory(({ query }) => {
     const page = pages.get(query?.beforeSequence);
     if (!page) throw Error("读取了无关历史页");
-    return page;
+    return query && "defaultConversation" in query
+      ? {
+          ...page,
+          messages: page.messages?.filter(({ id }) => id !== other.id),
+        }
+      : page;
   });
-  show(undefined, `?record=${encodeURIComponent(reply.id)}`);
+  show(undefined, `?record=${encodeURIComponent(reply.id)}`, "team");
   const record = within(
     await screen.findByRole("region", { name: "默认会话" }),
   );
@@ -2163,19 +2833,210 @@ it("旧直答地址保留原定位，并展示同一伙伴的多轮公开问答"
   expect(record.getByText(latest.content)).toBeVisible();
   expect(record.getByText(newerInput.content)).toBeVisible();
   expect(record.queryByText(other.content)).toBeNull();
-  expect(record.queryByText(olderOwner.content)).toBeNull();
-  expect(earlierCursors()).toEqual([130, 80]);
+  expect(record.getByText(olderOwner.content)).toBeVisible();
+  expect(record.getByText(olderOwnerInput.content)).toBeVisible();
+  expect(earlierCursors()).toEqual([130, 130, 80]);
   expect(calls.source).not.toHaveBeenCalled();
 });
 
-it("已有来源的头像保留真实地址，并定位同一来源的旧执行", async () => {
+it("默认会话发送只公开伙伴答复，显式点回复才带引用", async () => {
+  const input = turnInput("公开原话", 1, "");
+  const response = turnReply("默认会话的入口", 2, input.id, "");
+  const publicRows = [input, response];
+  const defaultRows: PublicMessage[] = [...publicRows];
+  let queued:
+    | {
+        input: PublicMessage;
+        answer: ReturnType<typeof turnReply>;
+        pending: NonNullable<
+          GetMainConversationResponse["pendingInputs"]
+        >[number];
+      }
+    | undefined;
+  let nextSequence = 3;
+  serveMainHistory(({ query }) => ({
+    messages:
+      query && "defaultConversation" in query
+        ? [...defaultRows]
+        : [...publicRows],
+    pendingInputs:
+      query && "defaultConversation" in query && queued ? [queued.pending] : [],
+  }));
+  calls.send.mockImplementation(
+    async ({ body }: Parameters<typeof SDK.sendMainConversationMessage>[0]) => {
+      expect(
+        body && "defaultConversation" in body && body.defaultConversation,
+      ).toBe(true);
+      const content = body?.message?.text;
+      const submissionId = body?.submissionId;
+      if (!content || !submissionId) throw Error("缺少默认会话输入");
+      const id = createHash("sha256")
+        .update(JSON.stringify(["user", "main-w", submissionId]))
+        .digest("hex")
+        .slice(0, 32);
+      const row = {
+        ...turnInput(id, nextSequence++, ""),
+        content,
+        replyToMessageId: body.replyToMessageId,
+      };
+      const answer = turnReply(
+        `伙伴答复 ${nextSequence}`,
+        nextSequence++,
+        id,
+        "",
+      );
+      if (row.sequence === 3) {
+        queued = {
+          input: row,
+          answer,
+          pending: {
+            id,
+            content,
+            workChatId: "",
+            sourceMessageId: "",
+            createdAt: Date.now(),
+          },
+        };
+        return { data: { queuedInput: queued.pending } };
+      }
+      defaultRows.push(row, answer);
+      publicRows.push(answer);
+      return { data: { message: row } };
+    },
+  );
+
+  const user = userEvent.setup();
+  const { back, client } = show();
+  await screen.findByText(response.content);
+  const publicViewport = conversationViewport(response.content);
+  await user.click(
+    within(timelineRow(response.id)).getByRole("button", {
+      name: "打开默认会话",
+    }),
+  );
+  const record = within(
+    await screen.findByRole("region", { name: "默认会话" }),
+  );
+  expect(
+    await record.findByText(response.content, { selector: "p" }),
+  ).toBeVisible();
+  const editor = record.getByRole("textbox", { name: "输入消息" });
+  const subject = { subjectType: "waker", subjectId: "w" } as const;
+  for (const [index, content] of [
+    "第一句仅默认会话可见",
+    "第二句仍是普通发送",
+  ].entries()) {
+    await user.type(editor, content);
+    await user.click(record.getByRole("button", { name: "发送消息" }));
+    await waitFor(() => expect(calls.send).toHaveBeenCalledTimes(index + 1));
+    expect(
+      calls.send.mock.calls[index]?.[0].body.replyToMessageId,
+    ).toBeUndefined();
+    expect(calls.send.mock.calls[index]?.[0].body.message.text).toBe(content);
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    if (queued) {
+      expect(await record.findByText(content, { selector: "p" })).toBeVisible();
+      expect(
+        client.getQueryData(mainConversationOptions(subject).queryKey)?.pages[0]
+          ?.pendingInputs,
+      ).toEqual([]);
+      const answer = queued.answer;
+      defaultRows.push(queued.input, answer);
+      publicRows.push(answer);
+      queued = undefined;
+      mainConversationChanged(1);
+      expect(
+        await record.findByText(answer.content, { selector: "p" }),
+      ).toBeVisible();
+    }
+    expect(
+      client
+        .getQueryData(mainConversationOptions(subject, true).queryKey)
+        ?.pages[0]?.messages?.some((row) => row.content === content),
+    ).toBe(true);
+    expect(await record.findByText(content, { selector: "p" })).toBeVisible();
+  }
+  expect(record.queryAllByRole("button", { name: /定位原消息/ })).toHaveLength(
+    0,
+  );
+  const selected = (
+    await record.findByText(response.content)
+  ).closest<HTMLElement>("[data-message-id]");
+  if (!selected) throw new Error("缺少普通会话的消息行");
+  await user.click(within(selected).getByRole("button", { name: "回复" }));
+  await user.type(editor, "仅此句手动引用");
+  await user.click(record.getByRole("button", { name: "发送消息" }));
+  await waitFor(() => expect(calls.send).toHaveBeenCalledTimes(3));
+  expect(calls.send.mock.lastCall?.[0].body.replyToMessageId).toBe(response.id);
+  expect(
+    await record.findByRole("button", { name: /定位原消息/ }),
+  ).toBeVisible();
+  await waitFor(() => expect(client.isMutating()).toBe(0));
+
+  await back();
+  const main = within(publicViewport);
+  expect(await main.findByText("伙伴答复 8")).toBeVisible();
+  for (const content of [
+    "第一句仅默认会话可见",
+    "第二句仍是普通发送",
+    "仅此句手动引用",
+  ])
+    expect(main.queryByText(content)).toBeNull();
+});
+
+it("默认会话的附件和代码引用沿用已授权的原工作范围", async () => {
+  const first = turnInput("默认会话的原公开输入", 1, "");
+  const answer = turnReply("打开这段默认会话", 2, first.id, "");
+  const workChatId = "default-worker";
+  const workspaceDirectory = "/project/default";
+  const filePath = "attachments/sent/received.md";
+  const codePath = "src/record.ts";
+  const input = {
+    ...turnInput("默认会话的工作交办", 3, workChatId),
+    attachments: [{ name: "received.md", path: filePath, managed: true }],
+    codeReferences: [{ path: codePath, startLine: 2, endLine: 3 }],
+  };
+  serveMainHistory(({ query }) => ({
+    messages:
+      query && "defaultConversation" in query
+        ? [first, answer, input]
+        : [first, answer],
+  }));
+  calls.source.mockResolvedValue({
+    data: { chat: { id: workChatId, workspaceDirectory } },
+  });
+  calls.resolveFile.mockImplementation(async (_id, path, baseDirectory) => {
+    const root = baseDirectory || "/managed/attachments";
+    return {
+      status: "resolved",
+      canonicalPath: `${root}/${path}`,
+      workspaceRoot: root,
+      sourceRoots: [root],
+    };
+  });
+  const user = userEvent.setup();
+  show(undefined, `?record=${encodeURIComponent(answer.id)}`);
+  const record = within(
+    await screen.findByRole("region", { name: "默认会话" }),
+  );
+  await user.click(await record.findByRole("button", { name: "received.md" }));
+  expect(calls.resolveFile).toHaveBeenCalledWith(workChatId, filePath, "");
+  await user.click(record.getByRole("button", { name: /record\.ts/ }));
+  expect(calls.resolveFile).toHaveBeenCalledWith(
+    workChatId,
+    codePath,
+    workspaceDirectory,
+  );
+});
+
+it.each([false, true])("工作会话深链定位原执行，冷打开=%s", async (cold) => {
   const workChatId = "shared-old-work";
   const executionId = "earlier-execution";
   const publication = {
     ...turnReply("较早执行发布的结果", 1, undefined, workChatId),
     forkExecutionId: executionId,
   };
-  calls.timeline.mockReturnValue({ messages: [publication] });
+  calls.timeline.mockReturnValue({ messages: cold ? [] : [publication] });
   calls.source.mockImplementation(async ({ path, query }) => {
     expect(path.workChatId).toBe(workChatId);
     return {
@@ -2183,6 +3044,13 @@ it("已有来源的头像保留真实地址，并定位同一来源的旧执行"
         chat: { id: workChatId, wakerId: "w" },
         ...(query?.beforeSequence === 50
           ? {
+              publishedMessages: [
+                {
+                  id: publication.id,
+                  executionId,
+                  content: publication.content,
+                },
+              ],
               resources: [
                 {
                   id: executionId,
@@ -2221,13 +3089,20 @@ it("已有来源的头像保留真实地址，并定位同一来源的旧执行"
   });
   const jump = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
   try {
-    const { router } = show();
-    await screen.findByText(publication.content);
-    await userEvent.click(
-      within(timelineRow(publication.id)).getByRole("button", {
-        name: "打开工作会话",
-      }),
+    const { router } = show(
+      undefined,
+      cold
+        ? `?source=${workChatId}&message=${encodeURIComponent(publication.id)}`
+        : "",
     );
+    if (!cold) {
+      await screen.findByText(publication.content);
+      await userEvent.click(
+        within(timelineRow(publication.id)).getByRole("button", {
+          name: "打开工作会话",
+        }),
+      );
+    }
     expect(
       new URLSearchParams(router.state.location.search).get("source"),
     ).toBe(workChatId);
@@ -2813,49 +3688,61 @@ it("取消跨页引用定位后可以用键盘重新定位同一条原话", asyn
   }
 });
 
-it("键盘定位已加载的原话，不因程序性滚动加载旧页", async () => {
-  const original = turnReply("当前页的公开原话", 60);
-  const reply = {
-    ...turnInput("当前页里的引用", 61),
-    replyToMessageId: original.id,
-  };
-  serveMainHistory(() => ({
-    messages: [original, reply],
-    hasMore: true,
-    nextBeforeSequence: 60,
-  }));
-  const user = userEvent.setup();
-  show();
-  await screen.findByText(reply.content);
-  const viewport = conversationViewport(reply.id);
-  viewport.scrollTop = 240;
-  fireEvent.scroll(viewport);
-  const target = timelineRow(original.id, "p");
-  const jump = vi
-    .spyOn(HTMLElement.prototype, "scrollIntoView")
-    .mockImplementation(() => {
-      viewport.scrollTop = 12;
-    });
-  try {
-    messageQuote(reply.id).focus();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(jump.mock.contexts).toContain(target));
-    const bubble = target.querySelector("[data-chat-message-bubble]");
-    expect(bubble).toHaveFocus();
-    expect(bubble).toHaveAttribute("data-chat-message-located");
+it.each([0, 100])(
+  "键盘定位已加载的原话，不因程序性滚动加载旧页（其间 %i 条）",
+  async (between) => {
+    const original = turnReply("当前页的公开原话", 60);
+    const reply = {
+      ...turnInput("当前页里的引用", 61 + between),
+      replyToMessageId: original.id,
+    };
+    serveMainHistory(() => ({
+      messages: [
+        original,
+        ...Array.from({ length: between }, (_, index) =>
+          turnReply(`中间发言 ${index}`, 61 + index),
+        ),
+        reply,
+      ],
+      hasMore: true,
+      nextBeforeSequence: 60,
+    }));
+    const user = userEvent.setup();
+    show();
+    await screen.findByText(reply.content);
+    const viewport = conversationViewport(reply.id);
+    viewport.scrollTop = 240;
     fireEvent.scroll(viewport);
-    await act(async () => vi.dynamicImportSettled());
-    expect(earlierCursors()).toEqual([]);
-  } finally {
-    jump.mockRestore();
-  }
-});
+    const target = timelineRow(original.id, "p");
+    expect(target.classList.contains("[content-visibility:auto]")).toBe(
+      between > 0,
+    );
+    const jump = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => {
+        viewport.scrollTop = 12;
+      });
+    try {
+      messageQuote(reply.id).focus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(jump.mock.contexts).toContain(target));
+      const bubble = target.querySelector("[data-chat-message-bubble]");
+      expect(bubble).toHaveFocus();
+      if (!between) expect(bubble).toHaveAttribute("data-chat-message-located");
+      fireEvent.scroll(viewport);
+      await act(async () => vi.dynamicImportSettled());
+      expect(earlierCursors()).toEqual([]);
+    } finally {
+      jump.mockRestore();
+    }
+  },
+);
 
 it.each([
-  ["用户", "已删除"],
-  ["用户", "没有访问权限"],
-  ["伙伴", "已删除"],
-])("%s引用的原话%s时在引用旁提示不可用", async (author, reason) => {
+  ["用户", "原消息已删除"],
+  ["用户", "会话授权撤回"],
+  ["伙伴", "原消息已删除"],
+])("%s定位引用时处理%s", async (author, reason) => {
   const other = turnReply("同一会话里可访问的较早消息", 30);
   const reply =
     author === "伙伴"
@@ -2870,7 +3757,7 @@ it.each([
   serveMainHistory(({ query }) => {
     if (query?.beforeSequence === undefined)
       return { messages: [reply], hasMore: true, nextBeforeSequence: 60 };
-    if (reason === "没有访问权限")
+    if (reason === "会话授权撤回")
       throw new ApiError("不可访问", "Forbidden", 403);
     return { messages: [other], hasMore: false };
   });
@@ -2881,11 +3768,16 @@ it.each([
     show();
     await screen.findByText(reply.content);
     await user.click(messageQuote(reply.id));
-    const row = within(timelineRow(reply.id));
-    expect(await row.findByText("原消息不可用")).toBeVisible();
+    if (reason === "会话授权撤回") {
+      expect(await screen.findByText("不可访问")).toBeVisible();
+      expect(screen.queryByText(reply.content)).toBeNull();
+    } else {
+      const row = within(timelineRow(reply.id));
+      expect(await row.findByText("原消息不可用")).toBeVisible();
+      expect(row.queryByRole("button", { name: "重试" })).toBeNull();
+    }
     expect(earlierCursors()).toEqual([60]);
     expect(jump).not.toHaveBeenCalled();
-    expect(row.queryByRole("button", { name: "重试" })).toBeNull();
   } finally {
     jump.mockRestore();
   }
@@ -2944,7 +3836,7 @@ it("跨页引用遇到分页错误时保留上下文，在引用旁从失败游�
   }
 });
 
-it("首条公开发言显示静态头像和名称，连续发言与工作结束都保留原身份位置", async () => {
+it("首条公开发言显示静态头像和名称，委派续跑与工作结束都保留原身份位置", async () => {
   const active = {
     workChatId: "work-a",
     sourceWakerId: "w",
@@ -2968,8 +3860,14 @@ it("首条公开发言显示静态头像和名称，连续发言与工作结束�
     turnInput(other.inputMessageId, 5, other.workChatId),
     turnInput(active.inputMessageId, 6),
   ];
-  const first = turnReply("第一段公开进展", 7, active.inputMessageId);
-  const second = turnReply("第二段公开进展", 8, active.inputMessageId);
+  const first = {
+    ...turnReply("委派前的公开进展", 7, active.inputMessageId),
+    forkExecutionId: active.executionId,
+  };
+  const second = {
+    ...turnReply("委派续跑的最终结论", 8, active.inputMessageId),
+    forkExecutionId: "delegation-resumed-execution",
+  };
   const sourceText = "来源工作的实际过程";
   calls.activity.mockReturnValue([other, active]);
   calls.timeline.mockReturnValue({ messages: history });
@@ -3067,8 +3965,13 @@ it("首条公开发言显示静态头像和名称，连续发言与工作结束�
   expect(tail.queryByText(partnerName)).toBeNull();
   expect(tail.queryByRole("button", { name: /定位原消息/ })).toBeNull();
   expect(tail.getByRole("button", { name: "回复" })).toBeInTheDocument();
+  expect(tail.getByRole("button", { name: "更多操作" })).toBeInTheDocument();
   expect(secondRow).not.toHaveClass("-mt-1");
   expect(secondRow.parentElement).toHaveClass("gap-2");
+  expect(firstRow.previousElementSibling).toBe(
+    timelineRow(active.inputMessageId),
+  );
+  expect(firstRow.nextElementSibling).toBe(secondRow);
   expect(secondRow.nextElementSibling).toBeNull();
 
   calls.activity.mockReturnValue([other]);
@@ -3107,6 +4010,8 @@ it("首条公开发言显示静态头像和名称，连续发言与工作结束�
   expect(head.getByRole("button", sourceAction)).toBe(workingAvatar);
   expect(head.getByText(partnerName)).toBeVisible();
   expect(avatar).toHaveAttribute("data-activity", "idle");
+  const menu = openMessageMenu(secondRow);
+  expect(within(menu).getByRole("menuitem", sourceAction)).toBeVisible();
 });
 
 it("已发布答复的工作在本页没有发言时不占用独立的活动行", async () => {
@@ -3261,4 +4166,141 @@ it("另一窗口回答后，主会话能在待答数量相同时换成下一道�
   ).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "第一个问题" })).toBeNull();
   expect(calls.answer).not.toHaveBeenCalled();
+});
+
+it.each(["before-request", "awaiting-receipt"] as const)(
+  "主会话按截止时的提交阶段处理原草稿 %s",
+  async (phase) => {
+    const text = "冻结的原输入";
+    let rejectRequest!: (reason: unknown) => void;
+    const request = new Promise<never>((_resolve, reject) => {
+      rejectRequest = reject;
+    });
+    calls.send.mockReturnValueOnce(request).mockResolvedValue({
+      data: { executionId: "confirmed" },
+    });
+    let releasePreview!: (digest: ArrayBuffer) => void;
+    const preview = new Promise<ArrayBuffer>((resolve) => {
+      releasePreview = resolve;
+    });
+    const deadline = new AbortController();
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        ms === 30_000 && !deadline.signal.aborted
+          ? deadline.signal
+          : nativeTimeout(ms),
+      );
+    const digest =
+      phase === "before-request"
+        ? vi.spyOn(crypto.subtle, "digest").mockReturnValue(preview)
+        : undefined;
+    show();
+    try {
+      const user = userEvent.setup();
+      const editor = await screen.findByRole("textbox", { name: "输入消息" });
+      await user.type(editor, text);
+      await user.click(screen.getByRole("button", { name: "发送消息" }));
+      if (digest) {
+        await waitFor(() => expect(digest).toHaveBeenCalled());
+        expect(calls.send).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(calls.send).toHaveBeenCalledOnce());
+      }
+      act(() =>
+        deadline.abort(new DOMException("Deadline expired", "TimeoutError")),
+      );
+      if (digest) {
+        await waitFor(() => expect(editor).toHaveTextContent(text));
+        await act(async () => releasePreview(new ArrayBuffer(32)));
+        expect(calls.send).not.toHaveBeenCalled();
+        expect(screen.queryByRole("button", { name: "重试原发送" })).toBeNull();
+      } else {
+        const original = calls.send.mock.calls[0]?.[0].body;
+        const retry = await screen.findByRole("button", { name: "重试原发送" });
+        expect(screen.queryByRole("button", { name: "返回编辑" })).toBeNull();
+        await user.click(retry);
+        await waitFor(() => expect(calls.send).toHaveBeenCalledTimes(2));
+        expect(calls.send.mock.calls[1]?.[0].body).toEqual(original);
+      }
+    } finally {
+      await act(async () => releasePreview(new ArrayBuffer(32)));
+      if (calls.send.mock.calls.length) {
+        await act(async () => {
+          rejectRequest(new ApiError("迟到的拒绝", "BadRequest", 400));
+          await request.catch(() => {});
+        });
+      }
+      digest?.mockRestore();
+      timeout.mockRestore();
+    }
+  },
+);
+
+it("Core 粘贴上传超时后主会话可发送原文字，忽略迟到附件", async () => {
+  const deadline = new AbortController();
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation((ms) =>
+      ms === 30_000 && !deadline.signal.aborted
+        ? deadline.signal
+        : nativeTimeout(ms),
+    );
+  let release!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  let sawSignal: AbortSignal | undefined;
+  const originalFetch = globalThis.fetch;
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((input, init) => {
+      if (!String(input).includes("upload-fixture.test/api/v1/uploads"))
+        return originalFetch(input, init);
+      sawSignal = init?.signal ?? undefined;
+      return response;
+    });
+  const uploads = createCoreUploads(async () => ({
+    baseUrl: "http://upload-fixture.test",
+  }));
+  calls.stageAttachment.mockImplementation((file) =>
+    uploads.stage_attachment({ name: file.name, bytes: new Uint8Array([1]) }),
+  );
+  calls.send.mockResolvedValue({ data: { executionId: "new-execution" } });
+  show();
+  try {
+    const user = userEvent.setup();
+    const editor = await screen.findByRole("textbox", { name: "输入消息" });
+    await user.type(editor, "继续聊天");
+    const send = screen.getByRole("button", { name: "发送消息" });
+    expect(send).toBeEnabled();
+    fireEvent.paste(editor, {
+      clipboardData: {
+        types: ["Files"],
+        files: [new File(["a"], "late.png", { type: "image/png" })],
+        items: [],
+        getData: () => "",
+      },
+    });
+    await waitFor(() => expect(sawSignal).toBe(deadline.signal));
+    expect(send).toBeDisabled();
+    act(() =>
+      deadline.abort(new DOMException("Deadline expired", "TimeoutError")),
+    );
+    await waitFor(() => expect(send).toBeEnabled());
+    await act(async () =>
+      release(Response.json({ sourcePath: "upload:late" })),
+    );
+    expect(screen.queryByText("late.png")).not.toBeInTheDocument();
+    await user.click(send);
+    await waitFor(() => expect(calls.send).toHaveBeenCalledOnce());
+    const message = calls.send.mock.lastCall?.[0].body.message;
+    expect(message).toMatchObject({ text: "继续聊天" });
+    expect(message.attachments).toEqual([]);
+  } finally {
+    timeout.mockRestore();
+    fetch.mockRestore();
+  }
 });

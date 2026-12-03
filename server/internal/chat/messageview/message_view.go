@@ -128,6 +128,9 @@ func (p *MessageViewBuilder) Apply(record eventlog.Record) (string, error) {
 			return "", status_error.ChatLogCorrupted
 		}
 		message := inherited.Message
+		if p.publicOnly && privateDelegationContinuation(message.Actor, message.Content) {
+			return "", nil
+		}
 		message.ID = record.MessageID
 		if message.Role == constants.MessageRoleAssistant {
 			message.Fork = &MessageFork{ReasonCode: "position_missing"}
@@ -435,12 +438,13 @@ func (p *MessageViewBuilder) applyMessageCreated(record eventlog.Record) (string
 	if err := json.Unmarshal(record.Data, &data); err != nil {
 		return "", status_error.ChatLogError
 	}
-	if p.publicOnly && data.Actor == constants.WakerOnboardingActor {
+	if p.publicOnly && (data.Actor == constants.WakerOnboardingActor || privateDelegationContinuation(data.Actor, data.Content)) {
 		return "", nil
 	}
 	message := Message{
 		MainConversationTriggerID: data.MainConversationTriggerID,
 		ID:                        record.MessageID,
+		ExecutionID:               record.ExecutionID,
 		SubmissionID:              data.SubmissionID,
 		Role:                      data.Role,
 		Actor:                     data.Actor,
@@ -474,6 +478,22 @@ func (p *MessageViewBuilder) applyMessageCreated(record eventlog.Record) (string
 	p.messageIndexes[message.ID] = len(p.messages)
 	p.messages = append(p.messages, message)
 	return message.ID, nil
+}
+
+func privateDelegationContinuation(actor, content string) bool {
+	if actor == constants.WorkTicketContinuationActor {
+		return true
+	}
+	if actor != constants.WorkTicketHostActor {
+		return false
+	}
+	// 旧日志与首条委派共用 Actor，仅隐藏宿主生成的完整固定指令。
+	switch content {
+	case constants.WorkTicketResultsPrompt, constants.WorkTicketResultsPrompt + constants.WorkTicketBlockedResultsPrompt, constants.WorkTicketQuestionPrompt, constants.WorkTicketAnswerPrompt:
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *MessageViewBuilder) applyExecutionCreated(record eventlog.Record) (string, error) {
@@ -717,14 +737,14 @@ func (p *MessageViewBuilder) applyTextDelta(message *Message, data map[string]in
 		p.appendProvisionalText(message, text)
 		return
 	}
-	p.appendText(message, constants.MessageDisplayPartText, text, true)
+	p.appendText(message, constants.MessageDisplayPartText, text, "", true)
 }
 
 // applyCommentaryDelta 将 Runtime 明确标记的过程说明直接写入过程展示区。
 func (p *MessageViewBuilder) applyCommentaryDelta(message *Message, data map[string]interface{}) {
 	text, _ := data["text"].(string)
 	message.Content = p.appendTextValue(message.ID, "", message.Content, text)
-	p.appendText(message, constants.MessageDisplayPartProcessCommentary, text, false)
+	p.appendText(message, constants.MessageDisplayPartProcessCommentary, text, "", false)
 }
 
 // applyThinkingDelta 在推理段开始前把尚未定性的文本归入过程说明。
@@ -734,6 +754,7 @@ func (p *MessageViewBuilder) applyThinkingDelta(message *Message, data map[strin
 		message,
 		constants.MessageDisplayPartReasoning,
 		firstDisplayString(data, "text", "thinking"),
+		"",
 		false,
 	)
 }
@@ -863,27 +884,31 @@ func (p *MessageViewBuilder) applyUsage(message *Message, data json.RawMessage) 
 	return nil
 }
 
-// appendText 合并相邻同类文本，并可标记为等待后续事件定性的正文候选。
+// appendText 合并同一原生消息或旧事件流的相邻同类文本，并保留待定性正文。
 func (p *MessageViewBuilder) appendText(
 	message *Message,
 	partType constants.MessageDisplayPartType,
 	value string,
+	nativeMessageID string,
 	pending bool,
 ) {
 	if value == "" {
 		return
 	}
 	lastIndex := len(message.DisplayParts) - 1
-	if lastIndex >= 0 && message.DisplayParts[lastIndex].Type == partType {
+	if lastIndex >= 0 {
 		part := &message.DisplayParts[lastIndex]
-		part.Text = p.appendTextValue(message.ID, part.ID, part.Text, value)
-		p.incrementText(*part, value)
-		return
+		if part.Type == partType && part.nativeMessageID == nativeMessageID {
+			part.Text = p.appendTextValue(message.ID, part.ID, part.Text, value)
+			p.incrementText(*part, value)
+			return
+		}
 	}
 	message.DisplayParts = append(message.DisplayParts, MessageDisplayPart{
-		ID:   displayPartID(message.ID, int64(len(message.DisplayParts)+1)),
-		Type: partType,
-		Text: value,
+		ID:              displayPartID(message.ID, int64(len(message.DisplayParts)+1)),
+		Type:            partType,
+		Text:            value,
+		nativeMessageID: nativeMessageID,
 	})
 	p.incrementText(message.DisplayParts[len(message.DisplayParts)-1], value)
 	if pending {

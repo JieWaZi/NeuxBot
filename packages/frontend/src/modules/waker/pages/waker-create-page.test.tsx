@@ -180,7 +180,7 @@ it("选择默认模型后携带原请求标识重试，进入新伙伴的主会�
   expect(create.mock.calls[1]?.[0].body).toEqual(first);
 });
 
-it("模型启动失败时进入已持久化的伙伴概览，保留具体原因", async () => {
+it("模型启动失败时仍进入已持久化伙伴的主会话，保留具体原因", async () => {
   create.mockResolvedValueOnce({
     wakerId: "new-partner",
     startError: "账号已失效",
@@ -199,7 +199,7 @@ it("模型启动失败时进入已持久化的伙伴概览，保留具体原因"
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "创建伙伴" }));
   expect(await screen.findByLabelText("目标 Scene")).toHaveTextContent(
-    "/wakers/new-partner账号已失效",
+    "/chat/main/waker/new-partner账号已失效",
   );
   expect(create.mock.calls[0]?.[0].body.defaultModel).toBeUndefined();
 });

@@ -20,10 +20,10 @@ export function waitingConversations(
     (left.createdAt ?? 0) - (right.createdAt ?? 0) ||
     (left.id ?? "").localeCompare(right.id ?? "");
   for (const request of requests) {
-    const key =
-      request.chatId && request.kind !== "review"
-        ? `chat:${request.chatId}`
-        : `${request.ownerKind}:${request.runId ?? request.ownerId}`;
+    if (request.ownerKind === "team_thread") continue;
+    const key = request.chatId
+      ? `chat:${request.chatId}`
+      : `${request.ownerKind}:${request.runId ?? request.ownerId}`;
     const current = conversations.get(key)?.request;
     const sequence = request.requestSequence;
     const currentSequence = current?.requestSequence;
@@ -70,11 +70,9 @@ export function WorkRequestChooser({
                 }}
               >
                 <span className="truncate">
-                  {request.actorName && request.ownerKind === "team_thread"
-                    ? request.actorName
-                    : request.workTitle ||
-                      request.title ||
-                      t("partnerNavigation.untitledChat")}
+                  {request.workTitle ||
+                    request.title ||
+                    t("partnerNavigation.untitledChat")}
                 </span>
                 <span className="text-content-secondary type-caption ms-auto shrink-0">
                   {t(`partnerNavigation.request.${request.kind}`)}

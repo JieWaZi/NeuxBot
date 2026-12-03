@@ -63,6 +63,17 @@ func (s *Service) notify(ctx context.Context, address Address) {
 	}
 }
 
+// PublishNativeStart 通知已接纳工单的实际原生执行开始，保持来源和接收方状态同步。
+func (s *Service) PublishNativeStart(ctx context.Context, binding Binding) {
+	if binding.Ticket.ID == "" || binding.Ticket.OriginKind != constants.WorkTicketOriginMain {
+		return
+	}
+	ticket, err := s.store.Ticket(ctx, binding.Ticket.ID)
+	if err == nil && ticket.CurrentExecutionID == binding.ExecutionID && ticket.Generation == binding.Generation {
+		s.store.PublishActivityChange(ctx, ticket)
+	}
+}
+
 func ticketTime(ticket models.WorkTicket) int64 {
 	return max(time.Now().UnixMilli(), ticket.UpdatedAt+1)
 }
@@ -140,7 +151,7 @@ func (s *Service) Stop(ctx context.Context, address Address, ticketID string) (r
 		if err != nil {
 			return err
 		}
-		if ticket.ID == "" || ticketAddress(ticket) != address || (!ticket.Transferred && ticket.CurrentExecutionID == "") {
+		if ticket.ID == "" || ticketAddress(ticket) != address || (!ticket.Transferred && ticket.ParentTicketID == "" && ticket.CurrentExecutionID == "") {
 			return status_error.WorkTicketNotFound
 		}
 		if ticket.Status == constants.WorkTicketStatusStopped {
@@ -158,13 +169,21 @@ func (s *Service) Stop(ctx context.Context, address Address, ticketID string) (r
 			}
 			generation = input.Generation
 		}
-		if err := s.endAttempt(tx, ticket.ID, generation); err != nil {
-			return err
+		if generation != 0 {
+			if err := s.endAttempt(tx, ticket.ID, generation); err != nil {
+				return err
+			}
 		}
 		now := ticketTime(ticket)
 		row = ticket
 		row.Status, row.UpdatedAt = constants.WorkTicketStatusStopped, now
 		row.AwaitingDelegationReturns = false
+		if ticket.ParentTicketID != "" {
+			if err := s.writeDelegationOutcome(tx, ticket, row.Status, delegationStoppedText); err != nil {
+				return err
+			}
+			row.Summary, row.DelegationFailed = delegationStoppedText, true
+		}
 		if pendingTransferAdmission(ticket, ticket.PendingExecutionID) {
 			row.PendingExecutionID = ""
 		}

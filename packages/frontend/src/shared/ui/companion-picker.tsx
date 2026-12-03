@@ -1,4 +1,5 @@
-import { RotateCcw, Shuffle } from "lucide-react";
+import { Pencil, RotateCcw, Shuffle } from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   avatarColors,
@@ -27,12 +28,16 @@ export function CompanionPicker({
   value,
   onChange,
   inline = false,
+  portrait = false,
+  portraitAction,
 }: {
   label: string;
   name: string;
   value: string;
   onChange: (value: string) => void;
   inline?: boolean;
+  portrait?: boolean;
+  portraitAction?: ReactNode;
 }) {
   const { t } = useTranslation("common");
   const appearance = companionAppearance(value);
@@ -54,7 +59,7 @@ export function CompanionPicker({
     <Avatar
       name={name}
       src={avatar}
-      size={inline ? "hero" : "xl"}
+      size={inline || portrait ? "hero" : "xl"}
       preview
       interactive={false}
     />
@@ -248,29 +253,53 @@ export function CompanionPicker({
     );
 
   return (
-    <div className="grid content-start gap-2">
-      <span className="type-label font-medium">{label}</span>
-      <Popover>
-        <PopoverTrigger
-          type="button"
-          aria-label={t("companion.picker.edit", { label })}
-          title={t("companion.picker.edit", { label })}
-          className="focus-visible:ring-ring w-fit cursor-pointer rounded-md outline-none focus-visible:ring-2"
-        >
-          {preview}
-        </PopoverTrigger>
-        <PopoverContent
-          align="start"
-          variant="selection"
-          aria-label={t("companion.picker.edit", { label })}
-        >
-          <div className="grid gap-3">
-            {toolbar}
-            {avatars}
-            {colors}
-          </div>
-        </PopoverContent>
-      </Popover>
+    <div
+      className={cn(
+        "grid content-start gap-2",
+        portrait && "justify-items-center",
+      )}
+    >
+      <span className={portrait ? "sr-only" : "type-label font-medium"}>
+        {label}
+      </span>
+      <div className="relative w-fit">
+        <Popover>
+          <PopoverTrigger
+            type="button"
+            aria-label={t("companion.picker.edit", { label })}
+            title={t("companion.picker.edit", { label })}
+            className={cn(
+              "focus-visible:ring-ring w-fit cursor-pointer rounded-md outline-none focus-visible:ring-2",
+              portrait && "relative rounded-full",
+            )}
+          >
+            {preview}
+            {portrait && (
+              <span className="bg-surface-panel text-content-secondary size-control-sm absolute right-0 bottom-0 grid place-items-center rounded-full">
+                <Pencil
+                  aria-hidden="true"
+                  className="size-icon-xs"
+                  strokeWidth={1.5}
+                />
+              </span>
+            )}
+          </PopoverTrigger>
+          <PopoverContent
+            align={portrait ? "center" : "start"}
+            variant="selection"
+            aria-label={t("companion.picker.edit", { label })}
+          >
+            <div className="grid gap-3">
+              {toolbar}
+              {avatars}
+              {colors}
+            </div>
+          </PopoverContent>
+        </Popover>
+        {portrait && portraitAction ? (
+          <div className="absolute bottom-0 left-0">{portraitAction}</div>
+        ) : null}
+      </div>
     </div>
   );
 }

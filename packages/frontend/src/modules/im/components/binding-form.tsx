@@ -1,10 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  getProjectOptions,
-  listProjectsOptions,
-} from "@/shared/api/generated/@tanstack/react-query.gen";
+import { getProjectOptions, useWorkspaceProjects } from "@/modules/project";
 import { updateImBinding } from "@/shared/api/generated/sdk.gen";
 import {
   localApiErrorMessage,
@@ -116,21 +113,12 @@ export function BindingForm({
     (item) => item.channel?.id === target,
   );
   const owner = kind === "team" ? team?.channel?.leadWakerId || "" : target;
-  const projects = useQuery({
-    ...listProjectsOptions(
-      withLocalErrorSurface({
-        path: { wakerId: owner },
-        query: { pageNum: 1, pageSize: 100 },
-      }),
-    ),
-    enabled: !readOnly && Boolean(owner),
-  });
-  const listedProject = projects.data?.resources?.find(
-    (item) => item.id === projectID,
-  );
+  const projectCatalogue = useWorkspaceProjects(!readOnly && Boolean(owner));
+  const { projects } = projectCatalogue;
+  const listedProject = projects.find((item) => item.id === projectID);
   const selectedProject = useQuery({
     ...getProjectOptions(
-      withLocalErrorSurface({ path: { wakerId: owner, projectId: projectID } }),
+      withLocalErrorSurface({ path: { projectId: projectID } }),
     ),
     enabled: Boolean(owner && projectID && !listedProject),
   });
@@ -221,7 +209,7 @@ export function BindingForm({
     directory || listedProject?.name || selectedProject.data?.name || projectID;
   const fieldError =
     executors.error ||
-    projects.error ||
+    projectCatalogue.error ||
     selectedProject.error ||
     editor?.directoryError;
   const executionError = !readOnly && execution.error;
@@ -396,7 +384,11 @@ export function BindingForm({
           scope={
             <WorkspaceScopePicker
               ownerId={owner}
-              projects={projects.data?.resources || []}
+              projects={
+                selectedProject.data?.id && !listedProject
+                  ? [...projects, selectedProject.data]
+                  : projects
+              }
               projectId={projectID}
               onSelectManaged={() =>
                 changeDraft({ projectID: "", directory: "" })
@@ -467,14 +459,16 @@ export function BindingForm({
           <p role="alert" className="text-destructive type-caption">
             {localApiErrorMessage(fieldError, t("operationFailed"))}
           </p>
-          {executors.isError || projects.isError || selectedProject.isError ? (
+          {executors.isError ||
+          projectCatalogue.error ||
+          selectedProject.isError ? (
             <Button
               type="button"
               size="sm"
               variant="ghost"
               onClick={() => {
                 if (executors.isError) void executors.refetch();
-                if (projects.isError) void projects.refetch();
+                if (projectCatalogue.error) void projectCatalogue.retry();
                 if (selectedProject.isError) void selectedProject.refetch();
               }}
             >

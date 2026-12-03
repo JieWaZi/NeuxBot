@@ -12,7 +12,6 @@ type Section =
   | "resources"
   | "plugins"
   | "connectors"
-  | "chats"
   | "memory"
   | "overview"
   | "projects"
@@ -47,7 +46,6 @@ export function WakerDetailLayout({
     connectors: t("connector:title"),
     plugins: t("plugin:plugins"),
     resources: t("plugin:title"),
-    chats: t("chat:conversationTab"),
   };
   const items: readonly SceneBreadcrumbItem[] =
     active === "overview"

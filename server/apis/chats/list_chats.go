@@ -15,7 +15,9 @@ import (
 type ListChats struct {
 	ginx.MethodGet
 	// 伙伴标识
-	WakerID string `in:"query" name:"wakerId" validate:"required"`
+	WakerID string `in:"query" name:"wakerId" validate:"max=32"`
+	// 团队标识
+	TeamID string `in:"query" name:"teamId" validate:"max=32"`
 	// 对话标题搜索词
 	Query string `in:"query" name:"query" validate:"max=120"`
 	// 时间游标
@@ -45,7 +47,7 @@ func (l *ListChats) Path() string {
 
 // Validate 校验分页范围。
 func (l *ListChats) Validate(*gin.Context) error {
-	if strings.TrimSpace(l.WakerID) == "" ||
+	if (strings.TrimSpace(l.WakerID) == "") == (strings.TrimSpace(l.TeamID) == "") ||
 		l.BeforeUpdatedAt < 0 ||
 		(l.BeforeUpdatedAt == 0) != (strings.TrimSpace(l.BeforeID) == "") ||
 		l.Limit < 0 ||
@@ -65,6 +67,7 @@ func (l *ListChats) Output(ctx *gin.Context) (interface{}, error) {
 		ctx,
 		chat.ListChatsInput{
 			WakerID:         l.WakerID,
+			TeamID:          l.TeamID,
 			Query:           l.Query,
 			BeforeUpdatedAt: l.BeforeUpdatedAt,
 			BeforeID:        l.BeforeID,

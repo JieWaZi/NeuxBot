@@ -162,6 +162,19 @@ export function InstanceDetails({
   const data = instanceQuery.data;
   const instance = data?.instance;
   const firstInput = instance?.input?.[0]?.data;
+  const workerResolve = record(
+    record(instance?.input?.[1]?.data)?.resolve ??
+      record(instance?.options)?.resolve,
+  );
+  const workerTeamID =
+    workerResolve?.kind === "team" && typeof workerResolve.teamId === "string"
+      ? workerResolve.teamId
+      : "";
+  const teamThreadID = data?.teamThreadId;
+  const teamConversationURL =
+    workerTeamID && teamThreadID
+      ? `/teams/${workerTeamID}/threads/${teamThreadID}`
+      : undefined;
   const evaluatedOptions = record(
     instance?.input?.[instance.kind === "action" ? 1 : 0]?.data,
   );
@@ -184,8 +197,9 @@ export function InstanceDetails({
   const currentExecution = request?.chatId
     ? chat?.id === request.chatId && Boolean(chat.activeExecutionId)
     : Boolean(
-        instance?.executionId &&
-        chat?.activeExecutionId === instance.executionId,
+        chat?.activeExecutionId &&
+        (teamConversationURL ||
+          chat.activeExecutionId === instance?.executionId),
       );
   const approvals = currentExecution ? (chat?.pendingApprovals ?? []) : [];
   const elicitations = currentExecution
@@ -280,13 +294,13 @@ export function InstanceDetails({
   return (
     <section className="grid min-w-0 gap-4">
       {requestFeedback}
-      {instance?.chatId ? (
+      {instance?.chatId && (!workerTeamID || teamConversationURL) ? (
         <div className="flex flex-wrap items-center gap-3">
           <Link
-            to={`/chats/${instance.chatId}`}
+            to={teamConversationURL ?? `/chats/${instance.chatId}`}
             className="text-link type-body focus-visible:ring-ring rounded-sm underline underline-offset-2 focus-visible:ring-2 focus-visible:outline-none"
           >
-            {t("openChat")}
+            {t(teamConversationURL ? "openTeamConversation" : "openChat")}
           </Link>
         </div>
       ) : null}
@@ -296,9 +310,11 @@ export function InstanceDetails({
             <WorkerReference
               showModel={false}
               resolve={
-                chat?.wakerId
-                  ? { wakerId: chat.wakerId, model: data?.execution?.model }
-                  : record(instance.options)?.resolve
+                workerTeamID
+                  ? workerResolve
+                  : chat?.wakerId
+                    ? { wakerId: chat.wakerId, model: data?.execution?.model }
+                    : record(instance.options)?.resolve
               }
             />
           ) : null}

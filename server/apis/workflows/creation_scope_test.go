@@ -16,6 +16,8 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 
 	"github.com/JieWaZi/NeuxBot/server/internal/builtinrolepreset"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	workflowstate "github.com/JieWaZi/NeuxBot/server/internal/workflow/state"
 	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
@@ -24,6 +26,65 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/JieWaZi/NeuxBot/server/services/workflow"
 )
+
+func TestCreationDetailRecoversOnlyTheOriginalAdmission(t *testing.T) {
+	s, _ := openCoreWorkflowPorts(t, t.TempDir(), &fixtureRuntime{}, fixtureEnvironment{})
+	d := workflowAPIDependencies(s)
+	ctx := t.Context()
+	definition, err := createDefinition(ctx, d, CreateDefinitionCommand{RequestID: "create", CreationWakerID: "fixture-waker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed := models.WorkflowCreationSession{ID: util.New(), DefinitionID: definition.ID, WakerID: definition.CreationWakerID, ActiveExecutionID: util.New(), RequestID: "committed"}
+	reserved := models.WorkflowCreationSession{ID: util.New(), DefinitionID: definition.ID, WakerID: definition.CreationWakerID, ActiveExecutionID: util.New(), RequestID: "reserved"}
+	for _, session := range []models.WorkflowCreationSession{committed, reserved} {
+		if err := d.CreationSessions.CreateCreationSession(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chatID := (requestidempotency.Identity{ID: committed.ID}).ResourceID("chat", committed.WakerID)
+	chat := models.Chat{ID: chatID, WakerID: committed.WakerID, WorkspaceDirectory: d.DataDirectory, HiddenFromWakerHistory: true}
+	run := models.Execution{ID: committed.ActiveExecutionID, ChatID: chatID, UserMessageID: util.New(), SubmissionID: committed.RequestID, RuntimeID: "codex", Model: "fixture"}
+	encode := func(value any) json.RawMessage {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if _, err := d.Chats.CommitAcceptedTurn(ctx, chatservice.StartedTurn{NewChat: true, Chat: chat, Execution: run, Facts: []eventlog.AppendInput{
+		{Type: constants.ChatEventTypeCreated, Data: encode(eventlog.ChatCreatedData{WakerID: chat.WakerID, WorkspaceDirectory: chat.WorkspaceDirectory, HiddenFromWakerHistory: true})},
+		{Type: constants.ChatEventTypeUserMessageCreated, MessageID: run.UserMessageID, Data: encode(eventlog.MessageCreatedData{Role: constants.MessageRoleUser, Content: "继续创作"})},
+		{Type: constants.ChatEventTypeExecutionCreated, ExecutionID: run.ID, Data: encode(eventlog.ExecutionCreatedData{UserMessageID: run.UserMessageID, SubmissionID: run.SubmissionID, RuntimeID: run.RuntimeID, Model: run.Model})},
+		{Type: constants.ChatEventTypeExecutionStarted, ExecutionID: run.ID},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := d.CreationSessions.ListCreationSessions(ctx, definition.ID)
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("expected both creation anchors: %+v / %v", sessions, err)
+	}
+	projectCreationLinks(ctx, d.Chats, sessions)
+	for _, session := range sessions {
+		if session.ID == committed.ID && (session.ChatID != chatID || session.AcceptedExecutionID != run.ID) {
+			t.Fatalf("accepted active execution was hidden: %+v", session)
+		}
+		if session.ID == reserved.ID && (session.ChatID != "" || session.AcceptedExecutionID != "") {
+			t.Fatalf("unaccepted session was linked: %+v", session)
+		}
+	}
+	_, err = sendCreationMessage(ctx, d, SendCreationMessageCommand{
+		DefinitionID: definition.ID, SessionID: committed.ID, RequestID: "next", Content: "在同一工作流中继续",
+	})
+	if workflowstate.ErrorKey(err) != status_error.WorkflowStateConflict.Key() {
+		t.Fatalf("another input was accepted while the original was still active: %v", err)
+	}
+	stored, err := d.CreationSessions.GetCreationSession(ctx, committed.ID)
+	if err != nil || stored.ChatID != chatID || stored.AcceptedExecutionID != run.ID {
+		t.Fatalf("continuation did not confirm the original relationship: %+v / %v", stored, err)
+	}
+}
 
 func TestWorkflowCreationForwardsHostCapabilityScope(t *testing.T) {
 	runtime := &fixtureRuntime{}
@@ -48,6 +109,77 @@ func TestWorkflowCreationForwardsHostCapabilityScope(t *testing.T) {
 	if boundary.intent.Options.WorkflowCreationSessionID != session.ID || len(boundary.intent.Options.ToolCapabilities) != 0 {
 		t.Fatal("creation did not forward the default target through the common execution entry")
 	}
+}
+
+func TestCreationAdmissionWaitsOnlyForTheSameSession(t *testing.T) {
+	s, _ := openCoreWorkflowPorts(t, t.TempDir(), &fixtureRuntime{}, fixtureEnvironment{})
+	ctx := t.Context()
+	definition, err := createDefinition(ctx, workflowAPIDependencies(s), CreateDefinitionCommand{RequestID: "creation-admission", CreationWakerID: "fixture-waker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := &blockedCreationInput{Service: s.Executions, entered: make(chan string, 1)}
+	d := workflowAPIDependencies(s)
+	d.Executions = blocked
+	first := SendCreationMessageCommand{DefinitionID: definition.ID, RequestID: "held", Content: "准备这个工作流", Defaults: models.WorkflowExecutionDefaults{RuntimeID: "codex"}}
+	firstCtx, cancelFirst := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelFirst()
+	done := make(chan error, 1)
+	go func() {
+		_, err := sendCreationMessage(firstCtx, d, first)
+		done <- err
+	}()
+	var sessionID string
+	select {
+	case sessionID = <-blocked.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first command did not reach native admission")
+	}
+	second := first
+	second.RequestID, second.Content = "independent", "另开一个创作会话"
+	otherCtx, cancelOther := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelOther()
+	other, err := sendCreationMessage(otherCtx, d, second)
+	if err != nil || other.ID == "" || other.ID == sessionID {
+		t.Fatalf("independent creation was blocked: %+v, %v", other, err)
+	}
+	second.SessionID, second.RequestID = sessionID, "same-session"
+	waitCtx, cancelWait := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancelWait()
+	if _, err := sendCreationMessage(waitCtx, d, second); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("same session did not honor cancellation while waiting: %v", err)
+	}
+	cancelFirst()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("first command returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first command did not leave the admission slot")
+	}
+	d.Executions = &creationInputBoundary{Service: s.Executions}
+	retry, err := sendCreationMessage(ctx, d, first)
+	if err != nil || retry.ID != sessionID || retry.AcceptedExecutionID == "" {
+		t.Fatalf("retry did not keep the same creation identity: %+v, %v", retry, err)
+	}
+}
+
+// blockedCreationInput 挂起一条原生接纳，允许其他创作独立返回可持久化的接纳回执。
+type blockedCreationInput struct {
+	// Service 提供配置解析与其他执行端口。
+	execution.Service
+	// entered 交付被挂起请求已经持久化的创作会话标识。
+	entered chan string
+}
+
+func (b *blockedCreationInput) Start(ctx context.Context, intent execution.WorkIntent) (execution.AcceptedExecution, error) {
+	if intent.Input.SubmissionID != "held" {
+		return execution.AcceptedExecution{Chat: models.Chat{ID: intent.ClientRequestID}, Execution: models.Execution{ID: intent.ExecutionID}}, nil
+	}
+	b.entered <- intent.Options.WorkflowCreationSessionID
+	<-ctx.Done()
+	return execution.AcceptedExecution{}, ctx.Err()
 }
 
 func TestCreationScopeFailedAdmissionCanRetryNewRequest(t *testing.T) {
@@ -420,11 +552,11 @@ func TestCreationProjectKeepsBusinessIdentityAndAddsInternalWorkspace(t *testing
 	directory := t.TempDir()
 	s, _ := openCoreWorkflowPorts(t, directory, &fixtureRuntime{}, fixtureEnvironment{})
 	ctx := context.Background()
-	project := models.Project{ID: util.New(), WakerID: "fixture-waker", Name: "业务项目"}
+	project := models.Project{ID: util.New(), Name: "业务项目"}
 	if err := s.Projects.Create(ctx, project); err != nil {
 		t.Fatal(err)
 	}
-	definition, err := createDefinition(ctx, workflowAPIDependencies(s), CreateDefinitionCommand{RequestID: "project-workspace", CreationWakerID: project.WakerID, ScopeBinding: models.WorkflowScopeBinding{ProjectID: project.ID}})
+	definition, err := createDefinition(ctx, workflowAPIDependencies(s), CreateDefinitionCommand{RequestID: "project-workspace", CreationWakerID: "fixture-waker", ScopeBinding: models.WorkflowScopeBinding{ProjectID: project.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}

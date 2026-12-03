@@ -24,7 +24,10 @@ const admissionRejections = new Set([
 /** 首发只能确认原命令或重放同一份输入，不能重新解析草稿配置。 */
 export function prepareFirstChatSubmission(
   body: CreateChatData["body"],
-  send: (body: CreateChatData["body"]) => Promise<CreateChatResponse>,
+  send: (
+    body: CreateChatData["body"],
+    signal?: AbortSignal,
+  ) => Promise<CreateChatResponse>,
   finished: () => void,
 ): PreparedChatSubmission {
   let uncertain = false;
@@ -41,12 +44,29 @@ export function prepareFirstChatSubmission(
     submissionId: body.clientRequestId,
     hasUnconfirmedReceipt: () => uncertain,
     confirmAccepted: finish,
-    accept: async () => {
+    confirmRejected: (error) => {
+      if (
+        !(error instanceof ApiError) ||
+        applicationErrorKey(error.code) !== "OperationCanceled"
+      )
+        return false;
+      finish();
+      return true;
+    },
+    accept: async (_message, signal) => {
+      signal?.throwIfAborted();
+      const markReceiptUnconfirmed = () => {
+        if (!complete) uncertain = true;
+      };
+      // 截止时同步记录待确认接纳，迟到的传输结果不再结算这次等待。
+      signal?.addEventListener("abort", markReceiptUnconfirmed, { once: true });
       try {
-        const result = await send(body);
+        const result = await send(body, signal);
+        signal?.throwIfAborted();
         if (!result.chat?.id) throw new Error("Missing create chat receipt");
         return result;
       } catch (error) {
+        if (complete || signal?.aborted) throw error;
         const code =
           error instanceof ApiError
             ? applicationErrorKey(error.code)
@@ -65,6 +85,8 @@ export function prepareFirstChatSubmission(
         if (rejected) finish();
         else uncertain = true;
         throw error;
+      } finally {
+        signal?.removeEventListener("abort", markReceiptUnconfirmed);
       }
     },
   };

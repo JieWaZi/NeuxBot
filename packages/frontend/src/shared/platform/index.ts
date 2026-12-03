@@ -81,6 +81,7 @@ import {
   hasPlatformService,
 } from "./provider";
 export { configurePlatform, platform, hasPlatformService } from "./provider";
+export { stageAttachment } from "./core-uploads";
 
 export function isDesktopRuntime(): boolean {
   return platform().kind === "desktop";
@@ -114,13 +115,6 @@ export async function selectDirectory(): Promise<string | null> {
 export async function selectFiles(): Promise<string[]> {
   return platform().host.select_files();
 }
-export async function stageAttachment(file: File): Promise<string> {
-  return platform().host.stage_attachment({
-    name: file.name,
-    bytes: new Uint8Array(await file.arrayBuffer()),
-  });
-}
-
 /** 仅释放尚未接纳的上传，原生路径不在浏览器暂存范围内。 */
 export async function discardAttachment(sourcePath: string): Promise<void> {
   await platform().host.discard_attachment?.({ sourcePath });

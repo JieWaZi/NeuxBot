@@ -9,6 +9,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/global"
 	builtinskills "github.com/JieWaZi/NeuxBot/server/internal/skills/builtin"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
+	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx/pkg/conf"
 	"github.com/shrewx/ginx/pkg/dbhelper"
@@ -29,16 +30,19 @@ func TestNewPartnerDoesNotInstallApplicationOwnedSystemSkill(t *testing.T) {
 	previousWakers, previousPresets := global.WakerControllerManager, global.RolePresetControllerManager
 	previousDocuments, previousSkills := global.ProfileDocumentControllerManager, global.SkillControllerManager
 	previousTransactions := global.TransactionControllerManager
+	previousMain := global.MainConversationService
 	t.Cleanup(func() {
 		global.WakerControllerManager, global.RolePresetControllerManager = previousWakers, previousPresets
 		global.ProfileDocumentControllerManager, global.SkillControllerManager = previousDocuments, previousSkills
 		global.TransactionControllerManager = previousTransactions
+		global.MainConversationService = previousMain
 	})
 	global.WakerControllerManager = controllers.NewWakerController(database.DB)
 	global.RolePresetControllerManager = controllers.NewRolePresetController(database.DB)
 	global.ProfileDocumentControllerManager = controllers.NewProfileDocumentController(database.DB)
 	global.SkillControllerManager = controllers.NewSkillController(database.DB)
 	global.TransactionControllerManager = controllers.NewTransactionController(dbhelper.NewGormTransactionManager(database.DB))
+	global.MainConversationService = mainconversation.New(controllers.NewMainConversationController(database.DB), global.TransactionControllerManager, global.WakerControllerManager, nil)
 	ctx := context.Background()
 	requestContext, _ := gin.CreateTestContext(nil)
 	requestContext.Request = httptest.NewRequest("POST", "/wakers", nil)

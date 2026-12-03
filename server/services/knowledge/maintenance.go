@@ -79,7 +79,7 @@ func (s *Service) BindIntent(ctx context.Context, intent execution.WorkIntent, a
 	if err != nil {
 		return intent, bridge.MapError(err)
 	}
-	if err := s.validateTarget(ctx, waker, project, lib); err != nil {
+	if err := s.validateTarget(ctx, project, lib); err != nil {
 		return intent, err
 	}
 	if auth.Operation == constants.KnowledgeWikiMaintainOperation {
@@ -102,7 +102,7 @@ func (s *Service) BindIntent(ctx context.Context, intent execution.WorkIntent, a
 				return status_error.KnowledgeForbidden
 			}
 		}
-		return s.validateTarget(ctx, waker, project, current)
+		return s.validateTarget(ctx, project, current)
 	}
 	validate := func(ctx context.Context) error {
 		if intent.AutomaticRunID != "" && s.config.InvocationGuard != nil {
@@ -235,7 +235,7 @@ func (s *Service) chatJobBinding(ctx context.Context, chat models.Chat, refs []b
 		if err != nil {
 			return bridge.MapError(err)
 		}
-		if err := s.validateTarget(ctx, chat.WakerID, chat.ProjectID, lib); err != nil {
+		if err := s.validateTarget(ctx, chat.ProjectID, lib); err != nil {
 			return err
 		}
 		current, err := s.config.Chats.GetChatSummary(ctx, chat.ID)

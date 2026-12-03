@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import { cn } from "@/shared/lib/cn";
 import { PageHeader } from "@/shared/ui/page-header";
@@ -137,31 +138,33 @@ export function SettingsNavigationRow({
   className,
   title,
   description,
+  density = "default",
   visual,
   onClick,
   ariaLabel,
+  to,
   trailing,
   showChevron = true,
 }: {
   className?: string;
   title: ReactNode;
   description?: ReactNode;
+  density?: "default" | "compact";
   visual?: ReactNode;
   trailing?: ReactNode;
   showChevron?: boolean;
-  onClick: () => void;
   ariaLabel?: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={ariaLabel}
-      onClick={onClick}
-      className={cn(
-        "before:bg-border-subtle min-h-row-detail hover:bg-action-quiet-hover focus-visible:ring-ring relative flex w-full items-center gap-4 px-4 py-3 text-left outline-none before:absolute before:inset-x-4 before:top-0 before:h-px first:before:hidden focus-visible:ring-2 focus-visible:ring-inset",
-        className,
-      )}
-    >
+} & ({ onClick: () => void; to?: never } | { to: string; onClick?: never })) {
+  const compact = density === "compact";
+  const rowClassName = cn(
+    "before:bg-border-subtle hover:bg-action-quiet-hover focus-visible:ring-ring relative flex w-full min-w-0 items-center text-left outline-none before:absolute before:top-0 before:h-px first:before:hidden focus-visible:ring-2 focus-visible:ring-inset",
+    compact
+      ? "min-h-row-default gap-2.5 px-3 py-2 before:inset-x-3"
+      : "min-h-row-detail gap-4 px-4 py-3 before:inset-x-4",
+    className,
+  );
+  const content = (
+    <>
       {visual}
       <span className="min-w-0 flex-1">
         <span className="type-label text-content-primary block font-medium">
@@ -177,9 +180,26 @@ export function SettingsNavigationRow({
       {showChevron ? (
         <ChevronRight
           aria-hidden="true"
-          className="size-icon-md text-content-tertiary shrink-0"
+          className={cn(
+            "text-content-tertiary shrink-0",
+            compact ? "size-icon-sm" : "size-icon-md",
+          )}
         />
       ) : null}
+    </>
+  );
+  return to !== undefined ? (
+    <Link to={to} aria-label={ariaLabel} className={rowClassName}>
+      {content}
+    </Link>
+  ) : (
+    <button
+      type="button"
+      aria-label={ariaLabel}
+      onClick={onClick}
+      className={rowClassName}
+    >
+      {content}
     </button>
   );
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
@@ -101,12 +102,17 @@ func (op *SendMainConversationMessage) actorOptions(ctx context.Context, sourceW
 		}
 		return "", options, status_error.ChatReplyTargetUnavailable
 	}
-	if selected != nil {
-		return op.SubjectID, *selected, nil
-	}
 	waker, err := global.WakerControllerManager.Get(ctx, op.SubjectID)
 	if err != nil {
 		return "", options, err
+	}
+	if selected != nil {
+		options = *selected
+	}
+	options.BusyInputMode, options.PlanBeforeLongWork = waker.BusyInputMode, waker.PlanBeforeLongWork
+	options.AutoRenewDefaultConversation = waker.AutoRenewDefaultConversation
+	if selected != nil {
+		return waker.ID, options, nil
 	}
 	if m := waker.DefaultModel; m != nil {
 		options.RuntimeID, options.AccountID, options.Model, options.Reasoning = m.RuntimeID, m.AccountID, m.Model, m.Reasoning
@@ -117,7 +123,10 @@ func (op *SendMainConversationMessage) actorOptions(ctx context.Context, sourceW
 	}
 	for _, env := range environments {
 		if env.Enabled && (options.RuntimeID == env.RuntimeID || options.RuntimeID == "" && env.IsDefault) {
-			options.RuntimeID, options.PermissionLevel = env.RuntimeID, env.DefaultPermissionLevel
+			options.RuntimeID, options.PermissionLevel = env.RuntimeID, waker.DefaultPermissionLevel
+			if options.PermissionLevel == constants.PermissionLevelUnspecified {
+				options.PermissionLevel = constants.DefaultChatPermissionLevel
+			}
 			return waker.ID, options, nil
 		}
 	}

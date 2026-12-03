@@ -650,7 +650,7 @@ describe("团队首发完整路由交接", () => {
             ],
           }),
         ),
-        http.get(`${api}/wakers/lead/projects`, () =>
+        http.get(`${api}/projects`, () =>
           HttpResponse.json({
             resources: [
               {

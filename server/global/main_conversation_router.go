@@ -2,7 +2,9 @@ package global
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -73,14 +75,41 @@ func generateMainConversationRoute(ctx context.Context, conversationID, wakerID 
 	request := agent.TextRequest{
 		Connection: connection, ResolveAccount: AIAccountService.ResolveAccount,
 		BeforeSubmit: beforeSubmit,
-		Selection:    &agent.TurnSelection{Reasoning: selected.Reasoning, Fast: selected.Fast, ContextWindow: options.ContextWindow},
-		Messages:     []agent.TextMessage{{Role: "system", Content: system}, {Role: "user", Content: input}},
-		UsageSource:  "main_conversation_router", UsageWakerID: wakerID,
+		Selection: &agent.TurnSelection{
+			Reasoning: selected.Reasoning, Fast: selected.Fast, ContextWindow: options.ContextWindow,
+			ResolveCodexDefault: model == "",
+		},
+		Messages:    []agent.TextMessage{{Role: "system", Content: system}, {Role: "user", Content: input}},
+		UsageSource: "main_conversation_router", UsageWakerID: wakerID,
 		ScratchRoot:    mainConversationRouterScratchRoot(Config),
 		ObserveTimings: func(value agent.TextTimings) { timing = value },
 	}
-	if retain && agent.SupportsContinuedText(environment.BaseRuntimeID) {
+	submission := mainconversation.ProjectRouteSubmissionFromContext(ctx)
+	textCorrection := mainconversation.IsRouteTextCorrection(ctx)
+	if textCorrection && request.BeforeSubmit == nil {
+		request.BeforeSubmit = func(ctx context.Context) error {
+			return validateMainConversationRouterActor(ctx, conversationID, wakerID)
+		}
+	}
+	if submission != nil && agent.SupportsDetachedPolicy(environment.BaseRuntimeID) {
+		tools, authorize, err := mainConversationRouterTools(ctx, conversationID, wakerID, submission, beforeSubmit)
+		if err != nil {
+			return "", err
+		}
+		request.Ephemeral = true
+		request.RestrictedTools, request.BeforeSubmit = tools, authorize
+		request.Messages[0].Content = mainConversationRouterToolInstructions(system)
+	} else if retain && !textCorrection && agent.SupportsContinuedText(environment.BaseRuntimeID) {
 		request.ConversationKey = conversationID + ":" + wakerID
+		if MainConversationControllerManager != nil {
+			conv, err := MainConversationControllerManager.Get(ctx, conversationID)
+			if err != nil {
+				return "", err
+			}
+			if conv.HistoryGeneration > 0 {
+				request.ConversationKey += ":" + strconv.FormatInt(conv.HistoryGeneration, 10)
+			}
+		}
 		request.Messages[1].Content = mainconversation.RouterTurnInput(input)
 		request.FreshInput = input
 		request.ForceNew = forceNew || options.SessionPolicy == constants.RuntimeSessionPolicyNew
@@ -88,6 +117,9 @@ func generateMainConversationRoute(ctx context.Context, conversationID, wakerID 
 		request.Ephemeral = true
 	}
 	result, err := AgentThreads.GenerateText(ctx, request)
+	if errors.Is(err, context.DeadlineExceeded) && util.ErrorCode(err, "") == "" {
+		return "", status_error.OperationTimeout
+	}
 	if err != nil {
 		return "", err
 	}

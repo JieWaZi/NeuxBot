@@ -21,7 +21,7 @@ import { NodeInspector } from "./node-inspector";
 const origin = "http://workflow-node-inspector.test";
 const server = setupServer();
 const requests: unknown[] = [];
-const worker: WorkflowNode = {
+const worker = {
   id: "review",
   kind: "worker",
   label: "复核材料",
@@ -39,7 +39,7 @@ const worker: WorkflowNode = {
       nativeTools: { mode: "inherit" },
     },
   },
-};
+} satisfies WorkflowNode;
 beforeAll(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -332,6 +332,37 @@ it("伙伴、CLI、账号、模型、思考强度和权限可编辑并与标题�
   expect(requests[0]).not.toHaveProperty("edit.fields.toolPolicy");
   expect(await screen.findByText("已保存")).toBeVisible();
   expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+});
+
+it("切换到团队后只保存团队目标，清除伙伴执行配置", async () => {
+  const user = userEvent.setup();
+  server.use(
+    http.get(`${origin}/api/v1/channels`, () =>
+      HttpResponse.json({
+        resources: [{ channel: { id: "review-team", name: "复核团队" } }],
+      }),
+    ),
+  );
+  renderInspector(
+    <NodeInspector id="flow" revisionId="revision" node={worker} />,
+  );
+  await user.click(screen.getByRole("combobox", { name: "执行对象" }));
+  await user.click(screen.getByRole("option", { name: "团队" }));
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  expect(
+    screen.queryByTestId("composer-runtime-control"),
+  ).not.toBeInTheDocument();
+  const team = screen.getByRole("combobox", { name: "指派团队" });
+  await waitFor(() => expect(team).toBeEnabled());
+  await user.click(team);
+  await user.click(await screen.findByRole("option", { name: "复核团队" }));
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]).toMatchObject({
+    edit: { fields: { resolve: { kind: "team", teamId: "review-team" } } },
+  });
+  expect(requests[0]).not.toHaveProperty("edit.fields.resolve.wakerId");
+  expect(requests[0]).not.toHaveProperty("edit.fields.resolve.runtimeId");
 });
 
 it("保存失败保留草稿并复用请求身份重试", async () => {

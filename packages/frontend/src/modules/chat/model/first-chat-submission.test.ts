@@ -29,7 +29,78 @@ it("接纳未知时保留原请求，旧附件不可读取也不能创建替代�
   });
   prepared.confirmAccepted?.();
   expect(finished).toHaveBeenCalledTimes(1);
-  expect(send.mock.calls).toEqual([[body], [body], [body]]);
+  expect(send.mock.calls.map(([request]) => request)).toEqual([
+    body,
+    body,
+    body,
+  ]);
+});
+
+it("确认停止后原传输的失败不再恢复首发待确认", async () => {
+  const body: CreateChatData["body"] = {
+    clientRequestId: "original",
+    wakerId: "partner",
+    runtimeId: "codex",
+    permissionLevel: "default",
+    text: "核对",
+  };
+  let fail!: (error: unknown) => void;
+  const finished = vi.fn();
+  const prepared = prepareFirstChatSubmission(
+    body,
+    () =>
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    finished,
+  );
+  const pending = prepared.accept();
+  expect(
+    prepared.confirmRejected?.(new ApiError("", "OperationCanceled", 408)),
+  ).toBe(true);
+  fail(new TypeError("network"));
+  await expect(pending).rejects.toThrow("network");
+  expect(prepared.hasUnconfirmedReceipt?.()).toBe(false);
+  expect(finished).toHaveBeenCalledOnce();
+});
+
+it("本地等待截止时保留原接纳身份，旧传输的迟到错误不能退役它", async () => {
+  const body: CreateChatData["body"] = {
+    clientRequestId: "original",
+    wakerId: "partner",
+    runtimeId: "codex",
+    text: "继续核对",
+    permissionLevel: "default",
+  };
+  const deadline = new AbortController();
+  let reject!: (reason: unknown) => void;
+  const transport = new Promise<never>((_resolve, fail) => {
+    reject = fail;
+  });
+  const finished = vi.fn();
+  const send = vi
+    .fn()
+    .mockReturnValueOnce(transport)
+    .mockResolvedValueOnce({
+      chat: { id: "accepted" },
+    });
+  const prepared = prepareFirstChatSubmission(body, send, finished);
+  const waiting = prepared.accept(undefined, deadline.signal);
+  deadline.abort(new DOMException("Deadline expired", "TimeoutError"));
+  expect(prepared.hasUnconfirmedReceipt?.()).toBe(true);
+
+  const failure = new ApiError("旧运行时拒绝", "RuntimeUnavailable", 500);
+  reject(failure);
+  await expect(waiting).rejects.toBe(failure);
+  expect(prepared.hasUnconfirmedReceipt?.()).toBe(true);
+  expect(finished).not.toHaveBeenCalled();
+
+  await expect(prepared.accept()).resolves.toMatchObject({
+    chat: { id: "accepted" },
+  });
+  prepared.confirmAccepted?.();
+  expect(send.mock.calls.map(([original]) => original)).toEqual([body, body]);
+  expect(finished).toHaveBeenCalledOnce();
 });
 
 it("原生设置明确拒绝后结束原提交，允许修改配置", async () => {

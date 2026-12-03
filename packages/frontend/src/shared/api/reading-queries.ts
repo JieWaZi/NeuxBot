@@ -1,3 +1,8 @@
+import {
+  conversationKeyParts,
+  conversationRequest,
+  type ConversationSubject,
+} from "@/shared/lib/main-conversation-navigation";
 import { queryOptions } from "@tanstack/react-query";
 import {
   getChatReading,
@@ -38,10 +43,7 @@ export function checkAttentionEpoch<T extends { epoch?: string }>(
 }
 
 export type ChatReadingState = GetChatReadingResponse;
-export type MainConversationReadingSubject = {
-  subjectType: "waker" | "team";
-  subjectId: string;
-};
+export type MainConversationReadingSubject = ConversationSubject;
 export type ReadingTarget = string | MainConversationReadingSubject;
 export type ConversationReadingState =
   ChatReadingState | GetMainConversationReadingResponse;
@@ -57,13 +59,13 @@ export function conversationReadingOptions(target: ReadingTarget) {
     queryKey:
       typeof target === "string"
         ? ["chat-reading", target]
-        : ["main-conversation-reading", target.subjectType, target.subjectId],
+        : ["main-conversation-reading", ...conversationKeyParts(target)],
     queryFn: async ({ signal }) => {
       try {
         if (typeof target !== "string") {
           const { data } = await getMainConversationReading(
             withLocalErrorSurface({
-              path: target,
+              ...conversationRequest(target),
               signal,
               throwOnError: true as const,
             }),
@@ -105,7 +107,7 @@ export async function markConversationRead(
   if (typeof target !== "string") {
     await postMainConversationRead(
       withLocalErrorSurface({
-        path: target,
+        ...conversationRequest(target),
         body,
         throwOnError: true as const,
       }),
@@ -128,7 +130,7 @@ export async function markConversationUnread(
   if (typeof target !== "string") {
     await postMainConversationUnread(
       withLocalErrorSurface({
-        path: target,
+        ...conversationRequest(target),
         body,
         throwOnError: true as const,
       }),

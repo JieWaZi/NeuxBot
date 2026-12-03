@@ -30,6 +30,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import "@/shared/i18n";
 import glassStyles from "@/shared/styles/window-glass.css?raw";
 import { useAppSceneWorkspace } from "@/shared/workspace/app-scene-workspace";
+import type { ChatPanelOwner } from "@/shared/workspace/chat-panel-navigation";
 import { useSceneWorkspace } from "@/shared/workspace/workspace-context";
 
 import { TooltipProvider } from "@/shared/ui/tooltip";
@@ -51,7 +52,6 @@ import type {
 import type * as PluginQueries from "@/modules/plugin/api/plugin-queries";
 import type * as WakerModule from "@/modules/waker";
 import type { ExecutorAttention } from "@/modules/workspaceattention";
-import { getWakerQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { ApiError } from "@/shared/api/errors";
 import type { AppModuleId } from "./app-navigation-model";
 import { TeamThreadPage } from "../pages/team-thread-page";
@@ -243,6 +243,7 @@ const latestChatFixture = vi.hoisted(() => ({
   historyBlocked: false,
   missingThread: false,
   missingChat: false,
+  showPanelEntries: false,
   latestChatId: undefined as string | undefined,
   details: new Map<
     string,
@@ -404,7 +405,10 @@ vi.mock("@/modules/team/api/channel-queries", () => ({
         {
           activityState: railActivityFixture.team,
           channel: { id: "team-1", name: "团队一" },
-          members: [],
+          members: [
+            { waker: { id: "waker-1", name: "伙伴一" } },
+            { waker: { id: "waker-2", name: "伙伴二" } },
+          ],
         },
         {
           activityState: "idle",
@@ -434,9 +438,33 @@ vi.mock("./partner-navigation-layout", async () => {
   const { SceneChromeHost, SceneChromePortalProvider } =
     await import("@/shared/ui/scene-chrome-portal");
   const { AppModuleRail } = await import("./app-module-rail");
+  const { ChatPanelContext, useChatPanelNavigation } =
+    await import("./use-chat-panel-navigation");
+  function ChatEntries() {
+    const { openChatLink } = useChatPanelNavigation();
+    return (
+      <>
+        <button
+          onClick={(event) =>
+            openChatLink(event, "/teams/team-1/threads/panel-thread")
+          }
+        >
+          从任务打开团队会话
+        </button>
+        <button
+          onClick={(event) =>
+            openChatLink(event, "/chats/waker-2-panel-chat?wakerId=waker-2")
+          }
+        >
+          从搜索打开伙伴二会话
+        </button>
+      </>
+    );
+  }
   return {
     PartnerNavigationLayout: ({
       children,
+      chatPanelOwner,
       notificationBell,
       renderTitlebar,
       sidebarToolbar,
@@ -458,6 +486,7 @@ vi.mock("./partner-navigation-layout", async () => {
         channel?: { id?: string; name?: string };
       }>;
       children: ReactNode;
+      chatPanelOwner?: ChatPanelOwner;
       notificationBell?: ReactNode;
       renderTitlebar?: (navigationToggle: ReactNode) => ReactNode;
       sidebarToolbar?: ReactNode;
@@ -528,6 +557,11 @@ vi.mock("./partner-navigation-layout", async () => {
               新建伙伴
             </button>
           </nav>
+          {latestChatFixture.showPanelEntries && (
+            <ChatPanelContext.Provider value={chatPanelOwner}>
+              <ChatEntries />
+            </ChatPanelContext.Provider>
+          )}
           {settingsSidebar}
           {moduleSidebar}
           {children}
@@ -857,6 +891,7 @@ describe("AppShell 伙伴导航", () => {
     latestChatFixture.historyBlocked = false;
     latestChatFixture.missingThread = false;
     latestChatFixture.missingChat = false;
+    latestChatFixture.showPanelEntries = false;
     latestChatFixture.latestChatId = undefined;
     latestChatFixture.details.clear();
     latestChatFixture.detailRequests.clear();
@@ -994,6 +1029,83 @@ describe("AppShell 伙伴导航", () => {
     await user.click(screen.getByRole("button", { name: "新建会话" }));
     expect(allContents({ name: "新会话" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "新建团队对话" })).toBeNull();
+  });
+
+  it("任务和搜索会话加入当前页签栏，主动选择伙伴才切换分组", async () => {
+    latestChatFixture.showPanelEntries = true;
+    const user = userEvent.setup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData<GetChannelThreadResponse>(
+      ["channel-thread", "team-1", "panel-thread"],
+      {
+        thread: { id: "panel-thread", title: "团队任务" },
+      },
+    );
+    const { router } = renderDataShell(
+      "/chats/panel-a?wakerId=waker-1",
+      TestRouteScene,
+      client,
+    );
+    const main = await findContent({ name: "伙伴一" });
+    await findContent({ name: "会话 panel-a" });
+
+    await user.click(
+      screen.getByRole("button", { name: "从任务打开团队会话" }),
+    );
+    expect(await findContent({ name: "团队任务" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(getContent({ name: "伙伴一" })).toBe(main);
+    expect(getContent({ name: "会话 panel-a" })).toBeVisible();
+    expect(router.state.location.pathname).toBe(
+      "/teams/team-1/threads/panel-thread",
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "从搜索打开伙伴二会话" }),
+    );
+    const result = await findContent({ name: "会话 waker-2-panel-chat" });
+    expect(result).toHaveAttribute("aria-selected", "true");
+    expect(getContent({ name: "团队任务" })).toBeVisible();
+    expect(getContent({ name: "伙伴一" })).toBe(main);
+    expect(router.state.location.pathname).toBe("/chats/waker-2-panel-chat");
+    await user.click(
+      screen.getByRole("button", { name: "从搜索打开伙伴二会话" }),
+    );
+    expect(allContents({ name: "会话 waker-2-panel-chat" })).toEqual([result]);
+
+    await user.click(getContent({ name: "团队任务" }));
+    await act(async () => router.navigate(-1));
+    expect(getContent({ name: "会话 waker-2-panel-chat" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(getContent({ name: "伙伴一" })).toBe(main);
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(
+      new URLSearchParams(router.state.location.search).get("wakerId"),
+    ).toBe("waker-1");
+
+    const identities = within(
+      screen.getByRole("navigation", { name: "伙伴头像栏" }),
+    );
+    await user.click(identities.getByRole("button", { name: "伙伴二" }));
+    expect(await findContent({ name: "伙伴二" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(queryContent({ name: "团队任务" })).toBeNull();
+    expect(queryContent({ name: "会话 panel-a" })).toBeNull();
+    await user.click(identities.getByRole("button", { name: "伙伴一" }));
+    expect(await findContent({ name: "团队任务" })).toBeVisible();
+    await user.click(getContent({ name: "会话 waker-2-panel-chat" }));
+    expect(getContent({ name: "伙伴一" })).toBeVisible();
+    await user.click(closeContent("会话 waker-2-panel-chat"));
+    expect(getContent({ name: "伙伴一" })).toBeVisible();
+    expect(queryContent({ name: "会话 waker-2-panel-chat" })).toBeNull();
   });
 
   it("暂时读取失败时保留固定伙伴，主会话确认已删除后关闭普通对话不会重建它", async () => {
@@ -1182,64 +1294,63 @@ describe("AppShell 伙伴导航", () => {
     ).not.toBeInTheDocument();
   });
 
-  it.each([
-    ["/chats/waker-2-chat?wakerId=waker-2", "/chat", "waker-2"],
-    ["/teams/team-1/threads/thread-1", "/teams/team-1", undefined],
-  ])(
-    "聊天加号复用未发送的新会话，离开后仍复用：%s",
-    async (entry, pathname, wakerId) => {
-      const user = userEvent.setup();
-      renderShell(entry);
-      const savedTab = screen.getByRole("tab", { selected: true });
+  it("伙伴聊天加号复用未发送的新会话，离开后仍复用", async () => {
+    const user = userEvent.setup();
+    const entry = "/chats/waker-2-chat?wakerId=waker-2";
+    renderShell(entry);
+    const savedTab = screen.getByRole("tab", { selected: true });
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
 
-      const trailing = document.querySelector<HTMLElement>(
-        "[data-scene-tab-trailing]",
-      );
-      expect(trailing).not.toBeNull();
-      if (!trailing) throw new Error("未找到聊天 Tab 的新会话入口");
-      await user.click(
-        within(trailing).getByRole("button", {
-          name: wakerId ? "新建会话" : "新建团队对话",
-        }),
-      );
+    const firstDraft = new URL(
+      within(activeRouteScene()).getByText(/^\/chat\?/).firstChild
+        ?.textContent ?? "",
+      "https://bot.test",
+    );
+    const draftId = firstDraft.searchParams.get("draftId");
+    expect(firstDraft.pathname).toBe("/chat");
+    expect(firstDraft.searchParams.get("wakerId")).toBe("waker-2");
+    expect(draftId).toBeTruthy();
+    expect(screen.getByText(entry)).not.toBeVisible();
 
-      const firstDraft = new URL(
-        within(activeRouteScene()).getByText(new RegExp(`^${pathname}\\?`))
-          .firstChild?.textContent ?? "",
-        "https://bot.test",
-      );
-      expect(firstDraft.pathname).toBe(pathname);
-      expect(firstDraft.searchParams.get("wakerId")).toBe(wakerId ?? null);
-      expect(firstDraft.searchParams.get("draftId")).toBeTruthy();
-      expect(screen.getByText(entry)).not.toBeVisible();
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(within(activeRouteScene()).getByText(/^\/chat\?/)).toHaveTextContent(
+      firstDraft.search,
+    );
+    await user.click(savedTab);
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(within(activeRouteScene()).getByText(/^\/chat\?/)).toHaveTextContent(
+      firstDraft.search,
+    );
+  });
 
-      await user.click(
-        screen.getByRole("button", {
-          name: wakerId ? "新建会话" : "新建团队对话",
-        }),
-      );
-      const nextDraft = new URL(
-        within(activeRouteScene()).getByText(new RegExp(`^${pathname}\\?`))
-          .firstChild?.textContent ?? "",
-        "https://bot.test",
-      );
-      expect(nextDraft.searchParams.get("draftId")).toBe(
-        firstDraft.searchParams.get("draftId"),
-      );
-      await user.click(savedTab);
-      await user.click(
-        screen.getByRole("button", {
-          name: wakerId ? "新建会话" : "新建团队对话",
-        }),
-      );
-      expect(
-        within(activeRouteScene()).getByText(new RegExp(`^${pathname}\\?`)),
-      ).toHaveTextContent(firstDraft.searchParams.get("draftId") ?? "missing");
-    },
-  );
+  it("团队聊天加号为每个独立草稿分配真实会话地址", async () => {
+    const user = userEvent.setup();
+    const teamMain = "/chat/main/team/team-1";
+    const draftAddress = /^\/chat\/main\/team\/team-1\/[0-9a-f]{32}$/;
+    renderShell(teamMain);
+
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    const firstDraft =
+      within(activeRouteScene()).getByText(draftAddress).firstChild
+        ?.textContent;
+    const firstTab = screen.getByRole("tab", { selected: true });
+    expect(firstDraft).toMatch(draftAddress);
+
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(
+      within(activeRouteScene()).getByText(draftAddress).firstChild
+        ?.textContent,
+    ).not.toBe(firstDraft);
+
+    await user.click(firstTab);
+    expect(
+      within(activeRouteScene()).getByText(draftAddress).firstChild
+        ?.textContent,
+    ).toBe(firstDraft);
+  });
 
   it.each(["模块入口", "伙伴列表"])(
-    "空白草稿经%s切回最近会话后仍保留",
+    "空白草稿经%s切回主会话后仍保留",
     async (entry) => {
       const user = userEvent.setup();
       renderShell("/chats/waker-2-chat?wakerId=waker-2");
@@ -1251,7 +1362,7 @@ describe("AppShell 伙伴导航", () => {
         await user.click(
           within(
             screen.getByRole("navigation", { name: "模块导航" }),
-          ).getByRole("button", { name: "伙伴" }),
+          ).getByRole("button", { name: "聊天" }),
         );
       } else {
         await user.click(
@@ -1649,7 +1760,13 @@ describe("AppShell 伙伴导航", () => {
       expect(
         screen.queryByRole("button", { name: "任务" }),
       ).not.toBeInTheDocument();
-      expect(getContent({ name: "主会话" })).toBeVisible();
+      const main = getContent({ name: "团队一" });
+      expect(main).toBeVisible();
+      expect(main).toHaveAccessibleDescription("主会话");
+      expect(main).not.toHaveTextContent("主会话");
+      expect(main.querySelectorAll("svg[data-companion-avatar]")).toHaveLength(
+        2,
+      );
     },
   );
 
@@ -1729,12 +1846,12 @@ describe("AppShell 伙伴导航", () => {
       1,
     );
     await user.click(screen.getByRole("button", { name: "关闭连接" }));
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
+    await user.click(screen.getByRole("button", { name: "聊天" }));
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "设置 Scene" })).toBeNull(),
     );
     expect(
-      await screen.findByText("/chat?wakerId=waker-1", { exact: true }),
+      await screen.findByText("/chat/main/waker/waker-1", { exact: true }),
     ).toBeVisible();
     await user.click(screen.getByRole("button", { name: "设置" }));
     expect(screen.getAllByRole("region", { name: "设置 Scene" })).toHaveLength(
@@ -2003,7 +2120,7 @@ describe("AppShell 伙伴导航", () => {
       screen.queryByText("/chats/chat-a?wakerId=waker-1"),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "添加内容" })).toBeNull();
-    expect(screen.getByRole("button", { name: "工作区" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "工作区" })).toBeNull();
   });
 
   it("依次关闭多个普通对话后，仅保留该伙伴主会话", async () => {
@@ -2061,11 +2178,11 @@ describe("AppShell 伙伴导航", () => {
 
     expect(screen.getByLabelText("通知容器")).toBeInTheDocument();
   });
-  it("伙伴模块入口没有已验证聊天时进入当前伙伴聊天入口", async () => {
+  it("伙伴模块入口打开当前伙伴主会话", async () => {
     const user = userEvent.setup();
     renderShell("/usage");
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
-    expect(await screen.findByText("/chat?wakerId=waker-1")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "聊天" }));
+    expect(await screen.findByText("/chat/main/waker/waker-1")).toBeVisible();
   });
   it("返回伙伴模块保持当前伙伴，不被其他伙伴的旧会话带走", async () => {
     storage.set(
@@ -2084,13 +2201,13 @@ describe("AppShell 伙伴导航", () => {
     await within(
       screen.getByRole("navigation", { name: "伙伴头像栏" }),
     ).findByRole("button", { name: "伙伴二" });
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
-    expect(await screen.findByText("/chat?wakerId=waker-2")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "聊天" }));
+    expect(await screen.findByText("/chat/main/waker/waker-2")).toBeVisible();
     expect(
       screen.queryByText("/chats/other-chat?wakerId=waker-1"),
     ).not.toBeInTheDocument();
   });
-  it("伙伴模块入口恢复已验证且团队仍存在的最近Thread", async () => {
+  it("伙伴模块入口打开记住的团队主会话", async () => {
     storage.set(
       "bot.partner-navigation",
       JSON.stringify({
@@ -2107,14 +2224,12 @@ describe("AppShell 伙伴导航", () => {
         ).getByRole("button", { name: "团队一" }),
       ).toBeVisible(),
     );
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
-    expect(
-      await screen.findByText("/teams/team-1/threads/remembered"),
-    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "聊天" }));
+    expect(await screen.findByText("/chat/main/team/team-1")).toBeVisible();
   });
 
   it.each(["/usage", "/teams/team-31/threads/recent-thread"])(
-    "最近团队不在首批列表时仍恢复有效Thread：%s",
+    "最近团队不在首批列表时仍打开该团队主会话：%s",
     async (entry) => {
       storage.set(
         "bot.partner-navigation",
@@ -2129,11 +2244,13 @@ describe("AppShell 伙伴导航", () => {
         screen.getByRole("navigation", { name: "伙伴头像栏" }),
       ).findByRole("button", { name: "团队一" });
       await user.click(screen.getByRole("button", { name: "用量统计" }));
-      await user.click(screen.getByRole("button", { name: "伙伴" }));
+      await user.click(screen.getByRole("button", { name: "聊天" }));
       await waitFor(() =>
-        expect(
-          screen.getByText("/teams/team-31/threads/recent-thread"),
-        ).toBeVisible(),
+        expect(screen.getByText("/chat/main/team/team-31")).toBeVisible(),
+      );
+      const main = await findContent({ name: "团队一" });
+      expect(main.querySelectorAll("svg[data-companion-avatar]")).toHaveLength(
+        2,
       );
     },
   );
@@ -2145,10 +2262,8 @@ describe("AppShell 伙伴导航", () => {
       screen.getByRole("navigation", { name: "伙伴头像栏" }),
     ).findByRole("button", { name: "团队一" });
     await user.click(screen.getByRole("button", { name: "用量统计" }));
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
-    expect(
-      await screen.findByText("/teams/team-1/threads/direct-thread"),
-    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "聊天" }));
+    expect(await screen.findByText("/chat/main/team/team-1")).toBeVisible();
   });
   it("直接进入伙伴聊天后最近目标从团队更新到伙伴", async () => {
     storage.set(
@@ -2162,14 +2277,12 @@ describe("AppShell 伙伴导航", () => {
     renderShell("/chats/current-chat?wakerId=waker-1");
     await findContent({ name: "会话 current-chat" });
     await user.click(screen.getByRole("button", { name: "用量统计" }));
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
-    expect(
-      await screen.findByText("/chats/current-chat?wakerId=waker-1"),
-    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "聊天" }));
+    expect(await screen.findByText("/chat/main/waker/waker-1")).toBeVisible();
   });
 
   it.each(["deleted-team", "deleted-thread"])(
-    "伙伴入口拒绝已删除的最近团队目标：%s",
+    "伙伴入口根据团队是否存在选择主会话：%s",
     async (kind) => {
       const teamId = kind === "deleted-team" ? "gone" : "team-1";
       latestChatFixture.missingThread = kind === "deleted-thread";
@@ -2185,12 +2298,16 @@ describe("AppShell 伙伴导航", () => {
       await within(
         screen.getByRole("navigation", { name: "伙伴头像栏" }),
       ).findByRole("button", { name: "伙伴一" });
-      await user.click(screen.getByRole("button", { name: "伙伴" }));
-      expect(await screen.findByText("/chat?wakerId=waker-1")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "聊天" }));
+      const destination =
+        kind === "deleted-team"
+          ? "/chat/main/waker/waker-1"
+          : "/chat/main/team/team-1";
+      expect(await screen.findByText(destination)).toBeVisible();
     },
   );
   it.each([false, true])(
-    "伙伴入口仅恢复经原Query验证的聊天（已删除=%s）",
+    "伙伴入口始终打开主会话（原普通会话已删除=%s）",
     async (missingChat) => {
       latestChatFixture.missingChat = missingChat;
       storage.set(
@@ -2202,14 +2319,8 @@ describe("AppShell 伙伴导航", () => {
       await within(
         screen.getByRole("navigation", { name: "伙伴头像栏" }),
       ).findByRole("button", { name: "伙伴一" });
-      await user.click(screen.getByRole("button", { name: "伙伴" }));
-      expect(
-        await screen.findByText(
-          missingChat
-            ? "/chat?wakerId=waker-1"
-            : "/chats/remembered-chat?wakerId=waker-1",
-        ),
-      ).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "聊天" }));
+      expect(await screen.findByText("/chat/main/waker/waker-1")).toBeVisible();
     },
   );
 
@@ -2324,90 +2435,53 @@ describe("AppShell 伙伴导航", () => {
     expect(latestChatFixture.detailRequests.get("slow")).toBe(1);
   });
 
-  it("来源直达可退回所属主会话，跨伙伴和资料页的导航仍按当前场景回退", async () => {
+  it("顶栏按页面历史前进后退并恢复同一主体的工作来源", async () => {
     const home = "/chat/main/waker/waker-1";
-    const source = `${home}?source=work-a`;
-    const other = "/chat/main/waker/waker-2";
+    const source = `${home}?source=work-a&publication=report-a`;
+    const details = "/wakers/waker-1/memory";
+    const settings = "/settings/general";
     const { router } = renderDataShell(
-      source,
+      home,
       TestRouteScene,
-      new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      }),
+      new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     );
     const user = userEvent.setup();
     const back = await screen.findByRole("button", { name: "后退" });
     const forward = screen.getByRole("button", { name: "前进" });
     const location = () =>
       router.state.location.pathname + router.state.location.search;
-    await user.click(back);
-    await waitFor(() => expect(location()).toBe(home));
-    await user.click(forward);
-    await waitFor(() => expect(location()).toBe(source));
-    await user.click(
-      within(screen.getByRole("navigation", { name: "伙伴头像栏" })).getByRole(
-        "button",
-        { name: "伙伴二" },
-      ),
-    );
-    await waitFor(() => expect(location()).toBe(other));
-    await user.click(back);
-    await waitFor(() => expect(location()).toBe(source));
-    await user.click(forward);
-    await waitFor(() => expect(location()).toBe(other));
-    await act(async () => {
-      await router.navigate("/wakers/waker-2/memory");
-    });
-    await user.click(back);
-    await waitFor(() => expect(location()).toBe(home));
     expect(back).toBeDisabled();
+    for (const page of [source, details, settings]) {
+      await act(async () => {
+        await router.navigate(page);
+      });
+    }
+    for (const page of [details, source, home]) {
+      await user.click(back);
+      await waitFor(() => expect(location()).toBe(page));
+    }
+    expect(back).toBeDisabled();
+    await user.click(forward);
+    await waitFor(() => expect(location()).toBe(source));
+    await act(async () => {
+      await router.navigate("/usage");
+    });
+    expect(forward).toBeDisabled();
   });
 
-  it("实体权威404跳过历史，原Chat404仍可回伙伴主会话", async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    renderShell("/chats/chat-a?wakerId=waker-1", false, client);
-    await findContent({ name: "会话 chat-a" });
-    const user = userEvent.setup();
-    await user.click(
-      await within(
-        screen.getByRole("navigation", { name: "伙伴头像栏" }),
-      ).findByRole("button", { name: "伙伴二" }),
+  it("直达工作来源可返回主体主会话", async () => {
+    const home = "/chat/main/waker/waker-1";
+    const { router } = renderDataShell(
+      `${home}?source=work-a`,
+      TestRouteScene,
+      new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     );
-    await findContent({ name: "伙伴二" });
-    expect(screen.getByRole("button", { name: "后退" })).toBeEnabled();
-    await act(async () => {
-      await client
-        .fetchQuery({
-          queryKey: getWakerQueryKey({ path: { wakerId: "waker-1" } }),
-          queryFn: async () => {
-            throw new ApiError("伙伴已删除", "NOT_FOUND", 404);
-          },
-          retry: false,
-        })
-        .catch(() => {});
+    await userEvent.click(await screen.findByRole("button", { name: "后退" }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(home);
+      expect(router.state.location.search).toBe("");
     });
     expect(screen.getByRole("button", { name: "后退" })).toBeDisabled();
-    act(() =>
-      client.setQueryData(getWakerQueryKey({ path: { wakerId: "waker-1" } }), {
-        waker: { id: "waker-1" },
-      }),
-    );
-    await act(async () => {
-      await client
-        .fetchQuery({
-          queryKey: getChatOptions({ path: { chatId: "chat-a" } }).queryKey,
-          queryFn: async () => {
-            throw new ApiError("聊天已删除", "NOT_FOUND", 404);
-          },
-          retry: false,
-        })
-        .catch(() => {});
-    });
-    expect(screen.getByRole("button", { name: "后退" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "后退" }));
-    expect(await findContent({ name: "伙伴一" })).toBeVisible();
   });
 
   it("历史中已解析的伙伴不因实体分页列表未包含而失效", async () => {
@@ -2433,22 +2507,18 @@ describe("AppShell 伙伴导航", () => {
     expect(screen.getByRole("button", { name: "后退" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "后退" }));
     await waitFor(() =>
-      expect(activeRouteScene()).toHaveTextContent(
-        "/chat/main/waker/waker-outside",
-      ),
+      expect(activeRouteScene()).toHaveTextContent("/chats/out-of-page"),
     );
   });
 
-  it("裸Chat Query解析后记住真实伙伴，切模块后伙伴入口恢复同一聊天", async () => {
+  it("裸Chat Query解析后记住真实伙伴，切模块后打开该伙伴主会话", async () => {
     renderShell("/chats/bare-b");
     await findContent({ name: "会话 bare-b" });
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "用量统计" }));
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
+    await user.click(screen.getByRole("button", { name: "聊天" }));
     await waitFor(() =>
-      expect(activeRouteScene()).toHaveTextContent(
-        "/chats/bare-b?wakerId=waker-2",
-      ),
+      expect(activeRouteScene()).toHaveTextContent("/chat/main/waker/waker-2"),
     );
   });
 
@@ -2552,7 +2622,7 @@ it("设置草稿阻止模块和分类离开，取消确认不卸载Scene，设�
   );
   await user.click(screen.getByRole("button", { name: "设置" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "伙伴" }));
+  await user.click(screen.getByRole("button", { name: "聊天" }));
   expect(
     screen.getByRole("region", { name: "设置 Scene", hidden: true }),
   ).toBeInTheDocument();
@@ -2565,7 +2635,7 @@ it("设置草稿阻止模块和分类离开，取消确认不卸载Scene，设�
   expect(screen.getByRole("textbox", { name: "IM配置草稿" })).toHaveValue(
     "未保存",
   );
-  await user.click(screen.getByRole("button", { name: "伙伴" }));
+  await user.click(screen.getByRole("button", { name: "聊天" }));
   await user.click(await screen.findByRole("button", { name: "放弃更改" }));
   await waitFor(() =>
     expect(

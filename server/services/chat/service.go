@@ -20,6 +20,18 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
+// DeletionOptions 界定随 Chat 删除的公开来源和最终数据库提交边界。
+type DeletionOptions struct {
+	// Scope 指明实际移除的公开会话和主体。
+	Scope controllers.ChatDeletionScope
+	// PreserveActive 拒绝删除仍活跃的 Chat，保留其原执行。
+	PreserveActive bool
+	// Check 复核已准备的聚合删除计划，发生变化时保留现有记录。
+	Check func(context.Context) error
+	// Commit 仅在文件准备完成后协调聚合删除事务。
+	Commit func(context.Context, func(context.Context) error) error
+}
+
 // Service 集中声明 Chat 对外提供的全部业务能力。
 //
 // 调用方只依赖这些稳定用例和公开结果，不需要理解 JSONL、SQLite 查询索引、
@@ -108,10 +120,12 @@ type Service interface {
 	DeleteChats(ctx context.Context, chatIDs []string) error
 	// DeleteChatsAtomically 让上层聚合事实与 Chat 索引在同一事务提交后再最终清理 staging。
 	DeleteChatsAtomically(ctx context.Context, chatIDs []string, finalize func(context.Context) error) error
+	// DeleteChatsAtomicallyChecked 在同一事务内先核对聚合依赖，再清理 Chat 索引并提交领域事实。
+	DeleteChatsAtomicallyChecked(ctx context.Context, chatIDs []string, options DeletionOptions, finalize func(context.Context) error) error
 	// DeleteProvisionalTeam 回滚未 ready 的 Team 聚合和可能只完成一部分的成员 Chat。
 	DeleteProvisionalTeam(ctx context.Context, threadID string, provisioningID string, chatIDs []string) error
 	// DeleteWakerChats 持有一次排他边界，将伙伴及相关团队 Chat 连同 finalize 的领域事实原子删除。
-	DeleteWakerChats(ctx context.Context, wakerID string, relatedChatIDs []string, prepare func([]string) (func() error, error), finalize func(context.Context) error) error
+	DeleteWakerChats(ctx context.Context, wakerID string, relatedChatIDs []string, prepare func([]string) (func() error, error), finalize func(context.Context) error, options ...DeletionOptions) error
 }
 
 // Module 是组合根同时交给查询入口和 Execution Core 的完整 Chat 模块。
@@ -170,6 +184,8 @@ type service struct {
 	stopExecution func(context.Context, string) error
 	// preserveIMAdmissions 在清理权威日志前保留已接纳的外部收件事实。
 	preserveIMAdmissions func(context.Context, []models.Execution) error
+	// preserveIMResults 在独占删除门内保存源日志尚未投递的 IM 结果。
+	preserveIMResults func(context.Context, []IMDeletionResult) error
 	// preserveOrdinaryOriginReports 核对普通会话的原结案收据，并返回可与删除原子提交的操作。
 	preserveOrdinaryOriginReports func(context.Context, []models.Chat, func(string, string) ([]eventlog.Record, error)) (func(context.Context) error, error)
 	// logStore 持久化每个对话的权威追加日志。
@@ -207,6 +223,8 @@ type Config struct {
 	ReviewDeleted func(string)
 	// BeforeRecovery 在处理原中断工作之前建立历史阅读事实。
 	BeforeRecovery func(context.Context, Module) error
+	// RecoverSourceExecution 交付已验证的公开来源结果，留给 Chat 统一提交执行终态。
+	RecoverSourceExecution SourceExecutionRecovery
 	// CloseIdleNativeThread 在过期清理中核对原生占用并仅关闭闲置连接。
 	CloseIdleNativeThread func(context.Context, string) error
 	// CloseNativeThread 在文件暂存前关闭目标会话的原生连接。
@@ -217,6 +235,8 @@ type Config struct {
 	StopExecution func(context.Context, string) error
 	// PreserveIMAdmissions 以权威回执补齐尚未挂接的 IM 收件。
 	PreserveIMAdmissions func(context.Context, []models.Execution) error
+	// PreserveIMResults 在删除源日志前将准确的终态结果保存到独立投递队列。
+	PreserveIMResults func(context.Context, []IMDeletionResult) error
 	// PreserveOrdinaryOriginReports 在日志暂存前核对已结案的待投报告。
 	PreserveOrdinaryOriginReports func(context.Context, []models.Chat, func(string, string) ([]eventlog.Record, error)) (func(context.Context) error, error)
 	// ResetUsageProjection 在权威分片清理后使旧用量投影失效。
@@ -230,6 +250,9 @@ type Config struct {
 	// QueryIndexes 提供全部可从 JSONL 重建的 SQLite 查询索引。
 	QueryIndexes QueryIndexDependencies
 }
+
+// SourceExecutionRecovery 核对原执行和接纳归属，返回领域是否接管结算及它确认的可选终态。
+type SourceExecutionRecovery func(context.Context, Journal, models.Chat, eventlog.ExecutionCreatedData) (*eventlog.ExecutionFinishedData, bool, error)
 
 // QueryIndexDependencies 汇集具有“可落后、可重建”语义的 Repository Controller。
 type QueryIndexDependencies struct {
@@ -307,6 +330,7 @@ func newService(config Config) (*service, error) {
 		prepareDelete:                 config.PrepareDelete,
 		stopExecution:                 config.StopExecution,
 		preserveIMAdmissions:          config.PreserveIMAdmissions,
+		preserveIMResults:             config.PreserveIMResults,
 		preserveOrdinaryOriginReports: config.PreserveOrdinaryOriginReports,
 		logStore:                      logStore,
 		projectController:             config.Projects,
@@ -319,10 +343,16 @@ func newService(config Config) (*service, error) {
 		subscriptions: subscriptions,
 	}
 	implementation.recovery = newRecoveryCoordinator(logStore, queryIndexes)
+	if config.RecoverSourceExecution != nil {
+		implementation.recovery.recoverSource = func(ctx context.Context, item models.Chat, input eventlog.ExecutionCreatedData) (*eventlog.ExecutionFinishedData, bool, error) {
+			return config.RecoverSourceExecution(ctx, implementation, item, input)
+		}
+	}
 	implementation.beforeRecovery = config.BeforeRecovery
 	queryIndexes.deleted = func(chatID string) {
 		subscriptions.closeChat(chatID)
 		implementation.forgetDeletedReading(chatID)
+		implementation.recovery.clearPendingSettlement(chatID)
 	}
 	if queryIndexes.reading != nil {
 		implementation.readingRepair = newReadingRepair()
@@ -386,6 +416,9 @@ func (m *service) Start(ctx context.Context) error {
 				m.readingRepair.isolated[diagnostic.ChatID] = true
 			} else {
 				delete(m.readingRepair.isolated, diagnostic.ChatID)
+			}
+			if _, pending := m.recovery.pendingSettlement(diagnostic.ChatID); pending {
+				m.enqueueReadingRepair(diagnostic.ChatID, true)
 			}
 		}
 	}

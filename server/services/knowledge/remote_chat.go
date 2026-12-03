@@ -98,12 +98,9 @@ func (p *remoteChatScope) client(ctx context.Context) (*remote.Custom, error) {
 		return nil, status_error.KnowledgeForbidden
 	}
 	if p.chat.ProjectID != "" {
-		project, err := p.service.config.Projects.Get(ctx, p.chat.ProjectID)
+		_, err := p.service.config.Projects.Get(ctx, p.chat.ProjectID)
 		if err != nil {
 			return nil, err
-		}
-		if project.WakerID != p.chat.WakerID {
-			return nil, status_error.KnowledgeForbidden
 		}
 	}
 	refs, err := p.service.agentReadResources(ctx, p.provider)

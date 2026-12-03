@@ -91,6 +91,36 @@ func TestHiddenEntryCreatesStandardChatAndPreservesInitialExecution(t *testing.T
 	}
 }
 
+func TestTeamOrdinaryChatUsesStandardChatAndTeamHistory(t *testing.T) {
+	manager := newMessageTestService(t, t.TempDir())
+	ctx := t.Context()
+	team, lead := "team-1", "waker-1"
+	if err := controllers.NewChannelController(manager.db).Create(ctx, models.Channel{ID: team, LeadWakerID: lead}, []models.ChannelMember{{ChannelID: team, WakerID: lead}}); err != nil {
+		t.Fatal(err)
+	}
+	options := WorkOptions{RuntimeID: agent.RuntimeIDCodex, PermissionLevel: agent.PermissionLevelAuto, SessionPolicy: constants.RuntimeSessionPolicyContinue}
+	first, err := manager.execution.Start(ctx, WorkIntent{ClientRequestID: "team-first", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: lead, TeamID: team}},
+		Input: WorkInput{Actor: "user", Content: "检查团队工作"}, Options: options})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForChatTerminal(t, manager, first.Chat.ID)
+	continued, err := manager.execution.Start(ctx, WorkIntent{Chat: ChatTarget{ChatID: first.Chat.ID},
+		Input: WorkInput{Actor: "user", SubmissionID: "team-next", Content: "继续已有会话"}, Options: options})
+	if err != nil || continued.Chat.ID != first.Chat.ID || continued.Chat.TeamID != team || continued.Execution.ID == first.Execution.ID {
+		t.Fatalf("team continuation left the original Chat: %+v %v", continued, err)
+	}
+	waitForChatTerminal(t, manager, first.Chat.ID)
+	teamHistory, err := manager.chats.ListChats(ctx, chatservice.ListChatsInput{TeamID: team, Limit: 10})
+	if err != nil || len(teamHistory.Resources) != 1 || teamHistory.Resources[0].ID != first.Chat.ID {
+		t.Fatalf("team history did not return the standard Chat: %+v %v", teamHistory, err)
+	}
+	partnerHistory, err := manager.chats.ListChats(ctx, chatservice.ListChatsInput{WakerID: lead, Limit: 10})
+	if err != nil || len(partnerHistory.Resources) != 0 {
+		t.Fatalf("team conversation leaked into the lead's personal history: %+v %v", partnerHistory, err)
+	}
+}
+
 type testChatInput struct {
 	// WakerID 是测试对话绑定的伙伴标识。
 	WakerID string

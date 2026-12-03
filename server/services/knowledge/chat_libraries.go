@@ -26,14 +26,11 @@ func (s *Service) ChatLibraries(ctx context.Context, chatID, wakerID string) ([]
 			return nil, err
 		}
 		wakerID = summary.Chat.WakerID
-		// 项目不是知识库授权来源，但真实Chat仍必须属于其持久伙伴。
+		// 知识库可用性按真实 Chat 的伙伴校验，已引用项目须存在。
 		if summary.Chat.ProjectID != "" {
-			project, err := s.config.Projects.Get(ctx, summary.Chat.ProjectID)
+			_, err := s.config.Projects.Get(ctx, summary.Chat.ProjectID)
 			if err != nil {
 				return nil, err
-			}
-			if project.WakerID != wakerID {
-				return nil, status_error.KnowledgeForbidden
 			}
 		}
 	}

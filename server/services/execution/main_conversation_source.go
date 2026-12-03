@@ -54,15 +54,15 @@ func (s *MainProjectScope) ValidateAvailable() error {
 	return nil
 }
 
-// CaptureMainProjectScope 在同一读事务内核对项目归属并冻结目录，供主会话选源和首次建源共用。
-func CaptureMainProjectScope(ctx context.Context, projects controllers.ProjectController, tx controllers.TransactionController, wakerID, projectID string) (*MainProjectScope, error) {
+// CaptureMainProjectScope 在同一读事务内读取工作区项目并冻结目录，供主会话选源和首次建源共用。
+func CaptureMainProjectScope(ctx context.Context, projects controllers.ProjectController, tx controllers.TransactionController, projectID string) (*MainProjectScope, error) {
 	if tx == nil {
 		return nil, status_error.ProjectServiceUnavailable
 	}
 	var scope *MainProjectScope
 	err := tx.Transaction(ctx, func(ctx context.Context) error {
 		var err error
-		scope, err = readProjectScope(ctx, projects, wakerID, projectID)
+		scope, err = readProjectScope(ctx, projects, projectID)
 		return err
 	})
 	if err != nil {
@@ -71,17 +71,14 @@ func CaptureMainProjectScope(ctx context.Context, projects controllers.ProjectCo
 	return scope, nil
 }
 
-// readProjectScope 按项目所有者读取目录关联；调用者决定是否随本次交办冻结事务快照。
-func readProjectScope(ctx context.Context, projects controllers.ProjectController, wakerID, projectID string) (*MainProjectScope, error) {
+// readProjectScope 读取工作区项目的目录关联；调用者决定是否随本次交办冻结事务快照。
+func readProjectScope(ctx context.Context, projects controllers.ProjectController, projectID string) (*MainProjectScope, error) {
 	if projects == nil {
 		return nil, status_error.ProjectServiceUnavailable
 	}
 	project, err := projects.Get(ctx, projectID)
 	if err != nil {
 		return nil, err
-	}
-	if project.WakerID != wakerID {
-		return nil, status_error.ProjectNotFound.WithParams(map[string]interface{}{"ProjectID": projectID})
 	}
 	directories, err := projects.ListDirectories(ctx, projectID)
 	if err != nil {
@@ -117,7 +114,7 @@ func (m *service) ensureMainConversationSource(ctx context.Context, intent WorkI
 	id := intent.Chat.ChatID
 	if scope.ProjectID != "" || scope.ProjectScope != nil {
 		snapshot := scope.ProjectScope
-		if snapshot == nil || snapshot.Project.ID != scope.ProjectID || snapshot.Project.WakerID != scope.WakerID {
+		if snapshot == nil || snapshot.Project.ID != scope.ProjectID {
 			return status_error.ChatDirectoryOwnershipInvalid
 		}
 	}
@@ -134,14 +131,33 @@ func (m *service) ensureMainConversationSource(ctx context.Context, intent WorkI
 	if m.dormantChats == nil {
 		return status_error.RuntimeUnavailable
 	}
+	if !m.createRequests.reserve(id) {
+		return status_error.CreateRequestInProgress
+	}
+	defer m.createRequests.release(id)
+	// 创建锁内重新读取，避免并发物化把先提交的来源日志当作失败草稿。
+	chat, err = m.journal.LoadExecutionChat(ctx, id)
+	if err == nil {
+		if !chat.HiddenFromWakerHistory || chat.WakerID != scope.WakerID || chat.ProjectID != scope.ProjectID {
+			return status_error.ChatDirectoryOwnershipInvalid
+		}
+		return nil
+	}
+	if !util.HasStatusCode(err, status_error.ChatNotFound) {
+		return err
+	}
 	state, err := m.resolveMessageChat(ctx, pendingMessage{
 		createChatID: id,
 		create:       &pendingChat{wakerID: scope.WakerID, projectID: scope.ProjectID, projectScope: scope.ProjectScope, workingDirectory: scope.WorkingDirectory, hiddenFromWakerHistory: true},
 		runtime:      runtimeSelection{RuntimeID: intent.Options.RuntimeID},
-		message:      userMessage{Text: intent.Input.Content},
+		entryPoint:   intent.Options.EntryPoint,
+		message:      userMessage{Actor: intent.Input.Actor, Text: intent.Input.Content},
 	}, "")
 	if err != nil {
 		return err
+	}
+	if err := ensureInitialExecutionWorkspace(state.workspaceDirectory, state.chat.ID, state.chat.WakerID, false); err != nil {
+		return status_error.ChatDirectoryOwnershipInvalid
 	}
 	_, err = m.dormantChats.CreateDormantChats(ctx, []chatservice.DormantChat{{Chat: state.chat, ProjectSources: state.projectSources}})
 	return err

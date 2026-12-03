@@ -161,6 +161,8 @@ const (
 	WorkflowWorkspaceInstructionFileName = "WORKFLOW_WORKSPACE.md"
 	// WorkflowResultsInstructionFileName 是节点结果提交协议的智能体上下文名。
 	WorkflowResultsInstructionFileName = "WORKFLOW_RESULTS.md"
+	// WorkflowWorkerActor 表示工作流节点派发的内部工作输入。
+	WorkflowWorkerActor = "workflow"
 	// WorkflowScriptsDirectoryName 保存工作流草稿及版本脚本副本。
 	WorkflowScriptsDirectoryName = "scripts"
 	// WorkflowStateDirectoryName 保存工作流跨运行的配置与状态。
@@ -531,7 +533,7 @@ const (
 	// LocalCORSAllowedHeaders 是桌面 Renderer 跨源访问 Core 时允许携带的请求头。
 	LocalCORSAllowedHeaders = "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, Accept, Origin, Cache-Control, X-Requested-With, Last-Event-ID, GinX-Lang-Header"
 	// LocalCORSAllowedMethods 是桌面 Renderer 跨源访问 Core 时允许使用的 HTTP 方法。
-	LocalCORSAllowedMethods = "POST, OPTIONS, GET, PUT, DELETE"
+	LocalCORSAllowedMethods = "POST, OPTIONS, GET, PUT, PATCH, DELETE"
 	// MessageToolSafeSummaryMaxRunes 是工具安全摘要单个文本字段的最大字符数。
 	MessageToolSafeSummaryMaxRunes = 120
 	// MessageToolSafeSummaryMaxInt 是工具安全摘要单个变更量字段的最大绝对值。
@@ -645,6 +647,9 @@ const IMDeliveryTextMaximumBytes = 200_000
 // IMPageSize 是管理列表每页默认条目数。
 const IMPageSize = 50
 
+// IMCommandWhitespace 是命令解析和 SQLite 队列共同使用的 Unicode White_Space 字符。
+const IMCommandWhitespace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
 // IMConnectionConfigurationResourceKind 标识影响投递资格的连接配置变化。
 const IMConnectionConfigurationResourceKind = "connection_configuration"
 
@@ -665,6 +670,18 @@ const IMBuiltinRuntimeKey = "bot_im"
 
 // IMBuiltinToolName 是统一发现与发送投递的内部工具。
 const IMBuiltinToolName = "im_delivery"
+
+// WorkflowMainOutputConnectorID 是工作流面向冻结主会话地址的内置投递身份。
+const WorkflowMainOutputConnectorID = "main_conversation_output"
+
+// WorkflowMainOutputToolName 是内置主会话输出工具。
+const WorkflowMainOutputToolName = "main_conversation_output"
+
+// WorkflowMainOutputStep 立即发送已获授权的独立步骤产物。
+const WorkflowMainOutputStep = "step"
+
+// WorkflowMainOutputConclusion 保留正文以便在整图终态统一投递。
+const WorkflowMainOutputConclusion = "conclusion"
 
 const (
 	// IMActionListTargets 查询当前获准聊天目录。
@@ -920,6 +937,21 @@ const ResourceCategoryMaximumNameLength = 120
 // WakerOnboardingActor 标识 Core 发起的伙伴建档输入。
 const WakerOnboardingActor = "waker_onboarding"
 
+const (
+	// WakerOnboardingStartedKey 标识建档回合的公开开始消息。
+	WakerOnboardingStartedKey = "\x00waker-onboarding-started"
+	// WakerOnboardingCompletedKey 标识档案保存后公开的完成消息。
+	WakerOnboardingCompletedKey = "\x00waker-onboarding-completed"
+	// WakerOnboardingLanguageContextName 标识本轮建档采用的界面语言。
+	WakerOnboardingLanguageContextName = "Onboarding language"
+	// WakerOnboardingEnglishLanguage 是英文界面传给建档回合的语言。
+	WakerOnboardingEnglishLanguage = "English"
+	// WakerOnboardingChineseLanguage 是中文界面传给建档回合的语言。
+	WakerOnboardingChineseLanguage = "Chinese (Simplified)"
+	// WakerOnboardingFirstRequestContextName 标识建档之后待处理的原用户问题。
+	WakerOnboardingFirstRequestContextName = "Queued first user request"
+)
+
 // ProfileDocumentAgentsFileName 是伙伴长期指令的固定文件名。
 const ProfileDocumentAgentsFileName = "AGENTS.md"
 
@@ -967,4 +999,6 @@ const (
 	WorkTicketEventTopic = "work-tickets"
 	// WorkTicketChangedEvent 表示原会话的工单查询需要刷新。
 	WorkTicketChangedEvent = "work-tickets.changed"
+	// TeamDelegationCandidatesContext 是本次团队工单可委派对象的事实字段。
+	TeamDelegationCandidatesContext = "Authorized team delegation candidates"
 )

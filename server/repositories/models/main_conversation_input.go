@@ -23,6 +23,8 @@ type MainConversationInput struct {
 	WorkChatID string `gorm:"size:32;not null;index:idx_main_input_work,priority:1;index:idx_main_input_open,priority:1,where:status != 'accepted' AND status != 'failed'"`
 	// RouterWakerID 是接纳时负责判断新消息的伙伴，直接发送到来源时为空。
 	RouterWakerID string `gorm:"size:32;not null;default:''"`
+	// MemberWakerID 记录用户显式点名的成员，供排队和发布时展示。
+	MemberWakerID string `gorm:"size:32;not null;default:''"`
 	// InputDigest 是待路由输入的原摘要，派工后保存已选接纳路径的摘要。
 	InputDigest string `gorm:"size:64;not null;default:''"`
 	// RoutedSource 是路由派工所选的范围，供首次物化已预留的工作 Chat。
@@ -35,12 +37,16 @@ type MainConversationInput struct {
 	SourceMessageID string `gorm:"size:32;not null"`
 	// PublicReplyID 是公开用户发言所引用的原消息标识。
 	PublicReplyID string `gorm:"size:32;not null"`
+	// ClarificationQuestionID 标记本次补充所接续的待答澄清。
+	ClarificationQuestionID string `gorm:"size:32;not null;default:''"`
 	// TicketReplyID 是执行层用于恢复工单关联的公开消息标识。
 	TicketReplyID string `gorm:"size:32;not null"`
 	// StartWork 表示入口已确定本轮需要创建工单。
 	StartWork bool `gorm:"not null"`
-	// PrivateSource limits this continuation and its pending text to the original Chat.
+	// PrivateSource 将续聊和待处理正文保留在原工作对话。
 	PrivateSource bool `gorm:"not null;default:false"`
+	// DefaultConversation 将待处理用户输入留在默认会话。
+	DefaultConversation bool `gorm:"not null;default:false"`
 	// EntryPoint 是主会话交办或来源续聊的原入口标记。
 	EntryPoint string `gorm:"size:32;not null"`
 	// PublicContent 是已经校验的公开消息正文。
@@ -57,10 +63,14 @@ type MainConversationInput struct {
 	Status constants.MainConversationInputStatus `gorm:"size:20;not null"`
 	// CommitStarted 表示此领取已到达 Chat 权威日志提交边界。
 	CommitStarted bool `gorm:"not null;default:false"`
+	// RestoreFailures 记录本阶段原生会话恢复失败的次数，重启后继续使用原重试预算。
+	RestoreFailures int `gorm:"not null;default:0"`
 	// CreatedAt 是 Core 持久接纳输入的 Unix 毫秒时间。
 	CreatedAt int64 `gorm:"not null;autoCreateTime:milli"`
 	// ErrorCode 是可展示的失败或对账错误标识。
 	ErrorCode string `gorm:"size:32;not null;default:''"`
+	// HistoryRemoved 隐藏已随主会话历史清理的输入回执，保留幂等身份。
+	HistoryRemoved bool `gorm:"not null;default:false"`
 }
 
 // MainConversationRoutedSource 描述一次已核准派工的来源范围。
@@ -69,7 +79,7 @@ type MainConversationRoutedSource struct {
 	Acknowledgment string `json:"acknowledgment,omitempty"`
 	// Shared 表示使用持久伙伴 Chat，复核时沿用其独立于单条输入的范围标识。
 	Shared bool `json:"shared,omitempty"`
-	// ProjectID 是伙伴项目标识，临时目录和受管工作区为空。
+	// ProjectID 是工作区项目标识，临时目录和受管工作区为空。
 	ProjectID string `json:"projectId,omitempty"`
 	// WorkingDirectory 是本次交办授权的真实目录。
 	WorkingDirectory string `json:"workingDirectory,omitempty"`
@@ -82,6 +92,12 @@ func (MainConversationInput) TableName() string { return "main_conversation_inpu
 
 // MainConversationInputOptions 保存主会话两个输入入口可选择的非凭据配置。
 type MainConversationInputOptions struct {
+	// PreviousDefaultChatID 是直接默认输入排队前的来源，保留原配置和附件暂存归属。
+	PreviousDefaultChatID string `json:"previousDefaultChatId,omitempty"`
+	// BusyInputMode 是主会话接纳时确定的忙碌输入策略。
+	BusyInputMode string `json:"busyInputMode,omitempty"`
+	// PlanBeforeLongWork 是主会话接纳时确定的执行前计划偏好。
+	PlanBeforeLongWork bool `json:"planBeforeLongWork,omitempty"`
 	// AccountID 是本机的账号配置标识。
 	AccountID string `json:"accountId,omitempty"`
 	// RuntimeID 是接纳时选中的智能体程序。
@@ -114,6 +130,16 @@ type MainConversationInputOptions struct {
 	SummaryModel string `json:"summaryModel,omitempty"`
 	// SummaryReasoning 是显式摘要交接所选推理强度。
 	SummaryReasoning string `json:"summaryReasoning,omitempty"`
+	// OnboardingLanguage 是这条输入触发伙伴建档时的界面语言。
+	OnboardingLanguage string `json:"onboardingLanguage,omitempty"`
+}
+
+// AttachmentChatID 返回接纳时暂存附件的来源，自动接力后仍按原归属回收。
+func (q MainConversationInput) AttachmentChatID() string {
+	if q.Options.PreviousDefaultChatID != "" {
+		return q.Options.PreviousDefaultChatID
+	}
+	return q.WorkChatID
 }
 
 // MainConversationInputReceipt 是公开队列回执，供提交、重投和恢复读取。
@@ -146,12 +172,20 @@ type MainConversationInputReceipt struct {
 	PublicReplyID string `json:"-"`
 	// RouterWakerID 在路由阶段标记尚无可公开的来源。
 	RouterWakerID string `json:"-"`
+	// MemberWakerID 是原公开交办点名的成员。
+	MemberWakerID string `json:"-"`
 	// TransferredReply 表示公开回执不包含已移交工单的接手来源标识。
 	TransferredReply bool `json:"-"`
-	// PrivateSource excludes a source-only continuation from public history.
+	// PrivateSource 表示仅在原工作对话中展示的续聊。
 	PrivateSource bool `json:"-"`
+	// DefaultConversation 将待处理回执限定在默认会话。
+	DefaultConversation bool `json:"-"`
 	// EntryPoint 是派工与来源直接续聊的可信接纳入口。
 	EntryPoint string `json:"-"`
+	// Onboarding 标识仍在等待建档后执行的已接纳消息。
+	Onboarding bool `json:"-"`
+	// HistoryRemoved 标记该请求已清理，仍用于阻止重复派发。
+	HistoryRemoved bool `json:"-"`
 }
 
 // Receipt 返回可公开的身份和当前交接结果。
@@ -165,6 +199,8 @@ func (q MainConversationInput) Receipt() MainConversationInputReceipt {
 		SubmissionID: q.Input.SubmissionID, PublicMessageID: q.PublicMessageID, ExecutionID: q.ExecutionID,
 		Status: status, Content: q.PublicContent, ErrorCode: q.ErrorCode, CreatedAt: q.CreatedAt,
 		RequestHash: q.RequestHash, SourceMessageID: q.SourceMessageID, PublicReplyID: q.PublicReplyID, RouterWakerID: q.RouterWakerID,
-		TransferredReply: q.EntryPoint == MainConversationTransferredReply, PrivateSource: q.PrivateSource, EntryPoint: q.EntryPoint,
+		MemberWakerID:    q.MemberWakerID,
+		TransferredReply: q.EntryPoint == MainConversationTransferredReply, PrivateSource: q.PrivateSource, DefaultConversation: q.DefaultConversation, EntryPoint: q.EntryPoint,
+		Onboarding: q.Options.OnboardingLanguage != "", HistoryRemoved: q.HistoryRemoved,
 	}
 }

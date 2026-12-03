@@ -9,6 +9,8 @@ import (
 type ChannelThread struct {
 	// AutomaticRunID 是服务端传入的原自动运行，不能从用户或模型正文绑定。
 	AutomaticRunID string `json:"-"`
+	// WorkflowWorker 标明此对话由工作流步骤持有，普通团队对话为空。
+	WorkflowWorker *ChannelWorkflowWorker `gorm:"serializer:json;type:text" json:"-"`
 	// ID 是 32 位无连字符 UUID。
 	ID string `gorm:"column:id;type:varchar(32);primaryKey;index:idx_thread_board_identity,priority:1;index:idx_thread_board_activity,priority:2,sort:desc;index:idx_thread_board_executor,priority:3,sort:desc;index:idx_thread_board_title,priority:2" json:"id"`
 	// ChannelID 是创建该对话的团队标识。
@@ -61,6 +63,14 @@ type ChannelThread struct {
 
 // TableName 返回团队对话使用的表名。
 func (ChannelThread) TableName() string { return "channel_threads" }
+
+// ChannelWorkflowWorker 保存团队执行中必须沿每个成员和负责人回合继承的步骤约束。
+type ChannelWorkflowWorker struct {
+	// ResultSchema 约束负责人最终回复的 JSON 结构，空值表示使用最终正文。
+	ResultSchema map[string]any `json:"resultSchema,omitempty"`
+	// WorkspaceReadOnly 保留运行接纳时的只读边界。
+	WorkspaceReadOnly bool `json:"workspaceReadOnly"`
+}
 
 // ChannelThreadMember 保存一位团队成员在团队对话中的固定 Chat 映射和可调执行配置。
 type ChannelThreadMember struct {

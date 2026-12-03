@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -22,27 +23,29 @@ import (
 
 const streamShards = 64
 
-// Store is the sole writer and reader for a managed root. Callers share this instance.
+// Store 负责读写同一个受管根目录的权威日志，同一进程的调用方共用实例。
 type Store struct {
-	// usageChanged publishes a committed Codex result to existing resource subscribers.
+	// usageChanged 向已有资源订阅发布已提交的 Codex 用量变更。
 	usageChanged atomic.Pointer[func()]
-	// root is the application-owned managed file directory.
+	// root 是应用所有的受管文件根目录。
 	root string
-	// catalog preserves the ordinary and team Chat path layout.
+	// catalog 定位普通和团队 Chat 的规范日志地址。
 	catalog *chatstorage.Catalog
-	// admissions serializes same-session claims across public and private streams.
+	// admissions 串行化同一原生会话在公开和私有日志中的接纳声明。
 	admissions [streamShards]sync.Mutex
-	// reverseMu serializes first-use recovery for inverse input queries.
+	// reverseMu 保护输入反向定位的恢复进度。
 	reverseMu sync.Mutex
-	// reverseReady marks initial reverse projection validation.
+	// reverseReady 表示当前索引已完成首轮反向覆盖检查。
 	reverseReady bool
-	// reverseEpoch ties reverse readiness to the currently opened database.
+	// reverseEpoch 记录反向覆盖检查对应的数据库代次。
 	reverseEpoch uint64
-	// indexes owns the disposable positioning database.
+	// reverseDeferred 保存各隔离 Chat 日志的最早重读时间。
+	reverseDeferred map[string]time.Time
+	// indexes 管理可从权威日志重建的定位数据库。
 	indexes indexDB
-	// chats serializes public logs by shard.
+	// chats 按分片串行读写公开 Chat 日志。
 	chats [streamShards]streamSlot
-	// natives serializes the independent native streams.
+	// natives 串行读写各规范原生日志分片。
 	natives [streamShards]streamSlot
 }
 
@@ -61,7 +64,6 @@ func NewStore(root string) (*Store, error) {
 	s.indexes.path = filepath.Join(s.root, indexFilename)
 	for i := range s.chats {
 		s.chats[i].indexes, s.natives[i].indexes = &s.indexes, &s.indexes
-		s.chats[i].store, s.natives[i].store = s, s
 	}
 	return s, nil
 }
@@ -251,6 +253,26 @@ func (s *Store) validateChatBatch(ctx context.Context, path string, idx *streamI
 				return status_error.ChatLogRecordInvalid
 			}
 			consumed[host] = true
+		case change.Steering != nil:
+			decision := change.Steering
+			input, err := findAdmittedInput(file, idx, inputs, decision.HostInvocationID)
+			if err != nil {
+				return err
+			}
+			old, err := idx.lookup("host <> '' AND host = ? AND kind = ?", decision.HostInvocationID, indexSteeringDecision)
+			if err != nil {
+				return err
+			}
+			if old.Cursor != 0 || input == nil || input.SteeredMessage == nil || changes[0].Steering != decision {
+				return status_error.ChatLogRecordInvalid
+			}
+			if decision.Accepted {
+				if len(changes) != 2 || !sameSteeredMessage(changes[1].Fact, input.SteeredMessage) {
+					return status_error.ChatLogRecordInvalid
+				}
+			} else if len(changes) != 1 {
+				return status_error.ChatLogRecordInvalid
+			}
 		case change.Message != nil:
 			m := change.Message
 			if m.Kind == agent.MessageNativeFinal {
@@ -270,6 +292,11 @@ func (s *Store) validateChatBatch(ctx context.Context, path string, idx *streamI
 		}
 	}
 	return nil
+}
+
+func sameSteeredMessage(a, b *agent.ChatFact) bool {
+	return a != nil && a.Type == b.Type && a.MessageID == b.MessageID && a.ExecutionID == b.ExecutionID &&
+		a.InvocationID == b.InvocationID && bytes.Equal(a.Data, b.Data)
 }
 
 func findAdmittedInput(file *os.File, idx *streamIndex, inputs map[string]*agent.HostInput, host string) (*agent.HostInput, error) {
@@ -378,10 +405,20 @@ func validChatChange(change agent.ConversationChange) bool {
 		if !validHostInput(*i) || !validID(i.ExecutionID) {
 			return false
 		}
+		if f := i.SteeredMessage; f != nil && (i.AssistantMessageID != "" || f.Type != constants.ChatEventTypeUserMessageCreated ||
+			f.ExecutionID != i.ExecutionID || !validID(f.MessageID)) {
+			return false
+		}
 		count++
 	}
 	if c := change.Consumption; c != nil {
 		if !validID(c.HostInvocationID) || !validNativeKey(c.Result) {
+			return false
+		}
+		count++
+	}
+	if decision := change.Steering; decision != nil {
+		if !validID(decision.HostInvocationID) {
 			return false
 		}
 		count++
@@ -420,8 +457,10 @@ func describe(row diskRow, where location, at int64) rowIndex {
 	case row.Terminal != nil:
 		result := row.Terminal.Result
 		r.Kind, r.Native = indexNativeTerminal, nativeRowID(result.Key)
-		if len(result.Turn.ConsumedInputIDs) == 1 && !slices.Contains(result.Unavailable, acpmeta.ReceiptConsumedInputsUnavailable) {
-			r.ConsumedAdapter = adapterRowID(result.Key.Session, result.Turn.ConsumedInputIDs[0])
+		if !slices.Contains(result.Unavailable, acpmeta.ReceiptConsumedInputsUnavailable) {
+			for _, id := range result.Turn.ConsumedInputIDs {
+				r.ConsumedAdapters = append(r.ConsumedAdapters, adapterRowID(result.Key.Session, id))
+			}
 		}
 		if row.Terminal.Body != nil {
 			r.Message = row.Terminal.Body.MessageID
@@ -482,10 +521,10 @@ func describe(row diskRow, where location, at int64) rowIndex {
 		switch m.Kind {
 		case agent.MessageNativeFragment:
 			r.Kind = indexAssistantMessage
-			r.Project, r.DisplayLink = m, true
+			r.DisplayLink = true
 		case agent.MessageNativeFinal:
 			r.Kind = indexTextReplace
-			r.Project, r.DisplayLink = m, true
+			r.DisplayLink = true
 		case agent.MessageComplete:
 			r.Kind = indexMessageComplete
 		}
@@ -496,6 +535,8 @@ func describe(row diskRow, where location, at int64) rowIndex {
 		r.Adapter = adapterRowID(row.Chat.Input.Session, row.Chat.Input.AdapterInputID)
 	case row.Chat.Consumption != nil:
 		r.Kind, r.Host = indexConsumption, row.Chat.Consumption.HostInvocationID
+	case row.Chat.Steering != nil:
+		r.Kind, r.Host = indexSteeringDecision, row.Chat.Steering.HostInvocationID
 	}
 	return r
 }

@@ -42,6 +42,107 @@ func TestMainActivityIncludesQueuedInputUntilSettled(t *testing.T) {
 	}
 }
 
+func TestMainActivityTracksQueuedAndReturningDelegation(t *testing.T) {
+	ctx := t.Context()
+	hub := events.New()
+	t.Cleanup(hub.Close)
+	db := WithEventPublisher(newTestDB(t), hub)
+	conversations := NewMainConversationController(db)
+	tickets := NewWorkTicketController(db)
+	sender, err := conversations.Ensure(ctx, "waker", "sender")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient, err := conversations.Ensure(ctx, "waker", "recipient")
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderWork, err := conversations.ReserveWork(ctx, sender.ID, "sender", "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipientWork, err := conversations.ReserveWork(ctx, recipient.ID, "recipient", "delegated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := models.WorkTicket{ID: "parent", OriginKind: constants.WorkTicketOriginMain, OriginID: sender.ID,
+		WorkChatID: senderWork.WorkChatID, OwnerWakerID: "sender", Status: constants.WorkTicketStatusActive, CurrentExecutionID: "initial"}
+	if err := tickets.CreateTicket(ctx, &parent); err != nil {
+		t.Fatal(err)
+	}
+	board := hub.Subscribe("work-board", eventsResource("global", ""))
+	t.Cleanup(board.Close)
+	child := models.WorkTicket{ID: "child", ParentTicketID: parent.ID, OriginKind: constants.WorkTicketOriginMain, OriginID: recipient.ID,
+		WorkChatID: recipientWork.WorkChatID, OwnerWakerID: "recipient", Status: constants.WorkTicketStatusActive}
+	transaction := NewTransactionController(dbhelper.NewGormTransactionManager(db))
+	if err := transaction.Transaction(ctx, func(tx context.Context) error {
+		if err := tickets.CreateTicket(tx, &child); err != nil {
+			return err
+		}
+		select {
+		case <-board.Events:
+			t.Fatal("received work board change before commit")
+		default:
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-board.Events:
+		if event.Type != "work-board.changed" {
+			t.Fatalf("unexpected work board change: %+v", event)
+		}
+	default:
+		t.Fatal("queued delegation did not invalidate the work board")
+	}
+	check := func(senderPending, recipientPending bool, recipientRunning int64) {
+		t.Helper()
+		facts, err := mainWorkCounts(db, []string{"sender", "recipient", "unrelated"})
+		if err != nil || facts["sender"].HasPendingInput != senderPending ||
+			facts["recipient"].HasPendingInput != recipientPending || facts["recipient"].RunningCount != recipientRunning ||
+			facts["unrelated"].HasPendingInput {
+			t.Fatalf("unexpected delegation activity: %+v, %v", facts, err)
+		}
+	}
+	check(false, true, 0)
+
+	waiting := parent
+	waiting.Status, waiting.AwaitingDelegationReturns = constants.WorkTicketStatusWaiting, true
+	if err := tickets.ChangeTicket(ctx, parent, waiting); err != nil {
+		t.Fatal(err)
+	}
+	check(true, true, 0)
+
+	running := child
+	running.CurrentExecutionID, running.Generation = "run", 1
+	if err := tickets.ChangeTicket(ctx, child, running); err != nil {
+		t.Fatal(err)
+	}
+	chat := models.Chat{ID: recipientWork.WorkChatID, WakerID: "recipient", HiddenFromWakerHistory: true, ActiveExecutionID: "run"}
+	if err := db.Create(&chat).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(true, false, 1)
+
+	blocked := running
+	blocked.Status = constants.WorkTicketStatusBlocked
+	if err := tickets.ChangeTicket(ctx, running, blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&chat).UpdateColumn("active_execution_id", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	check(true, false, 0)
+
+	reported := waiting
+	reported.AwaitingDelegationReturns = false
+	if err := tickets.ChangeTicket(ctx, waiting, reported); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false, 0)
+}
+
 func TestMainActivityKeepsMainOriginAfterPublicInputRemoval(t *testing.T) {
 	ctx := t.Context()
 	db := newTestDB(t)
@@ -241,6 +342,7 @@ func TestMainActiveWorkPublicationsUseOneIndexedBatch(t *testing.T) {
 		messages = append(messages, models.MainConversationMessage{
 			ID: "input-" + id, ConversationID: "main", Role: string(constants.MessageRoleUser),
 			Sequence: int64(2*i + 1), SourceChatID: id, SourceExecutionID: "execution-" + id,
+			DefaultConversation: i%3 == 1,
 		})
 		if i%2 == 1 {
 			messages = append(messages, models.MainConversationMessage{
@@ -285,7 +387,7 @@ func TestMainActiveWorkPublicationsUseOneIndexedBatch(t *testing.T) {
 			t.Fatalf("%d sources returned %d activities using %d queries: %v", count, len(active), len(log.Statements), err)
 		}
 		for i, work := range active {
-			if work.WorkChatID != ids[i] || work.InputMessageID != "input-"+ids[i] || work.HasPublicReply != (i%2 == 1) {
+			if work.WorkChatID != ids[i] || work.InputMessageID != "input-"+ids[i] || work.HasPublicReply != (i%2 == 1) || work.DefaultConversation != (i%3 == 1) {
 				t.Fatalf("wrong publication state for work %s: %+v", ids[i], work)
 			}
 		}
@@ -305,6 +407,41 @@ func TestMainActiveWorkPublicationsUseOneIndexedBatch(t *testing.T) {
 		}
 		if !indexed {
 			t.Fatalf("%d sources did not select by execution identity: %+v", count, plan)
+		}
+	}
+}
+
+func TestMainActiveResumeKeepsExactDefaultInput(t *testing.T) {
+	db := newTestDB(t)
+	confirmed := int64(1)
+	for _, row := range []any{
+		&models.MainConversationWork{ConversationID: "main", WorkChatID: "real-work", WakerID: "partner", ScopeKey: "real"},
+		&models.MainConversationWork{ConversationID: "main", WorkChatID: "other-work", WakerID: "partner", ScopeKey: "other"},
+		&models.Chat{ID: "real-work", WakerID: "partner", HiddenFromWakerHistory: true, ActiveExecutionID: "resumed"},
+		&models.Chat{ID: "other-work", WakerID: "partner", HiddenFromWakerHistory: true, ActiveExecutionID: "other-resumed"},
+		&models.MainConversationMessage{ID: "earlier", ConversationID: "main", Role: string(constants.MessageRoleUser), Sequence: 1, SourceChatID: "real-work"},
+		&models.MainConversationMessage{ID: "exact-user", ConversationID: "main", Role: string(constants.MessageRoleUser), Sequence: 2,
+			SourceChatID: "real-work", DefaultConversation: true},
+		&models.WorkTicketInput{ExecutionID: "resumed", OriginKind: constants.WorkTicketOriginMain, OriginID: "main", WorkChatID: "real-work", SubmissionID: "resume",
+			MessageID: "internal-resume", MainReplyMessageID: "exact-user", ConfirmedAt: &confirmed},
+		&models.WorkTicketInput{ExecutionID: "other-resumed", OriginKind: constants.WorkTicketOriginMain, OriginID: "main", WorkChatID: "other-work", SubmissionID: "other-resume",
+			MessageID: "other-internal", MainReplyMessageID: "exact-user", ConfirmedAt: &confirmed},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	active, err := NewMainConversationController(db).ActiveWork(t.Context(), "main")
+	if err != nil || len(active) != 2 {
+		t.Fatalf("unexpected active work: %+v, %v", active, err)
+	}
+	for _, work := range active {
+		if work.WorkChatID == "real-work" {
+			if work.InputMessageID != "exact-user" || !work.DefaultConversation {
+				t.Fatalf("resume lost its default input: %+v", work)
+			}
+		} else if work.InputMessageID != "" || work.DefaultConversation {
+			t.Fatalf("another source acquired a default input: %+v", work)
 		}
 	}
 }

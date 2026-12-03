@@ -14,6 +14,8 @@ type DeleteMainConversationMessage struct {
 	SubjectType string `in:"path" name:"subjectType" validate:"required,oneof=waker team"`
 	// 主体标识
 	SubjectID string `in:"path" name:"subjectId" validate:"required,max=32"`
+	// 独立团队会话
+	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 	// 消息标识
 	MessageID string `in:"path" name:"messageId" validate:"required,max=32"`
 }
@@ -33,7 +35,7 @@ func (*DeleteMainConversationMessage) Path() string {
 // @err[DatabaseBusy][50300001001][数据库暂忙]
 // @err[InternalServerError][50000000001][无法移除消息]
 func (d *DeleteMainConversationMessage) Output(ctx *gin.Context) (interface{}, error) {
-	if err := global.MainConversationService.RemoveMessage(ctx.Request.Context(), d.SubjectType, d.SubjectID, d.MessageID); err != nil {
+	if err := global.MainConversationService.RemoveMessage(selectConversation(ctx.Request.Context(), d.SubjectType, d.SubjectID, d.ConversationID), d.SubjectType, d.SubjectID, d.MessageID); err != nil {
 		return nil, ginx.WithStack(err)
 	}
 	return ginx.CommonSuccessResponse(), nil

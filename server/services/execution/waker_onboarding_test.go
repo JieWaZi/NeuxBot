@@ -24,6 +24,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
+	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"github.com/shrewx/ginx/pkg/conf"
 	"github.com/shrewx/ginx/pkg/dbhelper"
 )
@@ -57,7 +58,7 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 	wakers := controllers.NewWakerController(database)
 	profiles := controllers.NewProfileDocumentController(database)
 	chatID := (requestidempotency.Identity{ID: "partner"}).ResourceID("chat", "partner")
-	chat := models.Chat{ID: chatID, WakerID: "partner"}
+	chat := models.Chat{ID: chatID, WakerID: "partner", HiddenFromWakerHistory: true}
 	if err := wakers.Create(ctx, models.Waker{
 		ID: chat.WakerID, Name: "Partner", Bio: "An overview", OnboardingStatus: constants.WakerOnboardingStatusPending, OnboardingChatID: chatID,
 	}); err != nil {
@@ -75,14 +76,22 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	tx := controllers.NewTransactionController(dbhelper.NewGormTransactionManager(database))
+	main := mainconversation.New(controllers.NewMainConversationController(database), tx, wakers, nil)
+	work, err := main.ReserveExactWork(ctx, "waker", chat.WakerID, chat.WakerID, mainconversation.DefaultWorkScope, chat.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	core := &service{
 		wakerController: wakers, profileController: profiles,
 		onboardingCommands:     controllers.NewAgentCommandController(database),
-		onboardingTransactions: controllers.NewTransactionController(dbhelper.NewGormTransactionManager(database)),
+		onboardingTransactions: tx,
+		onboardingPublications: main,
 		elicitations:           newElicitationCoordinator(journal, hub),
 	}
 	var stable, transient []agent.Instruction
-	bindings, err := core.prepareWakerOnboarding(ctx, chat, "first", pendingMessage{}, &stable, &transient)
+	setup := pendingMessage{message: userMessage{Actor: constants.WakerOnboardingActor}, entryPoint: MainConversationEntryPoint}
+	bindings, err := core.prepareWakerOnboarding(ctx, chat, "first", setup, &stable, &transient)
 	if err != nil || len(bindings) != 2 || len(stable) != 1 || !strings.Contains(stable[0].Content, "An overview") || len(transient) != 0 {
 		t.Fatalf("initial setup scope = %+v, instructions = %+v %+v, error = %v", bindings, stable, transient, err)
 	}
@@ -138,6 +147,9 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 		if documents, err := profiles.ListWakerDocuments(ctx, waker.ID); err != nil || len(documents) != 0 {
 			t.Fatalf("unconfirmed document became authoritative: %+v, %v", documents, err)
 		}
+		if rows, _, err := main.Messages(ctx, work.ConversationID, 0, 10); err != nil || len(rows) != 0 {
+			t.Fatalf("uncommitted profile produced a main publication: %+v %v", rows, err)
+		}
 		select {
 		case event := <-changes.Events:
 			t.Fatalf("uncommitted data emitted %v", event)
@@ -176,7 +188,7 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 			t.Fatalf("blank %s = %v", field, err)
 		}
 	}
-	if _, err := core.saveWakerProfile(ctx, models.Chat{ID: "other-chat", WakerID: chat.WakerID}, request); !errors.Is(err, status_error.AgentContextUnauthorized) {
+	if _, err := core.saveWakerProfile(ctx, models.Chat{ID: "other-chat", WakerID: chat.WakerID}, "first", "", request); !errors.Is(err, status_error.AgentContextUnauthorized) {
 		t.Fatalf("cross-chat save = %v", err)
 	}
 
@@ -190,7 +202,7 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 	}
 	core.elicitations = newElicitationCoordinator(journal, hub)
 	stable, transient = nil, nil
-	bindings, err = core.prepareWakerOnboarding(ctx, chat, "next", pendingMessage{}, &stable, &transient)
+	bindings, err = core.prepareWakerOnboarding(ctx, chat, "next", setup, &stable, &transient)
 	if err != nil || len(bindings) != 2 || len(transient) != 1 ||
 		!strings.Contains(transient[0].Content, `"role":["review","sources"]`) ||
 		!strings.Contains(transient[0].Content, "Check release notes") ||
@@ -214,6 +226,10 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 	replay, err := bindings[0].Call(ctx, request)
 	if err != nil || !replay.Replayed || replay.CommandID != saved.CommandID {
 		t.Fatalf("save replay = %+v, %v", replay, err)
+	}
+	if rows, _, err := main.Messages(ctx, work.ConversationID, 0, 10); err != nil || len(rows) != 1 ||
+		rows[0].SourceExecutionID != "next" || rows[0].Content != "伙伴设置成功" {
+		t.Fatalf("missing or duplicate main completion publication: %+v %v", rows, err)
 	}
 	changed := request
 	changed.Params = maps.Clone(request.Params)
@@ -521,12 +537,12 @@ func TestWakerOnboardingRejectsNativeProseWithoutStructuredInterview(t *testing.
 	}
 	accepted, err := manager.execution.Start(ctx, WorkIntent{
 		ClientRequestID: wakerID,
-		Chat:            ChatTarget{Create: &CreateChatSpec{WakerID: wakerID}},
+		Chat:            ChatTarget{Create: &CreateChatSpec{WakerID: wakerID, HiddenFromWakerHistory: true}},
 		Input:           WorkInput{Actor: constants.WakerOnboardingActor, Content: "Ask through the question card"},
-		Options:         WorkOptions{RuntimeID: constants.RuntimeIDCodex, Model: "fixture-model", PermissionLevel: constants.PermissionLevelDefault},
+		Options:         WorkOptions{RuntimeID: constants.RuntimeIDCodex, Model: "fixture-model", PermissionLevel: constants.PermissionLevelDefault, EntryPoint: MainConversationEntryPoint},
 		Admission:       constants.ExecutionAdmissionCommitBeforeDispatch,
 	})
-	if err != nil || accepted.Chat.ID != chatID {
+	if err != nil || accepted.Chat.ID != chatID || !accepted.Chat.HiddenFromWakerHistory {
 		t.Fatalf("kickoff = %+v, %v", accepted, err)
 	}
 	waitForChatTerminal(t, manager, chatID)
@@ -536,4 +552,22 @@ func TestWakerOnboardingRejectsNativeProseWithoutStructuredInterview(t *testing.
 		messages[1].Status != constants.ExecutionStatusFailed {
 		t.Fatalf("plain-text response incorrectly completed setup: %+v, %v", messages, err)
 	}
+
+	next := WorkIntent{
+		Chat:      ChatTarget{ChatID: chatID},
+		Input:     WorkInput{Actor: string(constants.ChannelMessageActorUser), Content: "Continue the conversation"},
+		Options:   WorkOptions{RuntimeID: constants.RuntimeIDCodex, Model: "fixture-model", PermissionLevel: constants.PermissionLevelDefault, EntryPoint: MainConversationEntryPoint},
+		Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
+	}
+	if _, err := manager.execution.Start(ctx, next); !errors.Is(err, status_error.WakerOnboardingIncomplete) {
+		t.Fatalf("ordinary input entered a pending setup: %v", err)
+	}
+	if err := manager.wakers.CompleteOnboarding(ctx, wakerID, chatID, models.Waker{}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := manager.execution.Start(ctx, next)
+	if err != nil || result.Chat.ID != chatID {
+		t.Fatalf("ordinary input did not reuse the finished setup Chat: %+v, %v", result, err)
+	}
+	waitForChatTerminal(t, manager, chatID)
 }

@@ -116,6 +116,10 @@ type Chat struct {
 	ID string `gorm:"index:idx_chat_retention,priority:3;index:idx_chat_pending_id,where:active_execution_id <> '' AND (waiting_approval = 1 OR waiting_elicitation = 1);index:idx_chat_pending_waker,priority:2,where:active_execution_id <> '' AND (waiting_approval = 1 OR waiting_elicitation = 1);index:idx_chat_board_count,priority:2;index:idx_chat_board_executor_count,priority:3;index:idx_chat_board_terminal_count,priority:4,where:active_execution_id = '';column:id;type:varchar(32);primaryKey;index:idx_chat_board_identity,priority:1;index:idx_chat_board_activity,priority:2,sort:desc;index:idx_chat_board_executor,priority:3,sort:desc;index:idx_chat_board_title,priority:2" json:"id"`
 	// WakerID 是对话永久绑定的伙伴标识。
 	WakerID string `gorm:"index:idx_chat_pending_waker,priority:1;index:idx_chat_board_count,priority:3;index:idx_chat_board_executor_count,priority:1;index:idx_chat_board_terminal_count,priority:2,where:active_execution_id = '';index:idx_chat_board_identity,priority:2;column:waker_id;type:varchar(32);not null;index;index:idx_chat_board_executor,priority:1" json:"wakerId"`
+	// TeamID 是普通会话所属的团队，WakerID 仍定位实际执行伙伴。
+	TeamID string `gorm:"size:32;not null;default:'';index" json:"teamId,omitempty"`
+	// TeamConversation 表示列表项打开团队的公开对话。
+	TeamConversation bool `gorm:"-" json:"teamConversation,omitempty"`
 	// ProjectID 是首次发送时选择的项目标识，临时文件夹对话为空。
 	ProjectID string `gorm:"column:project_id;type:varchar(32);not null;default:'';index" json:"projectId,omitempty"`
 	// ProjectName 是首次发送时冻结的项目展示名称或临时文件夹名称。

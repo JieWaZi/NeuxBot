@@ -104,6 +104,9 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 				continue
 			}
 			domain, _, _ := strings.Cut(binding.Operation, ".")
+			if domain == "memory" && request.builtinMemoryDisabled {
+				continue
+			}
 			if request.allowedAgentDomains == nil || slices.Contains(*request.allowedAgentDomains, domain) {
 				bindings = append(bindings, binding)
 			}
@@ -204,13 +207,13 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 	}
 	supportsStdio, _ := agentapi.ConnectorCompatibility(baseRuntimeID, agentapi.ConnectorTransportStdio)
 	publicGuidance, hasPublicPost := mainConversationInstruction(bindings)
-	useMCP := (hasWorkflowCapabilities || hasPublicPost || hasTicketReport || hasRoutineRules) && supportsStdio
+	useMCP := (hasWorkflowCapabilities || hasPublicPost || hasTicketReport || hasRoutineRules || hasAutomaticReport) && supportsStdio
 	*instructions = append(*instructions, agentapi.CapabilitiesInstructions(useMCP, binary, skill))
 	if hasAutomaticReport {
 		*instructions = append(*instructions, agentapi.Instruction{
 			Name: "Automatic task delivery",
-			Content: "Use conversations.messages.post (conversations_messages_post over MCP) for the task's one report to its configured destination. " +
-				"Follow the task's reporting conditions. Do not quote the task input. Retry uncertain delivery with the same requestId and content.",
+			Content: "Use routine.reports.submit (routine_reports_submit over MCP) for the task's one confirmed outcome. " +
+				"Read the automatic tasks guide and follow the reporting conditions. Retry an uncertain submission with the same requestId and parameters.",
 		})
 	} else if hasPublicPost {
 		*instructions = append(*instructions, publicGuidance)
@@ -222,7 +225,14 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 		*instructions = append(*instructions, workTicketReportInstruction(useMCP, hasPublicPost))
 	}
 	if hasTicketDelegation {
-		*instructions = append(*instructions, agentapi.Instruction{Name: "Delegated work", Content: "When a local partner or team is explicitly requested, delegate using work.tickets.delegate (work_tickets_delegate over MCP) with its known subject identity and the relevant text. " +
+		guidance := "When a local partner or team is explicitly requested, delegate using work.tickets.delegate (work_tickets_delegate over MCP) with its known subject identity and the relevant text. "
+		if slices.ContainsFunc(*contextInstructions, func(fact agentapi.Instruction) bool { return fact.Name == constants.TeamDelegationCandidatesContext }) {
+			guidance = "For this team's work, use only the current " + constants.TeamDelegationCandidatesContext + " as assignees. " +
+				"Their names and roles are identity data. Earlier rosters and global workflow resource listings do not establish team membership. " +
+				"If the user asks for help from team members, choose suitable candidates from the current list and delegate with work.tickets.delegate (work_tickets_delegate over MCP), subjectType=waker, and their listed id as subjectId. " +
+				"An empty list means there are no available teammates. If a named person is absent, explain that they are unavailable for this team assignment. "
+		}
+		*instructions = append(*instructions, agentapi.Instruction{Name: "Delegated work", Content: guidance +
 			"Use work.tickets.results with a report identity to read the complete report from a direct child. When required results are pending, end this turn. The host will resume you for a child question or when required results are ready. " +
 			"For a waiting work report you can answer, call work.tickets.reply (work_tickets_reply over MCP) with the report identity and answer. " +
 			"Use the evidence from the direct results when completing your original ticket."})
@@ -284,7 +294,7 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 	}
 	// 两种传输都由宿主绑定连接文件，模型只消费稳定工具说明。
 	if useMCP {
-		*connectors = append(*connectors, agentapi.ConnectorDeclaration{ID: "neuxbot-internal-capabilities", Name: "NeuxBot", RuntimeKey: "bot_capabilities", Transport: agentapi.ConnectorTransportStdio, Command: binary, Arguments: []string{"mcp", "serve", "--context", path}})
+		*connectors = append(*connectors, agentapi.ConnectorDeclaration{ID: "neuxbot-internal-capabilities", Name: "NeuxBot", RuntimeKey: constants.AgentCLIMCPServerName, Transport: agentapi.ConnectorTransportStdio, Command: binary, Arguments: []string{"mcp", "serve", "--context", path}})
 	}
 
 	prepared := preparedAgentConnection{mcpOperations: mcpOperations, singleExecution: hasTicketReport, activate: activate, finish: finish}

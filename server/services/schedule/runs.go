@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,7 +22,6 @@ import (
 	workflowinput "github.com/JieWaZi/NeuxBot/server/internal/workflow/input"
 	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
-	channelservice "github.com/JieWaZi/NeuxBot/server/services/channel"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/JieWaZi/NeuxBot/server/services/workflow"
@@ -111,7 +111,7 @@ func (s *Service) Admit(ctx context.Context, command AdmissionCommand) (RunView,
 			return RunView{}, status_error.AutomaticTaskAdmissionRevoked
 		}
 		if run.ConfigurationRevision != task.ConfigurationVersion || !task.Enabled {
-			if err := s.interrupt(ctx, &run); err != nil {
+			if err := s.interrupt(ctx, run); err != nil {
 				return RunView{}, err
 			}
 			return RunView{}, status_error.AutomaticTaskAdmissionRevoked
@@ -183,11 +183,7 @@ func (s *Service) Admit(ctx context.Context, command AdmissionCommand) (RunView,
 			run.Configuration.WorkflowRevisionPolicy = constants.WorkflowRevisionPolicyPinned
 			run.ExecutionID = ""
 		} else if run.Configuration.ChannelID != "" {
-			members, err := s.resolveTeamConfiguration(ctx, run.Configuration, false)
-			configurationError = err
-			if err == nil {
-				run.Configuration.MemberConfigs = members
-			}
+			configurationError = s.freezeTeamRunActor(ctx, &run)
 		} else {
 			// 默认选择在机会创建时固定，计划保存与 pending 恢复均不改写本次选择。
 			resolved, err := s.config.Executions.ResolveConfiguration(ctx, execution.ExecutionConfiguration{
@@ -277,39 +273,33 @@ func (s *Service) Admit(ctx context.Context, command AdmissionCommand) (RunView,
 	if run.ReportState == constants.AutomaticReportStatePending {
 		guidance := reportInstruction
 		if run.ReportByAgent {
-			guidance = "Check the task using its source data. Use conversations.messages.post (conversations_messages_post over MCP) once to send the report to the configured destination. " +
-				"Report a failed or inconclusive check. If the task conditions say not to notify, leave the result in the work record. The final chat answer is kept in the work record."
+			guidance = "Check the task using its source data. Submit one outcome using routine.reports.submit. Use report with the user-facing text for changes or a failed or inconclusive check. " +
+				"Use no_changes after verifying that nothing meets the reporting condition. The final chat answer is kept in the work record."
 			if run.Configuration.ReportPolicy == constants.AutomaticReportPolicyAlways {
-				guidance += " Send a report even when there is no change unless the task explicitly requires silence."
+				guidance += " The configured destination receives a short confirmation for no_changes."
 			} else {
-				guidance += " After confirming that nothing meets the task's reporting condition, do not call the publishing tool."
+				guidance += " The configured destination stays quiet for no_changes."
 			}
 		}
 		work.ContextInstructions = []workinput.Instruction{{Name: "Automatic report", Content: guidance}}
 	}
+	if run.Configuration.ChannelID != "" {
+		if err := s.validateTeamRunActor(ctx, run.Configuration.ChannelID, run.WakerID); err != nil {
+			return RunView{}, s.failAdmission(ctx, &run, err)
+		}
+	}
+	intent := execution.WorkIntent{
+		AutomaticRunID: run.ID, ClientRequestID: run.ID, ExecutionID: run.ExecutionID, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
+		Chat:    execution.ChatTarget{Create: &execution.CreateChatSpec{WakerID: run.WakerID, TeamID: run.Configuration.ChannelID, ProjectID: run.Configuration.ProjectID, WorkingDirectory: run.Configuration.WorkingDirectory, HiddenFromWakerHistory: true}},
+		Input:   work,
+		Options: execution.WorkOptions{ConfigurationResolved: true, RuntimeID: run.Configuration.RuntimeID, AccountID: run.Configuration.AccountID, Model: run.Configuration.Model, Reasoning: run.Configuration.Reasoning, Fast: run.Configuration.Fast, PermissionLevel: run.Configuration.PermissionLevel},
+	}
 	var accepted execution.AcceptedExecution
 	var startErr error
-	if run.Configuration.ChannelID != "" {
-		locked, release, lockErr := teamwork.Acquire(ctx, run.Configuration.ChannelID)
-		if lockErr != nil {
-			return RunView{}, lockErr
-		}
-		ctx = locked
-		defer release()
-		accepted, run.ThreadID, startErr = s.startTeam(ctx, run, work)
-		if run.ThreadID != "" || util.HasStatusCode(startErr, status_error.CreateRequestInProgress) {
-			s.pendingTeamRuns[run.ID] = struct{}{}
-		}
-	} else {
-		intent := execution.WorkIntent{
-			AutomaticRunID: run.ID, ClientRequestID: run.ID, ExecutionID: run.ExecutionID, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
-			Chat:    execution.ChatTarget{Create: &execution.CreateChatSpec{WakerID: run.WakerID, ProjectID: run.Configuration.ProjectID, WorkingDirectory: run.Configuration.WorkingDirectory, HiddenFromWakerHistory: true}},
-			Input:   work,
-			Options: execution.WorkOptions{ConfigurationResolved: true, RuntimeID: run.Configuration.RuntimeID, AccountID: run.Configuration.AccountID, Model: run.Configuration.Model, Reasoning: run.Configuration.Reasoning, Fast: run.Configuration.Fast, PermissionLevel: run.Configuration.PermissionLevel},
-		}
-		if run.Source == constants.AutomaticRunSourceEvent && s.config.BindEventWork != nil {
-			intent, startErr = s.config.BindEventWork(ctx, run, intent)
-		}
+	if trackedEventWork(run) && s.config.BindEventWork != nil {
+		intent, startErr = s.config.BindEventWork(ctx, run, intent)
+	}
+	if startErr == nil {
 		if run.Configuration.Knowledge != nil {
 			if s.config.BindKnowledge == nil {
 				startErr = status_error.KnowledgeUnsupported
@@ -318,6 +308,9 @@ func (s *Service) Admit(ctx context.Context, command AdmissionCommand) (RunView,
 			}
 		}
 		if startErr == nil {
+			if teamID := run.Configuration.ChannelID; teamID != "" {
+				intent.AdmissionBoundary = s.teamRunAdmission(teamID, run.WakerID, intent.AdmissionBoundary)
+			}
 			accepted, startErr = s.config.Executions.Start(ctx, intent)
 		}
 	}
@@ -327,10 +320,6 @@ func (s *Service) Admit(ctx context.Context, command AdmissionCommand) (RunView,
 			return RunView{}, err
 		}
 		if run.Admission != constants.AutomaticRunAdmissionAccepted {
-			if run.Configuration.ChannelID != "" && util.HasStatusCode(startErr, status_error.CreateRequestInProgress) {
-				// 保留原机会和执行标识，团队首发发布后由调度恢复完成关联。
-				return RunView{}, startErr
-			}
 			if ctx.Err() != nil {
 				// 未知取消保留 pending，只有显式同键请求可以接续。
 				_ = s.config.Tasks.ReleaseRun(context.WithoutCancel(ctx), task.ID, run.ID)
@@ -379,7 +368,15 @@ func candidateChatID(run models.AutomaticRun) string {
 
 // EventRunChatID 返回真实事件首次执行的稳定候选会话。
 func EventRunChatID(run models.AutomaticRun) string {
+	if run.Configuration.ChannelID != "" {
+		return (requestidempotency.Identity{ID: run.ID}).ResourceID("team-event-chat", run.Configuration.ChannelID)
+	}
 	return candidateChatID(run)
+}
+
+func trackedEventWork(run models.AutomaticRun) bool {
+	return run.Source == constants.AutomaticRunSourceEvent && run.SourceEvent != nil && run.Configuration.Event != nil &&
+		run.Configuration.Event.TrackDiscussion && run.Configuration.ReportDestination == constants.AutomaticReportDestinationMainConversation
 }
 
 // ReconcileRun 按稳定派发身份补齐已提交收据，调用方不会重复创建执行。
@@ -390,38 +387,49 @@ func (s *Service) ReconcileRun(ctx context.Context, run *models.AutomaticRun) er
 	if run.Configuration.WorkflowID != "" {
 		return s.reconcileWorkflow(ctx, run)
 	}
-	if run.Configuration.ChannelID != "" {
-		return s.reconcileTeam(ctx, run)
-	}
-	chatID := candidateChatID(*run)
-	if run.Source == constants.AutomaticRunSourceEvent && s.config.BindEventWork != nil {
+	tracked := trackedEventWork(*run) && s.config.BindEventWork != nil
+	if tracked {
 		if reader, ok := s.config.Chats.(interface {
 			ReadSubmission(context.Context, string, string) (*models.Execution, error)
 		}); ok {
+			chatID := EventRunChatID(*run)
 			execution, err := reader.ReadSubmission(ctx, chatID, run.ID)
 			if err != nil && !util.HasStatusCode(err, status_error.ChatNotFound) && !util.HasStatusCode(err, status_error.ExecutionNotFound) {
 				return err
 			}
 			if execution != nil {
-				if execution.ID != run.ExecutionID {
+				if execution.ID != run.ExecutionID || execution.AutomaticRunID != run.ID {
 					return status_error.AutomaticTaskServiceInvalid
 				}
-				return s.acceptReconciledChatRun(ctx, run, chatID)
+				state, err := s.config.Chats.ReadInitialExecution(ctx, chatID)
+				if err != nil {
+					return err
+				}
+				if state.InitialExecution == nil || state.InitialExecution.ID != run.ExecutionID ||
+					state.Chat.ID != chatID || state.Chat.WakerID != run.WakerID {
+					return status_error.AutomaticTaskServiceInvalid
+				}
+				return s.acceptReconciledChatRun(ctx, run, state.Chat.ID)
 			}
 		}
 	}
+	chatID := candidateChatID(*run)
 	state, err := s.config.Chats.ReadInitialExecution(ctx, chatID)
 	if util.HasStatusCode(err, status_error.ChatNotFound) {
+		if run.Configuration.ChannelID != "" && s.config.Threads != nil && s.config.Teams != nil {
+			return s.reconcileTeam(ctx, run)
+		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if run.Source == constants.AutomaticRunSourceEvent && s.config.BindEventWork != nil && state.InitialExecution == nil {
+	if tracked && state.InitialExecution == nil {
 		// A tracked event can reserve its source before the first input commits.
 		return nil
 	}
-	if state.CreateRequestID != run.ID || state.InitialExecution == nil || state.InitialExecution.ID != run.ExecutionID {
+	if state.CreateRequestID != run.ID || state.InitialExecution == nil || state.InitialExecution.ID != run.ExecutionID ||
+		state.Chat.ID != chatID || state.Chat.WakerID != run.WakerID || state.Chat.TeamID != run.Configuration.ChannelID {
 		return status_error.AutomaticTaskServiceInvalid
 	}
 	return s.acceptReconciledChatRun(ctx, run, state.Chat.ID)
@@ -454,16 +462,23 @@ func (s *Service) failAdmission(ctx context.Context, run *models.AutomaticRun, c
 	return cause
 }
 
-func (s *Service) interrupt(ctx context.Context, run *models.AutomaticRun) error {
-	run.Admission = constants.AutomaticRunAdmissionInterrupted
-	run.ErrorCode = status_error.AutomaticTaskAdmissionRevoked.Key()
+func (s *Service) interrupt(ctx context.Context, run models.AutomaticRun) error {
 	run.ChatID = ""
 	run.ExecutionID = ""
+	return s.commitInterruptedRun(ctx, run, status_error.AutomaticTaskAdmissionRevoked.Key())
+}
+
+// commitInterruptedRun 原子提交中断原因并释放同一机会的运行槽，保留可用于对账的已有身份。
+func (s *Service) commitInterruptedRun(ctx context.Context, run models.AutomaticRun, code string) error {
+	run.Admission = constants.AutomaticRunAdmissionInterrupted
+	run.ErrorCode = code
 	run.UpdatedAt = s.config.Now().UnixMilli()
-	if err := s.config.Tasks.UpdateRunAdmission(ctx, *run); err != nil {
-		return err
-	}
-	return s.config.Tasks.ReleaseRun(ctx, run.TaskID, run.ID)
+	return s.config.Transactions.Transaction(ctx, func(tx context.Context) error {
+		if err := s.config.Tasks.UpdateRunAdmission(tx, run); err != nil {
+			return err
+		}
+		return s.config.Tasks.ReleaseRun(tx, run.TaskID, run.ID)
+	})
 }
 
 func (s *Service) rateAllowed(taskID string, now time.Time) bool {
@@ -476,24 +491,53 @@ func (s *Service) rateAllowed(taskID string, now time.Time) bool {
 	return len(s.rates[taskID]) < constants.AutomaticTaskAPIRequestsPerMinute
 }
 
-// startTeam 复用团队首发的幂等、成员快照和负责人编排，不额外建立独立伙伴会话。
-func (s *Service) startTeam(ctx context.Context, run models.AutomaticRun, input execution.WorkInput) (execution.AcceptedExecution, string, error) {
-	result, err := s.config.Teams.SubmitMessage(ctx, channelservice.SubmitMessageInput{Create: &channelservice.CreateThreadInput{ConfigurationResolved: true, AutomaticRunID: run.ID, ChannelID: run.Configuration.ChannelID, ClientRequestID: run.ID, ExecutionID: run.ExecutionID, ProjectID: run.Configuration.ProjectID, WorkingDirectory: run.Configuration.WorkingDirectory, MemberConfigs: teamMemberOverrides(run.Configuration), Input: input}})
+// freezeTeamRunActor 保存实际执行伙伴的选项，规则上的成员覆盖不进入运行快照。
+func (s *Service) freezeTeamRunActor(ctx context.Context, run *models.AutomaticRun) error {
+	worker, err := s.resolveTeamWorker(ctx, run.Configuration, false)
 	if err != nil {
-		return execution.AcceptedExecution{}, "", err
+		return err
 	}
-	if result.Thread == nil || result.Thread.Thread.ReadyAt == nil {
-		return execution.AcceptedExecution{}, "", status_error.AutomaticTaskServiceInvalid
+	run.WakerID = worker.WakerID
+	run.Configuration.RuntimeID, run.Configuration.AccountID, run.Configuration.Model = worker.RuntimeID, worker.AccountID, worker.Model
+	run.Configuration.Reasoning, run.Configuration.Fast, run.Configuration.PermissionLevel = worker.Reasoning, worker.Fast, worker.PermissionLevel
+	run.Configuration.MemberConfigs = nil
+	return nil
+}
+
+func (s *Service) validateTeamRunActor(ctx context.Context, teamID, wakerID string) error {
+	if s.config.Channels == nil {
+		return status_error.ChannelLeadInvalid
 	}
-	thread := result.Thread.Thread
-	state, err := s.config.Chats.ReadInitialExecution(ctx, thread.LeadChatID)
+	team, err := s.config.Channels.Get(ctx, teamID)
 	if err != nil {
-		return execution.AcceptedExecution{}, thread.ID, err
+		return err
 	}
-	if state.InitialExecution == nil || state.InitialExecution.ID != run.ExecutionID {
-		return execution.AcceptedExecution{}, "", status_error.AutomaticTaskServiceInvalid
+	if team.AuthorizesWorkActor(wakerID, nil) {
+		return nil
 	}
-	return execution.AcceptedExecution{Chat: state.Chat, Execution: *state.InitialExecution}, thread.ID, nil
+	members, err := s.config.Channels.ListMembers(ctx, teamID)
+	if err != nil {
+		return err
+	}
+	if !team.AuthorizesWorkActor(wakerID, members) {
+		return status_error.ChannelLeadInvalid
+	}
+	return nil
+}
+
+// teamRunAdmission 仅在持久接纳时占用团队锁，原生准备由执行模块管理。
+func (s *Service) teamRunAdmission(teamID, wakerID string, boundary execution.AdmissionBoundary) execution.AdmissionBoundary {
+	return func(ctx context.Context, commit func(context.Context) error) error {
+		locked, release, err := teamwork.Acquire(ctx, teamID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err := s.validateTeamRunActor(locked, teamID, wakerID); err != nil {
+			return err
+		}
+		return boundary.Commit(locked, commit)
+	}
 }
 
 // reconcileTeam 通过原机会寻找团队首发，发布补偿由团队服务核验原 Chat 收据后完成。
@@ -507,9 +551,6 @@ func (s *Service) reconcileTeam(ctx context.Context, run *models.AutomaticRun) e
 	}
 	if thread.ReadyAt == nil {
 		thread, err = s.config.Teams.ReconcileThreadPublication(ctx, thread.ID)
-		if util.HasStatusCode(err, status_error.CreateRequestInProgress) {
-			return nil
-		}
 		if err != nil {
 			return err
 		}
@@ -794,6 +835,15 @@ func (s *Service) ReadRun(ctx context.Context, run models.AutomaticRun) (RunView
 	return s.ReadRunWithSnapshots(ctx, run, map[string]chat.InitialExecutionState{})
 }
 
+// unavailableAutomaticSource 区分独立 Chat 无法读取和共享存储故障。
+func unavailableAutomaticSource(err error) bool {
+	var failure *chatstorage.LogReadError
+	if errors.As(err, &failure) {
+		return failure.ChatID != ""
+	}
+	return util.HasStatusCode(err, status_error.ChatLogCorrupted)
+}
+
 // ReadRunWithSnapshots 在一次查询内复用 Chat 快照并投影独立执行、团队和工作流状态。
 func (s *Service) ReadRunWithSnapshots(ctx context.Context, run models.AutomaticRun, states map[string]chat.InitialExecutionState) (RunView, error) {
 	view := RunView{AutomaticRun: run}
@@ -812,10 +862,13 @@ func (s *Service) ReadRunWithSnapshots(ctx context.Context, run models.Automatic
 		}
 		state, err := s.ReadExecutionSnapshot(ctx, run.ChatID, states)
 		if err != nil {
-			// 用户从 Chat 页面独立删除历史时保留运行归属和明确不可用状态。
-			if util.HasStatusCode(err, status_error.ChatNotFound) {
+			// 来源缺失或隔离时，保留确认过的接纳身份，展示对应的不可用原因。
+			if util.HasStatusCode(err, status_error.ChatNotFound) || unavailableAutomaticSource(err) {
 				view.State = constants.AutomaticRunStateInterrupted
-				view.ErrorCode = status_error.ChatNotFound.Key()
+				view.ErrorCode = util.ErrorCode(err, status_error.AutomaticTaskServiceInvalid.Key())
+				if run.ThreadID != "" && run.FinalState != constants.AutomaticRunStateUnspecified {
+					view.State, view.CompletedAt, view.ErrorCode = run.FinalState, run.FinalCompletedAt, run.ErrorCode
+				}
 				return view, nil
 			}
 			return view, err
@@ -876,10 +929,17 @@ func (s *Service) releaseFinishedSlot(ctx context.Context, run models.AutomaticR
 	if err != nil {
 		return err
 	}
-	if !Unfinished(view.State) {
-		return s.config.Tasks.ReleaseRun(ctx, run.TaskID, run.ID)
+	// 来源日志无法读取时，仍占用执行注册表的原运行继续保留运行槽。
+	unreadable := view.State == constants.AutomaticRunStateInterrupted &&
+		(view.ErrorCode == status_error.ChatLogCorrupted.Key() || view.ErrorCode == status_error.ChatLogError.Key())
+	if Unfinished(view.State) || (unreadable && !s.executionReleased(run)) {
+		return nil
 	}
-	return nil
+	return s.config.Tasks.ReleaseRun(ctx, run.TaskID, run.ID)
+}
+
+func (s *Service) executionReleased(run models.AutomaticRun) bool {
+	return s.config.ExecutionReleased == nil || s.config.ExecutionReleased(run)
 }
 
 // waitingForOperation 综合宿主操作许可与 Worker 的真实授权状态。

@@ -1,46 +1,50 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  Table2,
-  type LucideIcon,
-} from "lucide-react";
-import { Link } from "react-router-dom";
+import { ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/shared/lib/cn";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/shared/ui/tooltip";
 
 type ChatGroupHeaderProps = {
-  action?: { current: boolean; href: string; label: string };
   collapsed: boolean;
+  controls?: string;
   icon?: LucideIcon;
   label: string;
   onToggle: () => void;
+  variant?: "default" | "task";
 };
 
 export function ChatGroupHeader({
-  action,
   collapsed,
+  controls,
   icon: Icon,
   label,
   onToggle,
+  variant = "default",
 }: ChatGroupHeaderProps) {
   return (
-    <div className="group/group hover:bg-muted h-row-compact flex w-full items-center rounded-sm">
+    <div
+      className={cn(
+        "group/group flex w-full items-center rounded-sm",
+        variant === "task"
+          ? "hover:bg-action-quiet-hover h-control-md"
+          : "hover:bg-muted h-row-compact",
+      )}
+    >
       <button
         type="button"
         aria-expanded={!collapsed}
+        aria-controls={controls}
         onClick={onToggle}
         className={cn(
           "group/toggle text-content-secondary hover:text-foreground focus-visible:ring-ring type-ui flex h-full min-w-0 flex-1 items-center rounded-sm px-2 text-left font-medium outline-none focus-visible:ring-2",
           Icon && "gap-2",
         )}
       >
-        {Icon ? <Icon className="size-icon-md" strokeWidth={1.5} /> : null}
+        {Icon ? (
+          <Icon
+            aria-hidden="true"
+            className="size-icon-md shrink-0"
+            strokeWidth={1.5}
+          />
+        ) : null}
         <span className="flex min-w-0 items-center gap-1">
           <span className="truncate">{label}</span>
           {collapsed ? (
@@ -56,23 +60,6 @@ export function ChatGroupHeader({
           )}
         </span>
       </button>
-      {action ? (
-        <TooltipProvider delayDuration={350}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Link
-                to={action.href}
-                aria-current={action.current ? "page" : undefined}
-                aria-label={action.label}
-                className="text-muted-foreground hover:text-foreground focus-visible:ring-ring size-control-sm mr-1 grid shrink-0 place-items-center rounded-sm opacity-0 transition-opacity outline-none group-hover/group:opacity-100 focus-visible:opacity-100 focus-visible:ring-2"
-              >
-                <Table2 className="size-icon-sm" strokeWidth={1.5} />
-              </Link>
-            </TooltipTrigger>
-            <TooltipContent side="top">{action.label}</TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
-      ) : null}
     </div>
   );
 }

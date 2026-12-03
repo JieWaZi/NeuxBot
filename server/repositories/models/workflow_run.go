@@ -33,6 +33,16 @@ type WorkflowExecutionDefaults struct {
 	PermissionLevel constants.PermissionLevel `json:"permissionLevel"`
 	// WorkspaceReadOnly 表示批准范围只允许读取。
 	WorkspaceReadOnly bool `json:"workspaceReadOnly"`
+	// TeamWorker 保存团队步骤冻结的执行主体，普通伙伴步骤为空。
+	TeamWorker *WorkflowTeamWorker `json:"teamWorker,omitempty"`
+}
+
+// WorkflowTeamWorker 是团队步骤接纳时确认的执行主体。
+type WorkflowTeamWorker struct {
+	// TeamID 是工作流步骤选择的团队。
+	TeamID string `json:"teamId"`
+	// LeadWakerID 是接纳时选定的唯一负责人。
+	LeadWakerID string `json:"leadWakerId"`
 }
 
 // WorkflowOutputFile 是工作流在节点或最终成果确认时冻结的文件收据。
@@ -83,6 +93,8 @@ type WorkflowRun struct {
 	ConclusionRecipient *MainConversationRecipient `gorm:"serializer:json;type:text" json:"-"`
 	// ConclusionPolicy 保存定时运行冻结的汇报策略。
 	ConclusionPolicy constants.AutomaticReportPolicy `gorm:"size:24;not null;default:''" json:"-"`
+	// StructuredConclusion 冻结编译版本采用结构化定时回件的约定。
+	StructuredConclusion bool `gorm:"not null;default:false" json:"-"`
 	// ConclusionFinishedAt 是整图回件完成投递、静默结算或目标确认不可用的时间。
 	ConclusionFinishedAt *int64 `json:"-"`
 	// ConclusionDeliveryError 保留本次送达失败的业务错误码。

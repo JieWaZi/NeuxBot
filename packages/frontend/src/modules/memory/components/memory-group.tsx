@@ -2,6 +2,7 @@ import { useId, type ComponentProps, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { MemoryList, MemoryListEmpty, MemoryListError } from "./memory-list";
+import { cn } from "@/shared/lib/cn";
 import { Pagination } from "@/shared/ui/pagination";
 import { QueryRefreshError } from "@/shared/ui/query-state";
 import { ResourceLoadingState } from "@/shared/ui/resource-loading-state";
@@ -45,7 +46,10 @@ export function MemoryGroup({
       <h2
         id={heading}
         tabIndex={-1}
-        className="type-title focus-visible:ring-ring w-fit rounded-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
+        className={cn(
+          "focus-visible:ring-ring w-fit rounded-sm font-medium focus-visible:ring-2 focus-visible:outline-none",
+          listProps.compact ? "type-body text-content-secondary" : "type-title",
+        )}
       >
         {title}
       </h2>
@@ -64,6 +68,10 @@ export function MemoryGroup({
           ) : null}
           {listProps.items.length ? (
             <MemoryList {...listProps} />
+          ) : listProps.compact ? (
+            <p className="type-body text-content-secondary px-3 py-2">
+              {empty}
+            </p>
           ) : (
             <MemoryListEmpty text={empty} />
           )}

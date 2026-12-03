@@ -96,7 +96,7 @@ import {
   useRouteSceneActive,
   useScenePresentationKey,
 } from "@/shared/workspace/app-scene-workspace";
-import { listProjectsOptions } from "@/modules/project";
+import { useWorkspaceProjects } from "@/modules/project";
 import {
   connectorSelectableInComposer,
   listWakerConnectorsOptions,
@@ -506,13 +506,7 @@ function TeamChatView({
       : (draftTeamMemberConfigs[activeTeamMember.id] ?? activeTeamMember)
     : undefined;
   const workspaceOwnerWakerId = teamContext.leadWakerId ?? selectedWakerID;
-  const projectsQuery = useQuery({
-    ...listProjectsOptions({
-      path: { wakerId: workspaceOwnerWakerId ?? "pending" },
-      query: { pageNum: 1, pageSize: 100 },
-    }),
-    enabled: Boolean(workspaceOwnerWakerId),
-  });
+  const { projects } = useWorkspaceProjects(Boolean(workspaceOwnerWakerId));
   const mentionedExecutorId =
     isTeamMainChat && !quotingInMain
       ? teamMentionWakerId || undefined
@@ -546,7 +540,6 @@ function TeamChatView({
       sceneActive && !teamContext.threadId && Boolean(teamContext.leadWakerId),
   });
   const recentProjectID = recentProjectQuery.data?.projectId ?? "";
-  const projects = projectsQuery.data?.resources ?? [];
   const enabledSkills = useMemo(
     () =>
       (skillsQuery.data ?? []).flatMap((item) => {
@@ -908,11 +901,20 @@ function TeamChatView({
   };
   const messageSource = isTeamMainChat
     ? teamContext.messageSource
-    : chatMessageSource(queryClient, activeChatId, {
-        messages: runtimeMessages,
-        latestSequence: latestMessageSequence,
-        ready: !activeChatId || Boolean(messagesQuery.data),
-      });
+    : chatMessageSource(
+        queryClient,
+        activeChatId,
+        {
+          messages: runtimeMessages,
+          latestSequence: latestMessageSequence,
+          ready: !activeChatId || Boolean(messagesQuery.data),
+        },
+        {
+          summary: detailQuery.data?.chat,
+          summaryError: detailQuery.error,
+          historyError: messagesQuery.error,
+        },
+      );
   const chatRuntime = useChatRuntime({
     conversationKey: currentChatKey,
     queueKey: runtimeQueueKey,
@@ -922,6 +924,9 @@ function TeamChatView({
     activeExecutionId: isTeamMainChat
       ? teamContext.leadActiveExecutionId
       : detailQuery.data?.chat?.activeExecutionId,
+    lastEndedExecutionId: isTeamMainChat
+      ? undefined
+      : detailQuery.data?.chat?.lastEndedExecutionId,
     initialInteractionSequence: detailQuery.data?.chat?.latestSequence,
     initialPendingApprovals: detailQuery.data?.chat?.pendingApprovals,
     initialPendingElicitations: detailQuery.data?.chat?.pendingElicitations,
@@ -941,6 +946,7 @@ function TeamChatView({
         !selectedDraftProject),
     ),
     serverManagedQueue: isTeamMainChat,
+    supportsNativeSteering: Boolean(activeMemberTab?.chatId),
     messageVisibility: isTeamMainChat ? teamMainChatMessageVisible : undefined,
     attachmentOnlyText: t("attachmentOnlyMessage"),
     referenceOnlyText: t("codeReferenceOnlyMessage"),
@@ -1028,6 +1034,7 @@ function TeamChatView({
       const memberChatId = activeMemberTab?.chatId;
       if (memberChatId) {
         const body = {
+          nativeSteer: selection?.nativeSteer,
           steerExecutionId: selection?.steerExecutionId,
           text,
           ...(selection?.attachmentOnly ? { attachmentOnly: true } : {}),
@@ -1056,10 +1063,11 @@ function TeamChatView({
         );
         return {
           ...teamInputIdentity(requestScope, submissionId),
-          accept: () =>
+          accept: (_message, signal) =>
             sendMemberMessage.mutateAsync({
               path: { chatId: memberChatId },
               body: { ...body, submissionId },
+              signal,
             }),
         };
       }
@@ -1297,13 +1305,17 @@ function TeamChatView({
     (workspaceDirectory ? workspaceDirectory.split(/[\\/]/).pop() : "") ||
     t("selectWorkspace");
   const permissionEvidenceReady = supportedPermissions.size > 0;
-  const permissionWarning = !permissionEvidenceReady
-    ? ""
-    : selectedPermissionUnsupported
+  const permissionWarning =
+    permissionEvidenceReady && selectedPermissionUnsupported
       ? t("permissionUnsupported")
-      : defaultPermissionWasDowngraded
-        ? t("permissionDowngraded")
-        : "";
+      : undefined;
+  const permissionNote =
+    permissionEvidenceReady &&
+    !selectedPermissionUnsupported &&
+    !supportedPermissions.has("full-access") &&
+    defaultPermissionWasDowngraded
+      ? t("permissionDowngraded")
+      : undefined;
   const pinTeamEmptyState = Boolean(
     teamMainChat && !chatRuntime.hasVisibleMessages && !historyIsLoading,
   );
@@ -1344,6 +1356,7 @@ function TeamChatView({
     selectedDraftProject,
     selectedModel,
     selectedModelName,
+    permissionNote,
     selectedPermissionLevel,
     selectedReasoning,
     selectedRuntime,
@@ -1525,6 +1538,8 @@ function TeamChatView({
     thread: {
       readingChatId: isTeamMainChat ? activeChatId : undefined,
       runtime: chatRuntime.runtime,
+      deferredSteeringIds: chatRuntime.deferredSteeringIds,
+      queuedSteering: chatRuntime.queuedSteering,
       messages: displayedTeamMessages,
       presentationScopeKey,
       fileScopeChatId: activeChatId,
@@ -1583,13 +1598,7 @@ function TeamChatView({
       composerConnectorsError: connectorsQuery.isError,
       composerFileRoots: fileRoots,
       composerMembers:
-        activeMemberTab || quotingInMain
-          ? []
-          : teamContext.members.map((member) => ({
-              description: member.isLead ? t("team.lead") : t("team.member"),
-              id: member.id,
-              name: member.name,
-            })),
+        activeMemberTab || quotingInMain ? [] : teamContext.members,
       availableSkillIds: availableSkillIDs,
       availableConnectorIds: availableConnectorIDs,
       selectedSkillIds: selectedSkillIDs,
@@ -1639,7 +1648,7 @@ function TeamChatView({
               ? "workflow.memberDraftOccupied"
               : "workflow.useMemberConversation",
           )
-        : permissionWarning || undefined,
+        : permissionWarning,
       warningAction: moveWorkflowDraft ? (
         <Button variant="ghost" size="sm" onClick={moveWorkflowDraft}>
           {t("workflow.moveToMember")}

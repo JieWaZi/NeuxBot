@@ -1,8 +1,7 @@
 package channels
 
 import (
-	"github.com/JieWaZi/NeuxBot/server/global"
-	channelservice "github.com/JieWaZi/NeuxBot/server/services/channel"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -39,22 +38,7 @@ func (c *CreateChannelTask) Path() string {
 	return "/:channelId/threads/:threadId/tasks"
 }
 
-// Output 创建任务并在依赖和并发约束允许时派发。
-func (c *CreateChannelTask) Output(ctx *gin.Context) (interface{}, error) {
-	if _, err := writableChannelThread(ctx, c.ChannelID, c.ThreadID); err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	_, err := global.ChannelService.CreateTask(ctx, channelservice.CreateTaskInput{
-		ThreadID:            c.ThreadID,
-		AssigneeWakerID:     c.Body.AssigneeWakerID,
-		Subject:             c.Body.Subject,
-		Description:         c.Body.Description,
-		Priority:            c.Body.Priority,
-		DependencyTaskIDs:   c.Body.DependencyTaskIDs,
-		RequiresHumanReview: c.Body.RequiresHumanReview,
-	})
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	return ginx.CommonSuccessResponse(), nil
+// Output 拒绝为历史线程创建新的旧式任务。
+func (c *CreateChannelTask) Output(*gin.Context) (interface{}, error) {
+	return nil, status_error.AgentOperationForbidden
 }

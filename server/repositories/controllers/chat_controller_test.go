@@ -504,42 +504,6 @@ func TestChatControllerListsStableActivityCursor(t *testing.T) {
 	}
 }
 
-func TestChatControllerPagesByUpdatedRange(t *testing.T) {
-	database := newTestDB(t)
-	controller := NewChatController(database)
-	ctx := context.Background()
-	wakerID := "11111111111111111111111111111111"
-	otherWakerID := "22222222222222222222222222222222"
-
-	for _, chat := range []models.Chat{
-		{ID: "dddddddddddddddddddddddddddddddd", WakerID: wakerID, Title: "范围外任务", UpdatedAt: 400},
-		{ID: "cccccccccccccccccccccccccccccccc", WakerID: wakerID, Title: "页面设计", UpdatedAt: 300},
-		{ID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", WakerID: wakerID, Title: "页面开发", UpdatedAt: 200},
-		{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", WakerID: wakerID, Title: "范围外页面", UpdatedAt: 100},
-		{ID: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", WakerID: otherWakerID, Title: "其他伙伴页面", UpdatedAt: 300},
-	} {
-		if err := controller.Create(ctx, chat); err != nil {
-			t.Fatalf("Create(%s) error = %v", chat.ID, err)
-		}
-	}
-
-	resources, err := controller.ListByWakerUpdatedRange(ctx, wakerID, " 页面 ", 150, 350, 1, 1)
-	if err != nil {
-		t.Fatalf("ListByWakerUpdatedRange() error = %v", err)
-	}
-	if len(resources) != 1 || resources[0].ID != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
-		t.Fatalf("resources = %+v, want second matching Chat b", resources)
-	}
-
-	total, err := controller.CountByWakerUpdatedRange(ctx, wakerID, "页面", 150, 350)
-	if err != nil {
-		t.Fatalf("CountByWakerUpdatedRange() error = %v", err)
-	}
-	if total != 2 {
-		t.Fatalf("CountByWakerUpdatedRange() = %d, want 2", total)
-	}
-}
-
 func TestChatControllerAdvancesOnlyMatchingProjectionSequence(t *testing.T) {
 	database := newTestDB(t)
 	controller := NewChatController(database)
@@ -595,16 +559,12 @@ func TestWakerPaginationExcludesHiddenChats(t *testing.T) {
 	if err := c.Create(ctx, models.Chat{ID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", WakerID: "waker-review", Title: "自动任务运行", HiddenFromWakerHistory: true, UpdatedAt: 2}); err != nil {
 		t.Fatal(err)
 	}
-	chats, err := c.ListByWakerUpdatedRange(ctx, "waker-review", "", 0, 0, 50, 0)
+	chats, err := c.ListByWakerBefore(ctx, "waker-review", 0, "", 50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	count, err := c.CountByWakerUpdatedRange(ctx, "waker-review", "", 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(chats) != 1 || count != 1 {
-		t.Fatalf("隐藏 Chat 进入普通伙伴分页: len=%d count=%d chats=%+v", len(chats), count, chats)
+	if len(chats) != 1 || chats[0].ID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("隐藏 Chat 进入普通伙伴分页: chats=%+v", chats)
 	}
 }
 

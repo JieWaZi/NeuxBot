@@ -20,20 +20,41 @@ import (
 
 func bindAutomaticEventWork(ctx context.Context, run models.AutomaticRun, intent execution.WorkIntent) (execution.WorkIntent, error) {
 	if run.SourceEvent == nil || run.Configuration.Event == nil || !run.Configuration.Event.TrackDiscussion ||
-		run.Configuration.ChannelID != "" || run.Configuration.ReportDestination != constants.AutomaticReportDestinationMainConversation {
+		run.Configuration.ReportDestination != constants.AutomaticReportDestinationMainConversation {
 		return intent, nil
 	}
-	_, owner, err := WorkTicketService.ReceiveTopicEvent(ctx, run.TaskID, *run.SourceEvent, true)
-	if err != nil || owner {
+	_, hasOwner, err := WorkTicketService.ReceiveTopicEvent(ctx, run.TaskID, *run.SourceEvent, true)
+	if err != nil || hasOwner {
 		// A fallback run retains the event and its reason without reclaiming an existing ticket.
 		return intent, err
 	}
-	spec, _, err := FreezeMainConversationWorkScope(ctx, run.WakerID, run.Configuration.ProjectID, run.Configuration.WorkingDirectory)
+	kind, owner, actor := "waker", run.WakerID, run.WakerID
+	if run.Configuration.ChannelID != "" {
+		team, err := ChannelControllerManager.Get(ctx, run.Configuration.ChannelID)
+		if err != nil {
+			return intent, err
+		}
+		if team.LeadWakerID != actor {
+			// 新的跟进来源需要现任负责人。先前冻结的伙伴仍可在标准 Chat 执行本次机会。
+			return intent, nil
+		}
+		kind, owner = "team", team.ID
+	}
+	spec, _, err := FreezeMainConversationWorkScope(ctx, actor, run.Configuration.ProjectID, run.Configuration.WorkingDirectory)
 	if err != nil {
 		return intent, err
 	}
 	chatID := schedule.EventRunChatID(run)
-	source, err := MainConversationService.ReserveExactWork(ctx, "waker", run.WakerID, run.WakerID, "event-run:"+run.ID, chatID)
+	source, err := MainConversationService.ReserveExactWork(ctx, kind, owner, actor, "event-run:"+run.ID, chatID)
+	if kind == "team" && util.HasStatusCode(err, status_error.AgentOperationForbidden) {
+		current, readErr := ChannelControllerManager.Get(ctx, owner)
+		if readErr != nil {
+			return intent, readErr
+		}
+		if current.LeadWakerID != actor {
+			return intent, nil
+		}
+	}
 	if err != nil {
 		return intent, err
 	}
@@ -41,9 +62,14 @@ func bindAutomaticEventWork(ctx context.Context, run models.AutomaticRun, intent
 	intent.Chat = execution.ChatTarget{ChatID: chatID, MainConversationSource: spec}
 	intent.Input.SubmissionID = run.ID
 	intent.Options.EntryPoint = execution.MainConversationSourceEntryPoint
+	if kind == "team" {
+		// 预留事务已核对当时的负责人；提交时继续核对相同伙伴是否仍在团队中。
+		intent.AdmissionBoundary = MainConversationService.WorkAdmission(kind, owner, source, false,
+			func(ctx context.Context, commit func(context.Context) error) error { return commit(ctx) })
+	}
 	intent.Ticket = execution.WorkTicketInput{
 		Start: true, Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: source.ConversationID},
-		OwnerKind: "waker", OwnerID: run.WakerID, PublicMessageID: mainconversation.AutomaticReportMessageID(run.ID), MainConversation: MainConversationService,
+		OwnerKind: kind, OwnerID: owner, PublicMessageID: mainconversation.AutomaticReportMessageID(run.ID), MainConversation: MainConversationService,
 		EventSubscription: &models.WorkTicketEventSubscription{RuleID: run.TaskID, Topic: run.SourceEvent.Topic, InitialEventID: run.SourceEvent.ID,
 			Primary: true, ChecksAllowed: slices.Contains(run.Configuration.Event.Kinds, eventsource.ChecksPassed)},
 	}
@@ -195,6 +221,9 @@ func dispatchAutomaticEventFollowUp(ctx context.Context, task models.AutomaticTa
 	if (task.ChannelID == "" && (ticket.OwnerKind != "waker" || ticket.OwnerID != task.WakerID)) ||
 		(task.ChannelID != "" && (ticket.OwnerKind != "team" || ticket.OwnerID != task.ChannelID)) {
 		return status_error.AgentOperationForbidden
+	}
+	if ticket.AwaitingDelegationReturns || ticket.PendingExecutionID != "" {
+		return status_error.CreateRequestInProgress
 	}
 	chat, err := ChatService.LoadExecutionChat(ctx, ticket.WorkChatID)
 	if err != nil {

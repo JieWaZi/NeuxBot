@@ -4,6 +4,7 @@ import {
   appSceneReducer,
   initialAppSceneSnapshot,
 } from "@/shared/workspace/app-scene-model";
+import { withChatPanelOwner } from "@/shared/workspace/chat-panel-navigation";
 import {
   routeSceneForLocation as resolveRouteScene,
   settingsSceneTab as createSettingsSceneTab,
@@ -28,6 +29,46 @@ const routeSceneForLocation = (location: RouteSceneLocation) =>
 const settingsSceneTab = () => createSettingsSceneTab(labels.settings);
 
 describe("应用 Scene 模型", () => {
+  it("同一会话加入多个面板时复用 Scene，会话内跳转沿用打开时的面板", () => {
+    const panelA = { kind: "waker", id: "a" } as const;
+    const panelB = { kind: "team", id: "b" } as const;
+    const owner = { kind: "waker", id: "c" } as const;
+    const pathname = "/chat/main/waker/c";
+    const source = routeSceneForLocation({
+      pathname,
+      search: "",
+      state: withChatPanelOwner({ chatOpenToken: "read-1" }, panelA),
+    });
+    let snapshot = initialAppSceneSnapshot(source);
+    snapshot = appSceneReducer(snapshot, {
+      type: "open",
+      tab: routeSceneForLocation({ pathname, search: "?source=record" }),
+    });
+    expect(snapshot.tabs[0]).toMatchObject({
+      chatOwner: owner,
+      chatPanels: [panelA],
+      href: `${pathname}?source=record`,
+      navigationState: { chatPanelOwner: panelA },
+    });
+    expect(snapshot.tabs[0]?.navigationState).not.toHaveProperty(
+      "chatOpenToken",
+    );
+    snapshot = appSceneReducer(snapshot, {
+      type: "open",
+      tab: {
+        ...source,
+        navigationState: withChatPanelOwner(undefined, panelB),
+      },
+    });
+    expect(snapshot.tabs).toHaveLength(1);
+    expect(snapshot.tabs[0]).toMatchObject({
+      chatOwner: owner,
+      chatPanels: [panelA, panelB],
+      mountKey: source.id,
+      navigationState: { chatPanelOwner: panelB },
+    });
+  });
+
   it.each([
     ["/resources", "", "suspend"],
     ["/resources/skills/new", "", "suspend"],

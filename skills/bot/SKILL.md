@@ -50,6 +50,9 @@ reference's spelling. `--library` and `--libraryId` are not `--library-id`.
 | Knowledge lookup, ingestion and maintenance task | [Knowledge](references/wiki-guide.md#command-examples) |
 | Page/directory repair inside the authorized scope | [Wiki repair](references/wiki-maintenance.md#command-examples) |
 | Reply to the user from a host-bound conversation worker | [Main conversation](references/main-conversation.md#command-examples) |
+| Submit a routing decision from a private Router turn | [Router](references/project-routing.md) |
+| Manage automatic rule schedules | [Automatic tasks](references/automatic-tasks.md#command-examples) |
+| Submit an authorized background review proposal or draft | [Background review](references/background-review.md) |
 | Message/file delivery | [IM delivery](references/im-delivery.md#command-examples) |
 | Team coordination/reporting | [Lead](references/team-lead.md#command-examples), [member](references/team-member.md#command-examples) |
 | Durable memory | [Memory](references/memory.md#command-examples) |

@@ -16,7 +16,7 @@ type CreateThreadInput struct {
 	ChannelID string
 	// ClientRequestID 是桌面为同一次首次发送稳定复用的幂等标识。
 	ClientRequestID string
-	// ProjectID 是用户选择的可选负责人项目标识。
+	// ProjectID 是用户选择的可选工作区项目标识。
 	ProjectID string
 	// WorkingDirectory 是用户选择的可选临时工作目录。
 	WorkingDirectory string
@@ -24,6 +24,12 @@ type CreateThreadInput struct {
 	MentionWakerID string
 	// ConfigurationResolved 表示成员选择已在上游接纳边界解析，合法空值不得重新继承默认。
 	ConfigurationResolved bool
+	// ExpectedLeadWakerID 是上游编排接纳时冻结的负责人，仅内部调用可指定。
+	ExpectedLeadWakerID string `json:"-"`
+	// AdditionalWorkingDirectories 是上游已经授权的共享目录，仅内部工作流入口使用。
+	AdditionalWorkingDirectories []string `json:"-"`
+	// WorkflowWorker 是工作流为这个团队对话冻结的结果与访问约束。
+	WorkflowWorker *models.ChannelWorkflowWorker `json:"-"`
 	// MemberConfigs 是本次新对话覆盖团队默认值的可选成员执行配置。
 	MemberConfigs []MemberExecutionConfigInput
 	// Input 是进入负责人 Chat 的首条用户输入。

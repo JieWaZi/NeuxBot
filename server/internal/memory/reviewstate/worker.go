@@ -12,6 +12,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/memory"
 	"github.com/JieWaZi/NeuxBot/server/internal/skills"
@@ -126,6 +127,8 @@ type Ports struct {
 	Turns func(context.Context, string, int64, int64, Admission, int) ([]Turn, error)
 	// WakerExists 核对复盘偏好仍有伙伴归属。
 	WakerExists func(context.Context, string) (bool, error)
+	// UseBuiltinMemory 读取是否允许本批使用伙伴内置记忆。
+	UseBuiltinMemory func(context.Context, string) (bool, error)
 	// Recover 列出可对账的 Chat 投影身份。
 	Recover func(context.Context) ([]string, error)
 	// Guard 取得与删除共享的短期发布围栏。
@@ -465,13 +468,21 @@ func (w *Worker) Freeze(ctx context.Context, id string, project, temporary bool)
 		return nil
 	}
 	origin := cfg.admission()
-	if project {
+	if project || !w.useBuiltinMemory(ctx, id) {
 		origin.Memory = 0
 	}
 	if origin == (Admission{}) {
 		return nil
 	}
 	return &origin
+}
+
+func (w *Worker) useBuiltinMemory(ctx context.Context, id string) bool {
+	if w.ports.UseBuiltinMemory == nil {
+		return true
+	}
+	enabled, err := w.ports.UseBuiltinMemory(ctx, id)
+	return err == nil && enabled
 }
 
 func (w *Worker) review(ctx context.Context, p *Progress) error {
@@ -487,6 +498,9 @@ func (w *Worker) review(ctx context.Context, p *Progress) error {
 		return err
 	}
 	origin := cfg.admission()
+	if !w.useBuiltinMemory(ctx, p.WakerID) {
+		origin.Memory = 0
+	}
 	if origin == (Admission{}) {
 		next := *p
 		next.Through, next.DueAt = 0, idleReviewDueAt
@@ -711,7 +725,32 @@ func (w *Worker) evaluate(ctx context.Context, selection Selection, cfg Partner,
 	if wantMemory || wantSkill {
 		prompt.Turns = modelEvidence(evidence, wantMemory, wantSkill, evidenceReferences)
 		data, _ := json.Marshal(prompt)
-		answer, err := w.generate(ctx, selection, p.WakerID, p.ChatID, reviewUsage, reviewInstruction(wantMemory, wantSkill), string(data))
+		validate := func(answer string, tool bool) error {
+			decision, err := parseReviewDecision(answer, wantMemory, wantSkill)
+			if !tool {
+				return err
+			}
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal([]byte(answer), &fields)
+			if err != nil || wantMemory != (fields["operations"] != nil) || wantSkill != (fields["skill"] != nil) ||
+				(wantSkill && decision.Skill == nil && string(fields["skill"]) != "null") {
+				return capability.Reject(status_error.AgentInputInvalid, "Provide the enabled review fields with valid actions. Use an empty operations array or null skill when nothing is proposed.")
+			}
+			for _, item := range decision.Operations {
+				if !validIDs(evidenceReferences.restore(item.EvidenceIDs), memoryIDs) || Redact(item.Content) != item.Content ||
+					(item.Action != "add" && !slices.ContainsFunc(snapshot, func(m ReviewMemory) bool { return m.ID == memoryReferences[item.MemoryID] && !m.ReadOnly })) {
+					return capability.Reject(status_error.AgentInputInvalid, "Use supplied user evidence and editable memory references. Remove sensitive material from proposed content.")
+				}
+			}
+			if item := decision.Skill; item != nil {
+				if !validIDs(evidenceReferences.restore(item.SourceMessageIDs), skillIDs) || Redact(item.Lesson) != item.Lesson ||
+					(item.Action == ActionUpdate && !slices.ContainsFunc(skills, func(s SkillCandidate) bool { return s.SkillID == skillReferences[item.SkillID] && s.Revisable })) {
+					return capability.Reject(status_error.AgentInputInvalid, "Use supplied skill evidence and revisable skill references. Remove sensitive material from the lesson.")
+				}
+			}
+			return nil
+		}
+		answer, err := w.generateCandidate(ctx, selection, p.WakerID, p.ChatID, reviewUsage, reviewInstruction(wantMemory, wantSkill), string(data), capability.ReviewDecisionSubmit, validate)
 		if err != nil {
 			return err
 		}
@@ -776,6 +815,9 @@ func (w *Worker) evaluate(ctx context.Context, selection Selection, cfg Partner,
 		return err
 	}
 	defer unlock()
+	if len(changes) > 0 && !w.useBuiltinMemory(ctx, p.WakerID) {
+		commit = w.Store.CommitOnly
+	}
 	memoryChanged, suggestionAdded := false, false
 	if err = commit(ctx, func(tx *sql.Tx, changed bool) error {
 		memoryChanged = changed

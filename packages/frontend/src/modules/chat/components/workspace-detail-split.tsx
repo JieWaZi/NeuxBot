@@ -29,6 +29,7 @@ export function WorkspaceDetailSplit({
   side = "right",
   sidebarOnly = false,
   defaultSidebarRatio,
+  inert = false,
 }: {
   main: ReactNode;
   sidebar: ReactNode;
@@ -37,6 +38,7 @@ export function WorkspaceDetailSplit({
   side?: "left" | "right";
   sidebarOnly?: boolean;
   defaultSidebarRatio?: number;
+  inert?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const lastPointerX = useRef<number | undefined>(undefined);
@@ -87,6 +89,8 @@ export function WorkspaceDetailSplit({
     <div
       ref={containerRef}
       data-workspace-detail-split
+      aria-hidden={inert || undefined}
+      inert={inert}
       className={`duration-layout ease-ui grid min-h-0 min-w-0 flex-1 ${resizing ? "transition-none" : "transition-[grid-template-columns]"}`}
       style={{
         gridTemplateColumns: sidebarOnly

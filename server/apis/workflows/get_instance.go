@@ -5,6 +5,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	workflowdsl "github.com/JieWaZi/NeuxBot/server/internal/workflow/dsl"
+	workflowstate "github.com/JieWaZi/NeuxBot/server/internal/workflow/state"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/gin-gonic/gin"
@@ -75,6 +76,8 @@ type WorkflowInstanceResponse struct {
 	Attempts []WorkflowAttemptResponse `json:"attempts"`
 	// 独立伙伴对话
 	Chat *chat.ChatSummary `json:"chat,omitempty"`
+	// 团队对话标识
+	TeamThreadID string `json:"teamThreadId,omitempty"`
 	// 权威执行
 	Execution *models.Execution `json:"execution,omitempty"`
 	// 内部工具调用
@@ -103,6 +106,15 @@ func (o *GetWorkflowInstance) Output(ctx *gin.Context) (interface{}, error) {
 		return nil, ginx.WithStack(err)
 	}
 	view := WorkflowInstanceResponse{RunVersion: run.Version, Instance: instance, Effect: WorkflowEffectView{ID: effect.ID, Status: effect.Status, AttemptGeneration: effect.AttemptGeneration, CandidateSubmitted: effect.Candidate != nil, DeadlineAt: effect.DeadlineAt, ChildRunID: effect.ChildRunID, SkipRequested: effect.SkipRequested}, ActionCalls: []WorkflowActionCallView{}}
+	if teamID := workflowdsl.WorkerTeamID(workflowstate.BoundaryOptions(effect.Boundary)); teamID != "" && global.ChannelThreadControllerManager != nil {
+		thread, found, err := global.ChannelThreadControllerManager.GetByClientRequestID(ctx, teamID, effect.ID)
+		if err != nil {
+			return nil, ginx.WithStack(err)
+		}
+		if found && thread.ReadyAt != nil && thread.WorkflowWorker != nil && thread.LeadChatID == instance.ChatID {
+			view.TeamThreadID = thread.ID
+		}
+	}
 	attempts, err := global.WorkflowRunControllerManager.ListInstanceAttempts(ctx, o.RunID, o.InstanceID)
 	if err != nil {
 		return nil, ginx.WithStack(err)

@@ -18,7 +18,6 @@ func TestProjectControllerContract(t *testing.T) {
 	now := time.Now().UnixMilli()
 	project := models.Project{
 		ID:        "11111111111111111111111111111111",
-		WakerID:   "waker-1",
 		Name:      "NeuxBot",
 		Brief:     "多目录项目",
 		CreatedAt: now,
@@ -42,11 +41,11 @@ func TestProjectControllerContract(t *testing.T) {
 		t.Fatalf("replace project directories: %v", err)
 	}
 
-	listed, err := controller.ListByWaker(ctx, project.WakerID, "", 50, 0)
+	listed, err := controller.List(ctx, "", nil, 50, 0)
 	if err != nil || len(listed) != 1 || listed[0].ID != project.ID {
 		t.Fatalf("list projects = %+v, error = %v", listed, err)
 	}
-	count, err := controller.CountByWaker(ctx, project.WakerID, "")
+	count, err := controller.Count(ctx, "", nil)
 	if err != nil || count != 1 {
 		t.Fatalf("count projects = %d, error = %v", count, err)
 	}
@@ -113,28 +112,28 @@ func TestProjectControllerContract(t *testing.T) {
 	}
 }
 
-func TestProjectSearchMatchesBeforePaginationAndStaysWithinWaker(t *testing.T) {
+func TestProjectSearchMatchesBeforePaginationAndFiltersProjectIDs(t *testing.T) {
 	controller := NewProjectController(newTestDB(t))
 	ctx := context.Background()
 	for _, project := range []models.Project{
-		{ID: "one", WakerID: "a", Name: "NeuxBot", Brief: "目录工具", UpdatedAt: 3},
-		{ID: "two", WakerID: "a", Name: "Other", Brief: "NeuxBot integration", UpdatedAt: 2},
-		{ID: "three", WakerID: "b", Name: "NeuxBot", UpdatedAt: 1},
+		{ID: "one", Name: "NeuxBot", Brief: "目录工具", UpdatedAt: 3},
+		{ID: "two", Name: "Other", Brief: "NeuxBot integration", UpdatedAt: 2},
+		{ID: "three", Shared: true, Name: "NeuxBot", UpdatedAt: 1},
 	} {
 		if err := controller.Create(ctx, project); err != nil {
 			t.Fatal(err)
 		}
 	}
-	items, err := controller.ListByWaker(ctx, "a", " BOT ", 1, 1)
+	items, err := controller.List(ctx, " BOT ", []string{"one", "two"}, 1, 1)
 	if err != nil || len(items) != 1 || items[0].ID != "two" {
 		t.Fatalf("search page: %v, %v", items, err)
 	}
-	count, err := controller.CountByWaker(ctx, "a", " BOT ")
-	if err != nil || count != 2 {
+	count, err := controller.Count(ctx, " BOT ", nil)
+	if err != nil || count != 3 {
 		t.Fatalf("search count: %d, %v", count, err)
 	}
 	for search, expected := range map[string]int64{"目录": 1, "%": 0, "missing": 0} {
-		count, err := controller.CountByWaker(ctx, "a", search)
+		count, err := controller.Count(ctx, search, nil)
 		if err != nil || count != expected {
 			t.Fatalf("search %q: %d, %v", search, count, err)
 		}

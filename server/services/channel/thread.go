@@ -88,7 +88,13 @@ func (s *service) createThread(
 	if input.Input.AttachmentOnly && len(input.Input.Attachments) == 0 {
 		return ThreadResult{}, status_error.MessageAttachmentInvalid
 	}
-	if input.Input.Actor != constants.AutomaticTaskActor {
+	if input.WorkflowWorker != nil {
+		input.Input.Actor = constants.WorkflowWorkerActor
+		if !input.ConfigurationResolved || input.ExpectedLeadWakerID == "" || input.ExecutionID == "" ||
+			input.Input.SubmissionID != input.ClientRequestID || input.MentionWakerID != "" || input.Input.Workflow != nil {
+			return ThreadResult{}, status_error.WorkflowStateInvalid
+		}
+	} else if input.Input.Actor != constants.AutomaticTaskActor {
 		input.Input.Actor = string(constants.ChannelMessageActorUser)
 	}
 	if input.ChannelID == "" || input.ClientRequestID == "" ||
@@ -154,6 +160,9 @@ func (s *service) createThread(
 	channel, err := s.channels.Get(ctx, input.ChannelID)
 	if err != nil {
 		return ThreadResult{}, err
+	}
+	if input.ExpectedLeadWakerID != "" && input.ExpectedLeadWakerID != channel.LeadWakerID {
+		return ThreadResult{}, status_error.ChannelLeadInvalid
 	}
 	configured, err := s.channels.ListMembers(ctx, channel.ID)
 	if err != nil {
@@ -271,6 +280,7 @@ func (s *service) createThread(
 		title = input.Input.Workflow.Name
 	}
 	thread := models.ChannelThread{AutomaticRunID: input.AutomaticRunID,
+		WorkflowWorker:               input.WorkflowWorker,
 		ID:                           threadID,
 		ChannelID:                    channel.ID,
 		ClientRequestID:              &requestIdentity.ID,
@@ -346,9 +356,10 @@ func (s *service) createThread(
 		ThreadID:       threadID,
 		ProvisioningID: provisioningID,
 		Scope: execution.CreateChatSpec{
-			WakerID:          channel.LeadWakerID,
-			ProjectID:        input.ProjectID,
-			WorkingDirectory: input.WorkingDirectory,
+			WakerID:                      channel.LeadWakerID,
+			ProjectID:                    input.ProjectID,
+			WorkingDirectory:             input.WorkingDirectory,
+			AdditionalWorkingDirectories: input.AdditionalWorkingDirectories,
 		},
 		Title:   title,
 		Members: preparedMembers,
@@ -442,6 +453,10 @@ func (s *service) createThread(
 	)
 	workOptions.AccountID = leadConfig.AccountID
 	leadInput.ContextInstructions = append(leadInput.ContextInstructions, leaderTurnInstruction(input.MentionWakerID == thread.LeadWakerID || leadInput.Workflow != nil))
+	if thread.WorkflowWorker != nil {
+		applyWorkflowWorkerOptions(&workOptions, thread.WorkflowWorker)
+		leadInput.ContextInstructions = append(leadInput.ContextInstructions, workflowTeamResultInstruction(thread.WorkflowWorker))
+	}
 
 	accepted, err := s.executions.Start(ctx, execution.WorkIntent{
 		AutomaticRunID: thread.AutomaticRunID, ExecutionID: leadExecutionID,
@@ -513,7 +528,7 @@ func (s *service) createThread(
 
 // initialLeadChatID 允许首发停止在成员 Chat 持久计划生成之前定位负责人占位。
 func initialLeadChatID(channelID string, request requestidempotency.Identity) string {
-	return request.ResourceID("channel_lead_chat", channelID)
+	return teamwork.InitialLeadChatID(channelID, request.ID)
 }
 
 // readInitialThreadExecution 从预分配的负责人 Chat 核验原团队首轮接纳。
@@ -562,7 +577,7 @@ func (s *service) publishInitialThread(ctx context.Context, thread *models.Chann
 
 // createThreadRequestIdentity 为规范化团队首发内容建立共享幂等身份。
 func createThreadRequestIdentity(input CreateThreadInput) (requestidempotency.Identity, error) {
-	return requestidempotency.New(input.ClientRequestID, []interface{}{
+	parts := []any{
 		input.ChannelID,
 		input.ProjectID,
 		input.WorkingDirectory,
@@ -570,7 +585,11 @@ func createThreadRequestIdentity(input CreateThreadInput) (requestidempotency.Id
 		input.MemberConfigs,
 		input.ConfigurationResolved,
 		input.Input,
-	})
+	}
+	if input.WorkflowWorker != nil {
+		parts = append(parts, input.ExpectedLeadWakerID, input.AdditionalWorkingDirectories, input.WorkflowWorker)
+	}
+	return requestidempotency.New(input.ClientRequestID, parts)
 }
 
 // replayCreateThread 返回同键的既有首发。明确未接纳的计划回收后允许同一请求继续接纳。
@@ -711,6 +730,9 @@ func (s *service) sendMessage(
 	thread, err := s.threads.Get(ctx, input.ThreadID)
 	if err != nil {
 		return SendMessageResult{}, err
+	}
+	if thread.WorkflowWorker != nil {
+		return SendMessageResult{}, status_error.ChannelTaskStateConflict
 	}
 	if _, err := s.channels.Get(ctx, thread.ChannelID); err != nil {
 		return SendMessageResult{}, err

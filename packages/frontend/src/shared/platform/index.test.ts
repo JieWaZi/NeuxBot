@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 describe("桌面桥接", () => {
-  it("剪贴板附件只传输文件名和原始字节", async () => {
+  it("剪贴板附件向宿主交付文件名、原字节和截止信号", async () => {
     const stage_attachment = vi.fn(
       async () => "/tmp/bot-attachments/image.png",
     );
@@ -51,7 +51,35 @@ describe("桌面桥接", () => {
     expect(stage_attachment).toHaveBeenCalledWith({
       name: "image.png",
       bytes: new Uint8Array([0, 255]),
+      signal: expect.any(AbortSignal),
     });
+  });
+  it("附件字节读取超时，迟到字节不发起上传", async () => {
+    const deadline = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(deadline.signal);
+    const stage_attachment = vi.fn();
+    installServices({ stage_attachment });
+    let release!: (value: ArrayBuffer) => void;
+    const unread = new Promise<ArrayBuffer>((resolve) => {
+      release = resolve;
+    });
+    const file = new File([new Uint8Array([1])], "image.png");
+    Object.defineProperty(file, "arrayBuffer", { value: () => unread });
+    try {
+      const pending = stageAttachment(file);
+      const reason = new DOMException("Deadline expired", "TimeoutError");
+      const rejected = expect(pending).rejects.toBe(reason);
+      deadline.abort(reason);
+      await rejected;
+      release(new ArrayBuffer(1));
+      await unread;
+      expect(stage_attachment).not.toHaveBeenCalled();
+    } finally {
+      release(new ArrayBuffer(0));
+      timeout.mockRestore();
+    }
   });
   it("不把内置浏览器命令转成任意脚本", async () => {
     const browser_control = vi.fn();

@@ -156,23 +156,17 @@ func validateBindingTarget(ctx context.Context, wakerID, channelID, projectID st
 	if (wakerID == "") == (channelID == "") {
 		return status_error.IMConfigurationInvalid
 	}
-	owner := wakerID
 	if channelID != "" {
-		team, err := global.ChannelControllerManager.Get(ctx, channelID)
-		if err != nil {
+		if _, err := global.ChannelControllerManager.Get(ctx, channelID); err != nil {
 			return err
 		}
-		owner = team.LeadWakerID
 	} else if _, err := global.WakerControllerManager.Get(ctx, wakerID); err != nil {
 		return err
 	}
 	if projectID != "" {
-		project, err := global.ProjectControllerManager.Get(ctx, projectID)
+		_, err := global.ProjectControllerManager.Get(ctx, projectID)
 		if err != nil {
 			return err
-		}
-		if project.WakerID != owner {
-			return status_error.IMConfigurationInvalid
 		}
 	}
 	return nil

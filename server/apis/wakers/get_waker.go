@@ -3,6 +3,7 @@ package wakers
 import (
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/builtinrolepreset"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -27,5 +28,10 @@ func (g *GetWaker) Output(ctx *gin.Context) (interface{}, error) {
 		return nil, ginx.WithStack(err)
 	}
 	_, waker.IsDefault = builtinrolepreset.DefinitionByWakerID(waker.ID)
+	if global.Config != nil {
+		if layout, layoutErr := chatstorage.NewLayout(global.Config.ManagedFilesDirectory); layoutErr == nil {
+			waker.WorkspaceDirectory, _ = layout.AgentWorkspace(waker.ID)
+		}
+	}
 	return waker, nil
 }

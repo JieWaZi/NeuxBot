@@ -1,16 +1,20 @@
-import type { ReactNode } from "react";
+import type { KeyboardEventHandler, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/shared/lib/cn";
 
-export type ChatRightPanel = "workspace";
+export type ChatRightPanel =
+  "workspace" | { kind: "settings"; scopeKey: string };
 
 type ChatRightPanelHostProps = {
-  activePanel?: ChatRightPanel;
+  activePanel?: "workspace";
   fullscreen?: boolean;
   overlay?: boolean;
   hidden?: boolean;
+  id?: string;
   onDismiss?: () => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   resizing?: boolean;
+  solidOverlay?: boolean;
   workspaceLeading?: ReactNode;
   workspacePanel: ReactNode;
   side?: "left" | "right";
@@ -25,8 +29,11 @@ export function ChatRightPanelHost({
   fullscreen = false,
   overlay,
   hidden = false,
+  id,
   onDismiss,
+  onKeyDown,
   resizing = false,
+  solidOverlay = false,
   workspaceLeading,
   workspacePanel,
   side = "right",
@@ -36,6 +43,7 @@ export function ChatRightPanelHost({
 
   return (
     <div
+      id={id}
       className={cn(
         "duration-layout ease-ui relative h-full min-h-0 min-w-0 overflow-visible transition-[width]",
         persistent || overlay === false
@@ -56,6 +64,7 @@ export function ChatRightPanelHost({
       )}
       aria-hidden={!activePanel || hidden}
       inert={!activePanel || hidden}
+      onKeyDown={onKeyDown}
       data-chat-right-panel-host
       data-testid="chat-right-panel-host"
     >
@@ -76,6 +85,10 @@ export function ChatRightPanelHost({
         <div
           className={cn(
             "absolute inset-0",
+            solidOverlay &&
+              (overlay === undefined
+                ? "max-lg:bg-[var(--window-solid-surface-panel,var(--surface-panel))]"
+                : "bg-[var(--window-solid-surface-panel,var(--surface-panel))]"),
             activePanel !== "workspace" && "pointer-events-none invisible",
           )}
           aria-hidden={activePanel !== "workspace"}

@@ -19,9 +19,13 @@ import { WakerDefaultModelField } from "./waker-default-model-field";
 export function WakerDefaultModelAction({
   wakerId,
   value,
+  layout = "action",
+  disabled,
 }: {
   wakerId: string;
   value?: WakerDefaultModel;
+  layout?: "action" | "row";
+  disabled?: boolean;
 }) {
   const { t } = useTranslation("waker");
   const client = useQueryClient();
@@ -43,6 +47,8 @@ export function WakerDefaultModelAction({
     <WakerDefaultModelField
       value={value}
       saving={update.isPending}
+      disabled={disabled}
+      layout="row"
       onChange={(defaultModel) =>
         update.mutate({
           path: { wakerId },
@@ -50,13 +56,15 @@ export function WakerDefaultModelAction({
         })
       }
       trigger={
-        <PageAction
-          intent="edit"
-          label={t("form.defaultModel")}
-          loading={update.isPending}
-        >
-          <Cpu />
-        </PageAction>
+        layout === "action" ? (
+          <PageAction
+            intent="edit"
+            label={t("form.defaultModel")}
+            loading={update.isPending}
+          >
+            <Cpu />
+          </PageAction>
+        ) : undefined
       }
     />
   );

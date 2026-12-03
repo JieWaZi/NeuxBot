@@ -27,12 +27,6 @@ type ListChannelThreads struct {
 	Query string `in:"query" name:"query" validate:"max=120"`
 	// 聚合活动状态
 	Status constants.ChannelActivityState `in:"query" name:"status"`
-	// 时间起点
-	UpdatedAtStart int64 `in:"query" name:"updatedAtStart"`
-	// 时间终点
-	UpdatedAtEnd int64 `in:"query" name:"updatedAtEnd"`
-	// 页码
-	PageNum int `in:"query" name:"pageNum"`
 }
 
 // 团队对话列表响应
@@ -45,10 +39,6 @@ type ListChannelThreadsResponse struct {
 	NextCursor string `json:"nextCursor,omitempty"`
 	// 是否存在下一页
 	HasMore bool `json:"hasMore"`
-	// 页码
-	PageNum int `json:"pageNum"`
-	// 总数
-	TotalSize int64 `json:"totalSize"`
 }
 
 // channelThreadPageCursor 是 API 不透明游标编码的稳定载荷。
@@ -91,9 +81,7 @@ func (l *ListChannelThreads) Path() string { return "/:channelId/threads" }
 
 // Validate 校验分页范围并补充默认值。
 func (l *ListChannelThreads) Validate(*gin.Context) error {
-	if l.UpdatedAtStart < 0 || l.UpdatedAtEnd < 0 ||
-		(l.UpdatedAtStart > 0 && l.UpdatedAtEnd > 0 && l.UpdatedAtStart > l.UpdatedAtEnd) ||
-		l.PageNum < 0 || l.PageSize < 0 || l.PageSize > constants.ChannelCollectionMaximumPageSize {
+	if l.PageSize < 0 || l.PageSize > constants.ChannelCollectionMaximumPageSize {
 		return ginx.WithStack(status_error.BadRequest)
 	}
 	if l.PageSize == 0 {
@@ -107,12 +95,6 @@ func (l *ListChannelThreads) Validate(*gin.Context) error {
 	if _, err := decodeChannelThreadCursor(l.Cursor); err != nil {
 		return ginx.WithStack(err)
 	}
-	if l.PageNum > 0 && (l.Cursor != "" || l.Status != "") {
-		return ginx.WithStack(status_error.BadRequest)
-	}
-	if l.PageNum == 0 && (l.UpdatedAtStart > 0 || l.UpdatedAtEnd > 0) {
-		return ginx.WithStack(status_error.BadRequest)
-	}
 	return nil
 }
 
@@ -120,37 +102,6 @@ func (l *ListChannelThreads) Validate(*gin.Context) error {
 func (l *ListChannelThreads) Output(ctx *gin.Context) (interface{}, error) {
 	if _, err := global.ChannelControllerManager.Get(ctx, l.ChannelID); err != nil {
 		return nil, ginx.WithStack(err)
-	}
-	if l.PageNum > 0 {
-		query := strings.TrimSpace(l.Query)
-		resources, err := global.ChannelThreadControllerManager.ListByChannelUpdatedRange(
-			ctx,
-			l.ChannelID,
-			query,
-			l.UpdatedAtStart,
-			l.UpdatedAtEnd,
-			l.PageSize,
-			(l.PageNum-1)*l.PageSize,
-		)
-		if err != nil {
-			return nil, ginx.WithStack(err)
-		}
-		total, err := global.ChannelThreadControllerManager.CountByChannelUpdatedRange(
-			ctx,
-			l.ChannelID,
-			query,
-			l.UpdatedAtStart,
-			l.UpdatedAtEnd,
-		)
-		if err != nil {
-			return nil, ginx.WithStack(err)
-		}
-		return ListChannelThreadsResponse{
-			Resources: resources,
-			PageNum:   l.PageNum,
-			PageSize:  l.PageSize,
-			TotalSize: total,
-		}, nil
 	}
 	cursor, err := decodeChannelThreadCursor(l.Cursor)
 	if err != nil {

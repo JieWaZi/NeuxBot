@@ -53,7 +53,7 @@ func (s *Store) openChat(ctx context.Context, id string) (chatReader, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		slot.mu.Unlock()
-		return empty, status_error.ChatLogError
+		return empty, streamReadError(path, true, status_error.ChatLogError)
 	}
 	return chatReader{file: file, index: idx, release: slot.mu.Unlock}, nil
 }
@@ -169,6 +169,7 @@ func (s *Store) ReadTurn(ctx context.Context, chatID, executionID string) ([]age
 func (s *Store) ReadHostInputConsumption(ctx context.Context, ref agent.HostInputRef) (agent.HostInput, *agent.InputConsumption, error) {
 	var input agent.HostInput
 	var consumption *agent.InputConsumption
+	var steering *agent.SteeringDecision
 	r, err := s.openChat(ctx, ref.ChatID)
 	if err != nil {
 		return input, nil, err
@@ -188,6 +189,8 @@ func (s *Store) ReadHostInputConsumption(ctx context.Context, ref agent.HostInpu
 			input = *row.Change.Input
 		case row.Change.Consumption != nil:
 			consumption = row.Change.Consumption
+		case row.Change.Steering != nil:
+			steering = row.Change.Steering
 		}
 	}
 	if input.HostInvocationID == "" && consumption == nil {
@@ -195,6 +198,12 @@ func (s *Store) ReadHostInputConsumption(ctx context.Context, ref agent.HostInpu
 	}
 	if input.HostInvocationID != ref.HostInvocationID || (consumption != nil && consumption.HostInvocationID != ref.HostInvocationID) {
 		return input, nil, status_error.ChatLogCorrupted
+	}
+	if steering != nil {
+		if steering.HostInvocationID != ref.HostInvocationID || input.SteeredMessage == nil || (consumption != nil && !steering.Accepted) {
+			return input, nil, status_error.ChatLogCorrupted
+		}
+		input.SteeringDecision = &steering.Accepted
 	}
 	return input, consumption, nil
 }
@@ -465,7 +474,6 @@ func applyChatMessageFact(m *agent.StoredMessage, fact agent.ChatFact) error {
 	return nil
 }
 
-// projectedNativeRow refers to a selected native operation without opening its body.
 // projectedPart ties a selected locator to its ordered public display slot.
 type projectedPart struct {
 	// locator comes from the current-only SQLite projection.
@@ -477,6 +485,9 @@ type projectedPart struct {
 }
 
 func (s *Store) projectPage(ctx context.Context, reader chatReader, anchors []messageAnchor, groups map[int64][]rowIndex, includeToolOutput bool) ([]agent.StoredMessage, error) {
+	if err := s.refreshDisplay(ctx, reader, anchors); err != nil {
+		return nil, err
+	}
 	refs := make([]int64, 0, len(anchors))
 	for _, anchor := range anchors {
 		refs = append(refs, anchor.Ref)
@@ -613,7 +624,9 @@ func (s *Store) readDisplayBucket(ctx context.Context, bucket int, selected []pr
 				kind = constants.RuntimeEventTypeTextDelta
 			}
 		}
-		out[entry.message][entry.part] = agent.MessagePart{Type: kind, Text: f.Change.Text, ToolCallID: f.Change.ToolCallID, Data: f.Change.Data}
+		out[entry.message][entry.part] = agent.MessagePart{
+			Type: kind, Text: f.Change.Text, NativeMessageID: f.MessageID, ToolCallID: f.Change.ToolCallID, Data: f.Change.Data,
+		}
 	}
 	bodyRows, err := idx.bodyPositions(wanted)
 	if err != nil {
@@ -634,7 +647,9 @@ func (s *Store) readDisplayBucket(ctx context.Context, bucket int, selected []pr
 	for _, entry := range selected {
 		if entry.locator.Kind == indexNativeTerminal {
 			final := terminals[entry.locator.NativeCursor].Result.FinalMessage
-			out[entry.message][entry.part] = agent.MessagePart{Type: constants.RuntimeEventTypeTextDelta, Text: final.Text}
+			out[entry.message][entry.part] = agent.MessagePart{
+				Type: constants.RuntimeEventTypeTextDelta, Text: final.Text, NativeMessageID: final.ID,
+			}
 		}
 	}
 	return nil
@@ -660,19 +675,25 @@ func foldDisplay(message *agent.StoredMessage, positions []displayPosition, part
 	}
 	var text strings.Builder
 	text.WriteString(message.Text)
+	var previousTextLane displayLane
 	for j, pos := range positions {
 		if pos.Kind == indexNativeClassification {
 			continue
 		}
 		part := parts[j]
+		lane := displayLane{pos.Bucket, pos.Lane}
 		if pos.LaneText && pos.Kind != indexNativeTerminal {
-			if kind := classification[displayLane{pos.Bucket, pos.Lane}].Content; kind != "" {
+			if kind := classification[lane].Content; kind != "" {
 				part.Type = kind
 			}
 		}
 		message.Parts = append(message.Parts, part)
-		if part.Type == constants.RuntimeEventTypeTextDelta {
+		if part.Type == constants.RuntimeEventTypeTextDelta && part.Text != "" {
+			if previousTextLane.lane != 0 && previousTextLane != lane {
+				text.WriteString("\n\n")
+			}
 			text.WriteString(part.Text)
+			previousTextLane = lane
 		}
 	}
 	message.Text = text.String()

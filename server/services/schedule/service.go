@@ -21,7 +21,6 @@ import (
 	workflowfiles "github.com/JieWaZi/NeuxBot/server/internal/workflow/files"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
-	channelservice "github.com/JieWaZi/NeuxBot/server/services/channel"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/JieWaZi/NeuxBot/server/services/workflow"
@@ -47,10 +46,8 @@ type Chats interface {
 	DeleteChatsAtomically(context.Context, []string, func(context.Context) error) error
 }
 
-// Teams 拥有冻结机会使用的团队首发及发布恢复。
+// Teams 恢复历史团队机会已经提交的首发回执。
 type Teams interface {
-	// SubmitMessage 以稳定首次发送身份建立团队会话。
-	SubmitMessage(context.Context, channelservice.SubmitMessageInput) (channelservice.SubmitMessageResult, error)
 	// ReconcileThreadPublication 补交已经接纳的团队首发。
 	ReconcileThreadPublication(context.Context, string) (models.ChannelThread, error)
 }
@@ -83,12 +80,12 @@ type Config struct {
 	EvaluateEvent func(context.Context, models.AutomaticTask, eventsource.Event) (bool, error)
 	// EventFollowUp 在新派工前向已有订阅工单尝试交付持久事件。
 	EventFollowUp func(context.Context, models.AutomaticTask, models.AutomaticEventObservation) (EventFollowUpResult, error)
-	// BindEventWork 为实际伙伴事件建立已授权的跟进工作。
+	// BindEventWork 为实际追踪事件建立原伙伴或团队获准的跟进工作。
 	BindEventWork func(context.Context, models.AutomaticRun, execution.WorkIntent) (execution.WorkIntent, error)
 	// ReadReport 仅为旧版已接纳机会读取原运行的已提交最终正文。
 	ReadReport func(context.Context, models.AutomaticRun) (string, error)
-	// ReportReady 核验原执行已释放占位后再公开结果。
-	ReportReady func(models.AutomaticRun) bool
+	// ExecutionReleased 核验原执行已释放进程内占位，供报告交付和日志损坏时回收运行槽使用。
+	ExecutionReleased func(models.AutomaticRun) bool
 	// PublishReport 按冻结的收件位置和原运行身份提交可重试报告，并返回实际消息链接。
 	PublishReport func(context.Context, models.AutomaticRun, string) (string, error)
 	// AuthorizationWrite 将任务授权变更与知识提交置于统一协调锁内，回调只含数据库写入。
@@ -306,11 +303,18 @@ func (s *Service) recover(ctx context.Context) error {
 			return err
 		}
 		if err := s.ReconcileRun(ctx, &run); err != nil {
-			return err
+			if !unavailableAutomaticSource(err) {
+				return err
+			}
+			// 原接纳无法核验时保留机会身份，结束该次对账后继续恢复其余任务。
+			if err := s.commitInterruptedRun(ctx, run, util.ErrorCode(err, status_error.ChatLogError.Key())); err != nil {
+				return err
+			}
+			continue
 		}
 		if run.Admission == constants.AutomaticRunAdmissionPending {
 			if run.Source == constants.AutomaticRunSourceSchedule {
-				if run.Configuration.ChannelID != "" {
+				if run.Configuration.ChannelID != "" && s.config.Threads != nil && s.config.Teams != nil {
 					_, exists, err := s.config.Threads.GetByClientRequestID(ctx, run.Configuration.ChannelID, run.ID)
 					if err != nil {
 						return err
@@ -321,14 +325,18 @@ func (s *Service) recover(ctx context.Context) error {
 						continue
 					}
 				}
-				if err := s.interrupt(ctx, &run); err != nil {
+				if err := s.interrupt(ctx, run); err != nil {
 					return err
 				}
 			} else if err := s.config.Tasks.ReleaseRun(ctx, task.ID, run.ID); err != nil {
 				return err
 			}
-		} else if err := s.refreshSlot(ctx, task); err != nil {
-			return err
+		} else if err := s.releaseFinishedSlot(ctx, run); err != nil {
+			if !unavailableAutomaticSource(err) {
+				return err
+			}
+			// 成员会话不可读不能推断整个已接纳的团队运行结束，保留原运行槽。
+			logx.Warnf("isolate automatic team run recovery: run_id=%s error_code=%s", run.ID, util.ErrorCode(err, status_error.ChatLogError.Key()))
 		}
 	}
 	return nil

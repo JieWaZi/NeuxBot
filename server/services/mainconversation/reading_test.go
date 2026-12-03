@@ -49,8 +49,15 @@ func TestPublicationsAdvanceOnlyTheirOwnReadingFacts(t *testing.T) {
 		}
 	}
 	assertState(work.ConversationID, 0, "", "")
-	if len(reading.Events)+len(board.Events)+len(entity.Events) != 0 {
-		t.Fatal("own public message emitted unread attention")
+	if len(reading.Events) != 0 || len(board.Events) != 1 || len(entity.Events) != 1 {
+		t.Fatalf("own public message should update only the preview: reading=%d board=%d entity=%d", len(reading.Events), len(board.Events), len(entity.Events))
+	}
+	if frame := <-board.Events; frame.Type != "work-board.changed" || frame.Resource != resource {
+		t.Fatalf("own public message emitted unexpected board event: %+v", frame)
+	}
+	entityResource := events.Resource{Kind: "waker", ID: "a"}
+	if frame := <-entity.Events; frame.Type != constants.EntityActivityChangedEventType || frame.Resource != entityResource {
+		t.Fatalf("own public message invalidated the wrong preview: %+v", frame)
 	}
 	if _, _, err := service.PublishWithReceipt(ctx, work.WorkChatID, "execution", "invalid", "not committed", "missing"); err == nil {
 		t.Fatal("invalid reply was accepted")

@@ -11,7 +11,10 @@ export {
 export { PartnerPicker } from "./components/partner-picker";
 export { WakerDetailLayout } from "./components/waker-detail-layout";
 export { WakerDeleteDialog } from "./components/waker-delete-dialog";
-export { WakerFormDialog } from "./components/waker-form-dialog";
+export {
+  WakerFormDialog,
+  WakerIdentityForm,
+} from "./components/waker-form-dialog";
 export { WakerShowcaseDialog } from "./components/waker-showcase-dialog";
 export type { Waker } from "./model/types";
 
@@ -21,4 +24,5 @@ export {
 } from "./model/builtin-waker";
 
 export { WakerDefaultModelAction } from "./components/waker-default-model-action";
+export { WakerDelegationModels } from "./components/waker-delegation-models";
 export { WakerProfileSection } from "./components/waker-profile-section";

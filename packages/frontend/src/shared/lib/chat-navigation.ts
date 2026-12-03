@@ -1,3 +1,5 @@
+import { mainConversationHref } from "./main-conversation-navigation";
+
 export const chatLastWakerStorageKey = "bot.chat.last-waker-id";
 export const chatLastActiveStorageKey = "bot.chat.last-active";
 
@@ -128,14 +130,28 @@ export function rememberChatLastActive(wakerId: string, chatId: string) {
   for (const listener of navigationListeners) listener();
 }
 
-export function chatHref(chatId: string, wakerId: string) {
+export function chatHref(chatId: string, wakerId: string, teamId?: string) {
   const params = new URLSearchParams({ wakerId: wakerId.trim() });
+  if (teamId?.trim()) params.set("teamId", teamId.trim());
   return `/chats/${chatId.trim()}?${params.toString()}`;
 }
 
-export function chatDraftHref(wakerId?: string) {
+export function chatDraftHref(
+  wakerId?: string,
+  teamId?: string,
+  projectId?: string,
+) {
+  if (teamId?.trim()) {
+    const href = mainConversationHref({
+      kind: "team",
+      id: teamId.trim(),
+      conversationId: crypto.randomUUID().replaceAll("-", ""),
+    });
+    return projectId ? `${href}?${new URLSearchParams({ projectId })}` : href;
+  }
   const params = new URLSearchParams({ draftId: crypto.randomUUID() });
   if (wakerId?.trim()) params.set("wakerId", wakerId.trim());
+  if (projectId?.trim()) params.set("projectId", projectId.trim());
   return `/chat?${params.toString()}`;
 }
 

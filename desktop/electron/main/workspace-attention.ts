@@ -129,6 +129,7 @@ export function installWorkspaceAttention(options: Options) {
     const { enabled, mode } = options.preferences();
     return (
       enabled &&
+      event.work.kind !== "team_thread" &&
       !options.isFocused() &&
       (mode === "all" || (mode === "needs-me" && isRequest(event)))
     );
@@ -151,7 +152,12 @@ export function installWorkspaceAttention(options: Options) {
       await options.open(() => {
         if (lifetime.signal.aborted || pendingOpen !== intent) return;
         pendingOpen = undefined;
-        if (intent.invalidated || !target?.valid) return null;
+        if (
+          intent.invalidated ||
+          !target?.valid ||
+          target.work?.kind === "team_thread"
+        )
+          return null;
         return {
           ...event,
           operation,
@@ -160,6 +166,9 @@ export function installWorkspaceAttention(options: Options) {
           chatId: target.chatId ?? event.chatId,
           wakerId: target.wakerId,
           channelId: target.channelId,
+          ...(target.conversationId
+            ? { conversationId: target.conversationId }
+            : {}),
           threadId: target.threadId,
           definitionId: target.definitionId,
           runId: target.runId,
@@ -203,6 +212,7 @@ export function installWorkspaceAttention(options: Options) {
         reminders.get(key) !== reminder ||
         !ready ||
         !allowed(event) ||
+        target?.work?.kind === "team_thread" ||
         target?.valid === false ||
         (needsTarget && !target?.valid)
       )

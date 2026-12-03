@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/skills"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 )
 
 func TestStaleSkillApprovalCannotConfirmRefreshedScope(t *testing.T) {
@@ -133,7 +135,21 @@ func TestRevisionAuthoringUsesTheOriginalEvidenceBehindTheMessageAnchor(t *testi
 		if err := worker.UpdateSettings(ctx, Settings{Model: "next", Source: SourceGlobal, RuntimeID: "codex"}); err != nil {
 			return "", err
 		}
-		return `{"revision":{"edits":[{"before":"使用标准模板。","after":"核对后使用标准模板。"}]}}`, nil
+		binding, ok := ReviewSubmissionBinding(ctx)
+		if !ok || binding.Operation != capability.ReviewDraftSubmit {
+			t.Fatalf("missing draft tool: %+v", binding)
+		}
+		edit := map[string]any{"before": "不存在的旧段落", "after": "核对后使用标准模板。"}
+		request := capability.Request{RequestID: "draft", Params: map[string]any{"revision": map[string]any{"edits": []map[string]any{edit}}}}
+		if _, err := binding.Call(ctx, request); !util.HasStatusCode(err, status_error.SkillContentInvalid) {
+			t.Fatalf("unmatched original text was accepted: %v", err)
+		}
+		edit["before"] = "使用标准模板。"
+		receipt, err := binding.Call(ctx, request)
+		if err != nil || receipt.CommandID == "" {
+			t.Fatalf("valid correction was rejected: %+v %v", receipt, err)
+		}
+		return "Unstructured final reply", nil
 	}
 	worker.ports.Publish = func(_ context.Context, _ Suggestion, draft skills.LearnedDraft, _ []string, acquire func() (func(), error)) (PublishedSkill, error) {
 		if draft.Markdown != "" || draft.Revision == nil || len(draft.Revision.Edits) != 1 {

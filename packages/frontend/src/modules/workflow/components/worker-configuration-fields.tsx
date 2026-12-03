@@ -1,4 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
+import { Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   getWakerOptions,
@@ -6,6 +7,7 @@ import {
 } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useExecutionSelection } from "@/shared/hooks/use-execution-selection";
+import { useWorkExecutors } from "@/shared/hooks/use-work-executors";
 import { Avatar } from "@/shared/ui/avatar";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ExecutionConfigurationControls } from "@/shared/ui/execution-configuration-controls";
@@ -28,20 +30,112 @@ function partnerPageOptions(pageNum: number) {
   );
 }
 
-/** 节点表单复用真实伙伴目录与执行配置控件，选择只更新所属草稿。 */
-export function WorkerConfigurationFields({
-  fieldId,
-  resolve,
-  defaults,
-  disabled,
-  onChange,
-}: {
+type WorkerConfigurationProps = {
   fieldId: string;
   resolve: Record<string, unknown>;
   defaults?: ExecutionDefaults;
   disabled: boolean;
   onChange: (resolve: Record<string, unknown>) => void;
-}) {
+};
+
+/** 节点以真实伙伴或团队为目标，配置草稿按目标类型保存。 */
+export function WorkerConfigurationFields(props: WorkerConfigurationProps) {
+  const { t } = useTranslation("workflow");
+  const kind = props.resolve.kind === "team" ? "team" : "waker";
+  const fieldId = `${props.fieldId}-target`;
+  return (
+    <>
+      <div className="grid gap-2">
+        <FieldLabel htmlFor={fieldId}>{t("workerTarget")}</FieldLabel>
+        <Select
+          value={kind}
+          disabled={props.disabled}
+          onValueChange={(next) => props.onChange({ kind: next })}
+        >
+          <SelectTrigger id={fieldId} aria-label={t("workerTarget")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="waker">
+              {t("common:partnerNavigation.wakers")}
+            </SelectItem>
+            <SelectItem value="team">
+              {t("common:partnerNavigation.teams")}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {kind === "team" ? (
+        <TeamConfigurationFields {...props} />
+      ) : (
+        <PartnerConfigurationFields {...props} />
+      )}
+    </>
+  );
+}
+
+function TeamConfigurationFields({
+  fieldId,
+  resolve,
+  disabled,
+  onChange,
+}: WorkerConfigurationProps) {
+  const { t } = useTranslation("workflow");
+  const directory = useWorkExecutors();
+  const teams = (directory.data?.teams ?? []).flatMap(({ channel }) =>
+    channel?.id ? [{ ...channel, id: channel.id }] : [],
+  );
+  const teamId = typeof resolve.teamId === "string" ? resolve.teamId : "";
+  const attached = teams.some((team) => team.id === teamId);
+  return (
+    <div className="grid gap-2">
+      <FieldLabel htmlFor={`${fieldId}-team`}>{t("assignedTeam")}</FieldLabel>
+      <Select
+        value={attached ? teamId : ""}
+        disabled={disabled || !teams.length}
+        onValueChange={(id) => onChange({ kind: "team", teamId: id })}
+      >
+        <SelectTrigger id={`${fieldId}-team`} aria-label={t("assignedTeam")}>
+          <SelectValue
+            placeholder={t(
+              teamId && !directory.isPending ? "unresolvedTeam" : "selectTeam",
+            )}
+          />
+        </SelectTrigger>
+        <SelectContent>
+          {teams.map((team) => (
+            <SelectItem key={team.id} value={team.id}>
+              <span className="flex items-center gap-2">
+                <Users
+                  className="size-icon-md shrink-0"
+                  strokeWidth={1.5}
+                  aria-hidden
+                />
+                <span>{team.name}</span>
+              </span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {directory.isPending ? <WorkflowLoadingState /> : null}
+      {directory.isError ? (
+        <WorkflowQueryError
+          error={directory.error}
+          retrying={directory.isFetching}
+          onRetry={() => void directory.refetch()}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function PartnerConfigurationFields({
+  fieldId,
+  resolve,
+  defaults,
+  disabled,
+  onChange,
+}: WorkerConfigurationProps) {
   const { t } = useTranslation("workflow");
   const value = (key: string) =>
     typeof resolve[key] === "string" ? resolve[key] : undefined;

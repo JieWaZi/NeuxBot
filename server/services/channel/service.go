@@ -1,4 +1,4 @@
-// Package channel 编排团队对话、成员 Chat、任务板和负责人结果通知。
+// Package channel 管理团队的历史线程和升级前已接纳工作的结算。
 package channel
 
 import (
@@ -22,7 +22,7 @@ import (
 
 // Service 是团队 API 使用的稳定业务用例集合。
 type Service interface {
-	// Start 恢复进行中的任务监听并开始接受团队工作。
+	// Start 恢复历史线程已接纳的输入、执行和交付。
 	Start(ctx context.Context) error
 	// Close 停止后台监听，不取消已经由 Execution Core 管理的 Chat 执行。
 	Close()
@@ -34,8 +34,8 @@ type Service interface {
 	DeleteChannel(ctx context.Context, channelID string) error
 	// DeleteThread 永久删除一个团队对话及其成员 Chat。
 	DeleteThread(ctx context.Context, channelID string, threadID string) error
-	// DetachWaker 在团队操作门内准备受影响的 Chat 和团队事实，由同一次聚合删除统一提交。
-	DetachWaker(ctx context.Context, wakerID string, apply func(context.Context, []string, func(context.Context) error) error) error
+	// DetachWaker 计算团队级联范围，在最终删除事务前取得团队操作门并重新验证计划。
+	DetachWaker(ctx context.Context, wakerID string, apply func(context.Context, []string, chat.DeletionOptions, func(context.Context) error) error) error
 	// ReadTimeline 读取负责人主 Chat 的公开消息，并包含持久投递的成员结果报告。
 	ReadTimeline(ctx context.Context, input TimelineQuery) (TimelinePage, error)
 	// CreateTask 创建负责人维护的正式任务，并按入口语义立即或在负责人回合后派发。
@@ -257,7 +257,7 @@ func (s *service) ensureThreadWritable(
 	return err
 }
 
-// Start 恢复团队首发、任务和监听并开始接受团队工作。
+// Start 恢复历史团队首发、任务和监听。
 func (s *service) Start(ctx context.Context) error {
 	s.lifecycleMutex.Lock()
 	defer s.lifecycleMutex.Unlock()
@@ -362,6 +362,9 @@ func (s *service) Start(ctx context.Context) error {
 	}
 	if err := s.recoverTeamInputAttachments(ctx); err != nil {
 		logx.Warnf("recover team input attachments: error=%v", err)
+	}
+	if err := s.recoverWorkflowNotifications(ctx, now); err != nil {
+		return err
 	}
 	notificationThreads, err := s.tasks.RecoverNotifications(ctx, now)
 	if err != nil {

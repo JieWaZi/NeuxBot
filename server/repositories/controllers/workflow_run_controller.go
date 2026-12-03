@@ -69,6 +69,8 @@ type WorkflowRunController interface {
 	ListActiveWorkers(context.Context, string) ([]models.WorkflowNodeInstance, error)
 	// ListActionCalls 读取一个效果拥有的有界内部工具回执。
 	ListActionCalls(context.Context, string, string) ([]models.WorkflowActionCall, error)
+	// ListMainOutputCalls 读取已成功步骤的主会话输出回执。
+	ListMainOutputCalls(context.Context, string) ([]models.WorkflowActionCall, error)
 	// CountTreeRuns 返回同一调用树的持久运行数量。
 	CountTreeRuns(context.Context, string) (int64, error)
 	// ListJoinedChildren 读取跟随父运行生命周期的子运行。
@@ -203,6 +205,19 @@ func (c *workflowRunController) ListActionCalls(ctx context.Context, runID, effe
 	values := []models.WorkflowActionCall{}
 	if err := controllerDB(ctx, c.db).Where("run_id = ? AND effect_id = ?", runID, effectID).Order("id ASC").Limit(200).Find(&values).Error; err != nil {
 		return nil, databaseError("list_workflow_action_calls", runID, err)
+	}
+	return values, nil
+}
+
+func (c *workflowRunController) ListMainOutputCalls(ctx context.Context, runID string) ([]models.WorkflowActionCall, error) {
+	db := controllerDB(ctx, c.db)
+	effects := db.Model(&models.WorkflowEffect{}).Select("id").Where("run_id = ? AND status = ?", runID, constants.WorkflowStepStatusSucceeded)
+	var values []models.WorkflowActionCall
+	err := db.Select("input").Where("run_id = ? AND connector_id = ? AND tool_name = ? AND status = ? AND effect_id IN (?)",
+		runID, constants.WorkflowMainOutputConnectorID, constants.WorkflowMainOutputToolName, constants.WorkflowStepStatusSucceeded, effects).
+		Order("effect_id, call_id").Find(&values).Error
+	if err != nil {
+		return nil, databaseError("list_workflow_main_outputs", runID, err)
 	}
 	return values, nil
 }

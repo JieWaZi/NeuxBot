@@ -45,19 +45,13 @@ export function WakerCreatePage() {
   }, [sceneActive]);
   const openPartner = ({
     wakerId,
-    chatId,
     startError,
   }: NonNullable<typeof create.data>) => {
     if (!wakerId) return;
-    if (chatId && !startError)
-      navigate(mainConversationHref({ kind: "waker", id: wakerId }), {
-        replace: true,
-      });
-    else
-      navigate(`/wakers/${encodeURIComponent(wakerId)}`, {
-        replace: true,
-        state: { onboardingStartError: startError },
-      });
+    navigate(mainConversationHref({ kind: "waker", id: wakerId }), {
+      replace: true,
+      state: startError ? { onboardingStartError: startError } : undefined,
+    });
   };
   const accepted = Boolean(create.data?.wakerId);
   const disabled = create.isPending || accepted;

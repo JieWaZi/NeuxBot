@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
@@ -55,6 +57,11 @@ func (s *Service) CreateDelivery(ctx context.Context, request DeliveryRequest) (
 
 // createDelivery 共用投递幂等身份和持久化。包含文件的请求由 CreateDelivery 持有冻结保护。
 func (s *Service) createDelivery(ctx context.Context, request DeliveryRequest, authorize func(context.Context, string, bool) (models.IMBinding, error)) (models.IMDelivery, error) {
+	return s.saveDelivery(ctx, request, authorize, true)
+}
+
+// saveDelivery 在调用方已持有源 Chat 的独占删除门时无需重新登记引用。
+func (s *Service) saveDelivery(ctx context.Context, request DeliveryRequest, authorize func(context.Context, string, bool) (models.IMBinding, error), protectSource bool) (models.IMDelivery, error) {
 	request.Content = strings.TrimSpace(request.Content)
 	if request.RequestID == "" || request.TargetID == "" || (request.Content == "" && len(request.Files) == 0) || len(request.Content) > constants.IMDeliveryTextMaximumBytes || len(request.Files) > 10 {
 		return models.IMDelivery{}, status_error.IMConfigurationInvalid
@@ -114,18 +121,20 @@ func (s *Service) createDelivery(ctx context.Context, request DeliveryRequest, a
 		}
 	}
 
-	release, err := chatstorage.AcquireReferences(s.config.DataDirectory, delivery.ChatID)
-	if err != nil {
-		return models.IMDelivery{}, err
-	}
-	defer release()
-	if delivery.ChatID != "" && s.config.Chats != nil {
-		exists, err := s.conversationExists(ctx, models.IMConversationLink{ChatID: delivery.ChatID})
+	if protectSource {
+		release, err := chatstorage.AcquireReferences(s.config.DataDirectory, delivery.ChatID)
 		if err != nil {
 			return models.IMDelivery{}, err
 		}
-		if !exists {
-			return models.IMDelivery{}, status_error.IMResourceNotFound
+		defer release()
+		if delivery.ChatID != "" && s.config.Chats != nil {
+			exists, err := s.conversationExists(ctx, models.IMConversationLink{ChatID: delivery.ChatID})
+			if err != nil {
+				return models.IMDelivery{}, err
+			}
+			if !exists {
+				return models.IMDelivery{}, status_error.IMResourceNotFound
+			}
 		}
 	}
 	if err := s.config.Store.CreateDelivery(ctx, delivery); err != nil {
@@ -197,8 +206,13 @@ func (s *Service) RetryDelivery(ctx context.Context, id string, confirmedUnknown
 	return s.config.Store.UpdateDelivery(ctx, delivery)
 }
 
-// scheduleDeliveries 在选取待发批次前按现有传输状态排除等待连接的目标。
+// scheduleDeliveries 先补交已知收据，再轮转已就绪目标的待发队首。
 func (s *Service) scheduleDeliveries(configurations []models.IMConnection) {
+	for _, progress := range s.takeDeliveryProgress() {
+		if !s.startDelivery(progress, s.commitDeliveryProgress) {
+			s.deferDeliveryProgress(progress)
+		}
+	}
 	var waiting []string
 	hasEnabled := false
 	for _, configuration := range configurations {
@@ -213,12 +227,25 @@ func (s *Service) scheduleDeliveries(configurations []models.IMConnection) {
 	if !hasEnabled {
 		return
 	}
-	deliveries, err := s.config.Store.PendingDeliveryHeads(s.ctx, waiting, constants.IMPageSize)
+	cursor := &s.deliverySweep
+	if cursor.through == 0 {
+		through, err := s.config.Store.DeliveryQueueUpperBound(s.ctx)
+		if err != nil || through == 0 {
+			return
+		}
+		cursor.through = through
+	}
+	deliveries, err := s.config.Store.PendingDeliveryHeads(s.ctx, waiting, cursor.after, cursor.through, constants.IMPageSize)
 	if err != nil {
 		return
 	}
-	for _, delivery := range deliveries {
-		s.startDelivery(delivery)
+	if len(deliveries) < constants.IMPageSize || deliveries[len(deliveries)-1].Position == cursor.through {
+		*cursor = queueCursor{}
+	} else {
+		cursor.after = deliveries[len(deliveries)-1].Position
+	}
+	for _, entry := range deliveries {
+		s.startDelivery(models.IMDelivery{ID: entry.ID, BindingID: entry.BindingID, Attempts: entry.Attempts}, s.sendQueuedDelivery)
 	}
 }
 
@@ -227,11 +254,11 @@ func deliveryReady(platform protocol.Platform, connectionID string) bool {
 	return !required || readiness.ConnectionReady(connectionID)
 }
 
-func (s *Service) startDelivery(delivery models.IMDelivery) {
+func (s *Service) startDelivery(delivery models.IMDelivery, run func(context.Context, models.IMDelivery) error) bool {
 	s.life.Lock()
 	if s.ctx.Err() != nil || s.delivering[delivery.ID] || s.delivering["target:"+delivery.BindingID] {
 		s.life.Unlock()
-		return
+		return false
 	}
 	s.delivering[delivery.ID] = true
 	s.delivering["target:"+delivery.BindingID] = true
@@ -245,10 +272,29 @@ func (s *Service) startDelivery(delivery models.IMDelivery) {
 			delete(s.delivering, "target:"+delivery.BindingID)
 			s.life.Unlock()
 		}()
-		if err := s.sendDelivery(s.ctx, delivery); err != nil {
+		if err := run(s.ctx, delivery); err != nil {
 			logx.Errorf("im delivery processing failed: delivery_id=%s error=%v", delivery.ID, err)
 		}
 	}()
+	return true
+}
+
+// sendQueuedDelivery 单独读取领取目标，单条载荷故障不改变同页其他投递。
+func (s *Service) sendQueuedDelivery(ctx context.Context, head models.IMDelivery) error {
+	delivery, err := s.config.Store.Delivery(ctx, head.ID)
+	if hasCode(err, status_error.IMConfigurationInvalid) {
+		return s.config.Store.RejectUnreadableDelivery(ctx, head.ID, head.Attempts)
+	}
+	if hasCode(err, status_error.IMResourceNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if delivery.State != constants.IMDeliveryStatePending || delivery.Attempts != head.Attempts {
+		return nil
+	}
+	return s.sendDelivery(ctx, delivery)
 }
 
 func (s *Service) sendDelivery(ctx context.Context, delivery models.IMDelivery) error {
@@ -256,14 +302,19 @@ func (s *Service) sendDelivery(ctx context.Context, delivery models.IMDelivery) 
 	if err != nil {
 		return err
 	}
-	connection, err := s.config.Store.Connection(ctx, delivery.ConnectionID)
-	if err != nil {
-		return err
-	}
 	if binding.State != constants.IMBindingStateApproved {
 		delivery.State = constants.IMDeliveryStateFailed
 		delivery.ErrorCode = status_error.IMChatNotAuthorized.Key()
 		return s.config.Store.UpdateDelivery(ctx, delivery)
+	}
+	if delivery.WorkflowRunID != "" && !binding.AllowWorkflowDelivery {
+		delivery.State = constants.IMDeliveryStateFailed
+		delivery.ErrorCode = status_error.IMWorkflowDeliveryNotAllowed.Key()
+		return s.config.Store.UpdateDelivery(ctx, delivery)
+	}
+	connection, err := s.config.Store.Connection(ctx, delivery.ConnectionID)
+	if err != nil {
+		return err
 	}
 	if !connection.Enabled {
 		if delivery.WorkflowRunID == "" {
@@ -273,25 +324,23 @@ func (s *Service) sendDelivery(ctx context.Context, delivery models.IMDelivery) 
 		delivery.ErrorCode = status_error.IMConnectionDisabled.Key()
 		return s.config.Store.UpdateDelivery(ctx, delivery)
 	}
-	if delivery.WorkflowRunID != "" && !binding.AllowWorkflowDelivery {
-		delivery.State = constants.IMDeliveryStateFailed
-		delivery.ErrorCode = status_error.IMWorkflowDeliveryNotAllowed.Key()
-		return s.config.Store.UpdateDelivery(ctx, delivery)
-	}
 	platform := s.config.Platforms[connection.Platform]
 	if !deliveryReady(platform, connection.ID) {
 		// 读取待发队首后连接也可能失活，留在原队列等待恢复。
 		return nil
 	}
-	claimed, err := s.config.Store.ClaimDelivery(ctx, delivery.ID)
-	if err != nil || !claimed {
+	claimed, err := s.config.Store.ClaimDelivery(ctx, delivery.ID, delivery.Attempts)
+	delivery.Attempts++
+	if err != nil {
+		// 领取提交的结果可能不明，但此时尚未调用平台。只撤销可能取得的原占位。
+		delivery.State = constants.IMDeliveryStatePending
+		s.deferDeliveryProgress(delivery)
 		return err
+	}
+	if !claimed {
+		return nil
 	}
 	delivery.State = constants.IMDeliveryStateSending
-	delivery.Attempts++
-	if err := s.config.Store.UpdateDelivery(ctx, delivery); err != nil {
-		return err
-	}
 	// 接收方由登记时冻结，之后修改绑定不能改变既有投递目的地。
 	binding.ExternalChatID = delivery.ExternalChatID
 	if platform == nil {
@@ -310,7 +359,8 @@ func (s *Service) sendDelivery(ctx context.Context, delivery models.IMDelivery) 
 		if delivery.WorkflowRunID != "" {
 			if err := s.ValidateWorkflowTarget(ctx, delivery.BindingID); err != nil {
 				if ctx.Err() != nil {
-					return ctx.Err()
+					delivery.State = constants.IMDeliveryStatePending
+					return s.commitDeliveryProgress(ctx, delivery)
 				}
 				delivery.State = constants.IMDeliveryStateFailed
 				delivery.ErrorCode = errorCode(err)
@@ -341,6 +391,9 @@ func (s *Service) sendDelivery(ctx context.Context, delivery models.IMDelivery) 
 		}
 		delivery.Receipts = append(delivery.Receipts, receipt)
 		delivery.NextPart++
+		if delivery.NextPart == total {
+			break
+		}
 		if err := s.commitDeliveryProgress(ctx, delivery); err != nil {
 			return err
 		}
@@ -355,7 +408,40 @@ func DeliverySummary(delivery models.IMDelivery) map[string]any {
 	return map[string]any{"deliveryId": delivery.ID, "state": delivery.State, "errorCode": delivery.ErrorCode, "partsSent": delivery.NextPart, "createdAt": delivery.CreatedAt}
 }
 
-// commitDeliveryProgress 保存已确认片段边界，取消等待不能丢失发送收据。
+// commitDeliveryProgress 保留已知的平台结果。数据库写入失败只重试原结果。
 func (s *Service) commitDeliveryProgress(ctx context.Context, delivery models.IMDelivery) error {
-	return s.config.Store.UpdateDelivery(context.WithoutCancel(ctx), delivery)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	saved, err := s.config.Store.SaveDeliveryProgress(writeCtx, delivery)
+	if err != nil {
+		if delivery.State == constants.IMDeliveryStateSending {
+			// 本次尝试尚未接触后续片段。保存已确认收据后可以从下一片段继续。
+			delivery.State = constants.IMDeliveryStatePending
+		}
+		s.deferDeliveryProgress(delivery)
+		return err
+	}
+	if !saved && delivery.State == constants.IMDeliveryStateSending {
+		return status_error.IMConfigurationConflict
+	}
+	return nil
+}
+
+func (s *Service) deferDeliveryProgress(delivery models.IMDelivery) {
+	s.life.Lock()
+	defer s.life.Unlock()
+	s.deliveryProgress = append(s.deliveryProgress, models.IMDelivery{
+		ID: delivery.ID, BindingID: delivery.BindingID, State: delivery.State, Receipts: delivery.Receipts,
+		NextPart: delivery.NextPart, Attempts: delivery.Attempts, ErrorCode: delivery.ErrorCode,
+	})
+}
+
+func (s *Service) takeDeliveryProgress() []models.IMDelivery {
+	s.life.Lock()
+	defer s.life.Unlock()
+	count := min(len(s.deliveryProgress), constants.IMPageSize)
+	selected := slices.Clone(s.deliveryProgress[:count])
+	clear(s.deliveryProgress[:count])
+	s.deliveryProgress = s.deliveryProgress[count:]
+	return selected
 }

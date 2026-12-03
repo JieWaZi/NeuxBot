@@ -5,10 +5,14 @@ import {
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowLeft, ArrowUpRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { MainConversationComposer } from "./main-conversation-composer";
 import { useMainConversationSourceHistory } from "./use-main-conversation-source-history";
+import {
+  isDelegationInput,
+  ReceivedDelegation,
+} from "./main-conversation-delegations";
 import { useMainConversationInteractions } from "../model/use-main-conversation-interactions";
 import type {
   BotChatMessage,
@@ -20,6 +24,10 @@ import type {
   ConversationSubject,
   PendingMainConversationInput,
 } from "../api/main-conversation";
+import {
+  useWorkTicketActivity,
+  type WorkTicketActivity,
+} from "../api/work-ticket-activity";
 import { ChatConversation } from "./chat-conversation";
 import type {
   ChatFileChangeOpenRequest,
@@ -29,8 +37,13 @@ import type { ChatFileOpenRequest } from "./chat-attachment";
 import type { ChatCodeReferenceOpenScope } from "./use-chat-workspace-bindings";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { NO_SEND_FAILURE } from "../runtime/chat-send-failure";
-import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
+import {
+  conversationAddress,
+  mainConversationHref,
+} from "@/shared/lib/main-conversation-navigation";
+import { StaticAvatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
+import { ResourceUnavailable } from "@/shared/ui/resource-unavailable";
 
 const emptyMessages: ThreadMessageLike[] = [];
 
@@ -55,8 +68,7 @@ function SourceInputOrigin({
         preventScrollReset
         title={t("viewMainConversationMessage")}
         to={mainConversationHref({
-          kind: subject.subjectType,
-          id: subject.subjectId,
+          ...conversationAddress(subject),
           messageId: publicMessageId,
         })}
       >
@@ -74,8 +86,11 @@ export function MainConversationSource({
   workChatId,
   pendingInputs,
   publicMessageId,
+  sourceWakerId,
   readOnlyPublicationId,
   executionId,
+  requestedInteractionId,
+  delegation: recentDelegation,
   active,
   onOpenLink,
   onOpenFile,
@@ -88,8 +103,11 @@ export function MainConversationSource({
   workChatId: string;
   pendingInputs?: PendingMainConversationInput[];
   publicMessageId?: string;
+  sourceWakerId?: string;
   readOnlyPublicationId?: string;
   executionId?: string;
+  requestedInteractionId?: string;
+  delegation?: WorkTicketActivity;
   active: boolean;
   onOpenLink?: (url: string) => boolean;
   onOpenFile: (file: ChatFileOpenRequest) => void;
@@ -104,6 +122,7 @@ export function MainConversationSource({
   const readOnly = Boolean(readOnlyPublicationId);
   const {
     history,
+    accessError,
     messages: native,
     chat,
     inputTriggers,
@@ -122,9 +141,56 @@ export function MainConversationSource({
     active && !readOnly,
   );
   const [reply, setReply] = useState<ChatReplyReference>();
+  if (accessError && reply) setReply(undefined);
+  // 来源接口对不存在和不可见的工作记录使用同一个 404。
+  const unavailable = accessError?.status === 404;
+  const historyError = accessError ?? history.error;
+  const authorId =
+    chat?.wakerId ??
+    (unavailable
+      ? (sourceWakerId ??
+        (subject.subjectType === "waker" ? subject.subjectId : ""))
+      : "");
   const author = useQuery({
-    ...getWakerOptions({ path: { wakerId: chat?.wakerId || "" } }),
-    enabled: active && Boolean(chat?.wakerId),
+    ...getWakerOptions({ path: { wakerId: authorId } }),
+    enabled: active && Boolean(authorId),
+  });
+  const knownDelegation =
+    !readOnly &&
+    recentDelegation?.workChatId === workChatId &&
+    recentDelegation.parentTicketId
+      ? recentDelegation
+      : undefined;
+  // 旧来源可能已经移出左栏的近期列表。只有读到历史开头，才能认定这条是初次输入。
+  const firstInput =
+    !knownDelegation && !readOnly && !history.hasNextPage
+      ? native.find(
+          (message) =>
+            message.role === "user" &&
+            Boolean(message.id) &&
+            !message.inherited,
+        )
+      : undefined;
+  const ticketId =
+    firstInput?.actor === "work-ticket" ? firstInput.submissionId : undefined;
+  const received = useWorkTicketActivity(
+    subject.subjectType,
+    ticketId ? subject.subjectId : undefined,
+    active && Boolean(ticketId),
+    { conversationId: subject.conversationId, ticketId },
+  );
+  const delegation =
+    knownDelegation ??
+    received.data?.find(
+      (row) =>
+        row.parentTicketId &&
+        row.ticketId === ticketId &&
+        row.workChatId === workChatId,
+    );
+  const senderWakerId = delegation?.senderWakerId;
+  const sender = useQuery({
+    ...getWakerOptions({ path: { wakerId: senderWakerId ?? "" } }),
+    enabled: active && !readOnly && Boolean(senderWakerId),
   });
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages: emptyMessages,
@@ -224,11 +290,49 @@ export function MainConversationSource({
           .flatMap((page) => page.publishedMessages ?? [])
           .find(({ id }) => id === publicMessageId)?.executionId
       : undefined);
+  const targetInputId = publicMessageId
+    ? [...triggers.values()].find(
+        (trigger) => trigger.publicMessageId === publicMessageId,
+      )?.sourceMessageId
+    : undefined;
+  // 冷打开时公开消息和原执行都可能在更早页。以公开身份驱动原有定位翻页，
+  // 查到来源页的权威索引后再使用真正的消息身份定位。
   const targetMessageId =
+    !targetInputId &&
+    targetExecutionId &&
     chat?.activeExecutionId === targetExecutionId &&
     !messages.some(({ id }) => id === targetExecutionId)
       ? undefined
-      : targetExecutionId;
+      : (targetInputId ?? targetExecutionId ?? publicMessageId);
+  if (unavailable)
+    return (
+      <ResourceUnavailable
+        title={t("sourceUnavailableTitle")}
+        description={t("sourceUnavailableDescription")}
+        avatar={
+          <StaticAvatar
+            name={author.data?.name || t("wakerFallback")}
+            src={author.data?.avatar}
+            size="sm"
+          />
+        }
+        action={
+          <Button asChild variant="secondary">
+            <Link
+              replace
+              preventScrollReset
+              to={mainConversationHref({
+                ...conversationAddress(subject),
+                messageId: publicMessageId,
+              })}
+            >
+              <ArrowLeft aria-hidden="true" />
+              {t("returnToMain")}
+            </Link>
+          </Button>
+        }
+      />
+    );
   return (
     <ChatConversation
       {...interactions}
@@ -250,16 +354,30 @@ export function MainConversationSource({
       messages={messages}
       timelineEvents={modelChanges}
       sourceWork
-      renderUserMessageOrigin={(messageId) => {
-        const trigger = triggers.get(messageId);
-        return trigger ? (
-          <SourceInputOrigin
-            subject={subject}
-            publicMessageId={trigger.publicMessageId}
-          />
-        ) : null;
+      presentUserMessage={(message) => {
+        if (delegation && isDelegationInput(message, delegation))
+          return {
+            before: (
+              <ReceivedDelegation
+                item={delegation}
+                sender={sender.data}
+                message={message}
+              />
+            ),
+          };
+        const trigger = message.id && triggers.get(message.id);
+        if (trigger)
+          return {
+            origin: (
+              <SourceInputOrigin
+                subject={subject}
+                publicMessageId={trigger.publicMessageId}
+              />
+            ),
+          };
       }}
       targetMessageId={chat && targetMessageId}
+      requestedInteractionId={requestedInteractionId}
       wakerName={author.data?.name || t("wakerFallback")}
       wakerAvatar={author.data?.avatar}
       wakerId={chat?.wakerId}
@@ -267,10 +385,10 @@ export function MainConversationSource({
       isRunning={Boolean(chat?.activeExecutionId)}
       hasExistingConversation
       historyError={
-        history.isError
+        historyError
           ? {
               message: localApiErrorMessage(
-                history.error,
+                historyError,
                 t("loadMessagesFailed"),
               ),
               onRetry: () => void history.refetch(),
@@ -302,7 +420,7 @@ export function MainConversationSource({
           : undefined
       }
       emptyState={
-        chat && !history.isError ? (
+        chat && !historyError ? (
           <p className="type-ui text-content-muted px-6 py-2" role="status">
             {t(chat.activeExecutionId ? "awaitingReply" : "sourceEmptyHistory")}
           </p>

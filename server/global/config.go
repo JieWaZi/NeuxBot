@@ -131,7 +131,7 @@ var (
 	TransactionControllerManager controllers.TransactionController
 	// ProjectSourceControllerManager 提供全局项目来源查询索引接口。
 	ProjectSourceControllerManager controllers.ProjectSourceController
-	// ProjectControllerManager 提供全局伙伴项目持久化接口。
+	// ProjectControllerManager 提供工作区项目持久化接口。
 	ProjectControllerManager controllers.ProjectController
 	// WorkBoardControllerManager 聚合原工作的窄查询。
 	WorkBoardControllerManager controllers.WorkBoardController
@@ -342,6 +342,9 @@ func loadDB(ctx context.Context, configuration *Configuration) error {
 	if err != nil {
 		return mapCoreError("initialize_application_database", status_error.CoreDatabaseInitializationFailed, err)
 	}
+	if err := database.DB.Exec("DROP INDEX IF EXISTS ux_main_subject").Error; err != nil {
+		return mapCoreError("initialize_public_conversation_scope", status_error.CoreDatabaseInitializationFailed, err)
+	}
 	if err := sqlite.ProtectTransactions(database.DB); err != nil {
 		return err
 	}
@@ -368,7 +371,7 @@ func loadDB(ctx context.Context, configuration *Configuration) error {
 	ChatDeletionIntentControllerManager = controllers.NewChatDeletionIntentController(DB)
 	ChannelControllerManager = controllers.NewChannelController(DB)
 	MainConversationControllerManager = controllers.NewMainConversationController(DB)
-	MainConversationService = mainconversation.New(MainConversationControllerManager, TransactionControllerManager, WakerControllerManager, ChannelControllerManager)
+	MainConversationService = mainconversation.New(MainConversationControllerManager, TransactionControllerManager, WakerControllerManager, ChannelControllerManager, controllers.NewWorkTicketController(DB))
 	loadWorkTickets()
 	if err := MainConversationControllerManager.InitializeReadingBaseline(ctx, constants.LocalReaderID); err != nil {
 		return mapCoreError("initialize_main_conversation_reading", status_error.CoreDatabaseInitializationFailed, err)
@@ -622,6 +625,15 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		return mapCoreError("initialize_conversation_store", status_error.CoreChatInitializationFailed, err)
 	}
 	threads := agent.NewThreadLifecycle(AgentProviders, conversations)
+	mainInputs := controllers.NewMainConversationInputController(DB)
+	reconcileMainSteering := func(ctx context.Context, chatID, executionID string) error {
+		return ReconcileSteeredMainInput(ctx, mainInputs, threads, chatID, executionID)
+	}
+	sourceRecovery := execution.SourceRecovery{
+		StorageRoot: configuration.ManagedFilesDirectory, Threads: threads, Tickets: WorkTicketService,
+		MainSources: MainConversationControllerManager, MainMessages: MainConversationService,
+		DefaultMainScope: mainconversation.DefaultWorkScope, ReconcileSteering: reconcileMainSteering,
+	}
 	usageProjection := controllers.NewUsageController(DB)
 	hub := EventHub
 	usageChanged := func() {
@@ -665,6 +677,12 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 			return nil
 		},
 		PreserveIMAdmissions: IMControllerManager.PreserveInboxAdmissions,
+		PreserveIMResults: func(ctx context.Context, results []chat.IMDeletionResult) error {
+			if IMService == nil {
+				return status_error.IMServiceUnavailable
+			}
+			return IMService.PreserveChatResults(ctx, results)
+		},
 		PreserveOrdinaryOriginReports: func(ctx context.Context, origins []models.Chat, read func(string, string) ([]eventlog.Record, error)) (func(context.Context) error, error) {
 			return WorkTicketService.PrepareOrdinaryOriginDeletion(ctx, origins, read)
 		},
@@ -677,14 +695,9 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 			return nil
 		},
 		BeforeRecovery: func(ctx context.Context, chatModule chat.Module) error {
-			if err := workspaceattention.InitializeBaseline(ctx, controllers.NewReadingInitializationController(DB), chatModule.InitializeReadingBaseline); err != nil {
-				return err
-			}
-			if err := execution.RecoverWorkTicketDeliveries(ctx, configuration.ManagedFilesDirectory, chatModule, threads, WorkTicketService, MainConversationService); err != nil {
-				return err
-			}
-			return execution.RecoverDefaultMainWork(ctx, chatModule, threads, MainConversationControllerManager, MainConversationService, mainconversation.DefaultWorkScope)
+			return workspaceattention.InitializeBaseline(ctx, controllers.NewReadingInitializationController(DB), chatModule.InitializeReadingBaseline)
 		},
+		RecoverSourceExecution: sourceRecovery.Recover,
 		QueryIndexes: chat.QueryIndexDependencies{
 			Chats:           ChatControllerManager,
 			Reading:         ChatReadingControllerManager,
@@ -704,9 +717,6 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 	}
 	if err := ChatService.Start(ctx); err != nil {
 		return mapCoreError("start_chat_service", status_error.CoreChatInitializationFailed, err)
-	}
-	if err := execution.FinishRecoveredWorkTickets(ctx, ChatService, WorkTicketService); err != nil {
-		return mapCoreError("reconcile_work_ticket_turns", status_error.CoreChatInitializationFailed, err)
 	}
 	if err := MainConversationService.RecoverUserAdmissions(ctx, "", ChatService.ReadSubmission); err != nil {
 		logx.Warn("recover_main_conversation_admissions: ", err)
@@ -736,9 +746,10 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		}
 	}
 	executionCore, err := execution.New(execution.Config{
-		ResolveDelegationTarget: ResolveWorkTicketDelegationTarget,
-		ResolveEventRule:        resolveWorkTicketEventRule,
-		WakeDelegations:         wakeCollaboration,
+		ResolveDelegationTarget:   ResolveWorkTicketDelegationTarget,
+		ResolveEventRule:          resolveWorkTicketEventRule,
+		WakeDelegations:           wakeCollaboration,
+		ReconcileSteeredMainInput: reconcileMainSteering,
 		CoreMemory: func(ctx context.Context, partner string) (memory.CoreSnapshot, error) {
 			if MemoryService == nil {
 				return memory.CoreSnapshot{}, nil
@@ -765,10 +776,23 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		},
 		ValidateIntent: validateWorkIntent,
 		AcquireTeamChatInput: func(ctx context.Context, chatID string, userInput bool) (context.Context, func(), error) {
-			if ChannelService == nil {
-				return ctx, func() {}, nil
+			releaseOrdinary := func() {}
+			if userInput {
+				var err error
+				ctx, releaseOrdinary, err = acquireOrdinaryTeamChatInput(ctx, chatID)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
-			return ChannelService.AcquireChatInput(ctx, chatID, userInput)
+			if ChannelService == nil {
+				return ctx, releaseOrdinary, nil
+			}
+			locked, releaseHistorical, err := ChannelService.AcquireChatInput(ctx, chatID, userInput)
+			if err != nil {
+				releaseOrdinary()
+				return nil, nil, err
+			}
+			return locked, func() { releaseHistorical(); releaseOrdinary() }, nil
 		},
 		Agent: AgentCapabilities, Events: EventHub,
 		AgentEndpoint: "http://127.0.0.1:" + strconv.Itoa(configuration.Server.Port) + constants.AgentCLIPath,
@@ -815,6 +839,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		Profiles:               ProfileDocumentControllerManager,
 		OnboardingTransactions: TransactionControllerManager,
 		OnboardingCommands:     controllers.NewAgentCommandController(DB),
+		OnboardingPublications: MainConversationService,
 		Projects:               ProjectControllerManager,
 		Skills:                 SkillControllerManager,
 		PluginInstallations:    plugininstallation.New(plugininstallation.Config{Transactions: TransactionControllerManager, Contents: PluginContents, DataDirectory: configuration.DataDirectory, Bridges: PluginBridges, HostedOAuth: PluginHostedOAuth, BridgeEnvironment: PluginBridgeEnvironment, Store: PluginControllerManager}),
@@ -898,30 +923,35 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		)
 	}
 	ChannelService = channelModule
-	imModule = imservice.New(imservice.Config{Events: EventHub, Store: IMControllerManager, Transactions: TransactionControllerManager, Executions: ExecutionService, Chats: ChatService, Teams: ChannelService, Channels: ChannelControllerManager, Threads: ChannelThreadControllerManager, TeamTasks: ChannelTaskControllerManager, DataDirectory: configuration.ManagedFilesDirectory})
+	imModule = imservice.New(imservice.Config{Events: EventHub, Store: IMControllerManager, Transactions: TransactionControllerManager, Executions: ExecutionService, Chats: ChatService, Teams: ChannelService, Channels: ChannelControllerManager, Projects: ProjectControllerManager, Threads: ChannelThreadControllerManager, TeamTasks: ChannelTaskControllerManager, DataDirectory: configuration.ManagedFilesDirectory})
 	IMService = imModule
 	WorkflowState = workflowstate.New(WorkflowControllerManager, WorkflowRunControllerManager, TransactionControllerManager)
 	WorkflowService = workflow.New(workflow.Config{
 		AuthorizeMainWork:     MainConversationService.AuthorizeWorkActor,
 		ResolveMainOrigin:     MainConversationService.ResolveWorkflowOrigin,
 		PublishMainConclusion: MainConversationService.PublishWorkflowConclusion,
+		PublishMainStep:       MainConversationService.PublishWorkflowStep,
 		RepairOutput:          repairWorkflowOutput,
 		SummarizeOutput:       summarizeWorkflowOutput,
 		Commands:              controllers.NewAgentCommandController(DB), Events: EventHub,
-		State:            WorkflowState,
-		Resources:        workflowResources,
-		IMCall:           IMService.WorkflowCall,
-		IMValidate:       IMService.ValidateWorkflowTarget,
-		Store:            WorkflowControllerManager,
-		Runs:             WorkflowRunControllerManager,
-		Transactions:     TransactionControllerManager,
-		Worker:           workflow.CoreWorkerAdapter{Executions: ExecutionService, Chats: chatModule},
+		State:        WorkflowState,
+		Resources:    workflowResources,
+		IMCall:       IMService.WorkflowCall,
+		IMValidate:   IMService.ValidateWorkflowTarget,
+		Store:        WorkflowControllerManager,
+		Runs:         WorkflowRunControllerManager,
+		Transactions: TransactionControllerManager,
+		Worker: workflow.CoreWorkerAdapter{
+			Executions: ExecutionService, Chats: chatModule, Teams: ChannelService, Channels: ChannelControllerManager,
+			TeamThreads: ChannelThreadControllerManager, TeamTasks: ChannelTaskControllerManager,
+		},
 		CreationSessions: WorkflowCreationControllerManager,
 		Consumers:        controllers.NewWorkflowConsumerController(DB),
 		ChannelThreads:   ChannelThreadControllerManager,
 		Executions:       ExecutionService,
 		Chats:            chatModule,
 		Wakers:           WakerControllerManager,
+		Channels:         ChannelControllerManager,
 		PythonExecutable: configuration.WorkflowPythonExecutable,
 		Connectors:       MCPConnectorControllerManager,
 		DataDirectory:    configuration.ManagedFilesDirectory,
@@ -930,16 +960,13 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 	if err := workflowfiles.RecoverStagedInputs(ctx, configuration.ManagedFilesDirectory, WorkflowRunControllerManager.OwnedInputRunIDs); err != nil && ctx.Err() == nil {
 		logx.Warnf("recover staged workflow inputs failed: error=%v", err)
 	}
-	if err := ChannelService.Start(ctx); err != nil {
-		return mapCoreError("start_channel_service", status_error.CoreChannelInitializationFailed, err)
-	}
 	scheduleConfig := schedule.Config{AuthorizationWrite: IntegrationService.WithAuthorizationWrite,
 		Events:        controllers.NewAutomaticEventController(DB),
 		EventAdapter:  eventsource.GitHubSource{},
 		EvaluateEvent: matchAutomaticEvent,
 		EventFollowUp: followAutomaticEvent,
 		BindEventWork: bindAutomaticEventWork,
-		ReportReady: func(run models.AutomaticRun) bool {
+		ExecutionReleased: func(run models.AutomaticRun) bool {
 			return !ExecutionService.IsExecutionActive(run.ChatID, run.ExecutionID)
 		},
 		ReadReport:    readAutomaticTaskReport,
@@ -971,7 +998,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 	if err != nil {
 		return mapCoreError("initialize_main_conversation_input_queue", status_error.CoreChatInitializationFailed, err)
 	}
-	MainConversationInputQueue = NewMainConversationInputQueue(controllers.NewMainConversationInputController(DB), inputLayout)
+	MainConversationInputQueue = NewMainConversationInputQueue(mainInputs, inputLayout)
 	if err := MainConversationInputQueue.Open(ctx); err != nil {
 		return mapCoreError("open_main_conversation_input_queue", status_error.CoreChatInitializationFailed, err)
 	}

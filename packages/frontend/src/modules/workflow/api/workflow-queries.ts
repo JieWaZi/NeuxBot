@@ -134,7 +134,9 @@ export function useWorkflowDefinitionEvents(
     enabled,
     queryKeys: [keys.detail],
     eventTypes: [
-      "workflow.definition.",
+      // 删除由详情页退出，目录通过下方的订阅刷新。
+      "workflow.definition.created",
+      "workflow.definition.updated",
       "workflow.creation.",
       "workflow.revision.",
       "workflow.annotation.",

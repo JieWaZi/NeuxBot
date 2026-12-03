@@ -1,3 +1,4 @@
+import { InstalledResourceGroup } from "@/modules/settings";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -61,27 +62,12 @@ type Props = {
   wakerId?: string;
   targetPartnerId?: string;
   category?: PluginBrowseCategory;
-  categoryHref: (category: PluginBrowseCategory) => string;
-  search: string;
+  categoryHref?: (category: PluginBrowseCategory) => string;
+  search?: string;
   searchField?: ReactNode;
 };
-export function PluginResourceCollection({
-  wakerId = "",
-  targetPartnerId,
-  category,
-  categoryHref,
-  search,
-  searchField,
-}: Props) {
-  const { t } = useTranslation("plugin");
+export function usePartnerPluginResources(wakerId: string, search = "") {
   const active = useRouteSceneActive();
-  const groupId = useId();
-  const [intent, setIntent] = useState<LoadIntent | null>(null);
-  const refresh = useMutation(refreshPluginCatalogMutation());
-  const browse = usePluginBrowsePages({
-    search,
-    active: active && !wakerId,
-  });
   const installedKey = listWakerPluginsQueryKey(
     withLocalErrorSurface({
       path: { wakerId },
@@ -114,10 +100,78 @@ export function PluginResourceCollection({
     active,
     enabled: Boolean(wakerId),
   });
-  const query = wakerId ? installed : browse;
   const details = installed.items.filter((detail) =>
     Boolean(detail.plugin?.id),
   );
+  return { ...installed, details };
+}
+
+export function InstalledPluginSection({
+  wakerId,
+  installed,
+}: {
+  wakerId: string;
+  installed: ReturnType<typeof usePartnerPluginResources>;
+}) {
+  const { t } = useTranslation("plugin");
+  const active = useRouteSceneActive();
+  const { details } = installed;
+  const nextError = installed.isFetchNextPageError
+    ? installed.error
+    : undefined;
+  return (
+    <InstalledResourceGroup
+      title={t("plugins")}
+      empty={details.length === 0}
+      pending={installed.isPending}
+      refreshing={installed.isFetching}
+      error={nextError && details.length ? undefined : installed.error}
+      onRetry={() =>
+        void (nextError ? installed.fetchNextPage() : installed.refetch())
+      }
+    >
+      {details.map((detail) => (
+        <PluginCard
+          key={detail.plugin?.id}
+          detail={detail}
+          wakerId={wakerId}
+          headingLevel={4}
+          showInstalledStatus={false}
+        />
+      ))}
+      <ResourceInfiniteScroll
+        hasMore={
+          active && Boolean(installed.hasNextPage) && !installed.isRefetchError
+        }
+        pending={installed.isFetching}
+        error={nextError}
+        showLoadMoreButton={false}
+        onLoadMore={() => void installed.fetchNextPage()}
+      />
+    </InstalledResourceGroup>
+  );
+}
+
+export function PluginResourceCollection({
+  wakerId = "",
+  targetPartnerId,
+  category,
+  categoryHref,
+  search = "",
+  searchField,
+}: Props) {
+  const { t } = useTranslation("plugin");
+  const active = useRouteSceneActive();
+  const groupId = useId();
+  const [intent, setIntent] = useState<LoadIntent | null>(null);
+  const refresh = useMutation(refreshPluginCatalogMutation());
+  const browse = usePluginBrowsePages({
+    search,
+    active: active && !wakerId,
+  });
+  const installed = usePartnerPluginResources(wakerId, search);
+  const query = wakerId ? installed : browse;
+  const details = installed.details;
   const categoryEntries = category
     ? browse.entries.filter(
         (entry) => pluginBrowseCategory(entry.category) === category,
@@ -175,6 +229,9 @@ export function PluginResourceCollection({
       ))}
     </ResourceCardGrid>
   );
+  const installedRows = details.map((detail) => (
+    <PluginCard key={detail.plugin?.id} detail={detail} wakerId={wakerId} />
+  ));
   return (
     <div className="grid min-w-0 gap-8">
       <div className="flex min-w-0 items-center gap-2">
@@ -221,13 +278,7 @@ export function PluginResourceCollection({
           />
         ) : wakerId ? (
           <ResourceCardGrid appearance="catalog">
-            {details.map((detail) => (
-              <PluginCard
-                key={detail.plugin?.id}
-                detail={detail}
-                wakerId={wakerId}
-              />
-            ))}
+            {installedRows}
           </ResourceCardGrid>
         ) : category ? (
           browseRows(categoryWindow.visible)
@@ -246,7 +297,8 @@ export function PluginResourceCollection({
                 }
                 aria-labelledby={titleId}
                 actions={
-                  group.entries.length > GROUP_LIMIT && (
+                  group.entries.length > GROUP_LIMIT &&
+                  categoryHref && (
                     <Button asChild variant="catalog-ghost" size="catalog">
                       <Link
                         to={categoryHref(group.category)}

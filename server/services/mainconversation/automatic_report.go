@@ -16,7 +16,11 @@ func (s *Service) PublishAutomaticReport(ctx context.Context, kind, subjectID, w
 
 // PublishTrackedEventReport 保留首个追踪报告与同一工单来源的引用。
 func (s *Service) PublishTrackedEventReport(ctx context.Context, run models.AutomaticRun, content string) (models.MainConversationMessage, error) {
-	return s.publishAutomaticReport(ctx, "waker", run.WakerID, run.WakerID, run.ID, content, run.ChatID, run.ExecutionID)
+	kind, subject := "waker", run.WakerID
+	if run.Configuration.ChannelID != "" {
+		kind, subject = "team", run.Configuration.ChannelID
+	}
+	return s.publishAutomaticReport(ctx, kind, subject, run.WakerID, run.ID, content, run.ChatID, run.ExecutionID)
 }
 
 func (s *Service) publishAutomaticReport(ctx context.Context, kind, subjectID, wakerID, runID, content, chatID, executionID string) (models.MainConversationMessage, error) {
@@ -30,7 +34,7 @@ func (s *Service) publishAutomaticReport(ctx context.Context, kind, subjectID, w
 			return err
 		}
 		if chatID != "" {
-			source, err := s.Source(tx, kind, subjectID, chatID)
+			source, _, err := s.authorizedWork(tx, chatID)
 			if err != nil {
 				return err
 			}

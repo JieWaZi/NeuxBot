@@ -38,8 +38,10 @@ Agent 步骤按稳定的步骤实例登记一次投递，保存 delivery 与实�
 - `TestWorkflowConclusionReturnsOnceToOrdinaryChatAndNeverToCanvas` 对脚本成功、失败、停止分别验证定向投递及重复扫描。定向验证同时覆盖原回合补写、worker 最终消息对账、无权威输出时的拒绝及格式修正预算，与原人工回答及操作许可用例。
 - `TestWorkflowAgentResultStillWaitsForOriginalApprovalBeforeChatConclusion` 通过 Core 和真实聊天日志验证 Agent 节点结束后仍保留原审批。批准和拒绝均在正确阶段结算，错误步骤不能作答，重复补交不会产生第二份结论。 `TestWorkflowRestartReconcilesTheFrozenWorkerBeforeOpeningApproval` 重开 SQLite 后按原 Effect、Chat 与 Execution 消费一次已有执行结果，随后进入原审批。
 - `TestWorkflowOriginAndConclusionStayWithTheOriginalMainInput` 与 `TestWorkflowApprovalReturnsToTheOriginalPublicInput` 验证公开交办及同键重投使用原主会话地址和实际运行标识，隐藏来源没有第二份结论。
+- 主会话步骤回报沿用内置动作的调用回执。独立步骤输出立即送达冻结地址，选为整图结论的输出在成功后合并送达。已提交的步骤和整图结论都可按原标识对账。画布运行没有自动回件地址，独立 IM 步骤仍使用各自目标。
 - 定向前端测试 `main-conversation-message.test.tsx` 与 `chat-workflow-timeline.test.tsx` 共 20 项通过。Node 25 以 `NODE_OPTIONS=--no-experimental-webstorage` 使用测试环境提供的存储实现。
-- 现有 `worker.resolve` 接受 `{ kind: "waker", wakerId }`，运行接纳从伙伴仓储核验该 ID，节点编辑器也使用伙伴目录。编译器对 `kind: "team"` 返回 `RESOLVE_STATIC_REQUIRED`。团队和第 09 项受托工单作为步骤目标需要扩展工作流语言。已有伙伴步骤通过 Effect 和冻结配置接纳与对账。步骤投递可使用独立的 IM 目的地，步骤级主会话回报与整图合并也需要新增步骤目标。桌面验收待执行。[编译器](../../../server/internal/workflow/dsl/compiler.go#L952) · [画布契约](../../../server/internal/workflow/dsl/canvas_schema.go#L94) · [执行接纳](../../../server/services/workflow/runs.go#L561)
+- `worker.resolve` 支持伙伴和团队。团队步骤按原 Effect 幂等首发，使用已冻结的团队配置和工作流授权上限。原团队任务、人工验收及最终汇总继续由团队接管。工作流在准确汇总执行消费成员回件、提交原生终态后读取同一最终正文，有 Schema 时验证结果。画布可以从步骤打开原团队对话。[团队步骤执行](../../../server/services/workflow/worker_team.go) · [结果队列重启对账](../../../server/services/channel/recovery.go)
+- SQLite 与真实原生会话存储回归覆盖成员完成到负责人接纳之间、负责人正常结束到结果回执消费之间及人工验收时的等待态。重启对账覆盖已接纳汇总不重复派发、未接纳的预留恢复。桌面与真实模型验收待执行。
 
 ## 接手说明
 

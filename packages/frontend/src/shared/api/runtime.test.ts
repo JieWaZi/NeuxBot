@@ -369,7 +369,7 @@ describe("API 错误展示入口", () => {
     "/api/v1/chats/chat-1",
     "/api/v1/channels/c1/threads/t1",
     "/api/v1/wakers/w1",
-    "/api/v1/wakers/w1/projects/p1",
+    "/api/v1/projects/p1",
     "/api/v1/wakers/w1/skills/s1",
     "/api/v1/wakers/w1/connectors/m1",
     "/api/v1/automatic-tasks/task-1",
@@ -397,8 +397,8 @@ describe("API 错误展示入口", () => {
   });
 
   it.each([
-    ["DELETE", "/api/v1/wakers/w1/projects/p1", 404],
-    ["GET", "/api/v1/wakers/w1/projects/p1", 503],
+    ["DELETE", "/api/v1/projects/p1", 404],
+    ["GET", "/api/v1/projects/p1", 503],
     ["GET", "/api/v1/workflows/sdk", 404],
     ["GET", "/api/v1/runtimes", 404],
   ] as const)("%s %s 的 %s 错误继续通知", async (method, url, status) => {

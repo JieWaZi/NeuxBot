@@ -42,21 +42,18 @@ func boardUnreadRuns(db *gorm.DB, reader string, q WorkBoardQuery) []*gorm.DB {
 func boardUnreadScopes(db *gorm.DB, reader string, q WorkBoardQuery) []*gorm.DB {
 	return append([]*gorm.DB{
 		boardChatScope(db, workBoardChatSelect, reader, q).Where(unreadBoardChat),
-		boardChatScope(db, workBoardThreadSelect, reader, q).Where(unreadBoardChat),
 	}, boardUnreadRuns(db, reader, q)...)
 }
 
 // MissingReading 检查范围内是否存在尚无阅读基线的公开 Chat。
 func (c *workBoardController) MissingReading(ctx context.Context, reader string, q WorkBoardQuery) (bool, error) {
 	db := controllerDB(ctx, c.db)
-	for _, branch := range []string{workBoardChatSelect, workBoardThreadSelect} {
-		var missing bool
-		if err := db.Raw("SELECT EXISTS(?)", boardChatScope(db, branch, reader, q).Select("1").Where("through_sequence IS NULL")).Scan(&missing).Error; err != nil {
-			return false, databaseError("check_board_reading_baseline", "", err)
-		}
-		if missing {
-			return true, nil
-		}
+	var missing bool
+	if err := db.Raw("SELECT EXISTS(?)", boardChatScope(db, workBoardChatSelect, reader, q).Select("1").Where("through_sequence IS NULL")).Scan(&missing).Error; err != nil {
+		return false, databaseError("check_board_reading_baseline", "", err)
+	}
+	if missing {
+		return true, nil
 	}
 	return mainBoardMissingReading(db, reader, q)
 }
@@ -65,12 +62,8 @@ func (c *workBoardController) MissingReading(ctx context.Context, reader string,
 func (c *workBoardController) ReadingChatIDs(ctx context.Context, q WorkBoardQuery) ([]string, error) {
 	db := controllerDB(ctx, c.db)
 	ids := []string{}
-	for _, branch := range []string{workBoardChatSelect, workBoardThreadSelect} {
-		var rows []string
-		if err := workBoardScope(db.Table("(?) board", db.Raw(branch)), q).Pluck("chat_id", &rows).Error; err != nil {
-			return nil, databaseError("list_board_reading_scope", "", err)
-		}
-		ids = append(ids, rows...)
+	if err := workBoardScope(db.Table("(?) board", db.Raw(workBoardChatSelect)), q).Pluck("chat_id", &ids).Error; err != nil {
+		return nil, databaseError("list_board_reading_scope", "", err)
 	}
 	return ids, nil
 }
@@ -116,30 +109,27 @@ func (c *workBoardController) HasAttention(ctx context.Context, reader string, q
 func (c *workBoardController) ReadingMetrics(ctx context.Context, reader string, q WorkBoardQuery) (models.AttentionMetrics, bool, error) {
 	db := controllerDB(ctx, c.db)
 	var value models.AttentionMetrics
-	missing := false
-	for _, branch := range []string{workBoardChatSelect, workBoardThreadSelect} {
-		var row struct {
-			// UnreadChatCount 是范围内有未读消息的公开会话数。
-			UnreadChatCount int64
-			// UnreadMessageCount 是公开会话游标之后的合格消息数。
-			UnreadMessageCount int64
-			// RunningChatCount 是正在运行的公开会话数。
-			RunningChatCount int64
-			// Missing 表示范围内有公开会话缺少阅读基线。
-			Missing bool
-		}
-		columns := `COALESCE(SUM(` + unreadBoardChat + `),0) AS unread_chat_count,
+	var row struct {
+		// UnreadChatCount 是范围内有未读消息的公开会话数。
+		UnreadChatCount int64
+		// UnreadMessageCount 是公开会话游标之后的合格消息数。
+		UnreadMessageCount int64
+		// RunningChatCount 是正在运行的公开会话数。
+		RunningChatCount int64
+		// Missing 表示范围内有公开会话缺少阅读基线。
+		Missing bool
+	}
+	columns := `COALESCE(SUM(` + unreadBoardChat + `),0) AS unread_chat_count,
 COALESCE(SUM(CASE WHEN ` + unreadBoardChat + ` THEN (SELECT COUNT(*) FROM chat_readable_messages WHERE chat_id=reading.chat_id AND order_sequence>reading.through_sequence) ELSE 0 END),0) AS unread_message_count,
 COALESCE(SUM(activity='running'),0) AS running_chat_count,
 COALESCE(MAX(through_sequence IS NULL),0) AS missing`
-		if err := boardChatScope(db, branch, reader, q).Select(columns).Scan(&row).Error; err != nil {
-			return value, missing, databaseError("count_board_reading", "", err)
-		}
-		value.UnreadChatCount += row.UnreadChatCount
-		value.UnreadMessageCount += row.UnreadMessageCount
-		value.RunningChatCount += row.RunningChatCount
-		missing = missing || row.Missing
+	if err := boardChatScope(db, workBoardChatSelect, reader, q).Select(columns).Scan(&row).Error; err != nil {
+		return value, false, databaseError("count_board_reading", "", err)
 	}
+	value.UnreadChatCount = row.UnreadChatCount
+	value.UnreadMessageCount = row.UnreadMessageCount
+	value.RunningChatCount = row.RunningChatCount
+	missing := row.Missing
 	var main struct {
 		// Conversations 是至少有一条未读公开发言的主会话数。
 		Conversations int64
@@ -174,7 +164,7 @@ COALESCE(MAX(through_sequence IS NULL),0) AS missing`
 func (c *workBoardController) AwaitingView(ctx context.Context, reader string, q WorkBoardQuery) ([]models.WorkBoardEntry, error) {
 	db := controllerDB(ctx, c.db)
 	sources := append(boardUnreadScopes(db, reader, q), boardMainUnreadScope(db, reader, q))
-	kinds := []constants.WorkOwnerKind{constants.WorkOwnerKindChat, constants.WorkOwnerKindTeamThread, constants.WorkOwnerKindWorkflowRun, constants.WorkOwnerKindAutomaticRun, constants.WorkOwnerKindMainConversation}
+	kinds := append(slices.Clone(workBoardKinds), constants.WorkOwnerKindMainConversation)
 	parts := make([]string, 0, len(sources))
 	args := make([]any, 0, len(sources))
 	for i, source := range sources {
@@ -227,7 +217,7 @@ type MainConversationSubjectActivity struct {
 	SubjectType string
 	// RunningCount 是正在运行且没有待答请求的工作来源数。
 	RunningCount int64
-	// HasPendingInput 表示已接纳的主会话输入仍在等待交接。
+	// HasPendingInput 表示主会话有待交接的输入或待继续的委派工作。
 	HasPendingInput bool
 }
 
@@ -245,6 +235,8 @@ type ExecutorAttentionFacts struct {
 	MainWorkCounts map[string]MainConversationSubjectActivity
 	// MainUnread 是各主体的主会话未读数及阅读代次。
 	MainUnread map[string]MainConversationSubjectUnread
+	// MainPreviews 是各主体的最近公开消息摘要。
+	MainPreviews map[string]*models.MainConversationPreview
 	// Chats 是该执行对象范围内可见的会话容器。
 	Chats []models.WorkBoardEntry
 	// Readings 以公开 Chat 标识映射可验证的阅读状态。
@@ -260,20 +252,16 @@ func (c *workBoardController) ExecutorAttentionFacts(ctx context.Context, reader
 		return value, nil
 	}
 	db := controllerDB(ctx, c.db)
-	for _, branch := range []string{workBoardChatSelect, workBoardThreadSelect} {
-		var entries []models.WorkBoardEntry
-		// 工作流创作会话在看板保留原入口，伙伴导航只聚合自己的会话。
-		if err := db.Table("(?) board", db.Raw(branch)).Where("executor_id IN ? AND workflow_id = ''", executors).Find(&entries).Error; err != nil {
-			return value, databaseError("list_executor_attention_chats", "", err)
-		}
-		value.Chats = append(value.Chats, entries...)
+	// 工作流创作会话在看板保留原入口，伙伴导航只聚合自己的会话。
+	if err := db.Table("(?) board", db.Raw(workBoardChatSelect)).Where("executor_id IN ? AND workflow_id = ''", executors).Find(&value.Chats).Error; err != nil {
+		return value, databaseError("list_executor_attention_chats", "", err)
 	}
 	var err error
 	value.MainWorkCounts, err = mainWorkCounts(db, executors)
 	if err != nil {
 		return value, err
 	}
-	value.MainUnread, err = mainBoardUnreadBySubject(db, reader, executors)
+	value.MainUnread, value.MainPreviews, err = mainBoardSubjectReading(db, reader, executors)
 	if err != nil {
 		return value, err
 	}
@@ -302,7 +290,7 @@ func (c *workBoardController) ResolveWorkRef(ctx context.Context, ref models.Wor
 	case constants.WorkOwnerKindChat:
 		branch = workBoardChatSelect
 	case constants.WorkOwnerKindTeamThread:
-		branch = workBoardThreadSelect
+		return models.WorkBoardEntry{}, nil
 	case constants.WorkOwnerKindWorkflowRun:
 		branch = workBoardRunSelect
 	case constants.WorkOwnerKindAutomaticRun:
@@ -321,14 +309,12 @@ func (c *workBoardController) ResolveWorkRef(ctx context.Context, ref models.Wor
 	return value, nil
 }
 
-// ResolveChatOutcome 只从公开容器解析会话结果，团队成员与工作流 worker 的消息归原工作呈现。
+// ResolveChatOutcome 只从可见标准 Chat 解析会话结果，工作流 worker 的消息归原运行呈现。
 func (c *workBoardController) ResolveChatOutcome(ctx context.Context, chatID string) (models.WorkBoardEntry, error) {
 	db := controllerDB(ctx, c.db)
 	const columns = "owner_kind,owner_id,title,chat_id,waker_id,channel_id,workflow_id"
-	team := db.Table("(?) board", db.Raw(workBoardThreadSelect)).Select(columns).Where("chat_id = ?", chatID)
-	chat := db.Table("(?) board", db.Raw(workBoardChatSelect)).Select(columns).Where("owner_id = ?", chatID)
 	var value models.WorkBoardEntry
-	if err := db.Raw("SELECT * FROM (?) UNION ALL SELECT * FROM (?) LIMIT 1", team, chat).Scan(&value).Error; err != nil {
+	if err := db.Table("(?) board", db.Raw(workBoardChatSelect)).Select(columns).Where("owner_id = ?", chatID).Limit(1).Find(&value).Error; err != nil {
 		return value, databaseError("resolve_chat_outcome", chatID, err)
 	}
 	return value, nil
@@ -339,8 +325,10 @@ func (c *workBoardController) ResolveWorkRefs(ctx context.Context, refs []models
 	keys := make([]models.WorkBoardEntry, 0, len(refs))
 	for _, ref := range refs {
 		switch ref.Kind {
-		case constants.WorkOwnerKindChat, constants.WorkOwnerKindTeamThread, constants.WorkOwnerKindWorkflowRun, constants.WorkOwnerKindAutomaticRun, constants.WorkOwnerKindMainConversation:
+		case constants.WorkOwnerKindChat, constants.WorkOwnerKindWorkflowRun, constants.WorkOwnerKindAutomaticRun, constants.WorkOwnerKindMainConversation:
 			keys = append(keys, models.WorkBoardEntry{OwnerKind: ref.Kind, OwnerID: ref.ID})
+		case constants.WorkOwnerKindTeamThread:
+			continue
 		default:
 			return nil, status_error.BadRequest
 		}
@@ -358,17 +346,17 @@ func (c *workBoardController) ResolveWorkRefs(ctx context.Context, refs []models
 
 // FindPendingRequest 校验并定位仍有效的原请求。
 func (c *workBoardController) FindPendingRequest(ctx context.Context, lookup models.WorkBoardLiveEvent) (models.WorkBoardAttention, error) {
+	if lookup.Work.Kind == constants.WorkOwnerKindTeamThread || lookup.RequestKind == "review" {
+		return models.WorkBoardAttention{}, nil
+	}
 	at := time.Now().UnixMilli()
 	db := controllerDB(ctx, c.db)
-	chats, tasks, humans, operations := boardPendingQueries(db, at)
+	chats, humans, operations := boardPendingQueries(db, at)
 	var chatRows []models.Chat
-	var taskRows []models.ChannelTask
 	var humanRows []models.WorkflowHumanRequest
 	var operationRows []models.WorkflowOperationRequest
 	var err error
 	switch {
-	case lookup.RequestKind == "review":
-		err = tasks.Where("id = ? AND current_fence = ?", lookup.RequestID, lookup.RequestFence).Find(&taskRows).Error
 	case lookup.ChatID != "":
 		err = chats.Where("id = ? AND active_execution_id = ?", lookup.ChatID, lookup.ExecutionID).Find(&chatRows).Error
 	case lookup.RequestKind == "input":
@@ -379,16 +367,15 @@ func (c *workBoardController) FindPendingRequest(ctx context.Context, lookup mod
 	if err != nil {
 		return models.WorkBoardAttention{}, databaseError("find_pending_request", lookup.RequestID, err)
 	}
-	facts, err := c.attentionBatch(ctx, at, chatRows, taskRows, humanRows, operationRows, true)
+	facts, err := c.attentionBatch(ctx, at, chatRows, humanRows, operationRows, true)
 	if err != nil {
 		return models.WorkBoardAttention{}, err
 	}
-	originalChat := lookup.ChatID != "" && lookup.Work.Kind == constants.WorkOwnerKindChat && lookup.Work.ID == lookup.ChatID && lookup.RequestKind != "review"
-	originalRun := lookup.ChatID == "" && lookup.ExecutionID != "" && lookup.Work.Kind == constants.WorkOwnerKindWorkflowRun && lookup.Work.ID == lookup.ExecutionID && lookup.RequestKind != "review"
+	originalChat := lookup.ChatID != "" && lookup.Work.Kind == constants.WorkOwnerKindChat && lookup.Work.ID == lookup.ChatID
+	originalRun := lookup.ChatID == "" && lookup.ExecutionID != "" && lookup.Work.Kind == constants.WorkOwnerKindWorkflowRun && lookup.Work.ID == lookup.ExecutionID
 	for _, a := range facts {
 		ownerMatches := originalChat || originalRun || a.OwnerID == lookup.Work.ID && a.OwnerKind == lookup.Work.Kind
-		chatMatches := a.ChatID == lookup.ChatID || lookup.RequestKind == "review" && lookup.ChatID == ""
-		if ownerMatches && chatMatches && a.RequestID == lookup.RequestID && a.Kind == lookup.RequestKind && a.ExecutionID == lookup.ExecutionID && a.RequestFence == lookup.RequestFence {
+		if ownerMatches && a.ChatID == lookup.ChatID && a.RequestID == lookup.RequestID && a.Kind == lookup.RequestKind && a.ExecutionID == lookup.ExecutionID && a.RequestFence == lookup.RequestFence {
 			return a, nil
 		}
 	}

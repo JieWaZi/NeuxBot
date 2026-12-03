@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 
+import { cn } from "@/shared/lib/cn";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { Button } from "./button";
 import { StatusNotice } from "./status-notice";
@@ -12,12 +13,14 @@ import {
 /** 读取区域的互斥状态；请求失败不能被解释为空数据。 */
 export function QueryState({
   pending,
+  dense = false,
   loadingLayout,
   error,
   emptyLabel,
   onRetry,
 }: {
   pending?: boolean;
+  dense?: boolean;
   loadingLayout?: ResourceLoadingLayout;
   error?: unknown;
   emptyLabel?: string;
@@ -29,13 +32,16 @@ export function QueryState({
       <ResourceLoadingState layout={loadingLayout} />
     ) : (
       <ContentLoadingState
-        className="min-h-64"
+        className={dense ? "min-h-24" : "min-h-64"}
         label={t("detailState.loading")}
       />
     );
   return (
     <div
-      className="type-body grid min-h-64 min-w-0 place-items-center text-center"
+      className={cn(
+        "type-body grid min-w-0 place-items-center text-center",
+        dense ? "text-content-secondary min-h-24" : "min-h-64",
+      )}
       role={error ? "alert" : undefined}
     >
       <div className="min-w-0 space-y-4">

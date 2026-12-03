@@ -17,6 +17,8 @@ const (
 	AgentCLIBinaryEnvironment = "BOTCLI_BINARY_PATH"
 	// AgentCLIContextEnvironment 是宿主交给原生进程的能力连接文件路径。
 	AgentCLIContextEnvironment = "BOTCLI_CONTEXT_FILE"
+	// AgentCLIMCPServerName 是本轮宿主能力在原生 Runtime 中的固定服务器标识。
+	AgentCLIMCPServerName = "bot_capabilities"
 	// AgentCLICodexThreadEnvironment 是 Codex 为实际 Shell 调用提供的原生线程标识。
 	AgentCLICodexThreadEnvironment = "CODEX_THREAD_ID"
 	// AgentCLIContextDirectory 在 Core 数据根内保存受管连接。

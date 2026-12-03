@@ -31,6 +31,7 @@ export type RouteSceneLabels = {
   newWaker?: string;
   page: string;
   partner: string;
+  partnerOverview?: string;
   settings: string;
   team: string;
   teamChat: string;
@@ -41,7 +42,6 @@ const wakerResourceSections = new Set([
   "plugins",
   "connectors",
   "memory",
-  "overview",
   "projects",
   "skills",
 ]);
@@ -158,6 +158,7 @@ export function routeSceneForLocation(
   const main = mainConversationScene(
     location,
     labels.mainConversation || labels.chat,
+    labels.newChat,
   );
   if (main) return main;
   const chat = /^\/chats\/([^/]+)$/.exec(pathname);
@@ -180,18 +181,8 @@ export function routeSceneForLocation(
     );
   }
 
-  const team = /^\/teams\/([^/]+)(?:\/threads\/([^/]+)|\/chats)?$/.exec(
-    pathname,
-  );
+  const team = /^\/teams\/([^/]+)(?:\/threads\/([^/]+))?$/.exec(pathname);
   if (team?.[1]) {
-    if (pathname.endsWith("/chats")) {
-      return routeTab(
-        `team:${team[1]}:chats`,
-        labels.teamChat,
-        location,
-        "suspend",
-      );
-    }
     if (team[2]) {
       return routeTab(
         `team:${team[1]}:thread:${team[2]}`,
@@ -222,6 +213,17 @@ export function routeSceneForLocation(
   const wakerId = waker?.[1];
   if (wakerId) {
     const section = waker[2] || "overview";
+    if (section === "overview") {
+      return {
+        ...routeTab(
+          `waker:${wakerId}:overview`,
+          labels.partnerOverview ?? labels.partner,
+          { ...location, pathname: `/wakers/${wakerId}` },
+          "suspend",
+        ),
+        chatOwner: { kind: "waker", id: wakerId },
+      };
+    }
     const resource = wakerResourceSections.has(section);
     return routeTab(
       resource ? `waker:${wakerId}:resources` : `waker:${wakerId}:${section}`,

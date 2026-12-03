@@ -1,3 +1,4 @@
+import { conversationKeyParts } from "@/shared/lib/main-conversation-navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import type { GetMainConversationSourceResponse } from "@/shared/api/generated/types.gen";
 import type { ConversationSubject } from "../api/main-conversation";
@@ -33,8 +34,7 @@ export function useMainConversationInteractions(
       : emptyRequests;
   const queueKey = JSON.stringify([
     "main-conversation-source",
-    subject.subjectType,
-    subject.subjectId,
+    ...conversationKeyParts(subject),
     workChatId,
   ]);
   const conversationKey = conversationKeyOf(queueKey, requests.chatId);

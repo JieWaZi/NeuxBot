@@ -15,8 +15,11 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
+	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"github.com/gin-gonic/gin"
@@ -25,6 +28,335 @@ import (
 )
 
 const queueFixtureGate = "NEUX_MAIN_QUEUE_TEST_GATE"
+
+func TestFirstMainMessageSetsUpPendingPartnerAndDeliversOriginalRequest(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "new partner"
+		if legacy {
+			name = "old standalone setup"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("NEUX_FIRST_MESSAGE_ONBOARDING", "1")
+			configureNativeMainConversationAt(t, root, "", false)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			const partner, submission, content = "pending-partner", "first-request", "fixture persistent default first"
+			oldID := requestidempotency.WakerOnboardingChatID(partner)
+			if err := global.WakerControllerManager.Create(ctx, models.Waker{
+				ID: partner, Name: "Pending partner", OnboardingChatID: oldID, OnboardingStatus: constants.WakerOnboardingStatusPending,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if legacy {
+				directory := t.TempDir()
+				if _, err := global.ChatService.CreateDormantChats(ctx, []chat.DormantChat{{Chat: models.Chat{
+					ID: oldID, WakerID: partner, WorkspaceDirectory: directory, AdditionalWorkingDirectories: []string{directory},
+				}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queue := newNativeMainQueueFixture(t, root)
+			if err := queue.Open(ctx); err != nil {
+				t.Fatal(err)
+			}
+			request, _ := gin.CreateTestContext(httptest.NewRecorder())
+			request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+			send := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner, Body: MainConversationInput{SubmissionID: submission, Content: content}}
+			out, err := send.Output(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued := out.(MainConversationAcceptance).QueuedInput
+			if queued == nil || queued.Content != content || queued.WorkChatID == "" || (queued.WorkChatID == oldID) == legacy {
+				t.Fatalf("original input was not held for the default source: %+v", queued)
+			}
+			read := func() MainConversationResponse {
+				t.Helper()
+				state, err := (&GetMainConversation{SubjectType: "waker", SubjectID: partner}).Output(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return state.(MainConversationResponse)
+			}
+			var question string
+			waitMainQueueFixture(t, ctx, func() bool {
+				snapshot := read()
+				if len(snapshot.PendingInputs) != 1 || snapshot.PendingInputs[0].FailureCode != "" {
+					diagnostic, _ := os.ReadFile(filepath.Join(root, "worker-starts.onboarding-error"))
+					t.Fatalf("original input did not stay in the queue: %+v %s", snapshot.PendingInputs, diagnostic)
+				}
+				source, err := global.ChatService.LoadExecutionChat(ctx, queued.WorkChatID)
+				if err == nil && len(source.PendingElicitations) == 1 {
+					question = source.PendingElicitations[0].ElicitationID
+				}
+				return question != ""
+			})
+			page := read()
+			if page.DefaultSource == nil || page.DefaultSource.ID != queued.WorkChatID || len(page.Messages) != 2 ||
+				page.Messages[0].ID != queued.ID || page.Messages[0].Content != content || page.Messages[1].Content != "正在设置伙伴" ||
+				len(page.ActiveWork) != 1 || !page.ActiveWork[0].WaitingElicitation {
+				t.Fatalf("setup question was not presented in main: %+v", page)
+			}
+			if receipt, err := global.ChatService.ReadSubmission(ctx, queued.WorkChatID, submission); err != nil || receipt != nil {
+				t.Fatalf("ordinary request ran before profile was saved: %+v, %v", receipt, err)
+			}
+			retry, err := send.Output(request)
+			if err != nil || retry.(MainConversationAcceptance).QueuedInput.ID != queued.ID {
+				t.Fatalf("send replay did not retain the queued request: %+v, %v", retry, err)
+			}
+			_, err = (&ResolveMainConversationSourceElicitation{
+				SubjectType: "waker", SubjectID: partner, WorkChatID: queued.WorkChatID, ElicitationID: question,
+				Body: chats.ResolveElicitationRequest{Content: map[string]any{"role": []any{"logs"}, "style": []any{"short"}}},
+			}).Output(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitMainQueueFixture(t, ctx, func() bool {
+				page = read()
+				return len(page.Messages) == 4
+			})
+			if page.Messages[0].ID != queued.ID || page.Messages[2].Content != "伙伴设置成功" ||
+				page.Messages[3].Content != "First default answer." || page.Messages[3].ReplyToMessageID != queued.ID ||
+				page.Messages[3].SourceChatID != queued.WorkChatID || len(page.Messages[1].Questions) != 1 {
+				t.Fatalf("setup and original answer did not reach the same main history: %+v", page.Messages)
+			}
+		})
+	}
+}
+
+func TestPendingWakerResumesOnboardingAfterDefaultSourceCorruption(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("NEUX_FIRST_MESSAGE_ONBOARDING", "1")
+	store := configureNativeMainConversationAt(t, root, "", false)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	const partner, content = "pending-partner", "fixture persistent default first"
+	oldID := requestidempotency.WakerOnboardingChatID(partner)
+	if err := global.WakerControllerManager.Create(ctx, models.Waker{
+		ID: partner, Name: "Pending partner", OnboardingChatID: oldID, OnboardingStatus: constants.WakerOnboardingStatusPending,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := global.MainConversationService.ReserveExactWork(ctx, "waker", partner, partner, mainconversation.DefaultWorkScope, oldID); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := global.MainConversationService.Ensure(ctx, "waker", partner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := newNativeMainQueueFixture(t, root)
+	if err := queue.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := gin.CreateTestContext(httptest.NewRecorder())
+	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+	send := func(submission string, defaultView bool) *MainConversationQueuedInput {
+		t.Helper()
+		out, err := (&SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
+			Body: MainConversationInput{SubmissionID: submission, Content: content, DefaultConversation: defaultView},
+		}).Output(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued := out.(MainConversationAcceptance).QueuedInput
+		if queued == nil || queued.WorkChatID == "" {
+			t.Fatalf("missing onboarding input receipt: %+v", out)
+		}
+		return queued
+	}
+	interview := func(chatID string) models.WakerOnboardingInterview {
+		t.Helper()
+		var question models.WakerOnboardingInterview
+		waitMainQueueFixture(t, ctx, func() bool {
+			waker, err := global.WakerControllerManager.Get(ctx, partner)
+			if err != nil || waker.OnboardingStatus != constants.WakerOnboardingStatusPending || waker.OnboardingChatID != chatID {
+				t.Fatalf("question detached from its pending partner: %+v, %v", waker, err)
+			}
+			chat, err := global.ChatService.LoadExecutionChat(ctx, chatID)
+			if err != nil || chat.ActiveExecutionID == "" || len(chat.PendingElicitations) != 1 || waker.OnboardingInterview == nil {
+				return false
+			}
+			question = *waker.OnboardingInterview
+			if question.ChatID != chatID || question.ExecutionID != chat.ActiveExecutionID || question.ID != chat.PendingElicitations[0].ElicitationID {
+				t.Fatalf("interview pointed to another source: %+v", question)
+			}
+			return true
+		})
+		return question
+	}
+	old := send("before-corruption", false)
+	if old.WorkChatID != oldID {
+		t.Fatalf("initial input should use its original source: %+v", old)
+	}
+	oldQuestion := interview(oldID)
+	if err := global.ExecutionService.(execution.Core).CancelExecutionAndWait(ctx, oldID, oldQuestion.ExecutionID); err != nil {
+		t.Fatal(err)
+	}
+	waitMainQueueFixture(t, ctx, func() bool {
+		receipt, err := queue.Receipt(ctx, conv.ID, "before-corruption")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return receipt.Status == constants.MainConversationInputFailed
+	})
+	path, err := store.LogPath(oldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("broken onboarding journal\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	main := send("main-after-corruption", false)
+	defaultInput := send("default-after-corruption", true)
+	source, err := global.MainConversationService.DefaultSource(ctx, conv)
+	if err != nil || source.WorkChatID == oldID || source.WorkChatID != main.WorkChatID || source.WorkChatID != defaultInput.WorkChatID {
+		t.Fatalf("both entries must retain one healthy Default source: %+v, %+v, %+v, %v", source, main, defaultInput, err)
+	}
+	newQuestion := interview(source.WorkChatID)
+	if newQuestion.ExecutionID == oldQuestion.ExecutionID {
+		t.Fatalf("replacement reused the damaged execution: %+v", newQuestion)
+	}
+	if _, err := (&ResolveMainConversationSourceElicitation{
+		SubjectType: "waker", SubjectID: partner, WorkChatID: source.WorkChatID, ElicitationID: newQuestion.ID,
+		Body: chats.ResolveElicitationRequest{Content: map[string]any{"role": []any{"logs"}, "style": []any{"short"}}},
+	}).Output(request); err != nil {
+		t.Fatal(err)
+	}
+	for _, submission := range []string{"main-after-corruption", "default-after-corruption"} {
+		waitMainQueueFixture(t, ctx, func() bool {
+			receipt, err := queue.Receipt(ctx, conv.ID, submission)
+			if err != nil || receipt.Status == constants.MainConversationInputFailed {
+				t.Fatalf("replacement failed to deliver %s: %+v, %v", submission, receipt, err)
+			}
+			run, err := global.ChatService.ReadSubmission(ctx, source.WorkChatID, submission)
+			return err == nil && run != nil && run.Status == constants.ExecutionStatusCompleted
+		})
+	}
+	ready, err := global.WakerControllerManager.Get(ctx, partner)
+	if err != nil || ready.OnboardingStatus != constants.WakerOnboardingStatusReady || ready.OnboardingChatID != source.WorkChatID || ready.OnboardingInterview != nil {
+		t.Fatalf("the new interview did not finish the original partner: %+v, %v", ready, err)
+	}
+	oldInput, err := global.MainConversationService.Message(ctx, conv.ID, old.ID)
+	if err != nil || oldInput.SourceChatID != oldID {
+		t.Fatalf("replacement repointed the original input: %+v, %v", oldInput, err)
+	}
+}
+
+func TestMainConversationSteersActiveDefaultTurn(t *testing.T) {
+	for _, scenario := range []string{"waker", "team", "directed team", "rejected steer", "late steering authority"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			fault := ""
+			if scenario == "late steering authority" {
+				fault = "steering-receipt-write-failure"
+			}
+			configureNativeMainConversationAt(t, root, fault, true)
+			ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
+			defer cancel()
+			subject := "native-main-partner"
+			kind := "waker"
+			var memberID string
+			if scenario == "team" || scenario == "directed team" {
+				kind = "team"
+				owner := subject
+				subject = "steering-team"
+				members := []models.ChannelMember{
+					{ChannelID: subject, WakerID: owner, RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.DefaultChatPermissionLevel},
+				}
+				if scenario == "directed team" {
+					memberID = "directed-partner"
+					if err := global.WakerControllerManager.Create(ctx, models.Waker{ID: memberID, Name: "Directed partner"}); err != nil {
+						t.Fatal(err)
+					}
+					members = append(members, models.ChannelMember{ChannelID: subject, WakerID: memberID, RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.DefaultChatPermissionLevel})
+				}
+				if err := global.ChannelControllerManager.Create(ctx, models.Channel{ID: subject, Name: "Steering", LeadWakerID: owner}, members); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queue := newNativeMainQueueFixture(t, root)
+			if err := queue.Open(ctx); err != nil {
+				t.Fatal(err)
+			}
+			request, _ := gin.CreateTestContext(httptest.NewRecorder())
+			request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+			conv, err := global.MainConversationService.Ensure(ctx, kind, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(key, content string) string {
+				t.Helper()
+				result, err := (&SendMainConversationMessage{SubjectType: kind, SubjectID: subject, Body: MainConversationInput{SubmissionID: key, Content: content, MemberWakerID: memberID}}).Output(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				queued := result.(MainConversationAcceptance).QueuedInput
+				if queued == nil || queued.MemberWakerID != memberID {
+					t.Fatalf("missing durable input receipt or its member: %+v", result)
+				}
+				return queued.ID
+			}
+			first := send("greeting", "fixture steer greeting")
+			var sourceID string
+			waitMainQueueFixture(t, ctx, func() bool {
+				row, err := global.MainConversationService.Message(ctx, conv.ID, first)
+				if err != nil || row.AdmissionPending {
+					return false
+				}
+				sourceID = row.SourceChatID
+				return global.ExecutionService.IsExecutionActive(sourceID, first)
+			})
+			content := "fixture steer identity"
+			if scenario == "rejected steer" {
+				content += " rejected"
+			}
+			second := send("identity", content)
+			if replay := send("identity", content); replay != second {
+				t.Fatalf("retry changed the steered input identity: %q", replay)
+			}
+			var publication []models.MainConversationMessage
+			if scenario == "rejected steer" {
+				waitMainQueueFixture(t, ctx, func() bool {
+					status, err := queue.Receipt(ctx, conv.ID, "identity")
+					if err != nil || status.Status == constants.MainConversationInputFailed {
+						t.Fatalf("rejected steering did not fall back: %s, %v", status.ErrorCode, err)
+					}
+					row, err := global.MainConversationService.Message(ctx, conv.ID, second)
+					return err == nil && row.SourceExecutionID == second && !row.AdmissionPending && status.Status == constants.MainConversationInputAccepted
+				})
+				return
+			}
+			waitMainQueueFixture(t, ctx, func() bool {
+				status, err := queue.Receipt(ctx, conv.ID, "identity")
+				if err != nil || status.Status == constants.MainConversationInputFailed {
+					t.Fatalf("steering input did not settle: %s, %v", status.ErrorCode, err)
+				}
+				publication, _, err = global.MainConversationService.Messages(ctx, conv.ID, 0, 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(publication) == 3 && status.Status == constants.MainConversationInputAccepted
+			})
+			if publication[0].ID != first || publication[1].ID != second || publication[1].SourceExecutionID != first ||
+				publication[0].MemberWakerID != memberID || publication[1].MemberWakerID != memberID ||
+				publication[2].Content != "Hello, I am your fixture partner." || publication[2].SourceExecutionID != first {
+				t.Fatalf("steering did not persist both inputs and the answer in one turn: %+v", publication)
+			}
+			if receipt, err := global.ChatService.ReadSubmission(ctx, sourceID, "identity"); err != nil || receipt != nil {
+				t.Fatalf("steering created an extra execution: %+v, %v", receipt, err)
+			}
+			source, err := (&GetMainConversationSource{SubjectType: kind, SubjectID: subject, WorkChatID: sourceID}).Output(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			triggers := source.(MainConversationSourceResponse).InputTriggers
+			if len(triggers) != 2 || triggers[0].PublicMessageID != first || triggers[1].PublicMessageID != second {
+				t.Fatalf("source history lost the public inputs of the shared turn: %+v", triggers)
+			}
+		})
+	}
+}
 
 func TestMainConversationQueueAcceptsBothSendEntriesWhileWorkerActive(t *testing.T) {
 	root := t.TempDir()
@@ -75,7 +407,7 @@ func TestMainConversationQueueAcceptsBothSendEntriesWhileWorkerActive(t *testing
 	}
 	main := mainResult.(MainConversationAcceptance).QueuedInput
 	sourceSend := SendMainConversationSourceMessage{SubjectType: "waker", SubjectID: partner, WorkChatID: sourceID,
-		Body: chats.SendMessageRequest{SubmissionID: "from-source", MessageRequest: chats.MessageRequest{Text: "queued from source", RuntimeID: "codex", PermissionLevel: constants.PermissionLevelAuto}}}
+		Body: chats.SendMessageRequest{SubmissionID: "from-source", MessageRequest: chats.MessageRequest{Text: "queued from source", RuntimeID: "codex", PermissionLevel: constants.DefaultChatPermissionLevel}}}
 	sourceResult, err := sourceSend.Output(request)
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +455,12 @@ func TestMainConversationQueueAcceptsBothSendEntriesWhileWorkerActive(t *testing
 		t.Fatal(err)
 	}
 	waitMainQueueFixture(t, ctx, func() bool {
+		for _, submission := range []string{"from-main", "from-source"} {
+			receipt, err := queue.Receipt(ctx, conv.ID, submission)
+			if err != nil || receipt.Status == constants.MainConversationInputFailed {
+				t.Fatalf("unexpected queued follow-up result for %q: %s, %v", submission, receipt.ErrorCode, err)
+			}
+		}
 		page := snapshot()
 		return len(page.PendingInputs) == 0 && workerStarts() == 3
 	})

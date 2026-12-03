@@ -94,9 +94,17 @@ type ExecutorAttentionChat struct {
 	LastStatus string `json:"lastStatus,omitempty"`
 }
 
+// MainConversationPreview 是主会话最近一条可见消息的侧栏摘要。
+type MainConversationPreview struct {
+	// Text 是公开正文的有限长度预览。
+	Text string `json:"text,omitempty"`
+	// CreatedAt 是消息发送时间，单位为 Unix 毫秒。
+	CreatedAt int64 `json:"createdAt"`
+}
+
 // ExecutorAttentionSummary 是指定伙伴或团队的独立阅读和待办指标。
 type ExecutorAttentionSummary struct {
-	// 主会话正等待交接的输入
+	// 主会话待继续工作
 	MainConversationPending bool `json:"mainConversationPending,omitempty"`
 	// ExecutorID 是请求的原伙伴或团队。
 	ExecutorID string `json:"executorId"`
@@ -106,6 +114,8 @@ type ExecutorAttentionSummary struct {
 	AttentionMetrics
 	// 主会话未读代次
 	MainConversationUnreadGeneration *int64 `json:"mainConversationUnreadGeneration,omitempty"`
+	// 主会话最近消息
+	MainConversationPreview *MainConversationPreview `json:"mainConversationPreview,omitempty"`
 	// LatestChatID 是按当前活动时间及稳定身份选出的最近公开对话。
 	LatestChatID string `json:"latestChatId,omitempty"`
 	// LatestWork 定位最近公开对话所属原工作。

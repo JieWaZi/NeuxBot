@@ -1,6 +1,7 @@
 package chats
 
 import (
+	"context"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/apis/uploads"
@@ -8,6 +9,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
 	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/gin-gonic/gin"
@@ -20,6 +22,8 @@ type CreateChatRequest struct {
 	ClientRequestID string `json:"clientRequestId" validate:"required,max=64"`
 	// 伙伴标识
 	WakerID string `json:"wakerId" validate:"required,max=32"`
+	// 团队标识
+	TeamID string `json:"teamId,omitempty" validate:"max=32"`
 	// 项目标识
 	ProjectID string `json:"projectId" validate:"max=32"`
 	// 工作目录
@@ -47,7 +51,7 @@ func (c *CreateChat) Path() string { return "" }
 func (c *CreateChat) Validate(*gin.Context) error {
 	hasProject := strings.TrimSpace(c.Body.ProjectID) != ""
 	hasDirectory := strings.TrimSpace(c.Body.WorkingDirectory) != ""
-	if hasProject && hasDirectory {
+	if hasProject && hasDirectory || c.Body.TeamID != "" && c.Body.OptimizeProfile {
 		return ginx.WithStack(status_error.BadRequest)
 	}
 	return nil
@@ -59,6 +63,24 @@ func (c *CreateChat) Validate(*gin.Context) error {
 // @err[WorkTicketAttemptUnavailable][40900007212][这轮执行已无权更新工单]
 func (c *CreateChat) Output(ctx *gin.Context) (interface{}, error) {
 	input, options := c.Body.MessageRequest.WorkInput()
+	wakerID, teamID := strings.TrimSpace(c.Body.WakerID), strings.TrimSpace(c.Body.TeamID)
+	var admission execution.AdmissionBoundary
+	if teamID != "" {
+		if err := validateNewTeamChat(ctx, teamID, wakerID); err != nil {
+			return nil, ginx.WithStack(err)
+		}
+		admission = func(ctx context.Context, commit func(context.Context) error) error {
+			locked, release, err := teamwork.Acquire(ctx, teamID)
+			if err != nil {
+				return err
+			}
+			defer release()
+			if err := validateNewTeamChat(locked, teamID, wakerID); err != nil {
+				return err
+			}
+			return commit(locked)
+		}
+	}
 	if c.Body.OptimizeProfile {
 		input.ContextInstructions = []workinput.Instruction{{
 			Name:    agent.ProfileEditContextName,
@@ -69,14 +91,16 @@ func (c *CreateChat) Output(ctx *gin.Context) (interface{}, error) {
 		ClientRequestID: strings.TrimSpace(c.Body.ClientRequestID),
 		Chat: execution.ChatTarget{Create: &execution.CreateChatSpec{
 			ProfileOptimization: c.Body.OptimizeProfile,
-			WakerID:             strings.TrimSpace(c.Body.WakerID),
+			WakerID:             wakerID,
+			TeamID:              teamID,
 			ProjectID:           strings.TrimSpace(c.Body.ProjectID),
 			WorkingDirectory:    strings.TrimSpace(c.Body.WorkingDirectory),
 		}},
-		Input:     input,
-		Ticket:    execution.WorkTicketInput{Start: c.Body.StartWork},
-		Options:   options,
-		Admission: constants.ExecutionAdmissionCommitOnRuntimeAccept,
+		Input:             input,
+		Ticket:            execution.WorkTicketInput{Start: c.Body.StartWork, MainConversation: global.MainConversationService},
+		Options:           options,
+		Admission:         constants.ExecutionAdmissionCommitOnRuntimeAccept,
+		AdmissionBoundary: admission,
 		ClaimAttachments: func(attachments []execution.AttachmentInput) (func(bool), error) {
 			release, err := uploads.ClaimWork(ctx, &execution.WorkInput{Attachments: attachments})
 			if err != nil {
@@ -90,4 +114,15 @@ func (c *CreateChat) Output(ctx *gin.Context) (interface{}, error) {
 		return nil, ginx.WithStack(err)
 	}
 	return result, nil
+}
+
+func validateNewTeamChat(ctx context.Context, teamID, wakerID string) error {
+	team, err := global.ChannelControllerManager.Get(ctx, teamID)
+	if err != nil {
+		return err
+	}
+	if team.LeadWakerID != wakerID {
+		return status_error.ChannelLeadInvalid
+	}
+	return nil
 }

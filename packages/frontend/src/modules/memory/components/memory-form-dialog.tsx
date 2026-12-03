@@ -3,7 +3,7 @@ import {
   localApiErrorMessage,
   withLocalErrorMutation,
 } from "@/shared/api/local-error-surface";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -14,11 +14,19 @@ import {
 import type { MemoryResource } from "../model/types";
 import { MemoryWorkspaceDialogContent } from "./memory-workspace-dialog-content";
 import { Button } from "@/shared/ui/button";
-import { Dialog, DialogClose, DialogFooter } from "@/shared/ui/dialog";
+import { Dialog, DialogFooter } from "@/shared/ui/dialog";
+import {
+  SettingsPaneBody,
+  SettingsPaneHeader,
+  SettingsPaneFooter,
+} from "@/shared/ui/settings-pane";
+import { FieldLabel } from "@/shared/ui/field-label";
+import { cn } from "@/shared/lib/cn";
 import { Textarea } from "@/shared/ui/textarea";
 
 type Props = {
   memory?: MemoryResource | null;
+  layout?: "dialog" | "pane";
   onOpenChange: (open: boolean) => void;
   open: boolean;
   wakerId: string;
@@ -29,9 +37,16 @@ export function MemoryFormDialog({ ...props }: Props) {
   return <OpenMemoryFormDialog {...props} />;
 }
 
-function OpenMemoryFormDialog({ memory, onOpenChange, open, wakerId }: Props) {
+function OpenMemoryFormDialog({
+  memory,
+  layout = "dialog",
+  onOpenChange,
+  open,
+  wakerId,
+}: Props) {
   const { t } = useTranslation("memory");
   const queryClient = useQueryClient();
+  const id = useId();
   const [content, setContent] = useState(memory?.content ?? "");
   const [localError, setLocalError] = useState("");
   const createMemory = useMutation(
@@ -42,6 +57,9 @@ function OpenMemoryFormDialog({ memory, onOpenChange, open, wakerId }: Props) {
   );
   const pending = createMemory.isPending || updateMemory.isPending;
 
+  const close = () => {
+    onOpenChange(false);
+  };
   const save = async () => {
     const normalized = content.trim();
     if (!normalized) {
@@ -59,52 +77,69 @@ function OpenMemoryFormDialog({ memory, onOpenChange, open, wakerId }: Props) {
         await createMemory.mutateAsync({ body, path: { wakerId } });
       }
       await invalidatePartnerMemory(queryClient, wakerId);
-      onOpenChange(false);
+      close();
     } catch (error) {
       setLocalError(localApiErrorMessage(error, t("form.saveFailed")));
     }
   };
 
-  return (
+  const title = t(memory ? "form.editTitle" : "form.createTitle");
+  const fields = (
+    <div
+      className={cn(
+        "grid min-h-0 gap-2",
+        layout === "dialog" &&
+          "flex-1 grid-rows-[auto_minmax(0,1fr)_auto_auto] px-6 py-5",
+      )}
+    >
+      <FieldLabel htmlFor={id}>{t("form.content")}</FieldLabel>
+      <Textarea
+        id={id}
+        autoFocus={layout === "pane"}
+        value={content}
+        maxLength={4096}
+        size="lg"
+        placeholder={t("form.placeholder")}
+        onChange={(event) => setContent(event.target.value)}
+      />
+      <p className="text-muted-foreground type-caption text-right">
+        {t("form.count", {
+          count: Array.from(content).length,
+          max: 4096,
+        })}
+      </p>
+      {localError ? (
+        <p role="alert" className="text-destructive type-body">
+          {localError}
+        </p>
+      ) : null}
+    </div>
+  );
+  const Footer = layout === "pane" ? SettingsPaneFooter : DialogFooter;
+  const footer = (
+    <Footer>
+      <Button variant="secondary" disabled={pending} onClick={close}>
+        {t("form.cancel")}
+      </Button>
+      <Button disabled={pending} onClick={() => void save()}>
+        {pending ? t("form.saving") : t("form.save")}
+      </Button>
+    </Footer>
+  );
+  return layout === "pane" ? (
+    <>
+      <SettingsPaneHeader title={title} onBack={close} backDisabled={pending} />
+      <SettingsPaneBody>{fields}</SettingsPaneBody>
+      {footer}
+    </>
+  ) : (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <MemoryWorkspaceDialogContent
-        title={memory ? t("form.editTitle") : t("form.createTitle")}
+        title={title}
         description={t("form.description")}
       >
-        <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-2 px-6 py-5">
-          <label className="type-label font-medium" htmlFor="memory-content">
-            {t("form.content")}
-          </label>
-          <Textarea
-            id="memory-content"
-            value={content}
-            maxLength={4096}
-            size="lg"
-            placeholder={t("form.placeholder")}
-            onChange={(event) => setContent(event.target.value)}
-          />
-          <p className="text-muted-foreground type-caption text-right">
-            {t("form.count", {
-              count: Array.from(content).length,
-              max: 4096,
-            })}
-          </p>
-          {localError ? (
-            <p role="alert" className="text-destructive type-body">
-              {localError}
-            </p>
-          ) : null}
-        </div>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary" disabled={pending}>
-              {t("form.cancel")}
-            </Button>
-          </DialogClose>
-          <Button disabled={pending} onClick={() => void save()}>
-            {pending ? t("form.saving") : t("form.save")}
-          </Button>
-        </DialogFooter>
+        {fields}
+        {footer}
       </MemoryWorkspaceDialogContent>
     </Dialog>
   );

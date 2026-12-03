@@ -1,12 +1,14 @@
 package mainconversation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -37,20 +39,78 @@ func (s *Service) Message(ctx context.Context, conversationID, messageID string)
 	return s.store.Message(ctx, conversationID, messageID)
 }
 
+// WorkInputMessage 核对真实主会话交办与宿主绑定的来源执行。私有来源输入没有主会话行。
+func (s *Service) WorkInputMessage(ctx context.Context, conversationID, chatID, executionID string) (string, error) {
+	row, err := s.store.FindWorkflowInput(ctx, conversationID, chatID, executionID)
+	if util.HasStatusCode(err, status_error.ChatReplyTargetUnavailable) {
+		return "", nil
+	}
+	return row.ID, err
+}
+
 // Messages 读取按公开顺序排列的一页消息及是否有更早记录。
-func (s *Service) Messages(ctx context.Context, conversationID string, before int64, limit int) ([]models.MainConversationMessage, bool, error) {
+func (s *Service) Messages(ctx context.Context, conversationID string, before int64, limit int, defaultConversation ...bool) ([]models.MainConversationMessage, bool, error) {
 	if before < 0 || limit < 1 || limit > 100 {
 		return nil, false, status_error.BadRequest
+	}
+	if len(defaultConversation) != 0 && defaultConversation[0] {
+		return s.store.DefaultMessages(ctx, conversationID, before, limit)
 	}
 	return s.store.Messages(ctx, conversationID, before, limit)
 }
 
+// PublishOnboardingInput 公开已由输入队列接纳的用户消息，模型执行继续等待建档。
+func (s *Service) PublishOnboardingInput(tx context.Context, input models.MainConversationInput) error {
+	work, err := s.store.Work(tx, input.WorkChatID)
+	if err != nil {
+		return err
+	}
+	conv, err := s.store.Get(tx, input.ConversationID)
+	if err != nil {
+		return err
+	}
+	if conv.SubjectType != "waker" || work.ConversationID != conv.ID || work.WakerID != conv.SubjectID ||
+		work.ScopeKey != DefaultWorkScope || input.PrivateSource {
+		return status_error.AgentOperationForbidden
+	}
+	_, _, err = s.append(tx, models.MainConversationMessage{
+		ID: input.PublicMessageID, ConversationID: conv.ID, Role: string(constants.MessageRoleUser),
+		Content: input.PublicContent, ReplyToMessageID: input.PublicReplyID, SourceChatID: input.WorkChatID,
+		SourceExecutionID: input.ExecutionID, SourceMessageID: input.SourceMessageID, CreatedAt: input.CreatedAt,
+		AdmissionSubmissionID: input.Input.SubmissionID, DefaultConversation: input.DefaultConversation,
+		RequestedDirectory: input.RequestedDirectory, InputDigest: input.InputDigest,
+	}, conv.SubjectType, conv.SubjectID)
+	return err
+}
+
+// UserAdmissionOptions 保存主会话输入的归属与澄清关联。
+type UserAdmissionOptions struct {
+	// DefaultConversation 将用户输入保留在默认会话。
+	DefaultConversation bool
+	// MemberWakerID 是用户明确点名的团队成员。
+	MemberWakerID string
+	// ClarificationQuestionID 是用户直接补充信息时所回答的澄清问题。
+	ClarificationQuestionID string
+	// CheckRoutedProject 在预留公开输入的事务内复核新自动交办的项目选用关系。
+	CheckRoutedProject func(context.Context) error
+}
+
 // AdmitUser 预留提交键并在来源日志确认接纳后公开交办。
-func (s *Service) AdmitUser(ctx context.Context, kind, id, requestID, content, replyID, chatID, sourceExecutionID, sourceMessageID, requestedDirectory, inputDigest string, commit func(context.Context) error) (msg models.MainConversationMessage, err error) {
+func (s *Service) AdmitUser(ctx context.Context, kind, id, requestID, content, replyID, chatID, sourceExecutionID, sourceMessageID, requestedDirectory, inputDigest string, commit func(context.Context) error, options ...UserAdmissionOptions) (msg models.MainConversationMessage, err error) {
+	var opt UserAdmissionOptions
+	if len(options) != 0 {
+		opt = options[0]
+	}
 	return s.admitUser(ctx, kind, id, models.MainConversationMessage{
 		AdmissionSubmissionID: requestID, Content: content, ReplyToMessageID: replyID, SourceChatID: chatID,
 		SourceExecutionID: sourceExecutionID, SourceMessageID: sourceMessageID, RequestedDirectory: requestedDirectory, InputDigest: inputDigest,
+		DefaultConversation: opt.DefaultConversation, MemberWakerID: opt.MemberWakerID, ClarificationQuestionID: opt.ClarificationQuestionID,
 	}, func(tx context.Context) (string, error) {
+		if opt.CheckRoutedProject != nil {
+			if err := opt.CheckRoutedProject(tx); err != nil {
+				return "", err
+			}
+		}
 		work, err := s.Source(tx, kind, id, chatID)
 		return work.ConversationID, err
 	}, commit)
@@ -138,10 +198,26 @@ func (s *Service) WorkMessages(ctx context.Context, chatID string, before int64,
 		if err != nil {
 			return err
 		}
-		rows, more, err = s.Messages(tx, w.ConversationID, before, limit)
+		if before < 0 || limit < 1 || limit > 100 {
+			return status_error.BadRequest
+		}
+		rows, more, err = s.store.ToolMessages(tx, w.ConversationID, before, limit, capability.PublicHistoryRowsBytes)
 		return err
 	})
 	return
+}
+
+// WorkMessage 只读取当前来源有权读取且仍出现在公开历史中的消息。
+func (s *Service) WorkMessage(ctx context.Context, chatID, messageID string, offset int) (content string, err error) {
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		work, _, err := s.authorizedWork(tx, chatID)
+		if err != nil {
+			return err
+		}
+		content, err = s.store.VisibleMessageContent(tx, work.ConversationID, messageID, offset, capability.PublicMessageChunkBytes+1)
+		return err
+	})
+	return content, err
 }
 
 // Published 按当前执行资格查找原工具调用持久接纳的发言收据。
@@ -163,14 +239,20 @@ func (s *Service) AcknowledgeDispatch(ctx context.Context, chatID, executionID, 
 		return
 	}
 	// Reserve an internal receipt key so the model cannot collide with this post.
-	if _, _, err := s.PublishWithReceipt(context.WithoutCancel(ctx), chatID, executionID, models.MainConversationDispatchAcknowledgmentKey, text, publicInputID); err != nil {
+	if err := s.PublishDispatchPlan(context.WithoutCancel(ctx), chatID, executionID, publicInputID, text); err != nil {
 		logx.Warn("main_conversation_dispatch_ack: ", err)
 	}
 }
 
+// PublishDispatchPlan 提交执行前计划，调用方确认成功后才向 Runtime 提交工作输入。
+func (s *Service) PublishDispatchPlan(ctx context.Context, chatID, executionID, publicInputID, text string) error {
+	_, _, err := s.PublishProgressWithReceipt(ctx, chatID, executionID, models.MainConversationDispatchAcknowledgmentKey, text, publicInputID, false)
+	return err
+}
+
 // PublishWithReceipt 在同一次持久提交中区分首次发送和同键重投。
 func (s *Service) PublishWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (msg models.MainConversationMessage, replay bool, err error) {
-	return s.publish(ctx, chatID, executionID, callKey, content, replyID, false, false)
+	return s.publish(ctx, chatID, executionID, callKey, content, replyID, false, false, false)
 }
 
 // PublishQuotedWithReceipt 发布显式引用宿主绑定输入的发言。
@@ -178,15 +260,45 @@ func (s *Service) PublishQuotedWithReceipt(ctx context.Context, chatID, executio
 	if replyID == "" {
 		return models.MainConversationMessage{}, false, status_error.ChatReplyTargetUnavailable
 	}
-	return s.publish(ctx, chatID, executionID, callKey, content, replyID, true, false)
+	return s.publish(ctx, chatID, executionID, callKey, content, replyID, true, false, false)
+}
+
+// PublishProgressWithReceipt 在同一公开回执记录进度语义，供实时和重启结算核对。
+func (s *Service) PublishProgressWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string, quote bool) (models.MainConversationMessage, bool, error) {
+	if quote && replyID == "" {
+		return models.MainConversationMessage{}, false, status_error.ChatReplyTargetUnavailable
+	}
+	return s.publish(ctx, chatID, executionID, callKey, content, replyID, quote, false, true)
+}
+
+// HasWorkReply 核对本轮已交付的结果，开工说明和过程更新不代替答复。
+func (s *Service) HasWorkReply(ctx context.Context, chatID, executionID string) (found bool, err error) {
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		work, _, err := s.authorizedWork(tx, chatID)
+		if err != nil {
+			return err
+		}
+		posts, err := s.store.WorkPublications(tx, work, []string{executionID})
+		if err != nil {
+			return err
+		}
+		for _, post := range posts {
+			if !post.ProgressOnly && post.ID != models.MainConversationDispatchAcknowledgmentID(work.ConversationID, chatID, executionID) {
+				found = true
+				break
+			}
+		}
+		return nil
+	})
+	return
 }
 
 // PublishReportWithReceipt 向已有交付正文关联工单报告，或提交一条新的公开消息。
 func (s *Service) PublishReportWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (models.MainConversationMessage, bool, error) {
-	return s.publish(ctx, chatID, executionID, callKey, content, replyID, false, true)
+	return s.publish(ctx, chatID, executionID, callKey, content, replyID, false, true, false)
 }
 
-func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, content, replyID string, quoteReply, reuseBody bool) (msg models.MainConversationMessage, replay bool, err error) {
+func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, content, replyID string, quoteReply, reuseBody, progressOnly bool) (msg models.MainConversationMessage, replay bool, err error) {
 	if strings.TrimSpace(executionID) == "" || strings.TrimSpace(callKey) == "" || strings.TrimSpace(content) == "" {
 		return msg, false, status_error.BadRequest
 	}
@@ -201,6 +313,14 @@ func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, con
 				replay = msg.ID != ""
 				return e
 			}
+			// 从旧执行恢复时，本轮用户行也比历史根单引用更精确。
+			inputID, err := s.WorkInputMessage(tx, conv.ID, chatID, executionID)
+			if err != nil {
+				return err
+			}
+			if inputID != "" {
+				replyID = inputID
+			}
 		}
 		msg = models.MainConversationMessage{
 			ID:                publicMessageID("assistant", conv.ID, chatID, executionID, callKey),
@@ -209,6 +329,7 @@ func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, con
 			Content:           content,
 			ReplyToMessageID:  replyID,
 			QuoteRequested:    quoteReply,
+			ProgressOnly:      progressOnly,
 			SourceChatID:      chatID,
 			SourceExecutionID: executionID,
 			SourceWakerID:     w.WakerID,
@@ -227,11 +348,12 @@ func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, con
 func (s *Service) append(ctx context.Context, msg models.MainConversationMessage, kind, id string) (models.MainConversationMessage, bool, error) {
 	if msg.IsReadablePublication() && msg.ReplyToMessageID != "" {
 		// 原执行发言前先补齐对应交办，同一事务内保持提问先于答复。
-		origin, err := s.validateReply(ctx, msg)
+		origin, err := s.validateReply(ctx, msg, msg.ReplyToMessageID)
 		if err != nil {
 			return models.MainConversationMessage{}, false, err
 		}
-		if msg.QuoteRequested && origin.RemovedAt == 0 {
+		msg.DefaultConversation = origin.DefaultConversation
+		if msg.QuoteRequested && origin.RemovedAt == 0 && !origin.DefaultConversation {
 			msg.QuoteReply, err = s.store.HasVisibleMessageAfter(ctx, msg.ConversationID, origin.Sequence)
 			if err != nil {
 				return models.MainConversationMessage{}, false, err
@@ -239,28 +361,44 @@ func (s *Service) append(ctx context.Context, msg models.MainConversationMessage
 		}
 	}
 	saved, replay, err := s.store.Append(ctx, msg, kind, id)
-	if err != nil || replay || saved.IsReadablePublication() || saved.ReplyToMessageID == "" {
+	targetID := cmp.Or(saved.ClarificationQuestionID, saved.ReplyToMessageID)
+	if err != nil || replay || saved.IsReadablePublication() || targetID == "" {
 		return saved, replay, err
 	}
-	if _, err := s.validateReply(ctx, saved); err != nil {
+	if _, err := s.validateReply(ctx, saved, targetID); err != nil {
 		return models.MainConversationMessage{}, false, err
 	}
 	return saved, false, nil
 }
 
-func (s *Service) validateReply(ctx context.Context, message models.MainConversationMessage) (models.MainConversationMessage, error) {
-	if message.ID == message.ReplyToMessageID {
+func (s *Service) validateReply(ctx context.Context, message models.MainConversationMessage, targetID string) (models.MainConversationMessage, error) {
+	if message.ID == targetID {
 		return models.MainConversationMessage{}, status_error.ChatReplyTargetUnavailable
 	}
-	origin, err := s.store.Message(ctx, message.ConversationID, message.ReplyToMessageID)
+	origin, err := s.store.Message(ctx, message.ConversationID, targetID)
 	if err != nil {
 		return origin, err
 	}
-	// 有来源的回复沿用原范围，无来源的公开回复可作为新交办的上下文。
+	// 已退出的默认来源保留公开引用，当前可见的发言可作为新输入的引用。
 	userReply := message.Role == string(constants.MessageRoleUser)
 	transferredReply := userReply && message.SourceReadOnly
-	if (!transferredReply && origin.SourceChatID != message.SourceChatID && (!userReply || origin.SourceChatID != "")) || (userReply && origin.RemovedAt != 0) {
+	if userReply && !message.DefaultConversation && origin.Role == string(constants.MessageRoleUser) && origin.DefaultConversation {
 		return origin, status_error.ChatReplyTargetUnavailable
+	}
+	if userReply && origin.RemovedAt != 0 {
+		return origin, status_error.ChatReplyTargetUnavailable
+	}
+	if !transferredReply && origin.SourceChatID != message.SourceChatID && (!userReply || origin.SourceChatID != "") {
+		if !userReply || message.ReplyToMessageID != targetID || origin.AdmissionPending {
+			return origin, status_error.ChatReplyTargetUnavailable
+		}
+		allowed, err := s.retiredDefaultReply(ctx, message, origin)
+		if err != nil {
+			return origin, err
+		}
+		if !allowed {
+			return origin, status_error.ChatReplyTargetUnavailable
+		}
 	}
 	if !origin.AdmissionPending {
 		return origin, nil
@@ -270,4 +408,13 @@ func (s *Service) validateReply(ctx context.Context, message models.MainConversa
 	}
 	// 到达领域发布端口的同一执行已经过宿主回合授权。
 	return s.store.ConfirmUserAdmission(ctx, origin.ConversationID, origin.ID)
+}
+
+func (s *Service) retiredDefaultReply(ctx context.Context, message, origin models.MainConversationMessage) (bool, error) {
+	previous, found, err := s.store.FindWork(ctx, origin.SourceChatID)
+	if err != nil || !found || previous.ConversationID != message.ConversationID || !previous.IsRetiredDefaultSource() {
+		return false, err
+	}
+	current, found, err := s.store.FindWork(ctx, message.SourceChatID)
+	return found && current.ConversationID == message.ConversationID && current.IsDefaultSource(), err
 }

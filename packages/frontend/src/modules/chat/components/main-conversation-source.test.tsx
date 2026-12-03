@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import type * as ChatEvents from "@/shared/api/events";
 import type { subscribeChat } from "@/shared/api/events";
@@ -73,12 +74,14 @@ function renderSource(onOpenFile = vi.fn()) {
   });
   return render(
     <QueryClientProvider client={client}>
-      <MainConversationSource
-        subject={{ subjectType: "waker", subjectId: "partner" }}
-        workChatId="original"
-        active
-        onOpenFile={onOpenFile}
-      />
+      <MemoryRouter>
+        <MainConversationSource
+          subject={{ subjectType: "waker", subjectId: "partner" }}
+          workChatId="original"
+          active
+          onOpenFile={onOpenFile}
+        />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -194,6 +197,7 @@ it("来源读取被拒时不订阅原工作或放开输入", async () => {
 
 it.each([
   { error: new ApiError("暂时读不到来源", "NETWORK"), retained: true },
+  { error: new ApiError("来源不再授权", "Forbidden", 403), retained: false },
   { error: new ApiError("来源已失效", "ChatNotFound", 404), retained: false },
 ])(
   "来源刷新失败时按授权结果保留已确认工作历史 $retained",
@@ -217,7 +221,17 @@ it.each([
         sequence: 2,
       }),
     );
-    expect(await screen.findByRole("alert")).toBeVisible();
+    if (error.status === 404) {
+      expect(
+        await screen.findByRole("heading", { name: "工作会话已不可用" }),
+      ).toBeVisible();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole("alert")).toBeVisible();
+      expect(
+        screen.queryByRole("heading", { name: "工作会话已不可用" }),
+      ).not.toBeInTheDocument();
+    }
     if (retained) {
       expect(screen.getByText("已确认的工作记录")).toBeVisible();
       expect(screen.getByRole("button", { name: "original" })).toBeEnabled();

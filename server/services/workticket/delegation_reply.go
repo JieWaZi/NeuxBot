@@ -116,7 +116,7 @@ func (s *Service) delegationQuestion(ctx context.Context, parent models.WorkTick
 				continue
 			}
 			if err := s.authorizeDelegationChain(ctx, child); err != nil {
-				if errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
+				if delegationAuthorizationRejected(err) {
 					continue
 				}
 				return empty, err
@@ -155,10 +155,11 @@ type DelegationReplyLaunch struct {
 
 // ReadyDelegationReplies 返回用户意图之外的私有原问题，直到该答复被原工作接纳。
 func (s *Service) ReadyDelegationReplies(ctx context.Context, visit func(DelegationReplyLaunch) error) error {
+	var failures error
 	for after := ""; ; {
 		rows, err := s.store.PendingDelegationReplies(ctx, after, recoveryPageSize)
 		if err != nil {
-			return err
+			return errors.Join(failures, err)
 		}
 		for _, row := range rows {
 			after = row.ID
@@ -168,21 +169,25 @@ func (s *Service) ReadyDelegationReplies(ctx context.Context, visit func(Delegat
 				if err != nil {
 					return err
 				}
+				if child.PendingExecutionID == row.ID {
+					return nil // 先对账已预留的答复，原问题可能已有新状态。
+				}
 				_, err = s.delegationReplyForLaunch(tx, child, row.ID)
 				return err
 			})
-			if errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
+			if delegationAuthorizationRejected(err) {
 				continue
 			}
 			if err != nil {
-				return err
+				failures = errors.Join(failures, err)
+				continue
 			}
 			if err := visit(DelegationReplyLaunch{Ticket: child, Reply: row}); err != nil {
 				return err
 			}
 		}
 		if len(rows) < recoveryPageSize {
-			return nil
+			return failures
 		}
 	}
 }
@@ -192,7 +197,7 @@ func (s *Service) delegationReplyForLaunch(ctx context.Context, child models.Wor
 	if err != nil {
 		return reply, err
 	}
-	if child.ParentTicketID == "" || reply.ID == "" || reply.MessageID != "" || reply.TicketID != child.ID ||
+	if child.ParentTicketID == "" || reply.ID == "" || reply.MessageID != "" || reply.Status != constants.WorkTicketStatusWaiting || reply.TicketID != child.ID ||
 		reply.ExecutionID != child.CurrentExecutionID || (child.PendingExecutionID != "" && child.PendingExecutionID != reply.ID) {
 		return reply, status_error.WorkTicketAttemptUnavailable
 	}
@@ -211,4 +216,59 @@ func (s *Service) delegationReplyForLaunch(ctx context.Context, child models.Wor
 		return reply, status_error.WorkTicketAttemptUnavailable
 	}
 	return reply, s.authorizeDelegationChain(ctx, child)
+}
+
+// BlockRejectedDelegationReply 结算无法接纳父单答复的子单，使失败沿原委派回传。
+func (s *Service) BlockRejectedDelegationReply(ctx context.Context, launch DelegationReplyLaunch, cause error) (bool, error) {
+	reason := delegationLaunchBlocker(cause)
+	if reason == "" {
+		return false, nil
+	}
+	defer s.lockSettlement(launch.Ticket.ID)()
+	var handled bool
+	err := s.tx.Transaction(ctx, func(tx context.Context) error {
+		handled = false
+		child, err := s.store.Ticket(tx, launch.Ticket.ID)
+		if err != nil {
+			return err
+		}
+		if child.PendingExecutionID == launch.Reply.ID {
+			return nil
+		}
+		reply, err := s.delegationReplyForLaunch(tx, child, launch.Reply.ID)
+		if delegationAuthorizationRejected(err) {
+			handled = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.store.BlockDelegationReply(tx, reply); err != nil {
+			return err
+		}
+		_, err = s.blockDelegation(tx, child, reason)
+		handled = err == nil
+		return err
+	})
+	return handled && err == nil, err
+}
+
+func (s *Service) blockUnansweredDelegationQuestion(ctx context.Context, parent models.WorkTicket, questionID string) error {
+	if questionID == "" {
+		return nil
+	}
+	reply, err := s.store.DelegationReplyForQuestion(ctx, questionID)
+	if err != nil || reply.ID != "" {
+		return err
+	}
+	question, err := s.store.Report(ctx, questionID)
+	if err != nil || question.ID == "" {
+		return err
+	}
+	child, err := s.store.Ticket(ctx, question.TicketID)
+	if err != nil || child.ParentTicketID != parent.ID || child.ParentGeneration != parent.Generation || !isDelegatedQuestion(question, child) {
+		return err
+	}
+	_, err = s.blockDelegation(ctx, child, "The delegated work could not continue because its requester did not provide the required information.")
+	return err
 }

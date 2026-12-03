@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	eventlog "github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
 )
@@ -28,12 +30,16 @@ type activeExecution struct {
 	context context.Context
 	// watchdog 仅在受巡检的原生输入耐久接纳后登记。
 	watchdog *watchdogAttempt
+	// steering 绑定这一确切原生回合和对应的输入接纳环境。
+	steering *nativeSteeringTarget
 	// released is closed when this exact owner releases the source input seat.
 	released chan struct{}
 }
 
 // executionSettlement 记录同一后台所有者的文件冻结与最终退出屏障，不复制业务状态。
 type executionSettlement struct {
+	// worktreeRoots 是本轮已经核验且在退出前需要保护的真实工作目录。
+	worktreeRoots []string
 	// cancel 在后台工作退出后释放执行上下文。
 	cancel context.CancelFunc
 	// frozen 在结束侧冻结或明确放弃采集后关闭；nil 表示已关闭。
@@ -58,10 +64,10 @@ const submissionStopLifetime = time.Minute
 // reservation，再提交消息和执行事实；提交失败时释放 reservation，提交成功后由
 // launch 保证后台流程退出时释放。
 type executionRegistry struct {
-	// worktreeChange 串行化短时切换与新回合占位，避免从未核验的分支开始执行。
-	worktreeChange sync.Mutex
-	// mutex 保护生命周期状态和活跃执行集合。
+	// mutex 保护生命周期状态、执行登记和工作树切换范围。
 	mutex sync.Mutex
+	// worktreeChanges 按真实仓库登记正在进行的分支切换以及结束信号。
+	worktreeChanges map[string]chan struct{}
 	// active 按对话标识保存当前唯一活跃执行。
 	active map[string]activeExecution
 	// settling 保存已接纳后台工作的技术屏障，冻结后允许下一轮读取基线和写盘。
@@ -88,8 +94,9 @@ type executionRegistry struct {
 func newExecutionRegistry() *executionRegistry {
 	return &executionRegistry{
 		active: make(map[string]activeExecution), settling: make(map[string]map[string]*executionSettlement),
-		pendingStops:   make(map[submissionStopKey]*time.Timer),
-		watchdogPolicy: defaultWatchdogPolicy(), watchdogNow: time.Now,
+		worktreeChanges: make(map[string]chan struct{}),
+		pendingStops:    make(map[submissionStopKey]*time.Timer),
+		watchdogPolicy:  defaultWatchdogPolicy(), watchdogNow: time.Now,
 	}
 }
 
@@ -137,8 +144,6 @@ func (r *executionRegistry) reserve(
 	executionID string,
 	submissionID string,
 ) (context.Context, error) {
-	r.worktreeChange.Lock()
-	defer r.worktreeChange.Unlock()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	if !r.started {
@@ -430,24 +435,52 @@ func (m *service) finishExecution(
 	result agent.TurnResult,
 	finished eventlog.ExecutionFinishedData,
 ) {
+	// 终态结算不受本次用户停止信号影响，由 Core 生命周期控制退避和退出。
+	m.executions.mutex.Lock()
+	ctx := m.executions.lifecycleContext
+	m.executions.mutex.Unlock()
+	if m.wakeDelegations != nil {
+		for _, tool := range tools {
+			if tool.finishTurn != nil {
+				// 在释放执行占位后唤醒，终态投影失败时也能从原回执对账。
+				defer m.wakeDelegations()
+				break
+			}
+		}
+	}
 	if finished.Status == constants.ExecutionStatusCompleted {
+		const deliveryAttempts = 4
 		for _, tool := range tools {
 			if tool.publishFinal == nil {
 				continue
 			}
 			// 公开答复可以先提交，但完成提醒须等执行交出占位。
-			ctx, publish := events.HoldCommitEvents(context.Background())
+			ctx, publish := events.HoldCommitEvents(ctx)
 			defer publish()
-			if err := tool.publishFinal(ctx, func(ctx context.Context) (string, error) {
-				return m.threads.DirectAnswer(ctx, chat.ID, execution.ID, result)
+			if m.reconcileSteeredMainInput != nil && tool.canSteerBeforeReply != nil && result.Outcome != nil && len(result.Outcome.Turn.ConsumedInputIDs) > 1 {
+				err := retryExecutionSettlement(ctx, deliveryAttempts, func(ctx context.Context) error {
+					return m.reconcileSteeredMainInput(ctx, chat.ID, execution.ID)
+				})
+				if err != nil {
+					logx.Warnf("reconcile steering before conversation answer: chat_id=%s execution_id=%s error=%v", chat.ID, execution.ID, err)
+					if ctx.Err() != nil {
+						// 启动恢复从已持久的原生终态继续交付，保留原执行待结算。
+						return
+					}
+					finished = conversationReplyDeliveryFailure()
+					break
+				}
+			}
+			if err := retryExecutionSettlement(ctx, deliveryAttempts, func(ctx context.Context) error {
+				return tool.publishFinal(ctx, func(ctx context.Context) (string, error) {
+					return m.threads.DirectAnswer(ctx, chat.ID, execution.ID, result)
+				})
 			}); err != nil {
 				logx.Warnf("publish completed conversation answer: chat_id=%s execution_id=%s error=%v", chat.ID, execution.ID, err)
-				finished.Status = constants.ExecutionStatusFailed
-				finished.ErrorCode = status_error.RuntimeExecutionFailed.Key()
-				finished.FailureCode = constants.RuntimeFailureCodeEventDelivery
-				finished.ErrorMessage = ""
-				finished.ErrorParams = nil
-				finished.ErrorMessageSource = constants.ErrorMessageSourceLocalized
+				if ctx.Err() != nil {
+					return
+				}
+				finished = conversationReplyDeliveryFailure()
 				break
 			}
 		}
@@ -459,12 +492,18 @@ func (m *service) finishExecution(
 		eventType = constants.ChatEventTypeExecutionCanceled
 	}
 	terminalData := marshalData(finished)
-	commit, err := m.journal.CommitTerminal(context.Background(), chatservice.TerminalFact{
+	fact := chatservice.TerminalFact{
 		Execution: execution,
 		Type:      eventType,
 		Data:      terminalData,
 		Status:    finished.Status,
 		ErrorCode: finished.ErrorCode,
+	}
+	var commit chatservice.TerminalCommit
+	err := retryExecutionSettlement(ctx, 0, func(ctx context.Context) error {
+		var err error
+		commit, err = m.journal.CommitTerminal(ctx, fact)
+		return err
 	})
 	if err != nil {
 		logx.Errorf("commit execution terminal: chat_id=%s execution_id=%s error=%v", chat.ID, execution.ID, err)
@@ -477,11 +516,55 @@ func (m *service) finishExecution(
 		}
 		ctx, publish := events.HoldCommitEvents(context.Background())
 		defer publish()
-		if err := tool.finishTurn(ctx, finished.Status); err != nil {
+		if err := tool.finishTurn(ctx, finished); err != nil {
 			logx.Warnf("settle work ticket turn: execution_id=%s error=%v", execution.ID, err)
 		}
 	}
 	m.executions.complete(chat.ID, execution.ID, func() {
 		m.journal.PublishTerminal(commit)
 	})
+}
+
+// retryExecutionSettlement 在原执行所有者内重试可恢复的交付或终态写入；零上限表示跟随 Core 生命周期。
+func retryExecutionSettlement(ctx context.Context, attempts int, operation func(context.Context) error) error {
+	wait := 100 * time.Millisecond
+	for i := 1; ; i++ {
+		err := operation(ctx)
+		if err == nil || (attempts > 0 && i == attempts) || !isRetryableExecutionSettlement(err) || ctx.Err() != nil {
+			return err
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+			wait = min(2*time.Second, 2*wait)
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
+func isRetryableExecutionSettlement(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) ||
+		util.HasStatusCode(err, status_error.ChatLogError) ||
+		util.HasStatusCode(err, status_error.DatabaseError) ||
+		util.HasStatusCode(err, status_error.DatabaseBusy) ||
+		util.HasStatusCode(err, status_error.DatabaseOperationCancelled) ||
+		util.HasStatusCode(err, status_error.ChatHasActiveExecution) ||
+		util.HasStatusCode(err, status_error.CreateRequestInProgress)
+}
+
+func pendingExecutionRecovery(journal chatservice.Journal, chatID, executionID string) bool {
+	recovery, ok := journal.(interface{ RecoveringExecution(string, string) bool })
+	return ok && recovery.RecoveringExecution(chatID, executionID)
+}
+
+// conversationReplyDeliveryFailure 记录业务交付失败，已保存的原生完成回执继续可查。
+func conversationReplyDeliveryFailure() eventlog.ExecutionFinishedData {
+	return eventlog.ExecutionFinishedData{
+		Status:             constants.ExecutionStatusFailed,
+		ErrorCode:          status_error.ConversationReplyDeliveryFailed.Key(),
+		FailureCode:        constants.RuntimeFailureCodeEventDelivery,
+		ErrorMessageSource: constants.ErrorMessageSourceLocalized,
+	}
 }

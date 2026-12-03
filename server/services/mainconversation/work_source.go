@@ -2,9 +2,12 @@ package mainconversation
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -12,7 +15,70 @@ import (
 
 // ReserveWork 为主体当前有权接单的伙伴和本次授权范围预留工作 Chat。
 func (s *Service) ReserveWork(ctx context.Context, kind, id, wakerID, scope string) (models.MainConversationWork, error) {
-	return s.reserveWork(ctx, kind, id, wakerID, scope, "")
+	return s.reserveWork(ctx, kind, id, wakerID, scope, "", "", false)
+}
+
+// ReserveConversationWork reserves the actual source under the public conversation that accepted the input.
+func (s *Service) ReserveConversationWork(ctx context.Context, conv models.MainConversation, wakerID, scope string, directed bool) (models.MainConversationWork, error) {
+	if conv.ID == "" || directed && conv.SubjectType != "team" {
+		return models.MainConversationWork{}, status_error.BadRequest
+	}
+	return s.reserveWork(ctx, conv.SubjectType, conv.SubjectID, wakerID, scope, "", conv.ID, directed)
+}
+
+// ReserveUsableDefaultWork 确认当前来源的权威日志。确定损坏时只为后续输入保留新来源。
+func (s *Service) ReserveUsableDefaultWork(ctx context.Context, conv models.MainConversation, wakerID string, directed bool,
+	read func(context.Context, string) (models.Chat, error),
+) (models.MainConversationWork, error) {
+	work, err := s.ReserveConversationWork(ctx, conv, wakerID, DefaultWorkScope, directed)
+	if err != nil {
+		return work, err
+	}
+	chat, err := read(ctx, work.WorkChatID)
+	var failure *chatstorage.LogReadError
+	if errors.As(err, &failure) && failure.ChatID != work.WorkChatID {
+		return work, err
+	}
+	switch {
+	case err == nil:
+		if chat.ID != work.WorkChatID || chat.WakerID != work.WakerID || !chat.HiddenFromWakerHistory {
+			return work, status_error.ChatNotFound.WithParams(map[string]interface{}{"ChatID": work.WorkChatID})
+		}
+		return work, nil
+	case util.HasStatusCode(err, status_error.ChatNotFound):
+		return work, nil // 已预留的来源允许等待首次物化。
+	case !IsDefaultWorkCorruption(work.WorkChatID, err):
+		return work, err
+	}
+	var replacement models.MainConversationWork
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		current, err := s.ReserveConversationWork(tx, conv, wakerID, DefaultWorkScope, directed)
+		if err != nil {
+			return err
+		}
+		if current.WorkChatID != work.WorkChatID {
+			replacement = current
+			return nil
+		}
+		replacement, err = s.store.ReplaceDefaultWork(tx, current)
+		return err
+	})
+	return replacement, err
+}
+
+// IsDefaultWorkCorruption 判断日志故障是否确定属于指定的默认来源。
+func IsDefaultWorkCorruption(chatID string, err error) bool {
+	var failure *chatstorage.LogReadError
+	return chatID != "" && util.HasStatusCode(err, status_error.ChatLogCorrupted) && (!errors.As(err, &failure) || failure.ChatID == chatID)
+}
+
+// DefaultSource 读取主会话现任伙伴的持久 Chat，首次执行前可以尚未分配。
+func (s *Service) DefaultSource(ctx context.Context, conv models.MainConversation) (models.MainConversationWork, error) {
+	actor, err := s.subjectActor(ctx, conv.SubjectType, conv.SubjectID)
+	if err != nil {
+		return models.MainConversationWork{}, err
+	}
+	return s.store.FindScopedWork(ctx, conv.ID, actor, DefaultWorkScope)
 }
 
 // ReserveExactWork 将已预留的执行来源绑定到当前有权接单的公开主体。
@@ -20,10 +86,10 @@ func (s *Service) ReserveExactWork(ctx context.Context, kind, id, wakerID, scope
 	if len(chatID) != 32 {
 		return models.MainConversationWork{}, status_error.BadRequest
 	}
-	return s.reserveWork(ctx, kind, id, wakerID, scope, chatID)
+	return s.reserveWork(ctx, kind, id, wakerID, scope, chatID, "", false)
 }
 
-func (s *Service) reserveWork(ctx context.Context, kind, id, wakerID, scope, chatID string) (row models.MainConversationWork, err error) {
+func (s *Service) reserveWork(ctx context.Context, kind, id, wakerID, scope, chatID, conversationID string, directed bool) (row models.MainConversationWork, err error) {
 	if strings.TrimSpace(scope) == "" || wakerID == "" {
 		return row, status_error.BadRequest
 	}
@@ -33,16 +99,37 @@ func (s *Service) reserveWork(ctx context.Context, kind, id, wakerID, scope, cha
 			return e
 		}
 		if actor != wakerID {
-			return status_error.AgentOperationForbidden
+			if !directed {
+				return status_error.AgentOperationForbidden
+			}
+			members, e := s.teams.ListMembers(tx, id)
+			if e != nil {
+				return e
+			}
+			if !slices.ContainsFunc(members, func(member models.ChannelMember) bool { return member.WakerID == wakerID }) {
+				return status_error.AgentOperationForbidden
+			}
 		}
-		conv, e := s.store.Ensure(tx, kind, id)
-		if e != nil {
-			return e
+		target := conversationID
+		if target == "" {
+			conv, e := s.store.Ensure(tx, kind, id)
+			if e != nil {
+				return e
+			}
+			target = conv.ID
+		} else {
+			conv, e := s.store.Get(tx, target)
+			if e != nil {
+				return e
+			}
+			if conv.SubjectType != kind || conv.SubjectID != id {
+				return status_error.AgentOperationForbidden
+			}
 		}
 		if chatID == "" {
-			row, e = s.store.ReserveWork(tx, conv.ID, wakerID, scope)
+			row, e = s.store.ReserveWork(tx, target, wakerID, scope)
 		} else {
-			row, e = s.store.ReserveExactWork(tx, conv.ID, wakerID, scope, chatID)
+			row, e = s.store.ReserveExactWork(tx, target, wakerID, scope, chatID)
 		}
 		return e
 	})
@@ -62,7 +149,8 @@ func (s *Service) Source(ctx context.Context, kind, id, chatID string) (models.M
 	if err != nil {
 		return models.MainConversationWork{}, err
 	}
-	if conv.SubjectType != kind || conv.SubjectID != id {
+	scope, selected := selectedScope(ctx, kind, id)
+	if conv.SubjectType != kind || conv.SubjectID != id || selected && conv.ScopeID != scope {
 		return models.MainConversationWork{}, status_error.ChatNotFound.WithParams(map[string]interface{}{"ChatID": chatID})
 	}
 	return w, nil

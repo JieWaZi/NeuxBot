@@ -6,7 +6,10 @@ import {
 } from "@/shared/api/runtime-queries";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { listAiAccountsOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
+import {
+  listAiAccountsOptions,
+  listAiAccountsQueryKey,
+} from "@/shared/api/generated/@tanstack/react-query.gen";
 import type {
   GithubComJieWaZiNeuxBotServerRepositoriesModelsAiAccount as AIAccount,
   GetRuntimeModelCatalogResponse as ModelCatalog,
@@ -15,6 +18,7 @@ import type {
   GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeOption as RuntimeOption,
 } from "@/shared/api/generated/types.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
+import { ApiError } from "@/shared/api/errors";
 import { accountSupportsRuntime } from "@/shared/lib/account-runtime-compatibility";
 import {
   modelPermissionLevels,
@@ -65,6 +69,20 @@ function resolveModel(
     preferredModels.find((candidate) => candidate) || models[0]?.id || "";
   const model = value.model ?? fallback;
   return { model, effectiveModel: model || fallback };
+}
+
+function selectionReadBlocksExecution(error: unknown, configured: boolean) {
+  if (!error) return false;
+  if (!configured) return true;
+  const status = error instanceof ApiError ? error.status : undefined;
+  // 后台查询未取得新配置时，保留本次执行已经选定的本地配置。
+  return (
+    status !== undefined &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  );
 }
 
 function resolveNativeSelection({
@@ -217,21 +235,27 @@ export function useExecutionSelection({
   runtime: fixedRuntime,
   enabled = true,
   loadNativeCatalog = true,
+  allowUnconfirmedConfiguration = false,
   reasoningDefault,
 }: {
   value: ExecutionSelection;
   runtime?: RuntimeOption;
   enabled?: boolean;
   loadNativeCatalog?: boolean;
+  /** 聊天可将已保存的目标交给实际执行，不等待管理目录首次可用。 */
+  allowUnconfirmedConfiguration?: boolean;
   reasoningDefault?: "minimum";
 }) {
   const queryClient = useQueryClient();
   const runtimesQuery = useQuery({
     ...listRuntimesOptions(withLocalErrorSurface({})),
+    // 错误展示位置不改变资源身份，复用页面和事件已经读取的同一目录。
+    queryKey: listRuntimesOptions().queryKey,
     enabled: enabled && !fixedRuntime,
   });
   const accountsQuery = useQuery({
     ...listAiAccountsOptions(withLocalErrorSurface({})),
+    queryKey: listAiAccountsQueryKey(),
     enabled,
   });
   const runtimes = (runtimesQuery.data?.resources ?? []).filter(
@@ -368,20 +392,35 @@ export function useExecutionSelection({
   const runtimeError = fixedRuntime ? null : runtimesQuery.error;
   const accountError = accountId === "system" ? null : accountsQuery.error;
   const error = runtimeError || accountError || catalogQuery.error;
+  const runtimeUnconfirmed = Boolean(
+    allowUnconfirmedConfiguration &&
+    value.runtimeId &&
+    !runtime &&
+    !runtimesQuery.data &&
+    !selectionReadBlocksExecution(runtimeError, true),
+  );
+  const accountUnconfirmed = Boolean(
+    allowUnconfirmedConfiguration &&
+    value.accountId &&
+    !account &&
+    !accountsQuery.data &&
+    !selectionReadBlocksExecution(accountError, true),
+  );
+  const runtimeConfigured = Boolean(runtime?.enabled || runtimeUnconfirmed);
+  const accountConfigured = Boolean(
+    accountId === "system" || account?.hasCredential || accountUnconfirmed,
+  );
   const loading =
-    (!fixedRuntime && runtimesQuery.isPending) ||
-    (accountId !== "system" && accountsQuery.isPending);
+    (!fixedRuntime && !runtimeUnconfirmed && runtimesQuery.isPending) ||
+    (accountId !== "system" && !accountUnconfirmed && accountsQuery.isPending);
   const configurationValid =
     !loading &&
-    !runtimeError &&
-    !accountError &&
-    (nativeSelection
-      ? nativeSelection.configurationValid
-      : Boolean(
-          runtime?.id &&
-          (accountId === "system" || account?.hasCredential) &&
-          (!value.permissionLevel || permissionLevelOf(value.permissionLevel)),
-        ));
+    Boolean(runtime?.id || runtimeUnconfirmed) &&
+    accountConfigured &&
+    !selectionReadBlocksExecution(runtimeError, runtimeConfigured) &&
+    !selectionReadBlocksExecution(accountError, accountConfigured) &&
+    (!value.permissionLevel ||
+      Boolean(permissionLevelOf(value.permissionLevel)));
   return {
     selection,
     usesNativeCatalog,
@@ -406,7 +445,7 @@ export function useExecutionSelection({
     loading,
     error,
     configurationValid,
-    valid: Boolean(configurationValid && runtime?.enabled),
+    valid: configurationValid && runtimeConfigured,
   };
 }
 

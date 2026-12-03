@@ -34,6 +34,12 @@ import { Checkbox } from "@/shared/ui/checkbox";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
 import { Input } from "@/shared/ui/input";
+import { cn } from "@/shared/lib/cn";
+import {
+  SettingsPaneBody,
+  SettingsPaneFooter,
+  SettingsPaneHeader,
+} from "@/shared/ui/settings-pane";
 import { ResourcePageFooter } from "@/shared/ui/resource-page";
 import { ResourceCategoryField } from "@/shared/ui/resource-category-field";
 import { Textarea } from "@/shared/ui/textarea";
@@ -83,12 +89,13 @@ export function ConnectorForm({
   onSaved?: (connectorId: string) => void;
   onCancel?: () => void;
   wakerId: string;
-  appearance?: "page" | "dialog";
+  appearance?: "page" | "dialog" | "pane";
   renderHeader?: (transportControl: ReactNode) => ReactNode;
 }) {
   const { t } = useTranslation("connector");
   const queryClient = useQueryClient();
   const formId = useId();
+  const pane = appearance === "pane";
   const initialValue = toConnectorFormValue(connector);
   const [form, setForm] = useState<ConnectorFormValue>(initialValue);
   const [trustConfirmed, setTrustConfirmed] = useState(false);
@@ -211,23 +218,73 @@ export function ConnectorForm({
       }
     />
   );
+  const Body = pane ? SettingsPaneBody : "div";
+  const footerContent = (
+    <>
+      {(dirty || error) && (
+        <p
+          role={error ? "alert" : "status"}
+          className={
+            error
+              ? "text-destructive type-caption"
+              : "text-resource-muted type-caption"
+          }
+        >
+          {error || t("form.unsaved")}
+        </p>
+      )}
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size={pane ? "md" : "catalog-form"}
+          variant={pane ? "secondary" : "catalog-ghost"}
+          disabled={pending}
+          onClick={appearance === "page" ? reset : onCancel}
+        >
+          {appearance === "page" ? t("form.reset") : t("common:cancel")}
+        </Button>
+        <Button
+          type="submit"
+          form={formId}
+          size={pane ? "md" : "catalog-form"}
+          loading={pending}
+          disabled={pane && !dirty}
+        >
+          {pending ? t("form.saving") : t("common:save")}
+        </Button>
+      </div>
+    </>
+  );
   return (
     <form
       data-slot="connector-form"
       id={formId}
-      className="flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-hidden"
+      className={cn(
+        "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+        !pane && "gap-6",
+      )}
       onSubmit={(event) => {
         event.preventDefault();
         if (!pending) void save();
       }}
     >
-      {renderHeader?.(transportControl)}
-      <div
+      {pane && onCancel ? (
+        <SettingsPaneHeader
+          title={t("form.createTitle")}
+          onBack={onCancel}
+          backDisabled={pending}
+        />
+      ) : (
+        renderHeader?.(transportControl)
+      )}
+      <Body
         data-slot="connector-form-content"
         className={
           appearance === "dialog"
             ? "scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-6 py-2"
-            : "scrollbar-hidden min-h-0 min-w-0 flex-1 overflow-y-auto pb-2"
+            : pane
+              ? undefined
+              : "scrollbar-hidden min-h-0 min-w-0 flex-1 overflow-y-auto pb-2"
         }
       >
         <div className="grid min-w-0 gap-5">
@@ -392,46 +449,23 @@ export function ConnectorForm({
             </p>
           ) : null}
         </div>
-      </div>
-      {(dirty || error || appearance === "dialog") && (
+      </Body>
+      {appearance === "pane" ? (
+        <SettingsPaneFooter
+          data-slot="connector-form-footer"
+          aria-label={t("form.saveStatus")}
+        >
+          {footerContent}
+        </SettingsPaneFooter>
+      ) : dirty || error || appearance === "dialog" ? (
         <ResourcePageFooter
           appearance={appearance}
           data-slot="connector-form-footer"
           aria-label={t("form.saveStatus")}
         >
-          {(dirty || error) && (
-            <p
-              role={error ? "alert" : "status"}
-              className={
-                error
-                  ? "text-destructive type-caption"
-                  : "text-resource-muted type-caption"
-              }
-            >
-              {error || t("form.unsaved")}
-            </p>
-          )}
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="catalog-form"
-              variant="catalog-ghost"
-              disabled={pending}
-              onClick={appearance === "dialog" ? onCancel : reset}
-            >
-              {appearance === "dialog" ? t("common:cancel") : t("form.reset")}
-            </Button>
-            <Button
-              type="submit"
-              form={formId}
-              size="catalog-form"
-              loading={pending}
-            >
-              {pending ? t("form.saving") : t("common:save")}
-            </Button>
-          </div>
+          {footerContent}
         </ResourcePageFooter>
-      )}
+      ) : null}
     </form>
   );
 }

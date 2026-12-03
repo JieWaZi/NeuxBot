@@ -52,6 +52,36 @@ func (l *boardReadTrace) Trace(_ context.Context, started time.Time, fields func
 	}
 }
 
+func TestTeamOrdinaryChatAppearsUnderTeamWork(t *testing.T) {
+	db := boardDatabase(t, nil)
+	actor, teamID, chatID := util.New(), util.New(), util.New()
+	for _, row := range []any{
+		&models.Waker{ID: actor, Name: "负责人"},
+		&models.Channel{ID: teamID, LeadWakerID: actor, Name: "研发团队"},
+		&models.Chat{ID: chatID, WakerID: actor, TeamID: teamID, Title: "团队普通会话", ActiveExecutionID: util.New(), WaitingApproval: true,
+			PendingApprovals: []models.PendingApproval{{ApprovalID: "approval", Title: "检查权限"}}},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range []string{"", "action"} {
+		value, err := callBoard(t, &ListWorkBoard{}, "?source=team&executorId="+teamID+"&mode="+mode, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := value.(WorkBoardPage)
+		if mode == "action" {
+			if len(page.Attention) != 1 || page.Attention[0].OwnerID != chatID || page.Attention[0].ChannelID != teamID {
+				t.Fatalf("wrong team approval: %+v", page)
+			}
+		} else if len(page.Resources) != 1 || page.Resources[0].OwnerKind != constants.WorkOwnerKindChat || page.Resources[0].ChatID != chatID ||
+			page.Resources[0].ChannelID != teamID || page.Resources[0].ExecutorName != "研发团队" {
+			t.Fatalf("wrong team chat: %+v", page)
+		}
+	}
+}
+
 func TestAttentionOperatorsKeepHistoryOutOfPageEnrichment(t *testing.T) {
 	trace := &boardReadTrace{Interface: logger.Discard}
 	db := boardDatabase(t, trace)
@@ -458,7 +488,7 @@ func TestLiveChatOutcomeResolvesOnlyVisibleWork(t *testing.T) {
 	ready := time.Now().UnixMilli()
 	for _, row := range []any{
 		&models.Chat{ID: autoChat, WakerID: wakerID, HiddenFromWakerHistory: true},
-		&models.Chat{ID: leadChat, WakerID: wakerID, HiddenFromWakerHistory: true},
+		&models.Chat{ID: leadChat, WakerID: wakerID},
 		&models.Chat{ID: memberChat, WakerID: wakerID, HiddenFromWakerHistory: true},
 		&models.ChannelThread{ID: threadID, ChannelID: channelID, LeadChatID: leadChat, LeadWakerID: wakerID, ReadyAt: &ready},
 		&models.ChannelThreadMember{ThreadID: threadID, WakerID: wakerID, ChatID: memberChat},
@@ -481,20 +511,19 @@ func TestLiveChatOutcomeResolvesOnlyVisibleWork(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if lookup(autoChat).Valid || lookup(memberChat).Valid {
-		t.Fatal("unbound automatic chat or private member result was visible")
-	}
-	if lookup(leadChat).Valid {
-		t.Fatal("result was deliverable before the original execution slot was released")
-	}
-	state.activeID = util.New()
-	team := lookup(leadChat)
-	if !team.Valid || team.Work == nil || team.Work.Kind != constants.WorkOwnerKindTeamThread || team.ThreadID != threadID {
-		t.Fatalf("raw result did not resolve to the team thread: %+v", team)
+	if lookup(autoChat).Valid || lookup(leadChat).Valid || lookup(memberChat).Valid {
+		t.Fatal("unbound automatic chat or retired team thread was visible")
 	}
 	if err := db.Model(&models.AutomaticRun{}).Where("id=?", runID).
 		Updates(map[string]any{"chat_id": autoChat, "admission": constants.AutomaticRunAdmissionAccepted}).Error; err != nil {
 		t.Fatal(err)
+	}
+	if lookup(autoChat).Valid {
+		t.Fatal("result was deliverable before the original execution slot was released")
+	}
+	state.activeID = util.New()
+	if lookup(leadChat).Valid || lookup(memberChat).Valid {
+		t.Fatal("releasing the old execution slot exposed a retired thread")
 	}
 	automatic := lookup(autoChat)
 	if !automatic.Valid || automatic.Work == nil || automatic.Work.Kind != constants.WorkOwnerKindChat || automatic.Work.ID != autoChat {
@@ -502,21 +531,23 @@ func TestLiveChatOutcomeResolvesOnlyVisibleWork(t *testing.T) {
 	}
 }
 
-func TestBoardHTTPScopesDeduplicateAndKeepOldAttention(t *testing.T) {
+func TestBoardHTTPScopesDeduplicateAndExcludeRetiredTeamAttention(t *testing.T) {
 	db := boardDatabase(t)
 	now := time.Now().UnixMilli()
 	ready := now
 	wakerID, channelID, threadID, leadID, memberID, chatID := util.New(), util.New(), util.New(), util.New(), util.New(), util.New()
+	teamChatID, reviewID, oldRequest, oldExecution := util.New(), util.New(), util.New(), util.New()
 	values := []any{
 		&models.Waker{ID: wakerID, Name: "伙伴"}, &models.Channel{ID: channelID, Name: "团队"},
 		&models.Chat{ID: chatID, WakerID: wakerID, Title: "独立 100%", UpdatedAt: now, ActiveExecutionID: util.New(), WaitingApproval: true, PendingApprovals: []models.PendingApproval{{ApprovalID: util.New(), Title: "授权", RequestedAt: 10}}},
-		&models.Chat{ID: leadID, WakerID: wakerID, Title: "内部主对话", UpdatedAt: now, HiddenFromWakerHistory: true},
-		&models.Chat{ID: memberID, WakerID: wakerID, Title: "内部成员", UpdatedAt: now, HiddenFromWakerHistory: true, ActiveExecutionID: util.New(), WaitingElicitation: true, PendingElicitations: []models.PendingElicitation{{ElicitationID: util.New(), Message: "补充资料", RequestedAt: 20}}},
+		&models.Chat{ID: teamChatID, WakerID: wakerID, TeamID: channelID, Title: "团队会话", UpdatedAt: now, ActiveExecutionID: util.New(), WaitingElicitation: true, PendingElicitations: []models.PendingElicitation{{ElicitationID: util.New(), Message: "补充资料", RequestedAt: 20}}},
+		&models.Chat{ID: leadID, WakerID: wakerID, Title: "内部主对话", UpdatedAt: now},
+		&models.Chat{ID: memberID, WakerID: wakerID, Title: "内部成员", UpdatedAt: now, ActiveExecutionID: oldExecution, WaitingElicitation: true, PendingElicitations: []models.PendingElicitation{{ElicitationID: oldRequest, Message: "旧线程待办", RequestedAt: 15}}},
 		&models.ChannelThread{ID: threadID, ChannelID: channelID, Title: "团队工作", LeadChatID: leadID, LeadWakerID: wakerID, ReadyAt: &ready, UpdatedAt: now},
 		&models.ChannelThreadMember{ThreadID: threadID, WakerID: wakerID, ChatID: memberID, DisplayName: "成员"},
 		&models.AutomaticRun{ID: util.New(), ChatID: chatID},
 		&models.IMConversationLink{ID: util.New(), ChatID: chatID},
-		&models.ChannelTask{ID: util.New(), ThreadID: threadID, Subject: "验收", AssigneeWakerID: wakerID, Status: constants.ChannelTaskStatusInReview, UpdatedAt: 30},
+		&models.ChannelTask{ID: reviewID, ThreadID: threadID, Subject: "验收", AssigneeWakerID: wakerID, Status: constants.ChannelTaskStatusInReview, CurrentFence: 2, UpdatedAt: 30},
 	}
 	for _, v := range values {
 		if err := db.Create(v).Error; err != nil {
@@ -532,11 +563,17 @@ func TestBoardHTTPScopesDeduplicateAndKeepOldAttention(t *testing.T) {
 		t.Fatalf("canonical rows=%+v", page.Resources)
 	}
 	for _, v := range page.Resources {
-		if v.OwnerID == chatID && (v.Source != "automatic" || v.ApprovalCount != 1) {
-			t.Fatalf("automatic wrapper or wrong count: %+v", v)
-		}
-		if v.OwnerID == threadID && (v.InputCount != 1 || v.ReviewCount != 1) {
-			t.Fatalf("member rollup=%+v", v)
+		switch v.OwnerID {
+		case chatID:
+			if v.Source != "automatic" || v.ApprovalCount != 1 {
+				t.Fatalf("automatic wrapper or wrong count: %+v", v)
+			}
+		case teamChatID:
+			if v.Source != "team" || v.InputCount != 1 || v.ReviewCount != 0 {
+				t.Fatalf("team conversation = %+v", v)
+			}
+		default:
+			t.Fatalf("unexpected board entry = %+v", v)
 		}
 	}
 	out, err = callBoard(t, &GetWorkBoardSummary{}, "", nil, nil)
@@ -544,10 +581,10 @@ func TestBoardHTTPScopesDeduplicateAndKeepOldAttention(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary := out.(WorkBoardSummary)
-	if summary.PendingRequestCount != 3 || len(summary.ActionPreview) != 3 || summary.ActionPreview[0].CreatedAt != 10 {
+	if summary.PendingRequestCount != 2 || len(summary.ActionPreview) != 2 || summary.ActionPreview[0].CreatedAt != 10 {
 		t.Fatalf("oldest request summary=%+v", summary)
 	}
-	for _, kind := range []string{"approval", "input", "review"} {
+	for _, kind := range []string{"approval", "input"} {
 		filtered, filterErr := callBoard(t, &ListWorkBoard{}, "?mode=action&states="+kind+"&limit=1", nil, nil)
 		if filterErr != nil {
 			t.Fatal(filterErr)
@@ -555,6 +592,15 @@ func TestBoardHTTPScopesDeduplicateAndKeepOldAttention(t *testing.T) {
 		filteredPage := filtered.(WorkBoardPage)
 		if filteredPage.TotalSize != 1 || len(filteredPage.Attention) != 1 || filteredPage.Attention[0].Kind != kind || filteredPage.HasMore {
 			t.Fatalf("wrong pending state %s: %+v", kind, filteredPage)
+		}
+	}
+	for _, query := range []string{
+		"?operation=request_opened&workKind=team_thread&workId=" + threadID + "&requestKind=review&requestId=" + reviewID + "&requestFence=2",
+		"?operation=request_opened&workKind=chat&workId=" + memberID + "&chatId=" + memberID + "&requestKind=input&requestId=" + oldRequest + "&executionId=" + oldExecution,
+	} {
+		live, err := callBoard(t, &GetWorkBoardLiveTarget{}, query, nil, nil)
+		if err != nil || live.(WorkBoardLiveTarget).Valid {
+			t.Fatalf("retired thread produced a live target: %+v %v", live, err)
 		}
 	}
 	filtered, err := callBoard(t, &ListWorkBoard{}, "?mode=action&states=approval,input&limit=1", nil, nil)
@@ -594,7 +640,7 @@ func TestBoardHTTPScopesDeduplicateAndKeepOldAttention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.(WorkBoardSummary).PendingRequestCount != 2 {
+	if out.(WorkBoardSummary).PendingRequestCount != 1 {
 		t.Fatalf("ended execution retained stale approval: %+v", out)
 	}
 }
@@ -724,7 +770,7 @@ func TestBoardHTTPNumberedPagesMatchStableCursorAcrossSources(t *testing.T) {
 		}
 	}
 	for range 5 {
-		if err := db.Create(&models.ChannelThread{ID: util.New(), ChannelID: team, LeadChatID: util.New(), Title: "工作", ReadyAt: &now, UpdatedAt: now}).Error; err != nil {
+		if err := db.Create(&models.Chat{ID: util.New(), TeamID: team, WakerID: waker, Title: "工作", UpdatedAt: now}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

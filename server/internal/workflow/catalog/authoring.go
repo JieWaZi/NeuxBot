@@ -78,7 +78,7 @@ func Examples() []string {
 
 // ResourceKinds 返回创作资源查询实际支持的类别。
 func ResourceKinds() []string {
-	return []string{"wakers", "runtimes", "accounts", "connectors", "workflows", "projects", "functionLanguages", "scriptLanguages", "toolPolicyCapabilities", "builtinActions", "imTargets"}
+	return []string{"wakers", "teams", "runtimes", "accounts", "connectors", "workflows", "projects", "functionLanguages", "scriptLanguages", "toolPolicyCapabilities", "builtinActions", "imTargets"}
 }
 
 // Features 返回需要额外资料或外部目标的创作能力。

@@ -1,6 +1,7 @@
 package chats
 
 import (
+	"context"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/apis/uploads"
@@ -22,6 +23,8 @@ type SendMessageRequest struct {
 	ReplyToMessageID string `json:"replyToMessageId,omitempty" validate:"max=32"`
 	// 创建工单
 	StartWork bool `json:"startWork,omitempty"`
+	// 仅引导指定的活动原生回合
+	NativeSteer bool `json:"nativeSteer,omitempty"`
 	// 消息内容
 	MessageRequest
 }
@@ -52,10 +55,15 @@ func (s *SendMessage) Path() string { return "/:chatId/messages" }
 // [ChatReplyTargetUnavailable][40400007202][当前对话中没有可引用的这条消息]
 // @err[WorkTicketCannotContinue][40900007211][工单当前无法继续]
 // @err[WorkTicketAttemptUnavailable][40900007212][这轮执行已无权更新工单]
+// @err[RuntimePolicyUnsupported][50000000011][运行时无法引导该回合]
+// @err[CreateRequestInProgress][40900000022][引导的原生回执待确认]
 func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 	request := ctx.Request.Context()
 	input, options := s.Body.WorkInput()
 	chatID := strings.TrimSpace(s.ChatID)
+	if s.Body.NativeSteer {
+		return steerMessage(request, chatID, input, options, s.Body.StartWork)
+	}
 	var identity requestidempotency.Identity
 	if input.SubmissionID != "" && global.WorkTicketService != nil {
 		unlock, err := lockOrdinarySubmission(request, chatID, input.SubmissionID)
@@ -110,7 +118,7 @@ func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 	intent := execution.WorkIntent{
 		Chat:      execution.ChatTarget{ChatID: chatID},
 		Input:     input,
-		Ticket:    execution.WorkTicketInput{Start: s.Body.StartWork},
+		Ticket:    execution.WorkTicketInput{Start: s.Body.StartWork, MainConversation: global.MainConversationService},
 		Options:   options,
 		Admission: constants.ExecutionAdmissionCommitOnRuntimeAccept,
 	}
@@ -120,4 +128,22 @@ func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 	}
 	accepted = true
 	return result, nil
+}
+
+func steerMessage(ctx context.Context, chatID string, input execution.WorkInput, options execution.WorkOptions, startWork bool) (execution.AcceptedExecution, error) {
+	if input.SubmissionID == "" {
+		return execution.AcceptedExecution{}, status_error.BadRequest
+	}
+	steerer, ok := global.ExecutionService.(execution.NativeChatSteerer)
+	if !ok {
+		return execution.AcceptedExecution{}, status_error.RuntimePolicyUnsupported
+	}
+	unlock, err := lockOrdinarySubmission(ctx, chatID, input.SubmissionID)
+	if err != nil {
+		return execution.AcceptedExecution{}, err
+	}
+	defer unlock()
+	result, err := steerer.SteerChat(ctx, execution.WorkIntent{Chat: execution.ChatTarget{ChatID: chatID},
+		Input: input, Options: options, Ticket: execution.WorkTicketInput{Start: startWork}})
+	return result, ginx.WithStack(err)
 }

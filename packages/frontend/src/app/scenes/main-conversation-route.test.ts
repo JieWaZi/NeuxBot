@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { chatDraftHref } from "@/shared/lib/chat-navigation";
 import {
   mainConversationHref,
   mainConversationOwner,
@@ -23,6 +24,25 @@ describe("主体主会话路由", () => {
         background: "preserve",
       });
     }
+  });
+
+  it("团队加号生成独立页签，查看来源时保留该页签", () => {
+    const pathname = chatDraftHref(undefined, "team-1");
+    const next = chatDraftHref(undefined, "team-1");
+    expect(pathname).toMatch(/^\/chat\/main\/team\/team-1\/[0-9a-f]{32}$/);
+    expect(next).not.toBe(pathname);
+    expect(
+      mainConversationScene(
+        { pathname, search: "?source=member-work" },
+        "主会话",
+        "新会话",
+      ),
+    ).toMatchObject({
+      id: `team-conversation:${pathname.split("/").at(-1)}`,
+      chatOwner: { kind: "team", id: "team-1" },
+      href: `${pathname}?source=member-work`,
+      label: "新会话",
+    });
   });
 
   it("普通聊天、已有团队线程和损坏的地址交回应用路由处理", () => {

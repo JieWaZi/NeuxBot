@@ -131,7 +131,11 @@
   --window-solid-surface-workbench: var(--surface-workbench);
   --window-solid-surface-chrome: var(--surface-chrome);
   --window-solid-surface-module-rail: var(--surface-module-rail);
-  --window-glass-sidebar: color-mix(in srgb, var(--shell-surface-canvas) 20%, transparent);
+  --window-glass-sidebar: color-mix(
+    in srgb,
+    var(--shell-surface-canvas) 20%,
+    transparent
+  );
   --window-glass-card: color-mix(
     in srgb,
     var(--shell-surface-canvas) 76%,
@@ -191,6 +195,12 @@
   inset-inline-start: var(--shell-sidebar-body-width);
   background: var(--window-glass-card);
 }
+/* 页签位于正文底板之上，选中底色沿用底板色调，与正文上沿相接。 */
+:root[data-window-transparent="true"]
+  .app-content-header
+  .shell-header-tab-list {
+  --scene-tab-fill: var(--window-glass-card);
+}
 
 /* 侧栏和正文各自只铺一次底色，正文底板不再压在侧栏下面。 */
 :root[data-window-transparent="true"] .app-context-sidebar {
@@ -199,7 +209,9 @@
 :root[data-window-transparent="true"] .app-sidebar-body {
   background: var(--window-glass-sidebar);
 }
-:root[data-window-transparent="true"] .app-window-shell[data-workflow-canvas-shell] .app-scene-body-clip {
+:root[data-window-transparent="true"]
+  .app-window-shell[data-workflow-canvas-shell]
+  .app-scene-body-clip {
   background: var(--window-glass-card);
 }
 

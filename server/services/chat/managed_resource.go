@@ -211,7 +211,7 @@ func (m *service) recordCommandProjection(ctx context.Context, chatID, key strin
 		}
 		if receipt.First > version {
 			record := factRecord(chatID, agent.ConversationRecord{Cursor: receipt.First, RecordedAt: receipt.RecordedAt, Change: facts[0]})
-			m.queryIndexes.indexChatCursor(chatID, []eventlog.Record{record})
+			m.projectChatCursor(chatID, []eventlog.Record{record})
 		}
 		m.ObserveCommitted(chatID, receipt)
 		return nil

@@ -9,6 +9,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/gin-gonic/gin"
@@ -32,28 +33,29 @@ func TestProjectAPICRUDPreservesDirectoryOrderAndLocalFiles(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	previousWakers := global.WakerControllerManager
 	previousProjects := global.ProjectControllerManager
 	previousSources := global.ProjectSourceControllerManager
 	previousTransactions := global.TransactionControllerManager
+	previousWakers := global.WakerControllerManager
 	t.Cleanup(func() {
-		global.WakerControllerManager = previousWakers
 		global.ProjectControllerManager = previousProjects
 		global.ProjectSourceControllerManager = previousSources
 		global.TransactionControllerManager = previousTransactions
+		global.WakerControllerManager = previousWakers
 	})
 
-	global.WakerControllerManager = controllers.NewWakerController(database.DB)
 	global.ProjectControllerManager = controllers.NewProjectController(database.DB)
 	global.ProjectSourceControllerManager = controllers.NewProjectSourceController(database.DB)
+	global.WakerControllerManager = controllers.NewWakerController(database.DB)
 	global.TransactionControllerManager = controllers.NewTransactionController(
 		dbhelper.NewGormTransactionManager(database.DB),
 	)
 
 	ctx, _ := gin.CreateTestContext(nil)
-	waker := models.Waker{ID: "waker-project-test", Name: "项目测试伙伴"}
-	if err := global.WakerControllerManager.Create(context.Background(), waker); err != nil {
-		t.Fatalf("create waker: %v", err)
+	for _, id := range []string{"first-partner", "second-partner"} {
+		if err := global.WakerControllerManager.Create(ctx, models.Waker{ID: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	firstDirectory := t.TempDir()
 	secondDirectory := t.TempDir()
@@ -67,7 +69,6 @@ func TestProjectAPICRUDPreservesDirectoryOrderAndLocalFiles(t *testing.T) {
 	}
 
 	create := CreateProject{
-		WakerID: waker.ID,
 		Body: ProjectInput{
 			Name:  " NeuxBot ",
 			Brief: " 多目录项目 ",
@@ -110,7 +111,6 @@ func TestProjectAPICRUDPreservesDirectoryOrderAndLocalFiles(t *testing.T) {
 	}
 
 	duplicate := CreateProject{
-		WakerID: waker.ID,
 		Body: ProjectInput{
 			Name: created.Name,
 			Directories: []ProjectDirectoryInput{{
@@ -128,7 +128,6 @@ func TestProjectAPICRUDPreservesDirectoryOrderAndLocalFiles(t *testing.T) {
 
 	loadInstructions := false
 	update := UpdateProject{
-		WakerID:   waker.ID,
 		ProjectID: created.ID,
 		Body: ProjectInput{
 			Name:  "NeuxBot 2",
@@ -164,23 +163,119 @@ func TestProjectAPICRUDPreservesDirectoryOrderAndLocalFiles(t *testing.T) {
 	}
 
 	secondCreate := create
-	secondCreate.Body.Name = "Second project"
+	secondCreate.Body.Name = updated.Name
+	secondCreate.Body.Shared = true
 	secondValue, err := secondCreate.Output(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	secondID := secondValue.(CreateProjectResponse).ProjectID
-	if _, err := (&DeleteProject{WakerID: "another-waker", ProjectID: secondID}).Output(ctx); err == nil {
-		t.Fatal("project deletion accepted a different owner")
-	}
-	if _, err := global.ProjectControllerManager.Get(ctx, secondID); err != nil {
-		t.Fatal("rejected deletion changed the project", err)
-	}
-	if _, err := (&DeleteProject{WakerID: waker.ID, ProjectID: secondID}).Output(ctx); err != nil {
+	listing := ListProjects{Search: updated.Name, PageSize: 20}
+	value, err := listing.Output(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
+	page := value.(ListProjectsResponse)
+	if page.TotalSize != 2 || len(page.Resources) != 2 || page.Resources[0].Shared == page.Resources[1].Shared {
+		t.Fatalf("workspace catalog did not return both same-name projects: %+v", page)
+	}
+	for _, project := range page.Resources {
+		if len(project.Sources) != 2 || !project.Available {
+			t.Fatalf("workspace list omitted project directories: %+v", project)
+		}
+	}
+	listing.ProjectIDs = secondID
+	value, err = listing.Output(ctx)
+	if err != nil || value.(ListProjectsResponse).TotalSize != 1 || !value.(ListProjectsResponse).Resources[0].Shared {
+		t.Fatalf("workspace lookup by ID: %+v %v", value, err)
+	}
+	t.Run("create and use selects the new personal project for one partner", func(t *testing.T) {
+		input := create
+		input.Body.Name = "伙伴新建项目"
+		input.SelectionWakerID = "missing-partner"
+		if _, err := input.Output(ctx); !util.HasStatusCode(err, status_error.WakerNotFound) {
+			t.Fatalf("create for a missing partner: %v", err)
+		}
+		store := global.ProjectControllerManager
+		if count, err := store.Count(ctx, input.Body.Name, nil); err != nil || count != 0 {
+			t.Fatalf("failed create left a project in the catalog: %d %v", count, err)
+		}
+		input.SelectionWakerID = "first-partner"
+		result, err := input.Output(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := result.(CreateProjectResponse).ProjectID
+		first, err := store.ListSelected(ctx, "first-partner", input.Body.Name, nil, 10, 0)
+		if err != nil || len(first) != 1 || first[0].ID != id || first[0].Shared {
+			t.Fatalf("first partner did not select the new personal project: %+v %v", first, err)
+		}
+		second, err := store.ListSelected(ctx, "second-partner", input.Body.Name, nil, 10, 0)
+		if err != nil || len(second) != 0 {
+			t.Fatalf("second partner acquired the project: %+v %v", second, err)
+		}
+	})
+	t.Run("workspace projects must be selected separately by each partner", func(t *testing.T) {
+		selected := func(wakerID string, only bool) ListProjectsResponse {
+			t.Helper()
+			list := ListProjects{SelectionWakerID: wakerID, SelectedOnly: only, Search: updated.Name, PageNum: 1, PageSize: 1}
+			if !only {
+				list.ProjectIDs = secondID
+			}
+			value, err := list.Output(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value.(ListProjectsResponse)
+		}
+		assertSelection := func(wakerID string, want bool) {
+			t.Helper()
+			page := selected(wakerID, false)
+			if page.TotalSize != 1 || len(page.Resources) != 1 || page.Resources[0].Selected == nil || *page.Resources[0].Selected != want {
+				t.Fatalf("catalog selection for %s: %+v, want %t", wakerID, page, want)
+			}
+			page = selected(wakerID, true)
+			if want && (page.TotalSize != 1 || len(page.Resources) != 1 || page.Resources[0].ID != secondID) ||
+				!want && (page.TotalSize != 0 || len(page.Resources) != 0) {
+				t.Fatalf("selected-only projects for %s: %+v, want %t", wakerID, page, want)
+			}
+		}
+		change := func(wakerID string, selected bool) {
+			t.Helper()
+			input := SetPartnerProjectSelection{WakerID: wakerID, ProjectID: secondID, Body: PartnerProjectSelectionInput{Selected: &selected}}
+			if _, err := input.Output(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertSelection("first-partner", false)
+		assertSelection("second-partner", false)
+		change("first-partner", true)
+		change("first-partner", true)
+		assertSelection("first-partner", true)
+		assertSelection("second-partner", false)
+		change("first-partner", false)
+		change("first-partner", false)
+		assertSelection("first-partner", false)
+		change("first-partner", true)
+		change("second-partner", true)
+		if err := global.TransactionControllerManager.Transaction(ctx, func(tx context.Context) error {
+			return global.WakerControllerManager.Delete(tx, "second-partner")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ids, err := global.ProjectControllerManager.SelectedIDs(ctx, "second-partner", []string{secondID}); err != nil || len(ids) != 0 {
+			t.Fatalf("deleting a partner retained selections: %v %v", ids, err)
+		}
+		assertSelection("first-partner", true)
+	})
+	if _, err := (&DeleteProject{ProjectID: secondID}).Output(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := global.ProjectControllerManager.SelectedIDs(ctx, "first-partner", []string{secondID}); err != nil || len(ids) != 0 {
+		t.Fatalf("deleting a project retained selections: %v %v", ids, err)
+	}
 
-	remove := DeleteProject{WakerID: waker.ID, ProjectID: created.ID}
+	remove := DeleteProject{ProjectID: created.ID}
 	if _, err := remove.Output(ctx); err != nil {
 		t.Fatalf("delete project: %v", err)
 	}

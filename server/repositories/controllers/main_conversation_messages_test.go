@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,37 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
+
+func TestDefaultMessagesKeepRouterExchangeAndExcludeReports(t *testing.T) {
+	db := newTestDB(t)
+	rows := []models.MainConversationMessage{
+		{ID: "input", Sequence: 1, Role: "user", ConversationID: "main"},
+		{ID: "clarification", Sequence: 2, Role: "assistant", ConversationID: "main", ReplyToMessageID: "input"},
+		{ID: "report", Sequence: 3, Role: "assistant", ConversationID: "main"},
+		{ID: "workflow", Sequence: 4, Role: "assistant", ConversationID: "main", ReplyToMessageID: "input", WorkflowRun: &models.MainConversationWorkflowRun{RunID: "run"}},
+		{ID: "unrelated", Sequence: 5, Role: "assistant", ConversationID: "another", ReplyToMessageID: "input"},
+		{ID: "default", Sequence: 6, Role: "user", ConversationID: "main", DefaultConversation: true, SourceChatID: "default-work"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	store := NewMainConversationController(db)
+	visible, more, err := store.DefaultMessages(t.Context(), "main", 0, 10)
+	if err != nil || more {
+		t.Fatalf("default conversation page: more=%t err=%v", more, err)
+	}
+	ids := make([]string, 0, len(visible))
+	for _, row := range visible {
+		ids = append(ids, row.ID)
+	}
+	if !slices.Equal(ids, []string{"input", "clarification", "default"}) {
+		t.Fatalf("default conversation included unrelated publications: %v", ids)
+	}
+	latest, err := store.LatestRouterExchange(t.Context(), "main", 0, false)
+	if err != nil || latest.ID != "clarification" {
+		t.Fatalf("reports interrupted the Router clarification: %+v %v", latest, err)
+	}
+}
 
 func TestWorkPublicationsUseIndexedPageLookups(t *testing.T) {
 	db := newTestDB(t)

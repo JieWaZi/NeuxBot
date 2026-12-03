@@ -1,3 +1,4 @@
+import { InstalledResourceGroup } from "@/modules/settings";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode } from "react";
@@ -11,39 +12,136 @@ import {
 } from "@/shared/api/local-error-surface";
 import { listLibrarySkills } from "@/shared/api/generated/sdk.gen";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
+import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
+import { useResourceWindow } from "@/shared/hooks/use-resource-window";
 import {
   listWakerSkillsOptions,
   setWakerSkillEnabledMutation,
   invalidateVisibleSkillQueries,
 } from "../api/skill-queries";
 import { SkillCatalog } from "../components/skill-catalog";
+import { SkillCard } from "../components/skill-card";
 import { toSkillSummary } from "../model/skill-view";
+
+function skillLibraryKey(search: string) {
+  return [
+    ...listLibrarySkillsQueryKey({ query: { query: search, pageSize: 100 } }),
+    "catalog",
+  ];
+}
+
+function matchingSkills(
+  items: Parameters<typeof toSkillSummary>[0][],
+  search: string,
+) {
+  const needle = search.trim().toLocaleLowerCase();
+  return items.flatMap((item) => {
+    const skill = toSkillSummary(item);
+    return skill &&
+      (!needle ||
+        `${skill.name} ${skill.description}`
+          .toLocaleLowerCase()
+          .includes(needle))
+      ? [skill]
+      : [];
+  });
+}
+
+export function usePartnerSkillResources(wakerId: string, search = "") {
+  const active = useRouteSceneActive();
+  const options = listWakerSkillsOptions(
+    withLocalErrorSurface({ path: { wakerId }, query: { query: search } }),
+  );
+  const installed = useQuery({
+    ...options,
+    enabled: active && Boolean(wakerId),
+  });
+  useQueryEvents({
+    topic: "resources",
+    resource: { kind: "global" },
+    queryKeys: [skillLibraryKey(search), options.queryKey],
+    active,
+  });
+  return { ...installed, skills: matchingSkills(installed.data ?? [], search) };
+}
+
+function useSkillSwitch(wakerId: string) {
+  const { t } = useTranslation("plugin");
+  const client = useQueryClient();
+  const toggle = useMutation({
+    ...withLocalErrorMutation(setWakerSkillEnabledMutation()),
+    onSuccess: () => invalidateVisibleSkillQueries(client),
+  });
+  const setEnabled = (skillId: string, enabled: boolean) =>
+    toggle.mutate({ path: { wakerId, skillId }, body: { enabled } });
+  const toggleError = toggle.error && (
+    <p role="alert" className="text-destructive type-body">
+      {localApiErrorMessage(toggle.error, t("skill:toggleFailed"))}
+    </p>
+  );
+  return { toggle, setEnabled, toggleError };
+}
+
+export function InstalledSkillSection({
+  wakerId,
+  installed,
+}: {
+  wakerId: string;
+  installed: ReturnType<typeof usePartnerSkillResources>;
+}) {
+  const { t } = useTranslation("plugin");
+  const active = useRouteSceneActive();
+  const { skills } = installed;
+  const { toggle, setEnabled, toggleError } = useSkillSwitch(wakerId);
+  const window = useResourceWindow(skills, wakerId, 24);
+  return (
+    <InstalledResourceGroup
+      title={t("skills")}
+      empty={skills.length === 0}
+      pending={installed.isPending}
+      refreshing={installed.isFetching}
+      error={installed.error}
+      onRetry={() => void installed.refetch()}
+    >
+      {window.visible.map((skill) => (
+        <SkillCard
+          key={skill.id}
+          skill={skill}
+          wakerId={wakerId}
+          headingLevel={4}
+          disabled={toggle.isPending}
+          onEnabledChange={(enabled) => setEnabled(skill.id, enabled)}
+        />
+      ))}
+      {toggleError}
+      <ResourceInfiniteScroll
+        showLoadMoreButton={false}
+        hasMore={active && window.hasMore}
+        onLoadMore={window.loadMore}
+      />
+    </InstalledResourceGroup>
+  );
+}
 
 /** 分类概览只读取独立技能摘要；插件技能由所属插件展示。 */
 export function SkillResourceCollection({
   wakerId = "",
-  search,
+  search = "",
   filters,
-  category,
+  category = null,
   onCategoryChange,
   onInstall,
 }: {
   wakerId?: string;
-  search: string;
-  filters: ReactNode;
-  category: string | null;
-  onCategoryChange: (category: string | null) => void;
-  onInstall: (id: string, name: string) => void;
+  search?: string;
+  filters?: ReactNode;
+  category?: string | null;
+  onCategoryChange?: (category: string | null) => void;
+  onInstall?: (id: string, name: string) => void;
 }) {
   const { t } = useTranslation("plugin");
   const active = useRouteSceneActive();
-  const client = useQueryClient();
-  const libraryKey = [
-    ...listLibrarySkillsQueryKey({
-      query: { query: search, pageSize: 100 },
-    }),
-    "catalog",
-  ];
+  const libraryKey = skillLibraryKey(search);
   const library = useQuery({
     queryKey: libraryKey,
     queryFn: async ({ signal }) => {
@@ -64,38 +162,12 @@ export function SkillResourceCollection({
     },
     enabled: active && !wakerId,
   });
-  const installed = useQuery({
-    ...listWakerSkillsOptions(
-      withLocalErrorSurface({ path: { wakerId }, query: { query: search } }),
-    ),
-    enabled: active && Boolean(wakerId),
-  });
-  useQueryEvents({
-    topic: "resources",
-    resource: { kind: "global" },
-    queryKeys: [
-      libraryKey,
-      listWakerSkillsOptions({ path: { wakerId }, query: { query: search } })
-        .queryKey,
-    ],
-    active,
-  });
+  const installed = usePartnerSkillResources(wakerId, search);
   const query = wakerId ? installed : library;
-  const needle = search.trim().toLocaleLowerCase();
-  const skills = (query.data ?? []).flatMap((item) => {
-    const skill = toSkillSummary(item);
-    return skill &&
-      (!needle ||
-        `${skill.name} ${skill.description}`
-          .toLocaleLowerCase()
-          .includes(needle))
-      ? [skill]
-      : [];
-  });
-  const toggle = useMutation({
-    ...withLocalErrorMutation(setWakerSkillEnabledMutation()),
-    onSuccess: () => invalidateVisibleSkillQueries(client),
-  });
+  const skills = wakerId
+    ? installed.skills
+    : matchingSkills(library.data ?? [], search);
+  const { toggle, setEnabled, toggleError } = useSkillSwitch(wakerId);
   const count =
     category === null
       ? skills.length
@@ -129,12 +201,7 @@ export function SkillResourceCollection({
             category={category}
             onCategoryChange={onCategoryChange}
             disabled={toggle.isPending}
-            onEnabledChange={(skill, enabled) =>
-              toggle.mutate({
-                path: { wakerId, skillId: skill.id },
-                body: { enabled },
-              })
-            }
+            onEnabledChange={(skill, enabled) => setEnabled(skill.id, enabled)}
             onInstall={onInstall}
           />
         )}
@@ -146,11 +213,7 @@ export function SkillResourceCollection({
           onRetry={() => void query.refetch()}
         />
       )}
-      {toggle.error && (
-        <p role="alert" className="text-destructive type-body">
-          {localApiErrorMessage(toggle.error, t("skill:toggleFailed"))}
-        </p>
-      )}
+      {toggleError}
     </div>
   );
 }

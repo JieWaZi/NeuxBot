@@ -17,10 +17,10 @@ type WorkflowCreationController interface {
 	GetCreationSession(context.Context, string) (models.WorkflowCreationSession, error)
 	// ListCreationSessions 读取工作流实际创作会话。
 	ListCreationSessions(context.Context, string) ([]models.WorkflowCreationSession, error)
-	// UpdateCreationSession 只更新当前轮身份、配置和接纳收据。
+	// UpdateCreationSession 冻结下一轮身份、输入与配置。
 	UpdateCreationSession(context.Context, models.WorkflowCreationSession) error
-	// AcceptCreationSession 记录本次现场接纳的创作执行。
-	AcceptCreationSession(context.Context, models.WorkflowCreationSession) error
+	// AcceptCreationSession 只补齐同一输入的 Chat 和执行关联，并返回关系是否变化。
+	AcceptCreationSession(context.Context, models.WorkflowCreationSession, string) (bool, error)
 	// DeleteCreationSessionsByChatID 删除已移除 Chat 的创作会话关系，不删除工作流或共享目录。
 	DeleteCreationSessionsByChatID(context.Context, string) error
 	// RecordCreationSave 在源码事务中记录真实保存回执。
@@ -64,40 +64,54 @@ func (c *workflowCreationController) GetCreationSession(ctx context.Context, id 
 }
 func (c *workflowCreationController) ListCreationSessions(ctx context.Context, id string) ([]models.WorkflowCreationSession, error) {
 	values := []models.WorkflowCreationSession{}
-	if err := controllerDB(ctx, c.db).Where("definition_id = ?", id).Order("created_at DESC").Limit(50).Find(&values).Error; err != nil {
+	if err := controllerDB(ctx, c.db).Omit("Content", "ContextInstructions").
+		Where("definition_id = ?", id).Order("created_at DESC, id DESC").Limit(50).Find(&values).Error; err != nil {
 		return nil, databaseError("list_workflow_creations", id, err)
 	}
 	return values, nil
 }
 func (c *workflowCreationController) UpdateCreationSession(ctx context.Context, value models.WorkflowCreationSession) error {
-	return c.updateCreationSession(ctx, value, "")
-}
-
-// AcceptCreationSession 记录本次现场接纳的创作执行。
-func (c *workflowCreationController) AcceptCreationSession(ctx context.Context, value models.WorkflowCreationSession) error {
-	return c.updateCreationSession(ctx, value, value.AcceptedExecutionID)
-}
-
-func (c *workflowCreationController) updateCreationSession(ctx context.Context, value models.WorkflowCreationSession, liveExecutionID string) error {
-	// 首次绑定可能晚于智能体发出交互；绑定提交后对账，避免请求事件先到而永久漏通知。
-	linking := false
-	if _, enabled := c.db.Get(eventPublisherSetting); enabled && value.ChatID != "" {
-		var previous models.WorkflowCreationSession
-		if err := controllerDB(ctx, c.db).Select("chat_id").Where("id = ?", value.ID).Find(&previous).Error; err != nil {
-			_ = databaseError("read_creation_work_link", value.ID, err)
-		} else {
-			linking = previous.ChatID != value.ChatID
-		}
-	}
-	result := controllerDB(ctx, c.db).Model(&value).Where("id = ?", value.ID).Select("chat_id", "active_execution_id", "accepted_execution_id", "request_id", "content", "context_instructions", "defaults").Updates(&value)
+	result := controllerDB(ctx, c.db).Model(&value).Where("id = ?", value.ID).
+		Select("active_execution_id", "request_id", "content", "context_instructions", "defaults").Updates(&value)
 	if result.Error != nil {
 		return databaseError("update_workflow_creation", value.ID, result.Error)
 	}
-	if linking && result.RowsAffected > 0 {
+	if result.RowsAffected != 1 {
+		return status_error.WorkflowStateConflict
+	}
+	return nil
+}
+
+func (c *workflowCreationController) AcceptCreationSession(ctx context.Context, value models.WorkflowCreationSession, liveExecutionID string) (bool, error) {
+	db := controllerDB(ctx, c.db)
+	var current models.WorkflowCreationSession
+	if err := db.Select("id", "definition_id", "chat_id", "active_execution_id", "accepted_execution_id", "request_id").
+		Where("id = ?", value.ID).Limit(1).Find(&current).Error; err != nil {
+		return false, databaseError("read_creation_work_link", value.ID, err)
+	}
+	if current.ID == "" || current.DefinitionID != value.DefinitionID ||
+		current.RequestID != value.RequestID || current.ActiveExecutionID != value.AcceptedExecutionID ||
+		(current.ChatID != "" && current.ChatID != value.ChatID) {
+		return false, status_error.WorkflowStateConflict
+	}
+	if current.ChatID == value.ChatID && current.AcceptedExecutionID == value.AcceptedExecutionID {
+		return false, nil
+	}
+	result := db.Model(&models.WorkflowCreationSession{}).
+		Where("id = ? AND active_execution_id = ? AND request_id = ?", current.ID, current.ActiveExecutionID, current.RequestID).
+		Updates(map[string]any{"chat_id": value.ChatID, "accepted_execution_id": value.AcceptedExecutionID})
+	if result.Error != nil {
+		return false, databaseError("accept_workflow_creation", value.ID, result.Error)
+	}
+	if result.RowsAffected != 1 {
+		return false, status_error.WorkflowStateConflict
+	}
+	// 首次接纳的关联可能晚于交互事件，监听方按原执行对账。
+	if current.ChatID == "" {
 		publishCommittedChange(ctx, c.db, "work-board", eventsResource("chat", value.ChatID))
 		publishLinkedChatAttention(ctx, c.db, eventsResource("chat", value.ChatID), liveExecutionID)
 	}
-	return nil
+	return true, nil
 }
 
 func (c *workflowCreationController) RecordCreationSave(ctx context.Context, id, revisionID string) error {

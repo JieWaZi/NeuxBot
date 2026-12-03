@@ -29,6 +29,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -43,6 +44,7 @@ import type { GithubComJieWaZiNeuxBotServerApisChannelsChannelDetail as ChannelD
 import { cn } from "@/shared/lib/cn";
 import { Avatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
+import { ConversationTimestamp } from "@/shared/ui/conversation-timestamp";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { SearchField } from "@/shared/ui/search-field";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
@@ -61,7 +63,6 @@ import {
 } from "@/shared/ui/conversation-attention";
 import type {
   NavigationDropPlacement,
-  PartnerNavigationPreferences,
   WakerNavigationGroup,
 } from "./partner-navigation-preferences";
 
@@ -94,9 +95,12 @@ type EntityNavigationProps = {
   entityStatus?: "error" | "loading" | "ready";
   floating?: boolean;
   items: NavigationEntity[];
-  mode: PartnerNavigationPreferences["entityMode"];
-  onManageEntities: (mode: PartnerNavigationPreferences["entityMode"]) => void;
-  onModeChange: (mode: PartnerNavigationPreferences["entityMode"]) => void;
+  mode: NavigationEntity["kind"];
+  embedded?: boolean;
+  showModeSwitcher?: boolean;
+  onManageEntities: (mode: NavigationEntity["kind"]) => void;
+  onModeChange?: (mode: NavigationEntity["kind"]) => void;
+  onOpenSearch?: (origin: HTMLElement) => void;
   onReorder: (
     sourceId: string,
     targetId: string,
@@ -108,12 +112,14 @@ type EntityNavigationProps = {
   onShowcaseWaker?: (waker: Waker, origin: HTMLElement) => void;
   selectedKey: string;
   history?: ReactNode;
-  sidebarSearch?: string;
   wakerGroups?: readonly WakerNavigationGroup[];
-  renderWakerRow?: (item: NavigationWaker, row: ReactElement) => ReactElement;
+  renderWakerRow?: (
+    item: NavigationWaker,
+    row: (trailing?: ReactNode) => ReactElement,
+  ) => ReactElement;
   renderTeamRow?: (
     item: Extract<NavigationEntity, { kind: "team" }>,
-    row: ReactElement,
+    row: (trailing?: ReactNode) => ReactElement,
   ) => ReactElement;
 };
 
@@ -344,6 +350,7 @@ function EntityRow({
   onShowcaseWaker,
   registerItemRef,
   selected,
+  trailing,
 }: {
   canReorder: boolean;
   collapsed: boolean;
@@ -357,8 +364,11 @@ function EntityRow({
   onShowcaseWaker?: (waker: Waker, origin: HTMLElement) => void;
   registerItemRef?: (key: string, node: HTMLButtonElement | null) => void;
   selected: boolean;
+  trailing?: ReactNode;
 }) {
   const { t } = useTranslation("common");
+  const previewId = useId();
+  const timeId = useId();
   const {
     attributes,
     isDragging,
@@ -367,7 +377,7 @@ function EntityRow({
     setNodeRef,
     transform,
     transition,
-  } = useSortable({ id: item.key });
+  } = useSortable({ id: item.key, disabled: !canReorder });
   const label = entityLabel(
     item,
     item.kind === "waker"
@@ -390,12 +400,8 @@ function EntityRow({
             ? t("partnerNavigation.unreadMessages", { count: mark.count })
             : undefined;
   const accessibleLabel = statusLabel ? `${label}，${statusLabel}` : label;
-  const description =
-    item.kind === "waker"
-      ? item.waker.roleName
-      : t("partnerNavigation.teamMemberCount", {
-          count: item.team.members?.length ?? 0,
-        });
+  const preview = item.attention?.mainConversationPreview;
+  const previewText = preview?.text;
 
   const handleRowClick = () => {
     if (item.kind === "waker") onSelectPartner(item.id);
@@ -415,6 +421,7 @@ function EntityRow({
         }}
         className={cn(
           "min-h-row-entity relative grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center rounded-md",
+          trailing && "grid-cols-[auto_minmax(0,1fr)_auto] pr-1",
           selected
             ? "bg-surface-panel text-content-primary [--team-avatar-outline:var(--surface-panel)]"
             : "hover:bg-surface-subtle [--team-avatar-outline:var(--canvas)] hover:[--team-avatar-outline:color(from_color-mix(in_srgb,var(--canvas),var(--surface-subtle))_srgb_r_g_b_/_1)]",
@@ -443,28 +450,44 @@ function EntityRow({
           />
         </span>
         <button
+          {...(canReorder ? attributes : undefined)}
           ref={setActivatorNodeRef}
           type="button"
           data-waker-nav-row={item.kind === "waker" ? "" : undefined}
           data-team-nav-row={item.kind === "team" ? "" : undefined}
           aria-current={selected ? "page" : undefined}
           aria-label={accessibleLabel}
+          aria-describedby={
+            [
+              previewText ? previewId : undefined,
+              preview ? timeId : undefined,
+              canReorder ? attributes["aria-describedby"] : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
           onClick={handleRowClick}
           className="focus-visible:ring-ring min-h-row-entity relative grid min-w-0 items-center rounded-md px-2 py-1 text-left outline-none focus-visible:ring-2"
-          {...(canReorder ? attributes : undefined)}
           {...(canReorder ? listeners : undefined)}
         >
           <span className="min-w-0">
-            <strong className="type-body block truncate font-medium">
-              {label}
-            </strong>
-            {description ? (
-              <span className="text-muted-foreground type-caption block truncate">
-                {description}
+            <span className="flex min-w-0 items-baseline justify-between gap-2">
+              <strong className="type-body truncate font-medium">
+                {label}
+              </strong>
+              <ConversationTimestamp id={timeId} value={preview?.createdAt} />
+            </span>
+            {previewText ? (
+              <span
+                id={previewId}
+                className="text-muted-foreground type-caption block truncate"
+              >
+                {previewText}
               </span>
             ) : null}
           </span>
         </button>
+        {trailing}
       </div>
     );
   }
@@ -516,20 +539,22 @@ function EntityRow({
 export function EntityNavigation({
   canReorder = true,
   collapsed,
+  embedded = false,
   entityStatus = "ready",
   floating = false,
   items,
   mode,
   onManageEntities,
   onModeChange,
+  onOpenSearch,
   onReorder,
   onRetryGroupImport,
   onSelectPartner,
   onSelectTeam,
   onShowcaseWaker,
   selectedKey,
+  showModeSwitcher = true,
   history,
-  sidebarSearch,
   wakerGroups = [],
   renderWakerRow,
   renderTeamRow,
@@ -548,9 +573,7 @@ export function EntityNavigation({
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
   const indicatorRef = useRef<HTMLSpanElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const normalizedSearchQuery = (sidebarSearch ?? searchQuery)
-    .trim()
-    .toLocaleLowerCase("zh-CN");
+  const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase("zh-CN");
   const visibleItems = normalizedSearchQuery
     ? items.filter((item) => {
         const searchable =
@@ -632,8 +655,12 @@ export function EntityNavigation({
   };
   const entityName =
     mode === "waker"
-      ? t("partnerNavigation.wakers")
-      : t("partnerNavigation.teams");
+      ? t(embedded ? "partnerNavigation.bot" : "partnerNavigation.wakers")
+      : t(
+          embedded
+            ? "partnerNavigation.filterChannels"
+            : "partnerNavigation.teams",
+        );
   const feedbackStatus =
     entityStatus === "loading"
       ? "loading"
@@ -656,10 +683,13 @@ export function EntityNavigation({
     mode === "waker"
       ? t("partnerNavigation.createWaker")
       : t("partnerNavigation.createTeam");
-  const searchLabel =
-    mode === "waker"
-      ? t("partnerNavigation.searchWakers")
-      : t("partnerNavigation.searchTeams");
+  const searchLabel = t(
+    onOpenSearch
+      ? "partnerNavigation.sidebarSearch"
+      : mode === "waker"
+        ? "partnerNavigation.searchWakers"
+        : "partnerNavigation.searchTeams",
+  );
 
   useEffect(
     () => () => {
@@ -667,8 +697,8 @@ export function EntityNavigation({
     },
     [],
   );
-  const changeMode = (nextMode: PartnerNavigationPreferences["entityMode"]) => {
-    if (nextMode === mode || switching) return;
+  const changeMode = (nextMode: NavigationEntity["kind"]) => {
+    if (!onModeChange || nextMode === mode || switching) return;
     setSwitching(true);
     setSearchOpen(false);
     setSearchQuery("");
@@ -735,14 +765,22 @@ export function EntityNavigation({
           value={searchQuery}
         />
       ) : (
-        <button
-          type="button"
-          aria-label={searchLabel}
-          onClick={openSearch}
-          className="text-content-muted hover:bg-action-quiet-hover hover:text-content-primary focus-visible:ring-ring size-control-search-sm grid shrink-0 place-items-center rounded-sm outline-none focus-visible:ring-2"
-        >
-          <Search className="size-icon-sm" strokeWidth={1.5} />
-        </button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label={searchLabel}
+              onClick={(event) => {
+                if (onOpenSearch) onOpenSearch(event.currentTarget);
+                else openSearch();
+              }}
+              className="text-content-muted hover:bg-action-quiet-hover hover:text-content-primary focus-visible:ring-ring size-control-search-sm grid shrink-0 place-items-center rounded-sm outline-none focus-visible:ring-2"
+            >
+              <Search className="size-icon-sm" strokeWidth={1.5} />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{searchLabel}</TooltipContent>
+        </Tooltip>
       )}
     </div>
   );
@@ -889,15 +927,20 @@ export function EntityNavigation({
     <TooltipProvider delayDuration={350}>
       <aside
         className={cn(
-          "flex min-h-0 flex-col overflow-x-hidden",
+          "flex min-h-0 flex-col",
+          !embedded && "overflow-x-hidden",
           floating
             ? "max-h-[calc(var(--radix-popover-content-available-height)-0.5rem)] min-h-0 bg-transparent"
-            : "h-full bg-transparent",
+            : !embedded && "h-full bg-transparent",
           collapsed
             ? floating
               ? "items-center"
               : "items-center px-2 pt-0 pb-2"
-            : "min-w-0 px-3 py-2",
+            : cn(
+                "min-w-0",
+                !embedded && "px-3 pb-2",
+                showModeSwitcher && !embedded && "pt-2",
+              ),
         )}
         data-collapsed={collapsed}
         data-floating={floating || undefined}
@@ -943,16 +986,20 @@ export function EntityNavigation({
             <DndContext
               collisionDetection={closestCenter}
               modifiers={[restrictToVerticalAxis]}
-              sensors={canReorder ? sensors : []}
+              sensors={sensors}
               onDragCancel={clearDrag}
               onDragEnd={finishDrag}
-              onDragStart={({ active }) => {
-                setActiveKey(String(active.id));
-                indicatorRef.current?.style.setProperty("opacity", "0");
-              }}
+              onDragStart={
+                canReorder
+                  ? ({ active }) => {
+                      setActiveKey(String(active.id));
+                      indicatorRef.current?.style.setProperty("opacity", "0");
+                    }
+                  : undefined
+              }
             >
               <nav
-                aria-label={t("partnerNavigation.partnerRail")}
+                aria-label={t("partnerNavigation.bot")}
                 className={cn(
                   "group/partner-rail mt-1 flex w-full flex-col items-center",
                   "min-h-0 flex-1",
@@ -1019,19 +1066,10 @@ export function EntityNavigation({
           </div>
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <SegmentedControl
-              appearance="shell"
-              ariaLabel={t("partnerNavigation.entityMode")}
-              distribution="fill"
-              onValueChange={changeMode}
-              options={[
-                { label: t("partnerNavigation.wakers"), value: "waker" },
-                { label: t("partnerNavigation.teams"), value: "team" },
-              ]}
-              size="sm"
-              value={mode}
-            />
-            {sidebarSearch === undefined ? expandedCreateToolbar : null}
+            {showModeSwitcher && !embedded && (
+              <EntityModeControl mode={mode} onChange={changeMode} />
+            )}
+            {!embedded && expandedCreateToolbar}
             {onRetryGroupImport && mode === "waker" ? (
               <div className="flex items-center justify-between gap-2 px-2 py-1">
                 <p role="alert" className="text-content-muted type-ui">
@@ -1061,12 +1099,16 @@ export function EntityNavigation({
               }
               collisionDetection={closestCenter}
               modifiers={[restrictToVerticalAxis]}
-              sensors={canReorder ? sensors : []}
+              sensors={sensors}
               onDragCancel={clearDrag}
               onDragEnd={finishDrag}
               onDragMove={groupedNavigation ? previewDrop : undefined}
               onDragOver={groupedNavigation ? previewDrop : undefined}
-              onDragStart={({ active }) => setActiveKey(String(active.id))}
+              onDragStart={
+                canReorder
+                  ? ({ active }) => setActiveKey(String(active.id))
+                  : undefined
+              }
             >
               {groupedNavigation ? (
                 <span className="sr-only" role="status">
@@ -1094,9 +1136,15 @@ export function EntityNavigation({
                 }
               >
                 <nav
-                  aria-label={t("partnerNavigation.partnerRail")}
+                  aria-label={t(
+                    embedded && mode === "team"
+                      ? "partnerNavigation.filterChannels"
+                      : "partnerNavigation.bot",
+                  )}
                   className={cn(
-                    "scrollbar-hidden mt-1 min-h-0 min-w-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto",
+                    "mt-1 min-h-0 min-w-0 flex-1 space-y-0.5",
+                    !embedded &&
+                      "scrollbar-hidden overflow-x-hidden overflow-y-auto",
                   )}
                   data-motion="view"
                   data-state={switching ? "open" : undefined}
@@ -1118,7 +1166,7 @@ export function EntityNavigation({
                     // Highlight across siblings so a moved row keeps its DOM identity.
                     const showGroupHighlight = group.name === highlightedGroup;
                     const rows = group.items.map((item, index) => {
-                      const row = (
+                      const row = (trailing?: ReactNode) => (
                         <EntityRow
                           key={item.key}
                           canReorder={canReorder}
@@ -1140,18 +1188,20 @@ export function EntityNavigation({
                           onSelectTeam={onSelectTeam}
                           onShowcaseWaker={onShowcaseWaker}
                           selected={item.key === selectedKey}
+                          trailing={trailing}
                         />
                       );
                       if (item.kind === "waker" && renderWakerRow)
                         return renderWakerRow(item, row);
                       if (item.kind === "team" && renderTeamRow)
                         return renderTeamRow(item, row);
-                      return row;
+                      return row();
                     });
                     if (!rows.length || !groupedNavigation) return rows;
                     return [
                       <h3
                         key={`group:${group.name}`}
+                        data-sidebar-work-motion-row={embedded || undefined}
                         data-drop-group={
                           showGroupHighlight ? "start" : undefined
                         }
@@ -1189,6 +1239,30 @@ export function EntityNavigation({
         {history}
       </aside>
     </TooltipProvider>
+  );
+}
+
+function EntityModeControl({
+  mode,
+  onChange,
+}: {
+  mode: NavigationEntity["kind"];
+  onChange: (mode: NavigationEntity["kind"]) => void;
+}) {
+  const { t } = useTranslation("common");
+  return (
+    <SegmentedControl
+      appearance="shell"
+      ariaLabel={t("partnerNavigation.entityMode")}
+      distribution="fill"
+      onValueChange={onChange}
+      options={[
+        { label: t("partnerNavigation.wakers"), value: "waker" },
+        { label: t("partnerNavigation.teams"), value: "team" },
+      ]}
+      size="sm"
+      value={mode}
+    />
   );
 }
 

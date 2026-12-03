@@ -16,12 +16,12 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/conversationfixture"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	protocol "github.com/JieWaZi/NeuxBot/server/internal/im"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
-	"github.com/JieWaZi/NeuxBot/server/services/channel"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/shrewx/ginx/pkg/conf"
@@ -118,25 +118,13 @@ type recordingPlatform struct {
 	afterSend func()
 }
 
-// capturingTeams 记录 IM 首发是否使用冻结范围及干净的工作输入。
-type capturingTeams struct {
-	// Service 复用未参与此用例的团队端口。
-	channel.Service
-	// input 保存一次真实路由交给团队的提交。
-	input channel.SubmitMessageInput
-}
-
-func (c *capturingTeams) SubmitMessage(_ context.Context, input channel.SubmitMessageInput) (channel.SubmitMessageResult, error) {
-	c.input = input
-	return channel.SubmitMessageResult{Thread: &channel.ThreadResult{Thread: models.ChannelThread{ID: "thread", LeadChatID: "chat"}}}, nil
-}
-
 func TestTeamManagedScopeAndCleanInputSurviveIMRouting(t *testing.T) {
 	s, db, _ := newIMFixture(t)
 	ctx := context.Background()
-	s.config.Threads = controllers.NewChannelThreadController(db)
-	teams := &capturingTeams{}
-	s.config.Teams = teams
+	attachConversationReaders(t, s, db)
+	configureIMTeam(t, s, db)
+	executions := &missingConversationExecutions{chats: s.config.Chats, directory: s.config.DataDirectory}
+	s.config.Executions = executions
 	binding, err := s.config.Store.Binding(ctx, "b")
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +138,7 @@ func TestTeamManagedScopeAndCleanInputSurviveIMRouting(t *testing.T) {
 	if err := s.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.route(ctx, input); err != nil {
+	if _, err := s.route(ctx, input); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.WithContext(ctx).First(&input, "id = ?", input.ID).Error; err != nil {
@@ -159,10 +147,14 @@ func TestTeamManagedScopeAndCleanInputSurviveIMRouting(t *testing.T) {
 	if err := s.accept(ctx, &input); err != nil {
 		t.Fatal(err)
 	}
-	if teams.input.Create == nil || teams.input.Create.WorkingDirectory != "" {
-		t.Fatal("IM must let the common team executor allocate its owned workspace")
+	if len(executions.inputs) != 1 {
+		t.Fatalf("expected one common execution: %+v", executions.inputs)
 	}
-	work := teams.input.Create.Input
+	intent := executions.inputs[0]
+	if intent.Chat.Create == nil || intent.Chat.Create.TeamID != "team" || intent.Chat.Create.WakerID != "waker" || intent.Chat.Create.WorkingDirectory != "" || intent.Options.Model != "lead-model" {
+		t.Fatalf("team and lead configuration not carried through the common Chat: %+v", intent)
+	}
+	work := intent.Input
 	if work.Content != "你是谁" || len(work.ContextInstructions) != 0 || work.IMReplyLinkID != input.LinkID {
 		t.Fatalf("用户消息被执行说明污染: %+v", work)
 	}
@@ -203,7 +195,7 @@ func newIMFixture(t *testing.T) (*Service, *gorm.DB, *recordingPlatform) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	platform := &recordingPlatform{}
 	store := controllers.NewIMController(db)
-	service := New(Config{Events: hub, Store: store, Transactions: controllers.NewTransactionController(dbhelper.NewGormTransactionManager(db)), DataDirectory: directory, Platforms: map[constants.IMPlatform]protocol.Platform{constants.IMPlatformWeixin: platform}})
+	service := New(Config{Events: hub, Store: store, Transactions: controllers.NewTransactionController(dbhelper.NewGormTransactionManager(db)), Projects: controllers.NewProjectController(db), DataDirectory: directory, Platforms: map[constants.IMPlatform]protocol.Platform{constants.IMPlatformWeixin: platform}})
 	ctx := context.Background()
 	if err := store.SaveConnection(ctx, models.IMConnection{ID: "c", Platform: constants.IMPlatformWeixin, Name: "测试微信", Enabled: true, Credential: "test-token", OwnerID: "owner", KeepAwake: true}, 0); err != nil {
 		t.Fatal(err)
@@ -254,7 +246,7 @@ func TestIMInteractionCommandUsesQuotedConversation(t *testing.T) {
 				if err := s.config.Store.SaveInbox(ctx, input); err != nil {
 					t.Fatal(err)
 				}
-				if err := s.route(ctx, input); err != nil {
+				if _, err := s.route(ctx, input); err != nil {
 					t.Fatal(err)
 				}
 				if err := db.First(&input, "id = ?", id).Error; err != nil {
@@ -396,6 +388,179 @@ func TestIMResultProjectionWakesFromCommittedChatTerminal(t *testing.T) {
 	if err != nil || !found || delivery.LinkID != link.ID || delivery.State != constants.IMDeliveryStatePending {
 		t.Fatalf("已提交的 Chat 终态未触发对该 IM 会话的投递: %+v %v", delivery, err)
 	}
+}
+
+func TestIMProjectsRecoveredNativeCompletionExactlyOnce(t *testing.T) {
+	s, _, link, execution, _ := recoveredNativeIMReply(t, false)
+	// 使用初始游标再投影一次，模拟 Outbox 已提交而游标尚未保存时的重放。
+	for range 2 {
+		if _, err := s.projectLink(t.Context(), link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireRecoveredIMDelivery(t, s, link, execution)
+}
+
+func TestIMDeleteChatPreservesRecoveredNativeReply(t *testing.T) {
+	for _, state := range []string{"enabled", "disabled", "revoked", "retry"} {
+		t.Run(state, func(t *testing.T) {
+			s, chats, link, execution, platform := recoveredNativeIMReply(t, true)
+			ctx := t.Context()
+			connection, err := s.config.Store.Connection(ctx, "c")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state == "disabled" {
+				connection.Enabled = false
+				if err := s.config.Store.SaveConnection(ctx, connection, connection.Revision); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "revoked" {
+				if err := s.config.Store.SetBindingState(ctx, link.BindingID, constants.IMBindingStateRejected); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requestID := "result:" + link.ID + ":" + execution.ID
+			if _, found, err := s.config.Store.FindDelivery(ctx, requestID); err != nil || found {
+				t.Fatalf("删除前不应有现成的投递: found=%t, err=%v", found, err)
+			}
+			if state == "retry" {
+				store := s.config.Store
+				s.config.Store = unavailableOutbox{store}
+				if err := chats.DeleteChat(ctx, link.ChatID); !hasCode(err, status_error.IMServiceUnavailable) {
+					t.Fatalf("投递提交失败应中止删除: %v", err)
+				}
+				if count, err := chats.CountUserMessages(ctx, link.ChatID); err != nil || count != 1 {
+					t.Fatalf("删除前投递失败后应保留源日志: count=%d, err=%v", count, err)
+				}
+				s.config.Store = store
+			}
+			if err := chats.DeleteChat(ctx, link.ChatID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := chats.CountUserMessages(ctx, link.ChatID); !hasCode(err, status_error.ChatNotFound) {
+				t.Fatalf("原 Chat 应已清理: %v", err)
+			}
+			inbox, err := s.config.Store.Inbox(ctx, constants.IMInboxStateAccepted, 10)
+			if err != nil || len(inbox) != 1 || inbox[0].ID != execution.SubmissionID || inbox[0].ExecutionID != execution.ID {
+				t.Fatalf("源 Chat 清理后未保留原收件: %+v, %v", inbox, err)
+			}
+			if _, err := s.projectLink(ctx, link); err != nil {
+				t.Fatal(err)
+			}
+			if state == "revoked" {
+				if _, found, err := s.config.Store.FindDelivery(ctx, requestID); err != nil || found {
+					t.Fatalf("撤回授权后不应新建投递: found=%t, err=%v", found, err)
+				}
+				return
+			}
+			delivery := requireRecoveredIMDelivery(t, s, link, execution)
+			if state == "disabled" {
+				if err := s.sendDelivery(ctx, delivery); err != nil || len(platform.ids) != 0 {
+					t.Fatalf("停用期间不应发送: %+v, %v", platform.ids, err)
+				}
+				connection.Enabled = true
+				if err := s.config.Store.SaveConnection(ctx, connection, connection.Revision+1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.sendDelivery(ctx, delivery); err != nil || len(platform.ids) != 1 {
+				t.Fatalf("源 Chat 清理后原答复应正常发送一次: %+v, %v", platform.ids, err)
+			}
+		})
+	}
+}
+
+type unavailableOutbox struct {
+	// IMController 保留收件、关联和投递查询，只注入 Outbox 写入失败。
+	controllers.IMController
+}
+
+func (unavailableOutbox) CreateDelivery(context.Context, models.IMDelivery) error {
+	return status_error.IMServiceUnavailable
+}
+
+const recoveredIMAnswer = "The original native result is complete."
+
+func recoveredNativeIMReply(t *testing.T, pendingAdmission bool) (*Service, chat.Module, models.IMConversationLink, models.Execution, *recordingPlatform) {
+	t.Helper()
+	s, db, platform := newIMFixture(t)
+	ctx := t.Context()
+	streams := conversationfixture.New(t, s.config.DataDirectory)
+	chats, err := chat.New(chat.Config{
+		StorageDirectory:     s.config.DataDirectory,
+		Conversations:        streams,
+		Projects:             s.config.Projects,
+		PreserveIMAdmissions: s.config.Store.PreserveInboxAdmissions,
+		PreserveIMResults:    s.PreserveChatResults,
+		QueryIndexes: chat.QueryIndexDependencies{
+			Chats:           controllers.NewChatController(db),
+			Reading:         controllers.NewChatReadingController(db),
+			Transactions:    s.config.Transactions,
+			DeletionIntents: controllers.NewChatDeletionIntentController(db),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(chats.Close)
+	s.config.Chats = chats
+	link := models.IMConversationLink{ID: "recovered-reply", BindingID: "b", ChatID: protocol.StableID("chat", "recovered-reply")}
+	conversation, err := createAdmissionChat(ctx, chats, s.config.DataDirectory, link.ChatID, "waker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedLink := link
+	if pendingAdmission {
+		storedLink.ChatID = ""
+	}
+	if err := s.config.Store.SaveLink(ctx, storedLink); err != nil {
+		t.Fatal(err)
+	}
+	execution := models.Execution{ID: "recovered-execution", ChatID: link.ChatID, UserMessageID: "inbound-message", IMReplyLinkID: link.ID, SubmissionID: "original-im-input"}
+	if pendingAdmission {
+		if err := s.config.Store.SaveInbox(ctx, models.IMInbox{ID: execution.SubmissionID, BindingID: link.BindingID, LinkID: link.ID, ConnectionID: "c", ExternalMessageID: "external-in", ExternalChatID: "owner", State: constants.IMInboxStateRouted}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created, err := json.Marshal(eventlog.ExecutionCreatedData{UserMessageID: execution.UserMessageID, IMReplyLinkID: link.ID, SubmissionID: execution.SubmissionID, RuntimeID: constants.RuntimeIDCodex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chats.CommitAcceptedTurn(ctx, chat.StartedTurn{
+		Chat:      conversation,
+		Execution: execution,
+		Facts: []eventlog.AppendInput{
+			{Type: constants.ChatEventTypeUserMessageCreated, MessageID: execution.UserMessageID, Data: json.RawMessage(`{"role":"user","actor":"user","content":"Check the status","submissionId":"original-im-input"}`)},
+			{Type: constants.ChatEventTypeExecutionCreated, ExecutionID: execution.ID, Data: created},
+			{Type: constants.ChatEventTypeExecutionStarted, ExecutionID: execution.ID},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conversationfixture.CommitNativeCompletion(t, streams, link.ChatID, execution.ID, recoveredIMAnswer)
+	if err := chats.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	execution, err = chats.ReadExecution(ctx, link.ChatID, execution.ID)
+	if err != nil || execution.Status != constants.ExecutionStatusCompleted {
+		t.Fatalf("权威回合未恢复到完成状态: %+v, %v", execution, err)
+	}
+	return s, chats, link, execution, platform
+}
+
+func requireRecoveredIMDelivery(t *testing.T, s *Service, link models.IMConversationLink, execution models.Execution) models.IMDelivery {
+	t.Helper()
+	ctx := t.Context()
+	delivery, found, err := s.config.Store.FindDelivery(ctx, "result:"+link.ID+":"+execution.ID)
+	if err != nil || !found || delivery.LinkID != link.ID || delivery.ExecutionID != execution.ID || delivery.Content != recoveredIMAnswer {
+		t.Fatalf("原生答复未按原 IM 回执投递: %+v, %v", delivery, err)
+	}
+	if _, total, err := s.config.Store.Deliveries(ctx, constants.IMDeliveryStateUnspecified, 10, 0); err != nil || total != 1 {
+		t.Fatalf("IM 回执重放未去重: total=%d, err=%v", total, err)
+	}
+	return delivery
 }
 
 func TestIMWithoutConnectionsSkipsOrdinaryChatProjection(t *testing.T) {
@@ -646,7 +811,7 @@ func TestNewConversationFreezesQueuedWorkAndDurableInputDoesNotInheritScheduleEx
 	if err := s.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.route(ctx, input); err != nil {
+	if _, err := s.route(ctx, input); err != nil {
 		t.Fatal(err)
 	}
 	binding, _ := s.config.Store.Binding(ctx, "b")
@@ -662,7 +827,7 @@ func TestNewConversationFreezesQueuedWorkAndDurableInputDoesNotInheritScheduleEx
 	if err := s.config.Store.SaveInbox(ctx, command); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.route(ctx, command); err != nil {
+	if _, err := s.route(ctx, command); err != nil {
 		t.Fatal(err)
 	}
 	binding, _ = s.config.Store.Binding(ctx, "b")
@@ -672,7 +837,7 @@ func TestNewConversationFreezesQueuedWorkAndDurableInputDoesNotInheritScheduleEx
 	}
 	oldInput := models.IMInbox{ID: "old-input", ConnectionID: "c", BindingID: "b", Content: "旧工作", ReceivedAt: time.Now().Add(-time.Hour).UnixMilli(), State: constants.IMInboxStatePending}
 	s.config.Store.SaveInbox(ctx, oldInput)
-	if err := s.route(ctx, oldInput); err != nil {
+	if _, err := s.route(ctx, oldInput); err != nil {
 		t.Fatal(err)
 	}
 	pending, _ := s.config.Store.Inbox(ctx, constants.IMInboxStatePending, 50)

@@ -9,6 +9,8 @@ const (
 	ConversationMessagesGuide = "conversations.messages"
 	// ConversationMessagesListOperation 读取本次工作绑定的公开主会话。
 	ConversationMessagesListOperation = "conversations.messages.list"
+	// ConversationMessageGetOperation 分段读取本次工作绑定的公开消息正文。
+	ConversationMessageGetOperation = "conversations.messages.get"
 	// ConversationMessagePostOperation 将完整正文发到本次工作的已绑定主会话。
 	ConversationMessagePostOperation = "conversations.messages.post"
 )

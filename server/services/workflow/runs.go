@@ -84,6 +84,7 @@ func (s *Service) StartRun(ctx context.Context, command StartRunCommand) (models
 		return models.WorkflowRun{}, status_error.WorkflowCapabilityUnsupported
 	}
 	if command.RequestID == "" || len(command.RequestID) > 128 || command.Depth > constants.WorkflowMaxChildDepth ||
+		command.Defaults.TeamWorker != nil ||
 		(command.RetrySourceRunID != "" && command.ReplaySourceRunID != "") || (command.ParentRunID != "" && command.ChatSource != nil) {
 		return models.WorkflowRun{}, status_error.BadRequest
 	}
@@ -377,6 +378,7 @@ func (s *Service) StartRun(ctx context.Context, command StartRunCommand) (models
 			run.ConclusionRequested = true
 			run.ConclusionRecipient = command.ConclusionRecipient
 			run.ConclusionPolicy = command.ConclusionPolicy
+			run.StructuredConclusion = revision.Bundle.StructuredConclusion
 		}
 		if origin := command.ChatSource; origin != nil {
 			run.SourceChatID = origin.ChatID
@@ -537,9 +539,6 @@ func (s *Service) prepareAdmission(ctx context.Context, definition models.Workfl
 		if err != nil {
 			return scope, err
 		}
-		if project.WakerID != definition.CreationWakerID {
-			return scope, status_error.WorkflowResourceInvalid
-		}
 		directories, err := s.projects.ListDirectories(ctx, project.ID)
 		if err != nil {
 			return scope, err
@@ -585,7 +584,7 @@ func (s *Service) prepareAdmission(ctx context.Context, definition models.Workfl
 		if node.Kind == "worker" {
 			resolve, _ := node.Options["resolve"].(map[string]any)
 			wakerID, _ := resolve["wakerId"].(string)
-			if s.wakers != nil {
+			if s.wakers != nil && workflowdsl.WorkerTeamID(node.Options) == "" {
 				if _, err := s.wakers.Get(ctx, wakerID); err != nil {
 					return scope, err
 				}

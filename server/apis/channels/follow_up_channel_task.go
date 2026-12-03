@@ -1,9 +1,7 @@
 package channels
 
 import (
-	"github.com/JieWaZi/NeuxBot/server/constants"
-	"github.com/JieWaZi/NeuxBot/server/global"
-	"github.com/JieWaZi/NeuxBot/server/services/execution"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -32,19 +30,7 @@ func (f *FollowUpChannelTask) Path() string {
 	return "/:channelId/threads/:threadId/tasks/:taskId/follow-ups"
 }
 
-// Output 持久化补充并沿用原任务和原成员 Chat。
-func (f *FollowUpChannelTask) Output(ctx *gin.Context) (interface{}, error) {
-	if _, err := writableChannelThread(ctx, f.ChannelID, f.ThreadID); err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	if _, err := channelTask(ctx, f.ThreadID, f.TaskID); err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	if err := global.ChannelService.FollowUpTask(ctx, f.TaskID, execution.WorkInput{
-		Actor:   string(constants.ChannelMessageActorUser),
-		Content: f.Body.Text,
-	}); err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	return ginx.CommonSuccessResponse(), nil
+// Output 拒绝历史线程上的新任务输入。
+func (f *FollowUpChannelTask) Output(*gin.Context) (interface{}, error) {
+	return nil, status_error.AgentOperationForbidden
 }

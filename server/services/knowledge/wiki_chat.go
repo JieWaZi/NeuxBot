@@ -105,7 +105,7 @@ func (s *Service) libraryAutoFixBinding(chat models.Chat, ref bridge.ResourceRef
 		if lib.PolicyVersion != policyVersion {
 			return status_error.KnowledgeForbidden
 		}
-		if err := s.validateTarget(ctx, chat.WakerID, chat.ProjectID, lib); err != nil {
+		if err := s.validateTarget(ctx, chat.ProjectID, lib); err != nil {
 			return err
 		}
 		current, err := s.config.Chats.GetChatSummary(ctx, chat.ID)
@@ -175,7 +175,7 @@ func (s *Service) maintenanceBindings(ctx context.Context, chat models.Chat, ref
 	if err != nil {
 		return nil, err
 	}
-	if err = s.validateTarget(ctx, chat.WakerID, chat.ProjectID, lib); err != nil {
+	if err = s.validateTarget(ctx, chat.ProjectID, lib); err != nil {
 		return nil, err
 	}
 	refs := []bridge.ResourceRef{ref}

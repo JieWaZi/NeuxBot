@@ -9,6 +9,7 @@ import {
   resolveErrorNoticeRecovery,
 } from "@/shared/api/error-notices";
 import { i18n } from "@/shared/i18n";
+import { waitForAbortable } from "@/shared/lib/wait-for-abortable";
 import {
   useExternalStoreRuntime,
   type AppendMessage,
@@ -49,12 +50,15 @@ import {
   useChatHandoff,
   useChatQueueEntries,
   useChatQueueStore,
+  useScopedComposerSubmissions,
   type ChatSendSelection,
   type ChatSendSnapshot as SendSnapshot,
   type QueuedChatEntry,
+  type QueuedChatSteering,
   type PreparedChatSubmission,
   type ChatSubmissionPreparer,
   type ScopedChatReplyRetry,
+  type ScopedComposerSubmission,
 } from "./chat-queue-store";
 import {
   classifyChatSendFailure,
@@ -105,15 +109,20 @@ type ChatRuntimeOptions = {
   chatId?: string;
   messageSource: ChatMessageSource;
   activeExecutionId?: string;
+  /** Chat 摘要确认的最近一次执行终态，只清理对应执行。 */
+  lastEndedExecutionId?: string;
   /** 人工待办摘要的权威日志游标，与消息历史游标分别对账。 */
   initialInteractionSequence?: number;
   initialPendingApprovals?: PendingApproval[];
   initialPendingElicitations?: ChatPendingElicitation[];
   isLoading: boolean;
   isSendDisabled: boolean;
-  /** 看板首发在得到接纳结果前只允许一个输入。 */
+  /** 单轮输入等当前执行结算后才接纳下一条。 */
   singleSubmission?: boolean;
+  /** 主会话可独立核对原输入，单条待确认回执不占其他发送。 */
+  scopedSubmissions?: boolean;
   serverManagedQueue?: boolean;
+  supportsNativeSteering?: boolean;
   messageVisibility?: ChatMessageVisibility;
   attachmentOnlyText: string;
   referenceOnlyText?: string;
@@ -139,12 +148,21 @@ type ChatRuntimeResult = {
   runtime: AssistantRuntime;
   streamState: StreamState;
   isRunning: boolean;
+  activeExecutionId?: string;
   hasVisibleMessages: boolean;
   sendFailure: ChatSendFailure;
   retryFirstSubmission?: () => void;
   editFirstSubmission?: () => void;
+  scopedRecovery: ReadonlyArray<{
+    id: string;
+    text: string;
+    failure: ChatSendFailure;
+    retry: () => void;
+    edit?: () => void;
+  }>;
   contextMetrics?: ChatRunMetrics;
   deferredSteeringIds: readonly string[];
+  queuedSteering: ReadonlyMap<string, QueuedChatSteering["state"] | undefined>;
   pendingApprovals: PendingApproval[];
   pendingElicitations: ChatPendingElicitation[];
 };
@@ -154,6 +172,48 @@ type FirstSubmissionRecovery = {
   message: AppendMessage;
   snapshot: SendSnapshot;
 };
+
+type ChatSendAttempt = {
+  queueKey: string;
+  submission: PreparedChatSubmission;
+  stop: AbortController;
+};
+
+type ExecutionRequest<T> = T & { executionId: string };
+
+type RequestOverlay<T> = {
+  chatId?: string;
+  added: ExecutionRequest<T>[];
+  resolvedIds: string[];
+};
+
+function removeFinishedRequests<T>(
+  overlay: RequestOverlay<T>,
+  chatId: string | undefined,
+  finished: ReadonlySet<string>,
+): RequestOverlay<T> {
+  if (overlay.chatId !== chatId || finished.size === 0) return overlay;
+  const added = overlay.added.filter(
+    ({ executionId }) => !finished.has(executionId),
+  );
+  return added.length === overlay.added.length
+    ? overlay
+    : { ...overlay, added };
+}
+
+async function waitForSubmission(
+  attempt: ChatSendAttempt,
+  message: BotChatMessage,
+  scoped: boolean,
+) {
+  const signal = AbortSignal.any([
+    attempt.stop.signal,
+    AbortSignal.timeout(scoped ? 30_000 : 120_000),
+  ]);
+  return waitForAbortable(signal, () =>
+    attempt.submission.accept(message, signal),
+  );
+}
 
 function textOf(message: AppendMessage): string {
   const text = message.content
@@ -174,6 +234,25 @@ function promptOf(message: AppendMessage): string {
     (attachment) => attachment.name,
   );
   return names.join("、");
+}
+
+function canSteerQueuedMessage(
+  message: AppendMessage,
+  selection: ChatSendSelection,
+) {
+  return Boolean(
+    textOf(message) &&
+    !message.attachments?.length &&
+    !selection.deferReplySteering &&
+    !selection.replyTo &&
+    !selection.workflow &&
+    !selection.attachmentOnly &&
+    !selection.codeReferenceOnly &&
+    !selection.skillIds?.length &&
+    !selection.pluginIds?.length &&
+    !selection.connectorIds?.length &&
+    !selection.codeReferences?.length,
+  );
 }
 
 function optimisticAttachmentsOf(message: AppendMessage) {
@@ -224,6 +303,8 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
   }, [options.messageSource]);
   const queueKey = options.queueKey;
   const queueStore = useChatQueueStore();
+  const scopedSubmissions = options.scopedSubmissions;
+  const scopedInputs = useScopedComposerSubmissions(queueKey);
   const serverManagedQueue = options.serverManagedQueue;
   const cancel = options.cancel;
   const prepareSubmission = options.prepareSubmission;
@@ -235,10 +316,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     chatId?: string;
     messages: BotChatMessage[];
   }>({ chatId: options.chatId, messages: [] });
-  const [sending, setSending] = useState<{
-    queueKey: string;
-    submission?: PreparedChatSubmission;
-  }>();
+  const [sending, setSending] = useState<ChatSendAttempt>();
   // 保留最近一次输入命令的所有权，HTTP 结算后其延迟回调也不能接管后续输入。
   const currentSubmissionRef = useRef<PreparedChatSubmission | undefined>(
     undefined,
@@ -293,20 +371,16 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
   }, [confirmSubmission, history.messages]);
   const [streamState, setStreamState] = useState<StreamState>("closed");
   const [streamRecoveryGeneration, setStreamRecoveryGeneration] = useState(0);
-  const [approvalOverlay, setApprovalOverlay] = useState<{
-    chatId?: string;
-    added: PendingApproval[];
-    resolvedIds: string[];
-  }>({
+  const [approvalOverlay, setApprovalOverlay] = useState<
+    RequestOverlay<PendingApproval>
+  >({
     chatId: options.chatId,
     added: [],
     resolvedIds: [],
   });
-  const [elicitationOverlay, setElicitationOverlay] = useState<{
-    chatId?: string;
-    added: ChatPendingElicitation[];
-    resolvedIds: string[];
-  }>({
+  const [elicitationOverlay, setElicitationOverlay] = useState<
+    RequestOverlay<ChatPendingElicitation>
+  >({
     chatId: options.chatId,
     added: [],
     resolvedIds: [],
@@ -351,36 +425,6 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
   useEffect(() => {
     handoffMessagesRef.current = handoffMessages;
   }, [handoffMessages]);
-  const pendingApprovals = useMemo(() => {
-    const overlay =
-      approvalOverlay.chatId === options.chatId
-        ? approvalOverlay
-        : { added: [], resolvedIds: [] };
-    const resolved = new Set(overlay.resolvedIds);
-    const approvals = new Map<string, PendingApproval>();
-    for (const approval of options.initialPendingApprovals ?? []) {
-      if (approval.approvalId && !resolved.has(approval.approvalId)) {
-        approvals.set(approval.approvalId, approval);
-      }
-    }
-    for (const approval of overlay.added) {
-      if (
-        approval.approvalId &&
-        !resolved.has(approval.approvalId) &&
-        (approval.requestedSequence ?? 0) >
-          (options.initialInteractionSequence ?? 0)
-      ) {
-        approvals.set(approval.approvalId, approval);
-      }
-    }
-    return [...approvals.values()];
-  }, [
-    approvalOverlay,
-    options.chatId,
-    options.initialPendingApprovals,
-    options.initialInteractionSequence,
-  ]);
-
   const messages = useMemo(() => {
     const overlayMessages = overlayMatchesScope(
       overlay.chatId,
@@ -391,24 +435,20 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       : [];
     const localMessages = mergeLocalMessages(handoffMessages, overlayMessages);
     const merged = mergeAuthoritativeMessages(localMessages, history.messages);
-    const pendingSteers = new Set(
-      queuedEntries
-        .map((entry) => entry.selection.steerExecutionId)
-        .filter(Boolean),
+    const pendingSteerInputs = new Set(
+      queuedEntries.flatMap(({ steering }) =>
+        steering?.state === "sending" || steering?.state === "uncertain"
+          ? [steering.prepared.submissionId]
+          : [],
+      ),
     );
-    const pendingSteerSubmissions = new Set(
-      queuedEntries
-        .map((entry) => entry.selection.steerSubmissionId)
-        .filter(Boolean),
-    );
-    return merged.map((message) =>
-      message.role === "assistant" &&
-      !message.question &&
-      ((message.executionId && pendingSteers.has(message.executionId)) ||
-        (message.submissionId &&
-          pendingSteerSubmissions.has(message.submissionId)))
-        ? { ...message, steerPending: true }
-        : message,
+    if (pendingSteerInputs.size === 0) return merged;
+    // 原生确认前先展示原队列项，来源日志的已写入输入等回执接管显示。
+    return merged.filter(
+      (message) =>
+        message.role !== "user" ||
+        !message.submissionId ||
+        !pendingSteerInputs.has(message.submissionId),
     );
   }, [
     handoffMessages,
@@ -417,6 +457,77 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     overlay,
     queuedEntries,
   ]);
+  const finishedExecutions = useMemo(() => {
+    const finished = new Set<string>();
+    if (options.lastEndedExecutionId)
+      finished.add(options.lastEndedExecutionId);
+    for (const message of messages) {
+      if (
+        message.role === "assistant" &&
+        !message.question &&
+        !message.optimistic &&
+        message.executionId &&
+        ["completed", "failed", "canceled"].includes(message.status ?? "")
+      ) {
+        finished.add(message.executionId);
+      }
+    }
+    return finished;
+  }, [messages, options.lastEndedExecutionId]);
+  const finishedExecutionsRef = useRef(finishedExecutions);
+  useLayoutEffect(() => {
+    finishedExecutionsRef.current = finishedExecutions;
+  }, [finishedExecutions]);
+  useEffect(() => {
+    setApprovalOverlay((current) =>
+      removeFinishedRequests(current, options.chatId, finishedExecutions),
+    );
+    setElicitationOverlay((current) =>
+      removeFinishedRequests(current, options.chatId, finishedExecutions),
+    );
+  }, [finishedExecutions, options.chatId]);
+  const summaryExecutionEnded = Boolean(
+    options.activeExecutionId &&
+    finishedExecutions.has(options.activeExecutionId),
+  );
+
+  const pendingApprovals = useMemo(() => {
+    const overlay =
+      approvalOverlay.chatId === options.chatId
+        ? approvalOverlay
+        : { added: [], resolvedIds: [] };
+    const resolved = new Set(overlay.resolvedIds);
+    const approvals = new Map<string, PendingApproval>();
+    // 摘要中的审批全部属于它声明的活动执行。精确终态足以让该批旧请求失效。
+    const fromSummary = summaryExecutionEnded
+      ? []
+      : (options.initialPendingApprovals ?? []);
+    for (const approval of fromSummary) {
+      if (approval.approvalId && !resolved.has(approval.approvalId)) {
+        approvals.set(approval.approvalId, approval);
+      }
+    }
+    for (const approval of overlay.added) {
+      if (
+        approval.approvalId &&
+        !resolved.has(approval.approvalId) &&
+        !finishedExecutions.has(approval.executionId) &&
+        (approval.requestedSequence ?? 0) >
+          (options.initialInteractionSequence ?? 0)
+      ) {
+        approvals.set(approval.approvalId, approval);
+      }
+    }
+    return [...approvals.values()];
+  }, [
+    approvalOverlay,
+    finishedExecutions,
+    options.chatId,
+    options.initialPendingApprovals,
+    options.initialInteractionSequence,
+    summaryExecutionEnded,
+  ]);
+
   const pendingElicitations = useMemo(() => {
     const overlay =
       elicitationOverlay.chatId === options.chatId
@@ -430,7 +541,10 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     }
     const elicitations = new Map<string, ChatPendingElicitation>();
     const interactionSequence = options.initialInteractionSequence ?? 0;
-    for (const elicitation of options.initialPendingElicitations ?? []) {
+    const fromSummary = summaryExecutionEnded
+      ? []
+      : (options.initialPendingElicitations ?? []);
+    for (const elicitation of fromSummary) {
       if (
         elicitation.elicitationId &&
         !resolved.has(elicitation.elicitationId)
@@ -442,6 +556,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       if (
         elicitation.elicitationId &&
         !resolved.has(elicitation.elicitationId) &&
+        !finishedExecutions.has(elicitation.executionId) &&
         (elicitation.requestedSequence ?? 0) > interactionSequence
       ) {
         elicitations.set(elicitation.elicitationId, elicitation);
@@ -455,6 +570,8 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       if (
         id &&
         !question.result &&
+        message.executionId &&
+        !finishedExecutions.has(message.executionId) &&
         !resolved.has(id) &&
         !elicitations.has(id) &&
         sequence > interactionSequence
@@ -472,11 +589,13 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     );
   }, [
     elicitationOverlay,
+    finishedExecutions,
     history.messages,
     messages,
     options.chatId,
     options.initialPendingElicitations,
     options.initialInteractionSequence,
+    summaryExecutionEnded,
   ]);
   const hasPendingInteraction =
     pendingApprovals.length > 0 || pendingElicitations.length > 0;
@@ -487,6 +606,8 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
 
   const pendingSubmission =
     sending?.queueKey === options.queueKey &&
+    (!scopedSubmissions ||
+      scopedInputs.some(({ prepared }) => prepared === sending.submission)) &&
     !messages.some(
       (message) =>
         sending.submission?.submissionId &&
@@ -500,19 +621,18 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     (message) =>
       message.role === "assistant" &&
       !message.question &&
+      (!scopedSubmissions || !message.optimistic) &&
+      (!message.executionId || !finishedExecutions.has(message.executionId)) &&
       ["pending", "running"].includes(message.status ?? ""),
   );
-  const activeExecutionId =
-    options.activeExecutionId &&
-    !messages.some(
-      (message) =>
-        message.executionId === options.activeExecutionId &&
-        ["completed", "failed", "canceled"].includes(message.status ?? ""),
-    )
-      ? options.activeExecutionId
-      : undefined;
+  const activeExecutionId = summaryExecutionEnded
+    ? undefined
+    : options.activeExecutionId;
   const isRunning = Boolean(
-    pendingSubmission || runningAssistant || activeExecutionId,
+    pendingSubmission ||
+    (scopedSubmissions && scopedInputs.some((input) => input.pending)) ||
+    runningAssistant ||
+    activeExecutionId,
   );
   const cancelExecutionId =
     runningAssistant?.executionId ??
@@ -524,7 +644,22 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
   const teamPendingSubmissionId = options.serverManagedQueue
     ? pendingSubmission?.submission?.submissionId
     : undefined;
-  const cancelCurrent = useCallback(() => {
+  const cancelCurrent = useCallback(async () => {
+    if (pendingSubmission && !scopedSubmissions) {
+      const { submission, stop } = pendingSubmission;
+      if (submission.cancel) await submission.cancel();
+      else if (options.chatId && submission.submissionId)
+        await cancel({ submissionId: submission.submissionId });
+      else if (cancelExecutionId)
+        await cancel({ executionId: cancelExecutionId });
+      else {
+        // 未知 Chat 的领域首发只能停止本次等待，保留原输入的接纳不确定状态。
+        stop.abort(new ApiError(i18n.t("chat:sendReceiptWaitStopped")));
+        return;
+      }
+      stop.abort(new ApiError("", "OperationCanceled", 408));
+      return;
+    }
     if (pendingCancel) return pendingCancel();
     if (teamPendingSubmissionId)
       return cancel({ submissionId: teamPendingSubmissionId });
@@ -536,7 +671,10 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     cancelExecutionId,
     cancelSubmissionId,
     pendingCancel,
+    pendingSubmission,
     teamPendingSubmissionId,
+    scopedSubmissions,
+    options.chatId,
   ]);
   const reconcileHistory = useCallback(() => {
     void sourceRef.current.reconcile().catch(() => {});
@@ -601,7 +739,24 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
             : snapshot.selection,
         );
       currentSubmissionRef.current = prepared;
+      const scopedInput: ScopedComposerSubmission | undefined =
+        scopedSubmissions && prepared.submissionId
+          ? {
+              message,
+              snapshot,
+              prepared,
+              submissionId: prepared.submissionId,
+              pending: true,
+              failure:
+                original &&
+                queueStore
+                  .getScopedSubmissions(snapshot.queueKey)
+                  .find(({ prepared: prior }) => prior === prepared)?.failure,
+            }
+          : undefined;
+      if (scopedInput) queueStore.trackScopedSubmission(scopedInput);
       if (
+        !scopedInput &&
         prepared.submissionId &&
         (!original || !pendingSubmissionsRef.current.has(prepared.submissionId))
       )
@@ -622,10 +777,12 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       const assistantID = optimisticID("assistant");
       runningRef.current = true;
       runningByQueueRef.current[snapshot.queueKey] = true;
-      setSending({
+      const attempt: ChatSendAttempt = {
         queueKey: snapshot.queueKey,
         submission: prepared,
-      });
+        stop: new AbortController(),
+      };
+      setSending(attempt);
       setSendFailure({
         chatId: snapshot.chatId,
         value: NO_SEND_FAILURE,
@@ -682,11 +839,20 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       setOverlay(optimisticOverlay);
 
       try {
-        const result = await prepared.accept(optimisticUser);
+        const result = await waitForSubmission(
+          attempt,
+          optimisticUser,
+          Boolean(scopedInput),
+        );
         const execution = result.execution;
         const queuedInputId = result.queuedInput?.id;
         const submissionId = prepared.submissionId;
-        if (submissionId) {
+        if (scopedInput) {
+          queueStore.confirmScopedSubmission(
+            snapshot.queueKey,
+            scopedInput.submissionId,
+          );
+        } else if (submissionId) {
           if (
             serverManagedQueue &&
             scopedReply &&
@@ -801,7 +967,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         const pending = prepared.submissionId
           ? pendingSubmissionsRef.current.get(prepared.submissionId)
           : undefined;
-        if (prepared.submissionId && !pending) return;
+        if (!scopedInput && prepared.submissionId && !pending) return;
         if (mountedRef.current) {
           setOverlay((previous) => {
             if (previous.chatId !== snapshot.chatId) return previous;
@@ -820,10 +986,51 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           error instanceof ApiError &&
           applicationErrorKey(error.code) === "OperationCanceled";
         const needsReceipt =
-          prepared.hasUnconfirmedReceipt?.() === true ||
-          prepared.canReturnToDraft?.() === true;
+          !canceled &&
+          (prepared.hasUnconfirmedReceipt?.() === true ||
+            prepared.canReturnToDraft?.() === true);
         const rejected =
           !needsReceipt && prepared.confirmRejected?.(error) === true;
+        if (scopedInput) {
+          if (
+            !queueStore
+              .getScopedSubmissions(snapshot.queueKey)
+              .includes(scopedInput)
+          )
+            return;
+          const restored = rejected && snapshot.settleDraft?.(true, true);
+          if (restored) {
+            queueStore.takeScopedSubmission(
+              snapshot.queueKey,
+              scopedInput.submissionId,
+            );
+            reportErrorNotice({
+              id: `send:${userID}`,
+              scope: snapshot.queueKey,
+              lifetime: "session",
+              operation,
+              ...apiErrorNoticePresentation(
+                error,
+                sendFailureDisplayText(failure, (key) =>
+                  i18n.t(key, { ns: "chat" }),
+                ),
+              ),
+            });
+            if (
+              mountedRef.current &&
+              observedChatKeyRef.current === snapshot.conversationKey
+            ) {
+              setSendFailure({ chatId: snapshot.chatId, value: failure });
+            }
+          } else {
+            queueStore.trackScopedSubmission({
+              ...scopedInput,
+              pending: false,
+              failure,
+            });
+          }
+          return;
+        }
         const renewSubmission =
           scopedReply &&
           rejected &&
@@ -1026,13 +1233,18 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
               prepared.submissionId
             )
               pendingSubmissionsRef.current.delete(prepared.submissionId);
-            messageRejectedRef.current?.(snapshot.selection);
             const composer = runtimeRef.current?.thread?.composer;
-            composer?.setText(text);
-            if (composer && composer.getState().attachments.length === 0) {
-              for (const attachmentPath of attachmentPaths) {
-                void composer.addAttachment(pathFile(attachmentPath));
-              }
+            const editing = composer?.getState();
+            if (
+              !composer ||
+              editing?.text.trim() ||
+              editing?.attachments.length
+            )
+              return;
+            messageRejectedRef.current?.(snapshot.selection);
+            composer.setText(text);
+            for (const attachmentPath of attachmentPaths) {
+              void composer.addAttachment(pathFile(attachmentPath));
             }
           }, 0);
         if (
@@ -1046,9 +1258,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           terminalRef.current();
         }
       } finally {
-        setSending((current) =>
-          current?.submission === prepared ? undefined : current,
-        );
+        setSending((current) => (current === attempt ? undefined : current));
       }
     },
     [
@@ -1059,6 +1269,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       confirmSubmission,
       reconcileHistory,
       queueStore,
+      scopedSubmissions,
       serverManagedQueue,
     ],
   );
@@ -1181,27 +1392,22 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       if (queueKey !== options.queueKey) return;
       if (runningByQueueRef.current[queueKey]) return;
       if (interactionPendingRef.current) return;
+      if (
+        queueStore
+          .getEntries(queueKey)
+          .some(
+            ({ steering }) =>
+              steering?.state === "waiting" || steering?.state === "sending",
+          )
+      )
+        return;
       const head = queueStore.take(queueKey);
       if (!head) return;
-      const steerExecutionId =
-        head.selection.steerExecutionId ??
-        (head.selection.steerSubmissionId
-          ? [
-              ...sourceRef.current.snapshot.messages,
-              ...overlayRef.current.messages,
-              ...handoffMessagesRef.current,
-            ].find(
-              (message) =>
-                message.role === "assistant" &&
-                message.submissionId === head.selection.steerSubmissionId &&
-                message.executionId,
-            )?.executionId
-          : undefined);
       void submit(head.message, {
         conversationKey: options.conversationKey,
         queueKey,
         chatId: head.chatId,
-        selection: { ...head.selection, steerExecutionId },
+        selection: head.selection,
         prepareSubmission: head.prepareSubmission ?? prepareSubmission,
         settleDraft: head.settleDraft,
         replyDraft: head.replyDraft,
@@ -1216,6 +1422,166 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       prepareSubmission,
     ],
   );
+
+  const sendQueuedSteering = useCallback(
+    async function send(entry: QueuedChatEntry, executionId: string) {
+      if (!entry.chatId) return;
+      const source = sourceRef.current;
+      const noticeId = `steer:${queueKey}:${entry.id}`;
+      let prepared: PreparedChatSubmission;
+      try {
+        prepared =
+          entry.steering?.state === "uncertain"
+            ? entry.steering.prepared
+            : (entry.prepareSubmission ?? prepareSubmission)(
+                textOf(entry.message),
+                entry.chatId,
+                [],
+                {
+                  ...entry.selection,
+                  nativeSteer: true,
+                  steerExecutionId: executionId,
+                },
+              );
+      } catch {
+        queueStore.setSteering(queueKey, entry, { state: "unavailable" });
+        return;
+      }
+      const sending: QueuedChatSteering = {
+        state: "sending",
+        executionId,
+        prepared,
+      };
+      if (!queueStore.setSteering(queueKey, entry, sending)) return;
+      try {
+        const result = await prepared.accept(
+          undefined,
+          AbortSignal.timeout(30_000),
+        );
+        if (result.execution?.id !== executionId)
+          throw new Error("Missing steering receipt");
+        prepared.confirmAccepted?.();
+        entry.settleDraft?.(false);
+        queueStore.remove(queueKey, entry.id);
+        dismissErrorNotice(noticeId);
+        void source.reconcile().catch(() => {});
+      } catch (error) {
+        const active = queueStore
+          .getEntries(queueKey)
+          .find((item) => item.steering === sending);
+        if (!active) return;
+        const errorKey =
+          error instanceof ApiError
+            ? applicationErrorKey(error.code)
+            : undefined;
+        if (errorKey === "RuntimePolicyUnsupported") {
+          prepared.confirmRejected?.(error);
+          queueStore.setSteering(queueKey, active, { state: "unavailable" });
+          dismissErrorNotice(noticeId);
+          return;
+        }
+        // 保留这一条原请求供对账，后续输入仍可继续出队。
+        queueStore.setSteering(queueKey, active, {
+          ...sending,
+          state: "uncertain",
+        });
+        reportErrorNotice(
+          {
+            id: noticeId,
+            scope: `chat:${entry.chatId}`,
+            lifetime: "session",
+            action: "retry",
+            ...apiErrorNoticePresentation(
+              error,
+              error instanceof ApiError && error.code === "NETWORK"
+                ? i18n.t("common:serviceOffline")
+                : i18n.t("chat:taskActionFailed"),
+            ),
+          },
+          async () => {
+            if (
+              !mountedRef.current ||
+              observedChatKeyRef.current !== options.conversationKey
+            )
+              return;
+            const current = queueStore
+              .getEntries(queueKey)
+              .find((item) => item.id === entry.id);
+            if (current?.steering?.state === "uncertain")
+              await send(current, executionId);
+          },
+        );
+      }
+    },
+    [options.conversationKey, prepareSubmission, queueKey, queueStore],
+  );
+
+  const advanceQueueSteering = useCallback(() => {
+    if (options.queueActive === false || hasPendingInteraction) return;
+    const entries = queueStore.getEntries(queueKey);
+    if (entries.some(({ steering }) => steering?.state === "sending")) return;
+    const entry = entries.find(({ steering }) => steering?.state === "waiting");
+    if (entry?.steering?.state !== "waiting") return;
+    const target = entry.steering;
+    const executionId =
+      target.executionId ??
+      messages.find(
+        (message) =>
+          message.role === "assistant" &&
+          message.submissionId === target.submissionId &&
+          message.executionId,
+      )?.executionId;
+    if (
+      !options.supportsNativeSteering ||
+      !isRunning ||
+      (executionId && cancelExecutionId && executionId !== cancelExecutionId)
+    ) {
+      queueStore.setSteering(queueKey, entry, { state: "unavailable" });
+    } else if (
+      executionId &&
+      executionId === cancelExecutionId &&
+      entry.chatId
+    ) {
+      void sendQueuedSteering(entry, executionId);
+    }
+  }, [
+    cancelExecutionId,
+    hasPendingInteraction,
+    isRunning,
+    messages,
+    options.queueActive,
+    options.supportsNativeSteering,
+    queueKey,
+    queueStore,
+    sendQueuedSteering,
+  ]);
+  useEffect(() => {
+    if (!queuedEntries.some(({ steering }) => steering?.state === "waiting"))
+      return;
+    const timer = window.setTimeout(advanceQueueSteering, 0);
+    return () => window.clearTimeout(timer);
+  }, [advanceQueueSteering, queuedEntries]);
+
+  useEffect(() => {
+    for (const entry of queuedEntries) {
+      const steering = entry.steering;
+      if (steering?.state !== "uncertain" || !steering.prepared.submissionId)
+        continue;
+      if (
+        !history.messages.some(
+          (message) =>
+            message.role === "user" &&
+            message.executionId === steering.executionId &&
+            message.submissionId === steering.prepared.submissionId,
+        )
+      )
+        continue;
+      steering.prepared.confirmAccepted?.();
+      entry.settleDraft?.(false);
+      queueStore.remove(queueKey, entry.id);
+      dismissErrorNotice(`steer:${queueKey}:${entry.id}`);
+    }
+  }, [history.messages, queueKey, queueStore, queuedEntries]);
 
   useEffect(() => {
     runningRef.current = isRunning;
@@ -1290,8 +1656,13 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     queuedEntries,
   ]);
 
+  const lifecycleAvailable = history.lifecycleSequence !== undefined;
   useEffect(() => {
-    if (options.queueActive === false || !options.chatId || !history.ready) {
+    if (
+      options.queueActive === false ||
+      !options.chatId ||
+      (!history.ready && !lifecycleAvailable)
+    ) {
       return;
     }
     let subscribed = true;
@@ -1369,12 +1740,21 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     const streamOperation = `stream:${options.chatId}`;
     let streamRecovery = captureErrorNoticeRecovery(streamOperation);
     const unsubscribe = subscribeChat(options.chatId, {
-      after: cursorRef.current.sequence,
+      // 摘要能核验执行与交互，但历史游标只能由原消息 Query 推进。
+      after: history.ready
+        ? cursorRef.current.sequence
+        : sourceRef.current.snapshot.lifecycleSequence,
       isTerminal: () => false,
       reconcileCursor: async (signal) => {
-        const sequence = await sourceRef.current.reconcile(signal);
+        const source = sourceRef.current;
+        const sequence = history.ready
+          ? await source.reconcile(signal)
+          : await source.reconcileLifecycle?.(signal);
+        if (!history.ready && sequence === undefined)
+          throw new Error(i18n.t("common:errors.eventRecoveryFailed"));
         if (isCurrentSubscription()) {
-          if (sequence !== undefined) cursorRef.current.sequence = sequence;
+          if (history.ready && sequence !== undefined)
+            cursorRef.current.sequence = sequence;
           // 对账先于缓冲事件交付完成；重连后的代次和帧号从新基线核验。
           liveRecovering = false;
           liveTracker = new ChatLiveTracker();
@@ -1384,7 +1764,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       onEvent: (event) => {
         if (!isCurrentSubscription()) return;
         if (event.live) {
-          if (liveRecovering) return;
+          if (liveRecovering || !history.ready) return;
           const id = event.live.messageId;
           const baseline = [
             [...pendingDurableEvents]
@@ -1427,15 +1807,20 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         resolveErrorNoticeRecovery(streamRecovery);
         if (!event.transient) {
           confirmSubmission(event.message?.submissionId);
-          pendingDurableEvents.push(event);
+          if (history.ready) pendingDurableEvents.push(event);
         }
         const terminal = isTerminalEvent(event);
         const approvalRequest = event.approvalRequest;
+        const approvalExecutionId = approvalRequest?.executionId;
         if (
           event.type === "approval.requested" &&
-          approvalRequest?.approvalId
+          approvalRequest?.approvalId &&
+          typeof approvalExecutionId === "string" &&
+          approvalExecutionId &&
+          !finishedExecutionsRef.current.has(approvalExecutionId)
         ) {
-          const approval: PendingApproval = {
+          const approval: ExecutionRequest<PendingApproval> = {
+            executionId: approvalExecutionId,
             approvalId: approvalRequest.approvalId,
             toolCallId: approvalRequest.toolCallId,
             title: approvalRequest.title,
@@ -1494,12 +1879,17 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           });
         }
         const elicitationRequest = event.elicitationRequest;
+        const elicitationExecutionId = elicitationRequest?.executionId;
         if (
           event.type === "elicitation.requested" &&
-          elicitationRequest?.elicitationId
+          elicitationRequest?.elicitationId &&
+          typeof elicitationExecutionId === "string" &&
+          elicitationExecutionId &&
+          !finishedExecutionsRef.current.has(elicitationExecutionId)
         ) {
           interactionPendingRef.current = true;
-          const elicitation: ChatPendingElicitation = {
+          const elicitation: ExecutionRequest<ChatPendingElicitation> = {
+            executionId: elicitationExecutionId,
             elicitationId: elicitationRequest.elicitationId,
             allowSkip: elicitationRequest.allowSkip,
             toolCallId: elicitationRequest.toolCallId,
@@ -1551,7 +1941,16 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         }
         eventBatcher.push(event, terminal);
         if (terminal) {
-          runningRef.current = false;
+          const executionId = event.message?.executionId;
+          if (executionId && !event.transient) {
+            const finished = new Set([executionId]);
+            setApprovalOverlay((current) =>
+              removeFinishedRequests(current, options.chatId, finished),
+            );
+            setElicitationOverlay((current) =>
+              removeFinishedRequests(current, options.chatId, finished),
+            );
+          }
           if (!historyMerged) reconcileHistory();
           terminalRef.current();
         }
@@ -1610,6 +2009,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     options.chatId,
     options.conversationKey,
     history.ready,
+    lifecycleAvailable,
     options.messageVisibility,
     options.queueActive,
     reconcileHistory,
@@ -1630,25 +2030,15 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     },
     [captureDraft, captureReplyDraft, currentSnapshot],
   );
-  const onNew = useCallback(
-    async (message: AppendMessage) => {
-      if (
-        interactionPendingRef.current ||
-        recoveryRef.current ||
-        (options.singleSubmission && runningRef.current)
-      )
-        return;
-      return submit(message, clearOutgoingDraft(message));
-    },
-    [clearOutgoingDraft, options.singleSubmission, submit],
-  );
   const queue = useMemo<ExternalThreadQueueAdapter>(() => {
-    const steerTarget = isRunning
-      ? {
-          steerExecutionId: cancelExecutionId,
-          steerSubmissionId: cancelSubmissionId,
-        }
-      : {};
+    const steerTarget: QueuedChatSteering | undefined =
+      isRunning && (cancelExecutionId || cancelSubmissionId)
+        ? {
+            state: "waiting",
+            executionId: cancelExecutionId,
+            submissionId: cancelSubmissionId,
+          }
+        : undefined;
     return {
       items: options.serverManagedQueue
         ? []
@@ -1661,7 +2051,6 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         )
           return;
         const snapshot = clearOutgoingDraft(message);
-        const steerNow = steer && !snapshot.selection.deferReplySteering;
         if (options.serverManagedQueue) {
           void submit(message, snapshot);
           return;
@@ -1676,10 +2065,13 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
             .join(" · "),
           message,
           chatId: snapshot.chatId,
-          selection: {
-            ...snapshot.selection,
-            ...(steerNow ? steerTarget : {}),
-          },
+          selection: snapshot.selection,
+          steering:
+            steer &&
+            options.supportsNativeSteering &&
+            canSteerQueuedMessage(message, snapshot.selection)
+              ? steerTarget
+              : undefined,
           prepareSubmission: snapshot.prepareSubmission,
           settleDraft: snapshot.settleDraft,
           replyDraft: snapshot.replyDraft,
@@ -1694,20 +2086,33 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           void submit(message, snapshot);
           return;
         }
-        queueStore.enqueue(queueKey, entry, steerNow);
+        queueStore.enqueue(queueKey, entry);
         if (!queueIsRunning) advanceQueue(queueKey);
-        else if (steerNow) void cancelCurrent();
       },
       steer: (queueItemID) => {
-        if (interactionPendingRef.current) return;
+        if (options.queueActive === false || interactionPendingRef.current)
+          return;
         const current = queueStore.getEntries(queueKey);
         const target = current.find((item) => item.id === queueItemID);
-        if (!target || target.selection.deferReplySteering) return;
-        queueStore.promote(queueKey, queueItemID, steerTarget);
-        if (isRunning) void cancelCurrent();
-        else advanceQueue(queueKey);
+        if (!target) return;
+        if (target.steering?.state === "uncertain") {
+          void sendQueuedSteering(target, target.steering.executionId);
+        } else if (
+          options.supportsNativeSteering &&
+          !target.steering &&
+          steerTarget &&
+          canSteerQueuedMessage(target.message, target.selection)
+        ) {
+          queueStore.setSteering(queueKey, target, steerTarget);
+        }
       },
       remove: (queueItemID) => {
+        const steering = queueStore
+          .getEntries(queueKey)
+          .find((entry) => entry.id === queueItemID)?.steering;
+        if (steering?.state === "sending") return;
+        if (steering?.state === "uncertain")
+          dismissErrorNotice(`steer:${queueKey}:${queueItemID}`);
         queueStore.remove(queueKey, queueItemID);
       },
       clear: (reason) => {
@@ -1719,17 +2124,43 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     advanceQueue,
     clearOutgoingDraft,
     isRunning,
-    cancelCurrent,
     cancelExecutionId,
     cancelSubmissionId,
     queueKey,
     queuedEntries,
     queueStore,
+    sendQueuedSteering,
     submit,
     options.serverManagedQueue,
     options.singleSubmission,
     options.queueActive,
+    options.supportsNativeSteering,
   ]);
+
+  const onNew = useCallback(
+    async (message: AppendMessage) => {
+      if (
+        interactionPendingRef.current ||
+        recoveryRef.current ||
+        (options.singleSubmission && runningRef.current)
+      )
+        return;
+      if (!serverManagedQueue && queueStore.getEntries(queueKey).length > 0) {
+        queue.enqueue(message, { steer: false });
+        return;
+      }
+      return submit(message, clearOutgoingDraft(message));
+    },
+    [
+      clearOutgoingDraft,
+      options.singleSubmission,
+      queue,
+      queueKey,
+      queueStore,
+      serverManagedQueue,
+      submit,
+    ],
+  );
 
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages: COMPOSER_MESSAGES,
@@ -1778,8 +2209,50 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     messages,
     streamState: isRunning ? streamState : "closed",
     isRunning,
+    activeExecutionId,
     hasVisibleMessages: messages.length > 0,
     sendFailure: currentSendFailure,
+    scopedRecovery: scopedInputs.flatMap((entry) => {
+      if (!entry.failure || !scopedSubmissions) return [];
+      const stillCurrent = () =>
+        mountedRef.current &&
+        observedChatKeyRef.current === entry.snapshot.conversationKey &&
+        options.queueActive !== false &&
+        !runningRef.current &&
+        queueStore.getScopedSubmissions(queueKey).includes(entry);
+      const description =
+        textOf(entry.message) ||
+        entry.snapshot.selection.workflow?.name ||
+        entry.message.attachments?.map(({ name }) => name).join(", ") ||
+        entry.snapshot.selection.codeReferences
+          ?.map(({ path }) => path)
+          .join(", ") ||
+        "";
+      return [
+        {
+          id: entry.submissionId,
+          text: description.replace(/\s+/g, " ").slice(0, 120),
+          failure: entry.failure,
+          retry: () => {
+            if (stillCurrent())
+              void submit(entry.message, entry.snapshot, entry.prepared);
+          },
+          edit:
+            entry.prepared.hasUnconfirmedReceipt?.() === true
+              ? undefined
+              : () => {
+                  if (
+                    stillCurrent() &&
+                    entry.snapshot.settleDraft?.(true, true)
+                  )
+                    queueStore.takeScopedSubmission(
+                      queueKey,
+                      entry.submissionId,
+                    );
+                },
+        },
+      ];
+    }),
     retryFirstSubmission: recoveryForCurrentConversation
       ? () => {
           const recovery = getCurrentRecovery();
@@ -1830,8 +2303,18 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           }
         : undefined,
     contextMetrics: latestContextMetrics(messages),
-    deferredSteeringIds: queuedEntries.flatMap(({ id, selection }) =>
-      selection.deferReplySteering ? [id] : [],
+    deferredSteeringIds: queuedEntries.flatMap(
+      ({ id, message, selection, steering }) =>
+        steering?.state === "uncertain" ||
+        (options.supportsNativeSteering &&
+          isRunning &&
+          !steering &&
+          canSteerQueuedMessage(message, selection))
+          ? []
+          : [id],
+    ),
+    queuedSteering: new Map(
+      queuedEntries.map(({ id, steering }) => [id, steering?.state] as const),
     ),
     pendingApprovals,
     pendingElicitations,

@@ -149,7 +149,7 @@ func TestReportRollsBackWithPublicDeliveryAndRetryKeepsReceipt(t *testing.T) {
 	var attemptedID string
 	failure := func(ctx context.Context, ticket models.WorkTicket, receiptID string) (string, error) {
 		attemptedID = receiptID
-		if err := dbhelper.GetCtxDB(ctx, db).Create(&models.Project{ID: receiptID, WakerID: ticket.OwnerWakerID, Name: "result"}).Error; err != nil {
+		if err := dbhelper.GetCtxDB(ctx, db).Create(&models.Project{ID: receiptID, Name: "result"}).Error; err != nil {
 			t.Fatalf("test delivery write: %v", err)
 		}
 		return "", status_error.BadRequest
@@ -196,7 +196,7 @@ func TestMainNativeFinalCommitsWithPublicationAndLeavesTicketOpen(t *testing.T) 
 			t.Fatalf("changed final delivery: ticket=%s receipt=%s content=%q", ticket.ID, receipt, content)
 		}
 		receiptID = receipt
-		if err := dbhelper.GetCtxDB(ctx, db).Create(&models.Project{ID: receiptID, WakerID: ticket.OwnerWakerID, Name: "publication"}).Error; err != nil {
+		if err := dbhelper.GetCtxDB(ctx, db).Create(&models.Project{ID: receiptID, Name: "publication"}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if fail {
@@ -407,7 +407,7 @@ func newTicketChat(t *testing.T, changed func(context.Context, workticket.Addres
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	for _, row := range []any{
 		&models.Waker{ID: "owner", Name: "Owner"},
-		&models.Project{ID: "project", WakerID: "owner", Name: "Project"},
+		&models.Project{ID: "project", Name: "Project"},
 		&models.Chat{ID: "chat", WakerID: "owner", ProjectID: "project", AdditionalWorkingDirectories: []string{"/work"}},
 	} {
 		if err := database.DB.Create(row).Error; err != nil {

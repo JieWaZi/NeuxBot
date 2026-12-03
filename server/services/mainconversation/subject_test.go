@@ -16,6 +16,12 @@ import (
 
 func newTestService(t *testing.T) (*Service, controllers.WakerController, controllers.ChannelController, controllers.ChatController, *events.Hub) {
 	t.Helper()
+	service, wakers, teams, chats, hub, _ := newTestServiceWithInputs(t)
+	return service, wakers, teams, chats, hub
+}
+
+func newTestServiceWithInputs(t *testing.T) (*Service, controllers.WakerController, controllers.ChannelController, controllers.ChatController, *events.Hub, *controllers.MainConversationInputController) {
+	t.Helper()
 	db, err := dbhelper.NewDB(conf.DB{Type: conf.Sqlite, DBName: filepath.Join(t.TempDir(), "main.db"), Migrate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +39,7 @@ func newTestService(t *testing.T) (*Service, controllers.WakerController, contro
 	wakers, teams := controllers.NewWakerController(database), controllers.NewChannelController(database)
 	store := controllers.NewMainConversationController(database)
 	tx := controllers.NewTransactionController(dbhelper.NewGormTransactionManager(database))
-	return New(store, tx, wakers, teams), wakers, teams, controllers.NewChatController(database), hub
+	return New(store, tx, wakers, teams), wakers, teams, controllers.NewChatController(database), hub, controllers.NewMainConversationInputController(database)
 }
 
 func TestConcurrentOpenReturnsStableSubjectConversation(t *testing.T) {

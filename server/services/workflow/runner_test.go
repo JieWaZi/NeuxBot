@@ -315,6 +315,62 @@ func TestStructuredCandidateCannotReplaceExecutionSuccessAndCannotBeOverwritten(
 	}
 }
 
+func TestTeamWorkflowRequiresResultReceiptForStructuredOutput(t *testing.T) {
+	for _, tc := range []struct {
+		// name 区分团队回件是否已接纳。
+		name string
+		// submitted 表示团队负责人通过结果能力提交。
+		submitted bool
+	}{
+		{name: "plain JSON", submitted: false},
+		{name: "confirmed result", submitted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, _ := workflowTestService(t)
+			s.worker = &controlledWorker{}
+			definition := savedTestWorkflow(t, s, runtimeTestMeta+`return await worker('B',{id:'result',label:'汇总',phase:'work',resolve:{kind:'team',teamId:'fixture-team'},schema:{type:'object',required:['ok'],properties:{ok:{type:'boolean'}}}});`)
+			run, err := s.StartRun(ctx, StartRunCommand{DefinitionID: definition.ID, RequestID: "team", Defaults: models.WorkflowExecutionDefaults{RuntimeID: "fixture-runtime"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runTicks(t, s, run.ID, 1)
+			dispatchPrepared(t, s, run.ID)
+			state, err := s.runs.LoadRunState(ctx, run.ID)
+			if err != nil || len(state.Effects) != 1 {
+				t.Fatalf("worker effect not found: %+v %v", state.Effects, err)
+			}
+			effect := state.Effects[0]
+			if tc.submitted {
+				scope := workflowtool.Scope{Key: effect.ID, Token: effect.AuthToken, Kind: constants.WorkflowCapabilityScopeResult}
+				output := workflowtool.Input{Action: constants.WorkflowActionResultSubmit, Data: map[string]any{"ok": "wrong type"}}
+				if _, err := s.handleTool(ctx, scope, output); err == nil {
+					t.Fatal("invalid schema was accepted")
+				}
+				output.Data = map[string]any{"ok": false}
+				if _, err := s.handleTool(ctx, scope, output); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.finishEffect(ctx, effect, WorkerReceipt{
+				ChatID: effect.ChatID, ExecutionID: effect.ExecutionID, Status: constants.ExecutionStatusCompleted,
+				FinalPresent: true, Text: `{"ok":true}`,
+			}, nil)
+			settled, err := s.runs.GetEffect(ctx, effect.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.submitted {
+				if settled.Status != constants.WorkflowStepStatusSucceeded || settled.Result == nil || settled.Result.Data.(map[string]any)["ok"] != false {
+					t.Fatalf("candidate was not the result: %+v", settled)
+				}
+			} else if settled.Status != constants.WorkflowStepStatusFailed || settled.Result != nil || settled.Failure == nil {
+				t.Fatalf("plain JSON was accepted without a receipt: %+v", settled)
+			}
+		})
+	}
+}
+
 // oneTickRunStore 计数真实运行聚合读取，并在第二次扫描前停止受管调度。
 type oneTickRunStore struct {
 	// WorkflowRunController 保留真实 SQLite 仓储和事务行为。

@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -164,6 +165,7 @@ func (m *service) CreateDormantChats(
 			Type: constants.ChatEventTypeCreated,
 			Data: marshalData(eventlog.ChatCreatedData{
 				WakerID:                      chat.WakerID,
+				TeamID:                       chat.TeamID,
 				ProjectID:                    chat.ProjectID,
 				ProjectName:                  chat.ProjectName,
 				WorkspaceDirectory:           chat.WorkspaceDirectory,
@@ -376,7 +378,7 @@ func (m *service) AppendExecutionFacts(
 	if err != nil {
 		return nil, err
 	}
-	m.queryIndexes.indexChatCursor(chatID, records)
+	m.projectChatCursor(chatID, records)
 	m.eventCommitter.publishCommitted(records)
 	return records, nil
 }
@@ -436,7 +438,7 @@ func (m *service) PublishInteractionFact(ctx context.Context, record eventlog.Re
 
 // CommitTerminal 先 durable 提交终态并追平 SQLite，但暂不发布 committed SSE。
 func (m *service) CommitTerminal(
-	_ context.Context,
+	ctx context.Context,
 	fact TerminalFact,
 ) (TerminalCommit, error) {
 	records, err := m.eventCommitter.appendDurable(fact.Execution.ChatID, []eventlog.AppendInput{{
@@ -444,6 +446,16 @@ func (m *service) CommitTerminal(
 		ExecutionID: fact.Execution.ID,
 		Data:        append(json.RawMessage(nil), fact.Data...),
 	}})
+	if errors.Is(err, status_error.ChatLogIdempotencyConflict) {
+		// 有竞争的结算只能沿原执行核对已提交终态。不同结果不能覆盖它或驱动后续回件。
+		prior, readErr := m.readCommittedTerminal(ctx, fact.Execution.ChatID, fact.Execution.ID)
+		if readErr != nil {
+			return TerminalCommit{}, readErr
+		}
+		if projectErr := m.catchUpProjectionThrough(ctx, prior.ChatID, prior.Sequence); projectErr != nil {
+			m.queryIndexes.reportProjectionFailure(prior.ChatID, projectErr)
+		}
+	}
 	if err != nil {
 		return TerminalCommit{}, err
 	}
@@ -472,6 +484,24 @@ func (m *service) CommitTerminal(
 		}
 	}
 	return TerminalCommit{records: records, publishNotifications: publishNotifications}, nil
+}
+
+// readCommittedTerminal 通过定位索引读取同一 Execution 的终态，避免重读消息正文。
+func (m *service) readCommittedTerminal(ctx context.Context, chatID, executionID string) (eventlog.Record, error) {
+	window, err := m.readExecutionWindow(ctx, chatID, executionID, "")
+	if err != nil {
+		return eventlog.Record{}, err
+	}
+	for _, record := range window.Records {
+		if record.ExecutionID != executionID {
+			continue
+		}
+		switch record.Type {
+		case constants.ChatEventTypeExecutionCompleted, constants.ChatEventTypeExecutionFailed, constants.ChatEventTypeExecutionCanceled:
+			return record, nil
+		}
+	}
+	return eventlog.Record{}, status_error.ChatLogCorrupted
 }
 
 // PublishTerminal 在 Execution Registry 已释放后公开 durable 终态。

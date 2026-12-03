@@ -45,3 +45,32 @@ func TestWorkflowCreationDeleteRelationshipContract(t *testing.T) {
 		t.Fatalf("repeated cleanup: %v", err)
 	}
 }
+
+func TestWorkflowCreationConfirmationFencesSupersededInput(t *testing.T) {
+	controller := NewWorkflowCreationController(newTestDB(t))
+	ctx := t.Context()
+	reserved := models.WorkflowCreationSession{ID: "creation", DefinitionID: "workflow", ActiveExecutionID: "old-execution", RequestID: "old-request"}
+	if err := controller.CreateCreationSession(ctx, reserved); err != nil {
+		t.Fatal(err)
+	}
+	current := reserved
+	current.ActiveExecutionID, current.RequestID, current.Content = "current-execution", "current-request", "current payload"
+	if err := controller.UpdateCreationSession(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	reserved.ChatID, reserved.AcceptedExecutionID = "chat", reserved.ActiveExecutionID
+	if changed, err := controller.AcceptCreationSession(ctx, reserved, ""); changed || err != status_error.WorkflowStateConflict {
+		t.Fatalf("superseded input could be confirmed: changed=%v err=%v", changed, err)
+	}
+	current.ChatID, current.AcceptedExecutionID, current.Content = "chat", current.ActiveExecutionID, ""
+	if changed, err := controller.AcceptCreationSession(ctx, current, ""); !changed || err != nil {
+		t.Fatalf("exact input was not confirmed: changed=%v err=%v", changed, err)
+	}
+	if changed, err := controller.AcceptCreationSession(ctx, current, ""); changed || err != nil {
+		t.Fatalf("duplicate confirmation changed the relationship: changed=%v err=%v", changed, err)
+	}
+	saved, err := controller.GetCreationSession(ctx, current.ID)
+	if err != nil || saved.ChatID != current.ChatID || saved.AcceptedExecutionID != current.AcceptedExecutionID || saved.Content != "current payload" {
+		t.Fatalf("confirmation rewrote the input: %+v / %v", saved, err)
+	}
+}

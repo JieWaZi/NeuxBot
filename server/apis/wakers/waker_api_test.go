@@ -363,13 +363,12 @@ func TestLegacyWakerAPIResolvesAndMaintainsIndependentDocuments(t *testing.T) {
 	}
 	project := models.Project{
 		ID:        util.New(),
-		WakerID:   waker.ID,
-		Name:      "伙伴专属项目",
+		Name:      "工作区项目",
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
 	if err := global.ProjectControllerManager.Create(ctx, project); err != nil {
-		t.Fatalf("create waker project: %v", err)
+		t.Fatalf("create workspace project: %v", err)
 	}
 	if err := global.ProjectControllerManager.ReplaceDirectories(
 		ctx,
@@ -380,7 +379,7 @@ func TestLegacyWakerAPIResolvesAndMaintainsIndependentDocuments(t *testing.T) {
 			IsDefault:        true,
 		}},
 	); err != nil {
-		t.Fatalf("create waker project binding: %v", err)
+		t.Fatalf("create workspace project binding: %v", err)
 	}
 	chatLog := conversationfixture.New(t, chatLogDirectory)
 	chatID := "97979797979797979797979797979797"
@@ -436,8 +435,8 @@ func TestLegacyWakerAPIResolvesAndMaintainsIndependentDocuments(t *testing.T) {
 	if len(remainingDocuments) != 0 {
 		t.Fatalf("remaining document count = %d, want 0", len(remainingDocuments))
 	}
-	if _, err := global.ProjectControllerManager.Get(ctx, project.ID); err == nil {
-		t.Fatal("deleted waker project lookup succeeded")
+	if _, err := global.ProjectControllerManager.Get(ctx, project.ID); err != nil {
+		t.Fatalf("deleting a partner removed the workspace project: %v", err)
 	}
 	var remainingProjectBindings int64
 	if err := database.DB.Model(&models.ProjectSourceBinding{}).
@@ -445,9 +444,9 @@ func TestLegacyWakerAPIResolvesAndMaintainsIndependentDocuments(t *testing.T) {
 		Count(&remainingProjectBindings).Error; err != nil {
 		t.Fatalf("count remaining project bindings: %v", err)
 	}
-	if remainingProjectBindings != 0 {
+	if remainingProjectBindings != 1 {
 		t.Fatalf(
-			"remaining project binding count = %d, want 0",
+			"remaining project binding count = %d, want 1",
 			remainingProjectBindings,
 		)
 	}

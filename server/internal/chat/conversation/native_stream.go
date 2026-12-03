@@ -834,7 +834,10 @@ func collectNativeText(ctx context.Context, file *os.File, key agent.NativeResul
 			return 0, err
 		}
 		row, err := readDiskRow(file, pos.Where)
-		if err != nil || row.Fragment == nil || row.Fragment.Key != key || row.Fragment.MessageID != message || !isClassifiableText(row.Fragment.Change.ContentType) {
+		if err != nil {
+			return 0, scopedStreamReadError(file.Name(), false, err)
+		}
+		if row.Fragment == nil || row.Fragment.Key != key || row.Fragment.MessageID != message || !isClassifiableText(row.Fragment.Change.ContentType) {
 			return 0, status_error.ChatLogCorrupted
 		}
 		length += len(row.Fragment.Change.Text)
@@ -855,7 +858,7 @@ func (s *Store) ReadNativeResult(ctx context.Context, key agent.NativeResultKey)
 	return t.Result, err
 }
 
-// ReadNativeResultForInput locates a single-input terminal that may have persisted before its public link.
+// ReadNativeResultForInput locates the exact terminal that may have persisted before its public link.
 func (s *Store) ReadNativeResultForInput(ctx context.Context, input agent.HostInput) (*agent.NativeResult, error) {
 	if !validHostInput(input) {
 		return nil, status_error.ChatLogRecordInvalid
@@ -877,35 +880,45 @@ func (s *Store) nativeResultKeyForInput(ctx context.Context, input agent.HostInp
 	if err != nil || idx.coverage.Stream == 0 {
 		return key, err
 	}
-	if !idx.coverage.NativeConsumptionIndexed {
+	if !idx.coverage.NativeInputsIndexed {
 		if err := idx.rebuild(path, false); err != nil {
-			return key, err
+			return key, scopedStreamReadError(path, false, err)
 		}
 	}
-	var rows []rowIndex
+	var cursors []int64
 	err = idx.query(func(db *gorm.DB) error {
-		return db.Table("conversation_positions INDEXED BY conversation_row_consumed_adapter").
-			Where("stream = ? AND consumed_adapter IS NOT NULL AND consumed_adapter = ?", idx.coverage.Stream,
-				adapterRowID(input.Session, input.AdapterInputID)).Limit(2).Find(&rows).Error
+		return db.Model(&nativeConsumptionLocator{}).
+			Where("stream = ? AND adapter = ?", idx.coverage.Stream, adapterRowID(input.Session, input.AdapterInputID)).
+			Limit(2).Pluck("cursor", &cursors).Error
 	})
-	if err != nil || len(rows) == 0 {
+	if err != nil || len(cursors) == 0 {
 		return key, err
 	}
-	if len(rows) != 1 || rows[0].Kind != indexNativeTerminal {
+	if len(cursors) != 1 {
+		return key, status_error.ChatLogCorrupted
+	}
+	position, err := idx.lookup("cursor = ?", cursors[0])
+	if err != nil {
+		return key, err
+	}
+	if position.Kind != indexNativeTerminal {
 		return key, status_error.ChatLogCorrupted
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return key, status_error.ChatLogError
+		return key, streamReadError(path, false, status_error.ChatLogError)
 	}
 	defer file.Close()
-	row, err := readDiskRow(file, rows[0].Where)
-	if err != nil || row.Terminal == nil {
+	row, err := readDiskRow(file, position.Where)
+	if err != nil {
+		return key, scopedStreamReadError(path, false, err)
+	}
+	if row.Terminal == nil {
 		return key, status_error.ChatLogCorrupted
 	}
 	result := row.Terminal.Result
-	if result.Key.Session != input.Session || len(result.Turn.ConsumedInputIDs) != 1 ||
-		result.Turn.ConsumedInputIDs[0] != input.AdapterInputID || slices.Contains(result.Unavailable, acpmeta.ReceiptConsumedInputsUnavailable) {
+	if result.Key.Session != input.Session || !slices.Contains(result.Turn.ConsumedInputIDs, input.AdapterInputID) ||
+		slices.Contains(result.Unavailable, acpmeta.ReceiptConsumedInputsUnavailable) {
 		return key, status_error.ChatLogCorrupted
 	}
 	return result.Key, nil
@@ -933,11 +946,14 @@ func (s *Store) readTerminal(ctx context.Context, key agent.NativeResultKey, bod
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return t, status_error.ChatLogError
+		return t, streamReadError(path, false, status_error.ChatLogError)
 	}
 	defer file.Close()
 	row, err := readDiskRow(file, pos.Where)
-	if err != nil || row.Terminal == nil || row.Terminal.Result.Key != key {
+	if err != nil {
+		return t, scopedStreamReadError(path, false, err)
+	}
+	if row.Terminal == nil || row.Terminal.Result.Key != key {
 		return t, status_error.ChatLogCorrupted
 	}
 	t = *row.Terminal

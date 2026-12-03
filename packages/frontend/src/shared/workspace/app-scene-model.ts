@@ -1,4 +1,10 @@
 import type { SceneTab } from "@/shared/ui/scene-tab-strip";
+import {
+  chatPanelOwnerFromState,
+  sameChatOwner,
+  withChatPanelOwner,
+  type ChatPanelOwner,
+} from "./chat-panel-navigation";
 
 export type ChatSceneOwner = { kind: "waker" | "team"; id: string };
 
@@ -10,6 +16,8 @@ export type AppSceneTab = SceneTab & {
   /** 隐藏时暂停 Effect 或保留原生工作区生命周期，由路由注册统一声明。 */
   background?: AppSceneBackground;
   chatOwner?: ChatSceneOwner;
+  /** 从任务或搜索加入的页签可出现在原归属之外的面板。 */
+  chatPanels?: readonly ChatPanelOwner[];
   customLabel?: string;
   href?: string;
   kind: AppSceneKind;
@@ -33,14 +41,26 @@ export type AppSceneCommand =
       now?: number;
       replaceTemporary?: boolean;
     }
-  | { type: "select"; tabId: string; now?: number }
+  | {
+      type: "select";
+      tabId: string;
+      now?: number;
+      chatPanelOwner?: ChatPanelOwner;
+    }
   | {
       type: "close";
       tabId: string;
       fallbackTab?: Omit<AppSceneTab, "lastUsed">;
+      fallbackTabIds?: readonly string[];
+      chatPanelOwner?: ChatPanelOwner;
     }
   | { type: "rename-tab"; tabId: string; label: string }
-  | { type: "close-others"; tabId: string; candidateTabIds?: readonly string[] }
+  | {
+      type: "close-others";
+      tabId: string;
+      candidateTabIds?: readonly string[];
+      chatPanelOwner?: ChatPanelOwner;
+    }
   | { type: "rename"; tabId: string; label: string }
   | {
       type: "sync-workspace";
@@ -64,7 +84,38 @@ export function initialAppSceneSnapshot(
 ): AppSceneSnapshot {
   return {
     activeTabId: tab.id,
-    tabs: [{ ...tab, lastUsed: now, mountKey: tab.mountKey ?? tab.id }],
+    tabs: [openScene(tab, now)],
+  };
+}
+
+function openScene(
+  tab: Omit<AppSceneTab, "lastUsed">,
+  now: number,
+  existing?: AppSceneTab,
+  previous?: AppSceneTab,
+): AppSceneTab {
+  const navigationState =
+    previous && chatPanelOwnerFromState(tab.navigationState) === undefined
+      ? withChatPanelOwner(
+          tab.navigationState,
+          chatPanelOwnerFromState(previous.navigationState),
+        )
+      : tab.navigationState;
+  const panel = chatPanelOwnerFromState(navigationState);
+  const panels = existing?.chatPanels ?? previous?.chatPanels;
+  return {
+    ...existing,
+    ...tab,
+    navigationState,
+    chatPanels:
+      panel !== undefined &&
+      !panels?.some((entry) => sameChatOwner(entry, panel))
+        ? [...(panels ?? []), panel]
+        : panels,
+    lastUsed: now,
+    mountKey: previous
+      ? (previous.mountKey ?? previous.id)
+      : (existing?.mountKey ?? tab.mountKey ?? tab.id),
   };
 }
 
@@ -121,6 +172,10 @@ export function appSceneReducer(
     const activeTab = snapshot.tabs.find(
       (tab) => tab.id === snapshot.activeTabId,
     );
+    const activeRoute =
+      activeTab?.kind === "workspace"
+        ? snapshot.tabs.find((tab) => tab.id === activeTab.ownerTabId)
+        : activeTab;
     // 默认入口和创建表单完成导航后释放；目标主会话沿用自己的挂载与未发正文。
     if (
       command.replaceTemporary &&
@@ -153,24 +208,13 @@ export function appSceneReducer(
               )
               .map((tab) =>
                 tab.id === command.tab.id
-                  ? {
-                      ...tab,
-                      ...command.tab,
-                      lastUsed: now,
-                      mountKey: activeTab.mountKey ?? activeTab.id,
-                    }
+                  ? openScene(command.tab, now, tab, activeTab)
                   : tab,
               )
           : snapshot.tabs.flatMap((tab) => {
               if (tab.ownerTabId === activeTab.id) return [];
               return tab.id === activeTab.id
-                ? [
-                    {
-                      ...command.tab,
-                      lastUsed: now,
-                      mountKey: activeTab.mountKey ?? activeTab.id,
-                    },
-                  ]
+                ? [openScene(command.tab, now, undefined, activeTab)]
                 : [tab];
             }),
       };
@@ -181,23 +225,15 @@ export function appSceneReducer(
       tabs: existing
         ? snapshot.tabs.map((tab) =>
             tab.id === command.tab.id
-              ? {
-                  ...tab,
-                  ...command.tab,
-                  lastUsed: now,
-                  mountKey:
-                    tab.mountKey ?? command.tab.mountKey ?? command.tab.id,
-                }
+              ? openScene(
+                  command.tab,
+                  now,
+                  tab,
+                  activeRoute?.id === tab.id ? activeRoute : undefined,
+                )
               : tab,
           )
-        : [
-            ...snapshot.tabs,
-            {
-              ...command.tab,
-              lastUsed: now,
-              mountKey: command.tab.mountKey ?? command.tab.id,
-            },
-          ],
+        : [...snapshot.tabs, openScene(command.tab, now)],
     };
   }
 
@@ -362,8 +398,11 @@ export function appSceneReducer(
     );
   const fallback = [...tabs].sort(
     (left, right) => right.lastUsed - left.lastUsed,
-  )[0];
-  return { activeTabId: fallback?.id, tabs };
+  );
+  const preferred = fallback.find((tab) =>
+    command.fallbackTabIds?.includes(tab.id),
+  );
+  return { activeTabId: (preferred ?? fallback[0])?.id, tabs };
 }
 
 export function workspaceSceneTabId(

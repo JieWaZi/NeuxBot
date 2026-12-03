@@ -87,7 +87,7 @@ func TestWorkTicketTransferThroughNativeWorker(t *testing.T) {
 				t.Fatalf("original ticket was not admitted: %+v, %t, %v", before, found, err)
 			}
 			command := &work_tickets.TransferWorkTicket{TicketID: ticketID, Body: work_tickets.TransferWorkTicketRequest{
-				OriginKind: string(originKind), OriginID: originID, TargetKind: "waker", TargetID: targetOwner, ExpectedGeneration: before.Generation,
+				OriginKind: string(originKind), OriginID: originID, TargetKind: "waker", TargetID: targetOwner, ExpectedGeneration: &before.Generation,
 				RequestID: "real-native-handoff", Content: "fixture explicit completed",
 			}}
 			first, err := command.Output(request)

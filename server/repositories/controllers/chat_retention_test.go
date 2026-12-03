@@ -1,10 +1,13 @@
 package controllers
 
 import (
-	"github.com/JieWaZi/NeuxBot/server/repositories/models"
-	"gorm.io/gorm"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/JieWaZi/NeuxBot/server/constants"
+	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"gorm.io/gorm"
 )
 
 func TestRetentionCandidatesStableCursorAndIndexedOwners(t *testing.T) {
@@ -71,5 +74,66 @@ func TestRetentionCandidatesStableCursorAndIndexedOwners(t *testing.T) {
 	}
 	if !index {
 		t.Fatalf("candidate index missing: %+v", plan)
+	}
+}
+
+func TestRetentionIncludesOnlyIdleTaskSources(t *testing.T) {
+	db := newTestDB(t)
+	ctx := t.Context()
+	control := NewChatController(db)
+	for _, id := range []string{"root", "delegated", "default", "foreign", "unbound", "active", "waiting", "queued", "returning", "subscribed", "parent", "old"} {
+		row := models.Chat{ID: id, WakerID: "partner", LatestSequence: 5, LastActivityAt: 10, HiddenFromWakerHistory: true}
+		scope := models.MainConversationRoutedScopePrefix + id + ":managed"
+		switch id {
+		case "delegated":
+			scope = models.MainConversationDelegatedScopePrefix + id
+		case "default":
+			scope = models.MainConversationDefaultScope
+		case "foreign":
+			row.WakerID = "other"
+		case "old":
+			row.LastActivityAt = 0
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if id != "unbound" {
+			work := models.MainConversationWork{WorkChatID: id, ConversationID: "main", WakerID: "partner", ScopeKey: scope}
+			if err := db.Create(&work).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, row := range []any{
+		&models.WorkTicket{ID: "root", WorkChatID: "root", Status: constants.WorkTicketStatusCompleted},
+		&models.WorkTicket{ID: "delegated", WorkChatID: "delegated", Status: constants.WorkTicketStatusStopped},
+		&models.WorkTicket{ID: "active", WorkChatID: "active", Status: constants.WorkTicketStatusActive, ParentTicketID: "parent"},
+		&models.WorkTicket{ID: "parent", WorkChatID: "parent", Status: constants.WorkTicketStatusCompleted},
+		&models.WorkTicket{ID: "waiting", WorkChatID: "waiting", Status: constants.WorkTicketStatusWaiting},
+		&models.WorkTicket{ID: "returning", WorkChatID: "returning", Status: constants.WorkTicketStatusCompleted},
+		&models.WorkTicket{ID: "subscribed", WorkChatID: "subscribed", Status: constants.WorkTicketStatusCompleted},
+		&models.WorkTicketReport{ID: "pending", TicketID: "returning"},
+		&models.WorkTicketEventSubscription{TicketID: "subscribed"},
+		&models.MainConversationInput{PublicMessageID: "pending-input", WorkChatID: "queued", Status: constants.MainConversationInputQueued},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := control.ListRetentionCandidates(ctx, 11, 0, "", 20)
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ChatID)
+	}
+	if err != nil || !slices.Equal(ids, []string{"delegated", "root"}) {
+		t.Fatalf("retention candidates: %v, %v", ids, err)
+	}
+	count, err := control.CountRetentionCandidates(ctx, 11)
+	if err != nil || count != int64(len(ids)) {
+		t.Fatalf("retention count: %d, %v", count, err)
+	}
+	old, err := control.ListRetentionBackfill(ctx, "", 20)
+	if err != nil || len(old) != 1 || old[0].ChatID != "old" {
+		t.Fatalf("backfill candidates: %+v, %v", old, err)
 	}
 }

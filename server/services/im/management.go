@@ -172,13 +172,27 @@ func (s *Service) selectConversation(ctx context.Context, binding models.IMBindi
 		if err != nil {
 			return err
 		}
+		if link.BindingID != binding.ID || link.ChatID == "" {
+			return status_error.IMResourceNotFound
+		}
+		allowed, err := s.conversationActorAllowed(ctx, link)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return status_error.IMConfigurationInvalid
+		}
 		release, err := chatstorage.AcquireReferences(s.config.DataDirectory, link.ChatID)
 		if err != nil {
 			return err
 		}
 		defer release()
-		if link.BindingID != binding.ID || link.ChatID == "" {
-			return status_error.IMResourceNotFound
+		exists, err := s.conversationExists(ctx, link)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return status_error.IMConfigurationInvalid
 		}
 	}
 	if binding.ActiveLinkID == linkID {

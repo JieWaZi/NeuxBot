@@ -1,15 +1,23 @@
 import { localizedDateTimeFormat } from "@/shared/i18n/format";
-import { Pencil, Pin, PinOff, Trash2 } from "lucide-react";
+import { MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { useTranslation } from "react-i18next";
 
 import type { MemoryResource } from "../model/types";
 import { cn } from "@/shared/lib/cn";
+import { SettingsCard, SettingsNavigationRow } from "@/modules/settings";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/shared/ui/dropdown-menu";
 import { Button } from "@/shared/ui/button";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
 
 type Props = {
+  compact?: boolean;
   deleting?: boolean;
   items: MemoryResource[];
   onDelete: (memory: MemoryResource) => void;
@@ -21,6 +29,7 @@ type Props = {
 };
 
 export function MemoryList({
+  compact = false,
   deleting = false,
   items,
   onDelete,
@@ -31,6 +40,71 @@ export function MemoryList({
   onToggleCore,
 }: Props) {
   const { t } = useTranslation("memory");
+
+  if (compact) {
+    return (
+      <SettingsCard role="list">
+        {items.map((memory) => {
+          const { title, description } = splitMemoryContent(memory.content);
+          return (
+            <div
+              key={memory.id}
+              role="listitem"
+              className="border-border-subtle border-t first:border-t-0"
+            >
+              <div className="flex min-w-0 items-center gap-1 pr-2">
+                <SettingsNavigationRow
+                  density="compact"
+                  title={<span className="block truncate">{title}</span>}
+                  description={
+                    description ? (
+                      <span className="block truncate">{description}</span>
+                    ) : undefined
+                  }
+                  onClick={() => onEdit(memory)}
+                />
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={title}
+                      data-memory-core-action={memory.id}
+                    >
+                      <MoreHorizontal />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      disabled={pending || !memory.id}
+                      onSelect={() => onToggleCore(memory)}
+                    >
+                      {t(memory.core ? "setRegular" : "setCore")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      variant="destructive"
+                      disabled={deleting}
+                      onSelect={() => onDelete(memory)}
+                    >
+                      {t("forgetAction")}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              {changingId === memory.id && error ? (
+                <p
+                  role="alert"
+                  className="text-destructive type-body px-3 pb-2"
+                >
+                  {localApiErrorMessage(error, t("coreChangeFailed"))}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+      </SettingsCard>
+    );
+  }
 
   return (
     <ol className="@container/memory-list">

@@ -61,8 +61,8 @@ type streamCoverage struct {
 	Binding int64
 	// QuestionsIndexed 表示该 Chat 的原问答事件已纳入定位覆盖。
 	QuestionsIndexed bool
-	// NativeConsumptionIndexed 表示该原生分片已定位单输入的终态。
-	NativeConsumptionIndexed bool
+	// NativeInputsIndexed 表示该原生分片已经为每个已消费输入建立终态定位。
+	NativeInputsIndexed bool
 }
 
 func (streamCoverage) TableName() string { return "conversation_streams" }
@@ -93,6 +93,8 @@ type messageAnchor struct {
 	Kind indexKind
 	// Revision is the greatest producer revision linked to this public message.
 	Revision int64
+	// DisplayThrough is the last public native link folded into this message's display.
+	DisplayThrough int64
 	// History marks an inherited or successfully completed candidate.
 	History bool `gorm:"index:conversation_anchors_history,priority:2"`
 }
@@ -109,6 +111,17 @@ type executionLocator struct {
 }
 
 func (executionLocator) TableName() string { return "conversation_executions" }
+
+type nativeConsumptionLocator struct {
+	// Stream identifies the shard holding the authoritative terminal.
+	Stream int64 `gorm:"primaryKey;autoIncrement:false"`
+	// Adapter identifies the input within its exact native session.
+	Adapter []byte `gorm:"primaryKey"`
+	// Cursor locates the terminal record and permits detecting duplicate consumption claims.
+	Cursor int64 `gorm:"primaryKey;autoIncrement:false"`
+}
+
+func (nativeConsumptionLocator) TableName() string { return "conversation_native_consumptions" }
 
 func openIndexFile(path string) (*gorm.DB, error) {
 	db, err := gorm.Open(glebarez.Open(path), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent), TranslateError: true})
@@ -135,7 +148,7 @@ func migrateIndex(db *gorm.DB) error {
 		return err
 	}
 	// Composite position and digest keys are the table keys, avoiding a second rowid tree.
-	if err := db.Set("gorm:table_options", "WITHOUT ROWID").AutoMigrate(&indexBatch{}, &rowIndex{}, &executionLocator{}, &nativeIdentityLocator{}, &nativeMessageLocator{}, &displayPosition{}); err != nil {
+	if err := db.Set("gorm:table_options", "WITHOUT ROWID").AutoMigrate(&indexBatch{}, &rowIndex{}, &executionLocator{}, &nativeIdentityLocator{}, &nativeMessageLocator{}, &nativeConsumptionLocator{}, &displayPosition{}); err != nil {
 		return err
 	}
 	if err := db.Exec("CREATE INDEX IF NOT EXISTS " + usageTerminalIndex + " ON conversation_positions (stream, cursor) WHERE " + usageTerminalPredicate).Error; err != nil {
@@ -442,7 +455,7 @@ func (i *streamIndex) nativeText(key []byte, message string, includeCommentary b
 	return rows, err
 }
 func clearIndexStream(db *gorm.DB, stream int64) error {
-	for _, table := range []any{&streamCoverage{}, &rowIndex{}, &indexBatch{}, &messageAnchor{}, &executionLocator{}, &nativeIdentityLocator{}, &nativeMessageLocator{}, &displayPosition{}} {
+	for _, table := range []any{&streamCoverage{}, &rowIndex{}, &indexBatch{}, &messageAnchor{}, &executionLocator{}, &nativeIdentityLocator{}, &nativeMessageLocator{}, &nativeConsumptionLocator{}, &displayPosition{}} {
 		if err := db.Where("stream = ?", stream).Delete(table).Error; err != nil {
 			return err
 		}
@@ -477,8 +490,16 @@ func indexRows(db *gorm.DB, stream int64, entries []rowIndex, headers []batchHea
 		if err := db.CreateInBatches(entries, indexWriteBatch).Error; err != nil {
 			return err
 		}
-		if err := indexDisplay(db, stream, entries); err != nil {
-			return err
+		var consumed []nativeConsumptionLocator
+		for _, entry := range entries {
+			for _, adapter := range entry.ConsumedAdapters {
+				consumed = append(consumed, nativeConsumptionLocator{Stream: stream, Adapter: adapter, Cursor: entry.Cursor})
+			}
+		}
+		if len(consumed) > 0 {
+			if err := db.CreateInBatches(consumed, indexWriteBatch).Error; err != nil {
+				return err
+			}
 		}
 	}
 	if len(headers) > 0 {
@@ -669,7 +690,7 @@ func (i *streamIndex) publish(info os.FileInfo, rows []rowIndex, header batchHea
 			coverage := i.coverage
 			if coverage.Stream == 0 {
 				coverage.QuestionsIndexed = public
-				coverage.NativeConsumptionIndexed = !public
+				coverage.NativeInputsIndexed = !public
 				var stale streamCoverage
 				if err := tx.Where("path = ?", coverage.Path).Limit(1).Find(&stale).Error; err != nil {
 					return err
@@ -759,7 +780,7 @@ func (i *streamIndex) hostRows(host string) ([]rowIndex, error) {
 	var rows []rowIndex
 	err := i.query(func(db *gorm.DB) error {
 		return db.Where("stream = ? AND host <> '' AND host = ? AND kind IN ?", i.coverage.Stream, host,
-			[]indexKind{indexInput, indexConsumption}).Find(&rows).Error
+			[]indexKind{indexInput, indexConsumption, indexSteeringDecision}).Find(&rows).Error
 	})
 	return rows, err
 }
@@ -831,10 +852,13 @@ func (i *indexDB) markDirty(path string, dirty bool) {
 	i.dirty[path] = struct{}{}
 }
 
-func (i *indexDB) adapterPositions(ctx context.Context, keys [][]byte) ([]rowIndex, map[int64]string, error) {
+func (i *indexDB) adapterPositions(ctx context.Context, keys [][]byte, epoch *uint64) ([]rowIndex, map[int64]string, error) {
 	var rows []rowIndex
 	paths := make(map[int64]string)
 	err := i.with(ctx, func(db *gorm.DB) error {
+		if epoch != nil && *epoch != i.epoch {
+			return status_error.ChatLogIndexCorrupted
+		}
 		for start := 0; start < len(keys); start += indexReadBatch {
 			end := min(start+indexReadBatch, len(keys))
 			var selected []rowIndex

@@ -4,7 +4,14 @@ import { mainConversationHref } from "@/shared/lib/main-conversation-navigation"
 
 export function workspaceAttentionMainOwner(target: WorkspaceAttentionOpen) {
   if (target?.work.kind !== "main_conversation") return;
-  if (target.channelId) return { kind: "team" as const, id: target.channelId };
+  if (target.channelId)
+    return {
+      kind: "team" as const,
+      id: target.channelId,
+      ...(target.conversationId
+        ? { conversationId: target.conversationId }
+        : {}),
+    };
   if (target.wakerId) return { kind: "waker" as const, id: target.wakerId };
 }
 
@@ -36,19 +43,7 @@ export function workspaceAttentionOpenHref(
         query.set("chat", target.chatId || target.work.id);
         return `/workflows/${target.definitionId}?${query}`;
       }
-      return `${chatHref(target.chatId || target.work.id, target.wakerId ?? "")}${query.size ? `&${query}` : ""}`;
-    case "team_thread":
-      if (!target.channelId) break;
-      if (target.taskId && request) {
-        query.delete("request");
-        query.set("task", target.taskId);
-        if (target.requestFence != null)
-          query.set("fence", String(target.requestFence));
-      } else if (request) {
-        if (target.wakerId) query.set("wakerId", target.wakerId);
-        if (target.chatId) query.set("requestChat", target.chatId);
-      }
-      return `/teams/${target.channelId}/threads/${target.threadId || target.work.id}${query.size ? `?${query}` : ""}`;
+      return `${chatHref(target.chatId || target.work.id, target.wakerId ?? "", target.channelId)}${query.size ? `&${query}` : ""}`;
     case "workflow_run":
       if (request && target.chatId)
         return `${chatHref(target.chatId, target.wakerId ?? "")}&${query}`;

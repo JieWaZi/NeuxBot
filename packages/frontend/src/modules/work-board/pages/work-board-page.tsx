@@ -40,7 +40,7 @@ import {
 
 import { WorkBoardIntro } from "../components/work-board-intro";
 
-const requestStates: readonly string[] = ["approval", "input", "review"];
+const requestStates: readonly string[] = ["approval", "input"];
 const listParameters = [
   "mode",
   "source",
@@ -447,7 +447,6 @@ export function WorkBoardPage() {
                       ].map((value) => ({ value, label: t(value) })),
                       { value: "approval", label: t("pendingApproval") },
                       { value: "input", label: t("pendingInput") },
-                      { value: "review", label: t("pendingReview") },
                       { value: "awaiting_view", label: t("results") },
                     ]}
                   />

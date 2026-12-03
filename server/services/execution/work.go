@@ -106,6 +106,8 @@ type pendingChat struct {
 	hiddenFromWakerHistory bool
 	// wakerID 是新 Chat 永久绑定的伙伴标识。
 	wakerID string
+	// teamID 是新普通 Chat 的团队归属，仅个人 Chat 留空。
+	teamID string
 	// projectID 是选择的项目标识，临时文件夹 Chat 为空。
 	projectID string
 	// projectScope 是主会话选源时已读取的授权目录，普通首发在解析工作区时读取。
@@ -120,6 +122,8 @@ type pendingChat struct {
 
 // pendingMessage 保存尚未被 Runtime 接受、尚未进入权威日志的输入。
 type pendingMessage struct {
+	// builtinMemoryDisabled 保留本轮使用伙伴内置记忆的接纳决定。
+	builtinMemoryDisabled bool
 	// requestedAt 是服务端收到本轮输入的时间，计入资源准备和原生会话初始化耗时。
 	requestedAt int64
 	// automaticRunID 固定服务端编排来源，恢复和重试保持原调用链。
@@ -170,6 +174,8 @@ type pendingMessage struct {
 	admissionBoundary AdmissionBoundary
 	// beforeQueuedNativeCommit 在工作授权已经完成后，为耐久队列记录即将提交原生批次。
 	beforeQueuedNativeCommit func(context.Context) error
+	// mainConversationSteering 允许这个公开默认会话回合接收原生引导。
+	mainConversationSteering bool
 	// toolCapabilities 保存上层入口为本次执行签发的短期内部能力。
 	toolCapabilities []ToolCapability
 	// workflowCreationSessionID 是创作页提供的工作流目标和记录归属。
@@ -577,9 +583,42 @@ func (m *service) startMessage(
 	if err := m.executions.waitForFileSnapshots(ctx, executionContext, reservationChatID, executionID); err != nil {
 		return AcceptedExecution{}, status_error.OperationCanceled
 	}
-	state, err := m.resolveMessageChat(ctx, request, executionID)
+	state, err := m.loadMessageChat(ctx, request, executionID)
 	if err != nil {
 		return AcceptedExecution{}, err
+	}
+	roots := append([]string{state.workspaceDirectory}, state.chat.AdditionalWorkingDirectories...)
+	if err := m.executions.registerExecutionWorktree(ctx, reservationChatID, executionID, roots); err != nil {
+		return AcceptedExecution{}, err
+	}
+	if state.isNew {
+		if err := ensureInitialExecutionWorkspace(state.workspaceDirectory, state.chat.ID, state.chat.WakerID, request.create.executionWorkspaceDirectory != ""); err != nil {
+			return AcceptedExecution{}, status_error.ChatDirectoryOwnershipInvalid
+		}
+	}
+	// 相交的切换结束后再核验原授权路径，避免使用切换中的工作树快照。
+	state, err = availableMessageWorkspace(state, request.message.CodeReferences)
+	if err != nil {
+		return AcceptedExecution{}, err
+	}
+	onboarding := request.message.Actor == constants.WakerOnboardingActor
+	if !isNew && (onboarding || (state.chat.HiddenFromWakerHistory && state.chat.ID == requestidempotency.WakerOnboardingChatID(state.chat.WakerID))) {
+		if onboarding && (state.chat.HiddenFromWakerHistory && request.entryPoint != MainConversationEntryPoint ||
+			!state.chat.HiddenFromWakerHistory && state.chat.ID != requestidempotency.WakerOnboardingChatID(state.chat.WakerID)) {
+			return AcceptedExecution{}, status_error.AgentContextUnauthorized
+		}
+		waker, err := m.wakerController.Get(ctx, state.chat.WakerID)
+		if err != nil {
+			return AcceptedExecution{}, err
+		}
+		pending := waker.OnboardingStatus == constants.WakerOnboardingStatusPending && waker.OnboardingChatID == state.chat.ID
+		if !onboarding && pending {
+			return AcceptedExecution{}, status_error.WakerOnboardingIncomplete
+		}
+		if onboarding && (!pending || state.chat.ActiveExecutionID != "" || (!state.chat.HiddenFromWakerHistory && state.chat.LastEndedExecutionID == "") ||
+			state.chat.LastEndedExecutionID != request.parentExecutionID) {
+			return AcceptedExecution{}, status_error.WakerOnboardingStateChanged
+		}
 	}
 	if request.message.Actor == string(constants.ChannelMessageActorUser) && request.imReplyLinkID == "" {
 		var binding WorkflowTurnBinding
@@ -612,19 +651,6 @@ func (m *service) startMessage(
 		}
 	} else if request.message.Workflow != nil {
 		return AcceptedExecution{}, status_error.WorkflowCapabilityUnsupported
-	}
-	if !isNew && request.message.Actor == constants.WakerOnboardingActor {
-		if state.chat.HiddenFromWakerHistory || state.chat.ID != requestidempotency.WakerOnboardingChatID(state.chat.WakerID) {
-			return AcceptedExecution{}, status_error.AgentContextUnauthorized
-		}
-		waker, err := m.wakerController.Get(ctx, state.chat.WakerID)
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-		if waker.OnboardingStatus != constants.WakerOnboardingStatusPending || waker.OnboardingChatID != state.chat.ID ||
-			state.chat.ActiveExecutionID != "" || state.chat.LastEndedExecutionID == "" || state.chat.LastEndedExecutionID != request.parentExecutionID {
-			return AcceptedExecution{}, status_error.WakerOnboardingStateChanged
-		}
 	}
 	// 普通续聊只在同一 Runtime 中沿用最近有效选择；已接纳配置的空值不再继承默认。
 	config := ExecutionConfiguration{Resolved: request.runtime.ConfigurationResolved, RuntimeID: request.runtime.RuntimeID, AccountID: request.runtime.AccountID, Model: request.runtime.Model, Reasoning: request.runtime.Reasoning, Fast: request.runtime.Fast, PermissionLevel: requiredPermissionLevel}
@@ -660,7 +686,11 @@ func (m *service) startMessage(
 	}
 	// 已有对话的活跃事实来自权威 JSONL；SQLite 只保存可重建查询投影，不能反向阻断新执行。
 	if !state.isNew && state.chat.ActiveExecutionID != "" {
-		return AcceptedExecution{}, status_error.ChatHasActiveExecution
+		// 已持有本次入口占位，旧活跃执行要么正在启动恢复，要么其日志需要隔离。
+		if pendingExecutionRecovery(m.journal, state.chat.ID, state.chat.ActiveExecutionID) {
+			return AcceptedExecution{}, status_error.CreateRequestInProgress
+		}
+		return AcceptedExecution{}, status_error.ChatLogError
 	}
 	// 上下文和附件必须先完整准备，并在权威提交失败时统一回滚。
 	files, err = m.prepareMessageFiles(
@@ -744,6 +774,9 @@ func createRequestContent(request pendingMessage) []interface{} {
 	}
 	if request.create.profileOptimization {
 		content = append(content, map[string]bool{"profileOptimization": true})
+	}
+	if request.create.teamID != "" {
+		content = append(content, map[string]string{"teamId": request.create.teamID})
 	}
 	if request.ticket.Start {
 		content = append(content, map[string]bool{"startWork": true})
@@ -953,12 +986,21 @@ func (f *preparedMessageFiles) rollback() {
 	}
 }
 
-// resolveMessageChat 创建新对话状态，或从权威日志恢复已有对话状态。
+// resolveMessageChat 读取对话并核验当下仍可用的工作范围。
 func (m *service) resolveMessageChat(
 	ctx context.Context,
 	request pendingMessage,
 	executionID string,
 ) (messageChat, error) {
+	state, err := m.loadMessageChat(ctx, request, executionID)
+	if err != nil || state.isNew {
+		return state, err
+	}
+	return availableMessageWorkspace(state, request.message.CodeReferences)
+}
+
+// loadMessageChat 从权威日志恢复已冻结的工作范围，或为首发解析待接纳范围。
+func (m *service) loadMessageChat(ctx context.Context, request pendingMessage, executionID string) (messageChat, error) {
 	if request.chatID != "" {
 		detail, err := m.journal.LoadExecutionContext(ctx, request.chatID)
 		if err != nil {
@@ -975,7 +1017,7 @@ func (m *service) resolveMessageChat(
 		if state.workspaceDirectory == "" {
 			return messageChat{}, status_error.ChatDirectoryOwnershipInvalid
 		}
-		return availableMessageWorkspace(state, request.message.CodeReferences)
+		return state, nil
 	}
 
 	input := request.create
@@ -987,7 +1029,8 @@ func (m *service) resolveMessageChat(
 		return messageChat{}, err
 	}
 	isOnboarding := request.message.Actor == constants.WakerOnboardingActor
-	if isOnboarding != (waker.OnboardingChatID != "" && waker.OnboardingChatID == request.createChatID) {
+	pendingOnboarding := waker.OnboardingStatus == constants.WakerOnboardingStatusPending && waker.OnboardingChatID == request.createChatID
+	if isOnboarding != pendingOnboarding || (isOnboarding && input.hiddenFromWakerHistory && request.entryPoint != MainConversationEntryPoint) {
 		return messageChat{}, status_error.AgentContextUnauthorized
 	}
 	resolvedWorkspace, err := m.resolveNewChatWorkspace(
@@ -1009,9 +1052,6 @@ func (m *service) resolveMessageChat(
 	if input.executionWorkspaceDirectory != "" {
 		workspaceDirectory = input.executionWorkspaceDirectory
 	}
-	if err := ensureInitialExecutionWorkspace(workspaceDirectory, chatID, input.wakerID, input.executionWorkspaceDirectory != ""); err != nil {
-		return messageChat{}, status_error.ChatDirectoryOwnershipInvalid
-	}
 	if input.projectID == "" && input.workingDirectory == "" && len(resolvedWorkspace.additionalDirectories) == 0 {
 		resolvedWorkspace.additionalDirectories = []string{workspaceDirectory}
 	}
@@ -1025,6 +1065,7 @@ func (m *service) resolveMessageChat(
 		HiddenFromWakerHistory:       input.hiddenFromWakerHistory,
 		ID:                           chatID,
 		WakerID:                      input.wakerID,
+		TeamID:                       input.teamID,
 		ProjectID:                    resolvedWorkspace.projectID,
 		ProjectName:                  resolvedWorkspace.projectName,
 		WorkspaceDirectory:           workspaceDirectory,
@@ -1118,7 +1159,7 @@ func (m *service) resolveChatWorkspaceScope(ctx context.Context, input pendingCh
 	}
 	projectScope := input.projectScope
 	if projectScope == nil {
-		projectScope, err = readProjectScope(ctx, m.projectController, input.wakerID, input.projectID)
+		projectScope, err = readProjectScope(ctx, m.projectController, input.projectID)
 		if err != nil {
 			return resolvedChatWorkspace{}, err
 		}
@@ -1192,6 +1233,9 @@ func availableMessageWorkspace(state messageChat, references []CodeReferenceInpu
 		if valid {
 			directories = append(directories, directory)
 			continue
+		}
+		if state.isNew {
+			return messageChat{}, status_error.ProjectSourceUnavailable
 		}
 		for _, reference := range references {
 			if filepath.IsAbs(reference.Path) && pathWithinRoot(directory, reference.Path) {
@@ -1518,6 +1562,7 @@ func startedMessageEvents(
 			Type: constants.ChatEventTypeCreated,
 			Data: marshalData(eventlog.ChatCreatedData{
 				WakerID:            state.chat.WakerID,
+				TeamID:             state.chat.TeamID,
 				ClientRequestID:    request.clientRequestID,
 				ClientRequestHash:  request.clientRequestHash,
 				ProjectID:          state.chat.ProjectID,
@@ -1534,6 +1579,10 @@ func startedMessageEvents(
 			}),
 		})
 	}
+	actor := request.message.Actor
+	if request.ticket.ResumeDelegation {
+		actor = constants.WorkTicketContinuationActor
+	}
 	return append(inputs,
 		eventlog.AppendInput{
 			Type:      constants.ChatEventTypeUserMessageCreated,
@@ -1542,7 +1591,7 @@ func startedMessageEvents(
 				MainConversationTriggerID: mainTriggerID,
 				SubmissionID:              execution.SubmissionID,
 				Role:                      constants.MessageRoleUser,
-				Actor:                     request.message.Actor,
+				Actor:                     actor,
 				Content:                   request.message.Text,
 				AttachmentOnly:            request.message.AttachmentOnly,
 				CodeReferenceOnly:         request.message.CodeReferenceOnly,
@@ -1648,13 +1697,21 @@ func nativeMessage(request pendingMessage, files *preparedMessageFiles) agent.Me
 			Path: runtimeProjectEntryPath(reference.Path, files.projectEntries), StartLine: reference.StartLine, EndLine: reference.EndLine, Content: reference.Content,
 		})
 	}
-	return agent.Message{Text: request.message.Text, Attachments: attachments, CodeReferences: codeReferences}
+	text := request.message.Text
+	if request.ticket.ResumeDelegation {
+		// 接纳回执保留原摘要内容。原生回合只消费委派事件和本轮事实。
+		text = ""
+	}
+	return agent.Message{Text: text, Attachments: attachments, CodeReferences: codeReferences}
 }
 
 // nativeInstructionInputs 分开会话持续使用的规则与本轮事实。
 func nativeInstructionInputs(request pendingMessage, files *preparedMessageFiles) ([]agent.Instruction, []agent.Instruction) {
 	instructions := append([]agent.Instruction(nil), files.instructions...)
 	contextInstructions := slices.Clone(request.contextInstructions)
+	if request.ticket.ResumeDelegation {
+		contextInstructions = append(contextInstructions, delegationWakeContext(request.ticket))
+	}
 	for _, instruction := range request.supplementalInstructions {
 		if instruction.Name == constants.TeamInstructionFileName {
 			// 保留已接纳的角色文本用于去重，把本轮直交模式单独交付给原生层。

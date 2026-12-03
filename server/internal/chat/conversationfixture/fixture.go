@@ -10,6 +10,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/conversation"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
+	"github.com/JieWaZi/acp-go/pkg/acpmeta"
 )
 
 func New(t testing.TB, root string) *conversation.Store {
@@ -104,6 +105,30 @@ func NativeMessage(t testing.TB, store *conversation.Store, chatID, executionID 
 		MessageID: executionID, ExecutionID: executionID, Kind: agent.MessageNativeFragment,
 		Fragments: &positions, Revision: int64(len(parts)),
 	}}
+}
+
+// CommitNativeCompletion 保存已验证的原生终态，模拟宿主在写入业务终态前退出。
+func CommitNativeCompletion(t testing.TB, store *conversation.Store, chatID, executionID, answer string) {
+	t.Helper()
+	ctx := t.Context()
+	session := agent.NativeSessionKey{Provider: constants.RuntimeIDCodex, Subject: "fixture", SessionID: chatID}
+	input := agent.HostInput{
+		Session: session, HostInvocationID: executionID, AdapterInputID: executionID,
+		ExecutionID: executionID, AssistantMessageID: executionID,
+	}
+	if _, err := Commit(ctx, store, chatID, []agent.ConversationChange{
+		{Binding: &agent.NativeBinding{Session: session}}, {Input: &input},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := agent.NativeResultKey{Session: session, InvocationID: executionID}
+	if err := store.CommitNativeResult(ctx, agent.NativeResult{
+		Key: key, StopReason: "end_turn", FinalMessage: &agent.NativeFinalMessage{ID: executionID, Text: answer},
+		Turn: acpmeta.NativeTurn{InvocationID: key.InvocationID, Origin: acpmeta.NativeTurnOriginHost,
+			Status: acpmeta.NativeTurnCompleted, ConsumedInputIDs: []string{input.AdapterInputID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func record(chatID string, sequence, at int64, change agent.ConversationChange) eventlog.Record {

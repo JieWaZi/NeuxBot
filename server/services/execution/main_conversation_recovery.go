@@ -7,85 +7,76 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
-	"github.com/JieWaZi/NeuxBot/server/internal/logx"
-	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
+	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 )
 
-// RecoverDefaultMainWork settles the existing Chat turn using its native result and own publication receipt.
-func RecoverDefaultMainWork(ctx context.Context, journal chatservice.Journal, threads *agent.ThreadLifecycle,
-	store *controllers.MainConversationController, main MainConversationMessages, scope string,
-) error {
-	const batch = 100
-	for after := ""; ; {
-		sources, err := store.ActiveScopedSources(ctx, scope, after, batch)
-		if err != nil {
-			return err
-		}
-		for _, source := range sources {
-			after = source.ID
-			err := recoverDefaultMainTurn(ctx, journal, threads, store, main, source)
-			if unavailableRecoveryExecution(err) {
-				logx.Warnf("read main conversation recovery evidence: chat_id=%s execution_id=%s error=%v", source.ID, source.ActiveExecutionID, err)
-				continue
-			}
-			if err != nil {
-				return err
-			}
-		}
-		if len(sources) < batch {
-			return nil
-		}
-	}
+// SourceRecovery 是普通 Chat 结算前核对工单与默认主会话交付的依赖。
+type SourceRecovery struct {
+	// StorageRoot 定位原工作来源的受管日志和操作门。
+	StorageRoot string
+	// Threads 用原生记录核对确切输入和输出。
+	Threads *agent.ThreadLifecycle
+	// Tickets 核对与当前执行绑定的工单接纳。
+	Tickets *workticket.Service
+	// MainSources 读取默认主会话来源绑定。
+	MainSources *controllers.MainConversationController
+	// MainMessages 发布主会话答复与工单报告。
+	MainMessages MainConversationMessages
+	// DefaultMainScope 标识可自动发布答复的默认来源。
+	DefaultMainScope string
+	// ReconcileSteering 在共享答复前发布已被同轮接受的输入。
+	ReconcileSteering func(context.Context, string, string) error
 }
 
-func recoverDefaultMainTurn(ctx context.Context, journal chatservice.Journal, threads *agent.ThreadLifecycle,
-	store *controllers.MainConversationController, main MainConversationMessages, source models.Chat,
-) error {
-	row, err := journal.ReadExecution(ctx, source.ID, source.ActiveExecutionID)
-	if err != nil || workTicketTerminal(row.Status) {
-		return err
+// Recover 在宿主中断结算前确认原领域归属并交付确切结果。
+func (r SourceRecovery) Recover(ctx context.Context, journal chatservice.Journal, source models.Chat, input eventlog.ExecutionCreatedData) (*eventlog.ExecutionFinishedData, bool, error) {
+	finished, handled, err := recoverWorkTicketSource(ctx, r.StorageRoot, journal, r.Threads, r.Tickets, r.MainMessages, source, input)
+	if err != nil || handled {
+		return finished, handled, err
 	}
-	complete, answer, err := threads.RecoverCompletedAnswer(ctx, source.ID, row.ID)
+	if !source.HiddenFromWakerHistory || r.MainSources == nil {
+		return nil, false, nil
+	}
+	return r.recoverDefaultMainSource(ctx, source)
+}
+
+func (r SourceRecovery) recoverDefaultMainSource(ctx context.Context, source models.Chat) (*eventlog.ExecutionFinishedData, bool, error) {
+	work, found, err := r.MainSources.FindWork(ctx, source.ID)
+	if err != nil || !found || work.ScopeKey != r.DefaultMainScope {
+		return nil, false, err
+	}
+	executionID := source.ActiveExecutionID
+	complete, answer, err := r.Threads.RecoverCompletedAnswer(ctx, source.ID, executionID)
+	if util.HasStatusCode(err, status_error.ChatLogNativeOutcomePending) {
+		return nil, true, nil
+	}
 	if err != nil || !complete {
-		return err
+		return nil, true, err
 	}
-	work, err := store.Work(ctx, source.ID)
-	if err != nil {
-		return err
-	}
-	origin, found, err := store.FindMessage(ctx, work.ConversationID, row.ID)
-	if err != nil {
-		return err
-	}
-	if found && (origin.Role != string(constants.MessageRoleUser) || origin.SourceChatID != source.ID || origin.SourceExecutionID != row.ID) {
-		return status_error.ChatLogCorrupted
-	}
-	ctx, release := events.HoldCommitEvents(ctx)
-	defer release()
-	eventType := constants.ChatEventTypeExecutionCompleted
-	finished := eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCompleted}
-	if found {
-		posts, err := store.WorkPublications(ctx, work, []string{row.ID})
-		if err != nil {
-			return err
-		}
-		if len(posts) == 0 {
-			if answer == "" {
-				eventType = constants.ChatEventTypeExecutionFailed
-				finished = eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusFailed, ErrorCode: status_error.RuntimeExecutionFailed.Key(),
-					FailureCode: constants.RuntimeFailureCodeEventDelivery, ErrorMessageSource: constants.ErrorMessageSourceLocalized}
-			} else if _, _, err := main.PublishWithReceipt(ctx, source.ID, row.ID, "\x00final-answer", answer, origin.ID); err != nil {
-				return err
+	if r.ReconcileSteering != nil {
+		if err := r.ReconcileSteering(ctx, source.ID, executionID); err != nil {
+			if ctx.Err() != nil || isRetryableExecutionSettlement(err) ||
+				util.HasStatusCode(err, status_error.ChatLogCorrupted) || util.HasStatusCode(err, status_error.ChatLogIndexCorrupted) {
+				return nil, true, err
 			}
+			finished := conversationReplyDeliveryFailure()
+			return &finished, true, nil
 		}
 	}
-	terminal, err := journal.CommitTerminal(ctx, chatservice.TerminalFact{Execution: row,
-		Type: eventType, Status: finished.Status, ErrorCode: finished.ErrorCode, Data: marshalData(finished)})
-	if err == nil {
-		journal.PublishTerminal(terminal)
+	origin, err := r.MainSources.FindWorkflowInput(ctx, work.ConversationID, source.ID, executionID)
+	if err != nil && !util.HasStatusCode(err, status_error.ChatReplyTargetUnavailable) {
+		return nil, true, err
 	}
-	return err
+	finished := eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCompleted}
+	if err := deliverDefaultMainAnswer(ctx, r.MainMessages, source.ID, executionID, origin.ID, func(context.Context) (string, error) { return answer, nil }); err != nil {
+		if ctx.Err() != nil || isRetryableExecutionSettlement(err) {
+			return nil, true, err
+		}
+		finished = conversationReplyDeliveryFailure()
+	}
+	return &finished, true, nil
 }

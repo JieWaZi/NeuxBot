@@ -62,9 +62,10 @@ func TestOrdinaryChatContinuesTransferredTicketFromOriginalAndReportQuotes(t *te
 	wait(func() bool { return !global.ExecutionService.IsExecutionActive(originID, original.Execution.ID) })
 	request, _ := gin.CreateTestContext(httptest.NewRecorder())
 	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+	generation := readTicket().Generation
 	rawReceipt, err := (&work_tickets.TransferWorkTicket{TicketID: ticketID, Body: work_tickets.TransferWorkTicketRequest{
 		OriginKind: string(address.Kind), OriginID: address.ID, TargetKind: "waker", TargetID: targetOwner,
-		ExpectedGeneration: readTicket().Generation, RequestID: "ordinary-transfer-handoff", Content: "fixture explicit completed",
+		ExpectedGeneration: &generation, RequestID: "ordinary-transfer-handoff", Content: "fixture explicit completed",
 	}}).Output(request)
 	if err != nil {
 		t.Fatal(err)

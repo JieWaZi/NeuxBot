@@ -31,6 +31,9 @@ func (s *Store) ListChatIDs() ([]string, error) {
 	return s.catalog.ListChatIDs(), nil
 }
 
+// KnownChatIDs 返回已发现的日志和由同一 Store 提交时登记的 Chat，不重新扫描目录。
+func (s *Store) KnownChatIDs() []string { return s.catalog.ListChatIDs() }
+
 // ListThreadChatIDs discovers the member chats owned by one team aggregate.
 func (s *Store) ListThreadChatIDs(threadID string) ([]string, error) {
 	if threadID == "" {

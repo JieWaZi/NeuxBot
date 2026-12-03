@@ -1,4 +1,14 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  conversationKeyParts,
+  conversationRequest,
+} from "@/shared/lib/main-conversation-navigation";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { getChannelOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import {
   sendMainConversationMessage,
@@ -12,6 +22,11 @@ import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { refreshQueryFromEvent } from "@/shared/api/use-query-events";
 import {
   authorizedSourceChat,
+  canProjectConversationReceipt,
+  captureConversationCommand,
+  conversationAccessError,
+  conversationRevokedAt,
+  hasConversationCommandAccess,
   mainConversationOptions,
   sourceHistoryOptions,
   sourceScopeOptions,
@@ -30,7 +45,11 @@ import type {
   BotChatMessage,
   ChatReplyReference,
 } from "../runtime/chat-projection";
-import type { ChatCodeReference } from "../runtime/chat-queue-store";
+import {
+  useChatQueueStore,
+  useScopedComposerSubmissions,
+  type ChatCodeReference,
+} from "../runtime/chat-queue-store";
 import { ChatComposerPanel } from "./chat-composer-panel";
 import { dismissExecutionFailure } from "./chat-error-card";
 
@@ -38,7 +57,7 @@ type Props = {
   subject: ConversationSubject;
   conversationId?: string;
   reply?: ChatReplyReference;
-  contextReplyId?: string;
+  defaultConversation?: boolean;
   replyHasTicket?: boolean;
   setReply?: (reply: ChatReplyReference | undefined) => void;
   /** 公开输入引用的原工作，或当前正在查看的工作会话。 */
@@ -54,12 +73,12 @@ type Props = {
 };
 const clearNoReply = () => {};
 
-/** 两个入口共用聊天编辑器，仅按当前视图选择接纳回址。 */
+/** 主会话及其来源共用聊天编辑器，按当前视图选择接纳回址。 */
 export function MainConversationComposer({
   subject,
   conversationId,
   reply,
-  contextReplyId,
+  defaultConversation = false,
   replyHasTicket = false,
   setReply = clearNoReply,
   replySourceId,
@@ -73,6 +92,7 @@ export function MainConversationComposer({
   ready,
 }: Props) {
   const client = useQueryClient();
+  const [mentionedMember, setMentionedMember] = useState<string>();
   const sourceId = workChatId || replySourceId;
   const source = useQuery({
     ...sourceScopeOptions(subject, sourceId ?? ""),
@@ -81,21 +101,111 @@ export function MainConversationComposer({
   });
   const chat = sourceChat ?? source.data;
   const sessionSource = sourceId
-    ? authorizedSourceChat(sourceId, chat, source.error)
+    ? authorizedSourceChat(
+        sourceId,
+        chat,
+        sourceChat ? undefined : source.error,
+      )
     : undefined;
   const isTeam = subject.subjectType === "team";
   const team = useQuery({
     ...getChannelOptions({ path: { channelId: subject.subjectId } }),
     enabled: active && isTeam,
   });
+  const allowMemberMention = isTeam && !workChatId && !defaultConversation;
+  const memberWakerId = allowMemberMention ? mentionedMember : undefined;
   const wakerId =
+    memberWakerId ||
     chat?.wakerId ||
     (isTeam ? team.data?.channel?.leadWakerId : subject.subjectId) ||
     "";
   const member = team.data?.members?.find((item) => item.waker?.id === wakerId);
+  const mainScopeKey = `main:${conversationKeyParts(subject).join(":")}`;
   const scopeKey = workChatId
     ? `source:${workChatId}`
-    : `main:${subject.subjectType}:${subject.subjectId}`;
+    : defaultConversation
+      ? `${mainScopeKey}:default`
+      : mainScopeKey;
+  const request = conversationRequest(subject);
+  const publicOptions = mainConversationOptions(subject, defaultConversation);
+  const workOptions = sourceHistoryOptions(subject, workChatId ?? "");
+  const { queryKey } = publicOptions;
+  const sourceKey = workChatId ? workOptions.queryKey : undefined;
+  const publicHistory = useInfiniteQuery({
+    ...publicOptions,
+    enabled: false,
+  }).data;
+  const workHistory = useInfiniteQuery({
+    ...workOptions,
+    enabled: false,
+  }).data;
+  const revokedAt = Math.max(
+    conversationRevokedAt(publicHistory?.pages[0]),
+    conversationRevokedAt(workHistory?.pages[0]),
+  );
+  const queueKey = revokedAt
+    ? `composer:${scopeKey}:access:${revokedAt}`
+    : `composer:${scopeKey}`;
+  const queue = useChatQueueStore();
+  const submissions = useScopedComposerSubmissions(queueKey);
+  useEffect(() => {
+    let active = true;
+    async function reconcile() {
+      const actualConversationId =
+        conversationId ?? publicHistory?.pages[0]?.id;
+      for (const { submissionId } of submissions) {
+        const id = await mainConversationInputId(
+          actualConversationId,
+          submissionId,
+        );
+        if (!active) return;
+        const committedInSource = workHistory?.pages.some(({ resources }) =>
+          resources?.some(
+            (row) => row.role === "user" && row.submissionId === submissionId,
+          ),
+        );
+        const queuedInSource = workHistory?.pages[0]?.pendingInputs?.some(
+          (row) => row.id === id,
+        );
+        const committedInPublic =
+          !privateContinuation &&
+          publicHistory?.pages.some(({ messages }) =>
+            messages?.some(
+              (row) =>
+                row.role === "user" &&
+                row.id === id &&
+                (!workChatId || row.sourceChatId === workChatId),
+            ),
+          );
+        const queuedInPublic =
+          !privateContinuation &&
+          publicHistory?.pages[0]?.pendingInputs?.some(
+            (row) =>
+              row.id === id && (!workChatId || row.workChatId === workChatId),
+          );
+        if (
+          committedInSource ||
+          queuedInSource ||
+          committedInPublic ||
+          queuedInPublic
+        )
+          queue.confirmScopedSubmission(queueKey, submissionId);
+      }
+    }
+    if (submissions.length) void reconcile();
+    return () => {
+      active = false;
+    };
+  }, [
+    conversationId,
+    privateContinuation,
+    publicHistory,
+    queue,
+    queueKey,
+    submissions,
+    workChatId,
+    workHistory,
+  ]);
   const updateModel = useMutation({
     scope: { id: scopeKey },
     mutationFn: async ({
@@ -105,38 +215,110 @@ export function MainConversationComposer({
       chatId: string;
       model: string;
     }) => {
-      await setMainConversationSourceModel({
-        path: { ...subject, workChatId: chatId },
+      const { queryKey } = sourceHistoryOptions(subject, chatId);
+      const seed = client.getQueryState(queryKey);
+      const command = captureConversationCommand(client, queryKey);
+      const parentKey = publicOptions.queryKey;
+      const parentSeed = client.getQueryState(parentKey);
+      const parentCommand = captureConversationCommand(client, parentKey);
+      const denied =
+        conversationAccessError(
+          parentSeed?.data?.pages[0],
+          parentSeed?.error,
+        ) ?? conversationAccessError(seed?.data?.pages[0], seed?.error);
+      if (denied) throw denied;
+      const { data } = await setMainConversationSourceModel({
+        ...request,
+        path: { ...request.path, workChatId: chatId },
         body: { model },
+        signal: AbortSignal.timeout(30_000),
         throwOnError: true,
       });
-      await refreshQueryFromEvent(
-        client,
-        sourceHistoryOptions(subject, chatId).queryKey,
+      const { change, selectedModel } = data;
+      const currentVersion = client.getQueryState(queryKey)?.dataUpdateCount;
+      const parentAuthorized = hasConversationCommandAccess(
+        client.getQueryData(parentKey)?.pages[0],
+        parentCommand,
       );
+      // 保存回执已包含新配置。读回只补齐来源历史，不占用发送入口。
+      client.setQueryData(queryKey, (current) => {
+        const head = current?.pages[0];
+        if (
+          !current ||
+          !head ||
+          !parentAuthorized ||
+          !hasConversationCommandAccess(head, command)
+        )
+          return undefined;
+        const changes = head.modelChanges ?? [];
+        const sequence = change?.sequence ?? 0;
+        const superseded = sequence
+          ? (head.latestSequence ?? 0) >= sequence ||
+            changes.some((row) => (row.sequence ?? 0) > sequence)
+          : currentVersion !== seed?.dataUpdateCount;
+        if (superseded && !change) return undefined;
+        return {
+          ...current,
+          pages: [
+            {
+              ...head,
+              selectedModel: superseded
+                ? head.selectedModel
+                : (selectedModel ?? model),
+              modelChanges:
+                change && !changes.some((row) => row.sequence === sequence)
+                  ? [...changes, change]
+                  : changes,
+            },
+            ...current.pages.slice(1),
+          ],
+        };
+      });
+      void refreshQueryFromEvent(client, queryKey).catch(() => {});
     },
   });
   const send = useMutation({
-    mutationKey: conversationSubmissionKey(subject),
+    mutationKey: conversationSubmissionKey(subject, defaultConversation),
     mutationFn: async ({
-      request: { message, submissionId, replyId, historySourceChatId },
+      request: {
+        message,
+        submissionId,
+        replyId,
+        historySourceChatId,
+        memberWakerId,
+        workspace,
+      },
       preview,
+      signal,
+      publicCommand,
+      sourceCommand,
     }: MainConversationSubmission) => {
-      const { queryKey } = mainConversationOptions(subject);
-      const sourceKey = workChatId
-        ? sourceHistoryOptions(subject, workChatId).queryKey
-        : undefined;
+      signal?.throwIfAborted();
+      const publicAccess = client.getQueryState(queryKey);
+      const sourceAccess = sourceKey && client.getQueryState(sourceKey);
+      const denied =
+        conversationAccessError(
+          publicAccess?.data?.pages[0],
+          publicAccess?.error,
+        ) ??
+        conversationAccessError(
+          sourceAccess?.data?.pages[0],
+          sourceAccess?.error,
+        );
+      if (denied) throw denied;
       let receipt: PublicMessage | undefined;
       let queued: PendingMainConversationInput | undefined;
       try {
         if (workChatId) {
           const response = await sendMainConversationSourceMessage(
             withLocalErrorSurface({
-              path: { ...subject, workChatId },
+              ...request,
+              path: { ...request.path, workChatId },
               ...(historySourceChatId
-                ? { query: { switchSession: true } }
+                ? { query: { ...request.query, switchSession: true } }
                 : {}),
               body: { ...message, submissionId, replyToMessageId: replyId },
+              signal,
               throwOnError: true,
             }),
           );
@@ -147,13 +329,17 @@ export function MainConversationComposer({
         } else {
           const response = await sendMainConversationMessage(
             withLocalErrorSurface({
-              path: subject,
+              ...request,
               body: {
                 message,
                 submissionId,
                 replyToMessageId: replyId,
+                ...(memberWakerId ? { memberWakerId } : {}),
+                ...(defaultConversation ? { defaultConversation: true } : {}),
                 ...(historySourceChatId ? { historySourceChatId } : {}),
+                ...workspace,
               },
+              signal,
               throwOnError: true,
             }),
           );
@@ -161,6 +347,7 @@ export function MainConversationComposer({
           queued = response.data.queuedInput;
         }
       } catch (error) {
+        if (signal?.aborted) throw error;
         if (sourceKey && privateContinuation) {
           const pages = client.getQueryData(sourceKey)?.pages;
           if (
@@ -190,17 +377,31 @@ export function MainConversationComposer({
         }
         if (!queued) throw error;
       }
+      signal?.throwIfAborted();
+      const currentSource =
+        sourceKey && client.getQueryData(sourceKey)?.pages[0];
+      const currentPublic = client.getQueryData(queryKey)?.pages[0];
+      const sourceAuthorized =
+        !sourceCommand ||
+        hasConversationCommandAccess(currentSource, sourceCommand);
+      const publicAuthorized = hasConversationCommandAccess(
+        currentPublic,
+        publicCommand,
+      );
+      if (!sourceAuthorized || !publicAuthorized) receipt = undefined;
       if (queued) {
         const input = queued;
-        if (sourceKey && input.privateSource) {
+        if (sourceKey && input.privateSource && sourceCommand) {
           client.setQueryData(sourceKey, (current) => {
-            if (!current) return current;
-            const first = current.pages[0];
+            const first = current?.pages[0];
             if (
+              !current ||
               !first ||
+              !publicAuthorized ||
+              !canProjectConversationReceipt(first, sourceCommand) ||
               first.pendingInputs?.some(({ id }) => id === input.id)
             )
-              return current;
+              return undefined;
             return {
               ...current,
               pages: [
@@ -213,43 +414,52 @@ export function MainConversationComposer({
             };
           });
         } else {
-          receipt = pendingMainConversationMessage(input, conversationId);
-          client.setQueryData(queryKey, (current) => {
-            if (!current) return current;
-            const first = current.pages[0];
-            if (
-              !first ||
-              current.pages.some((page) =>
-                page.messages?.some((row) => row.id === input.id),
-              ) ||
-              first.pendingInputs?.some((row) => row.id === input.id)
-            )
-              return current;
-            return {
-              ...current,
-              pages: [
-                {
-                  ...first,
-                  pendingInputs: [...(first.pendingInputs ?? []), input],
-                },
-                ...current.pages.slice(1),
-              ],
-            };
-          });
+          receipt = undefined;
+          if (
+            sourceAuthorized &&
+            canProjectConversationReceipt(currentPublic, publicCommand)
+          ) {
+            receipt = pendingMainConversationMessage(input, conversationId);
+            client.setQueryData(queryKey, (current) => {
+              const first = current?.pages[0];
+              if (
+                !current ||
+                !first ||
+                !canProjectConversationReceipt(first, publicCommand) ||
+                current.pages.some((page) =>
+                  page.messages?.some((row) => row.id === input.id),
+                ) ||
+                first.pendingInputs?.some((row) => row.id === input.id)
+              )
+                return undefined;
+              return {
+                ...current,
+                pages: [
+                  {
+                    ...first,
+                    pendingInputs: [...(first.pendingInputs ?? []), input],
+                  },
+                  ...current.pages.slice(1),
+                ],
+              };
+            });
+          }
         }
       }
       const historyUpdates =
         client.getQueryState(queryKey)?.dataUpdateCount ?? 0;
       const affectedSource = workChatId ?? queued?.workChatId;
-      const affected = affectedSource
-        ? [queryKey, sourceHistoryOptions(subject, affectedSource).queryKey]
-        : [queryKey];
-      const refresh = Promise.all(
-        affected.map((key) =>
-          refreshQueryFromEvent(client, key).catch(() => {}),
-        ),
-      );
-      if (!queued) await refresh;
+      const refreshKeys = [
+        queryKey,
+        ...(defaultConversation
+          ? [mainConversationOptions(subject).queryKey]
+          : []),
+        ...(affectedSource
+          ? [sourceHistoryOptions(subject, affectedSource).queryKey]
+          : []),
+      ];
+      for (const key of refreshKeys)
+        void refreshQueryFromEvent(client, key).catch(() => {});
       return { receipt, historyUpdates };
     },
   });
@@ -260,6 +470,25 @@ export function MainConversationComposer({
         codeReferenceRequest={codeReferenceRequest}
         wakerId={wakerId}
         active={active}
+        composerMembers={
+          allowMemberMention
+            ? team.data?.members?.flatMap(({ waker }) =>
+                waker?.id && waker.name
+                  ? [
+                      {
+                        id: waker.id,
+                        name: waker.name,
+                        avatar: waker.avatar,
+                        isLead: waker.id === team.data?.channel?.leadWakerId,
+                      },
+                    ]
+                  : [],
+              )
+            : undefined
+        }
+        onMemberMentionChange={
+          allowMemberMention ? setMentionedMember : undefined
+        }
         defaults={
           member
             ? {
@@ -285,8 +514,7 @@ export function MainConversationComposer({
         isSendDisabled={
           !ready ||
           !wakerId ||
-          Boolean(sourceId && !chat) ||
-          send.isPending ||
+          Boolean(workChatId && !sessionSource) ||
           updateModel.isPending
         }
         onSourceModelChange={
@@ -295,6 +523,7 @@ export function MainConversationComposer({
             : undefined
         }
         conversation={{
+          submissionQueueKey: queueKey,
           reply,
           setReply,
           source: chat,
@@ -302,9 +531,14 @@ export function MainConversationComposer({
           executionFailure,
           view: workChatId ? "source" : "main",
           fixedMember: isTeam,
+          independentTeam:
+            isTeam &&
+            Boolean(subject.conversationId) &&
+            !workChatId &&
+            !defaultConversation,
         }}
         workTicketTransfer={
-          active && !workChatId && conversationId
+          active && !workChatId && !defaultConversation && conversationId
             ? {
                 origin: { originKind: "main", originId: conversationId },
                 replyHasTicket,
@@ -317,14 +551,23 @@ export function MainConversationComposer({
             : undefined
         }
         onAccepted={() => {}}
-        prepareSubmission={(message) => {
+        prepareSubmission={(message, _targetChatId, workspace) => {
           const submissionId = crypto.randomUUID();
           const failureId =
             executionFailure?.executionId || executionFailure?.id;
           const request = {
             message,
             submissionId,
-            replyId: reply?.messageId ?? contextReplyId,
+            replyId: reply?.messageId,
+            memberWakerId,
+            workspace:
+              workspace?.type === "project"
+                ? { projectId: workspace.projectId }
+                : workspace?.type === "folder"
+                  ? { workingDirectory: workspace.path }
+                  : workspace?.type === "managed"
+                    ? { useManagedWorkspace: true }
+                    : undefined,
             historySourceChatId: message.startNewSession
               ? sessionSource?.id
               : undefined,
@@ -339,7 +582,7 @@ export function MainConversationComposer({
             hasUnconfirmedReceipt: () => receipt === "unknown",
             canReturnToDraft: () => receipt === "preparation-failed",
             confirmRejected: () => !receipt || receipt === "rejected",
-            accept: async (userMessage) => {
+            accept: async (userMessage, signal) => {
               const preview =
                 userMessage && !privateContinuation
                   ? await mainConversationUserPreview(
@@ -348,15 +591,33 @@ export function MainConversationComposer({
                       userMessage,
                       workChatId,
                       request.replyId,
+                      request.memberWakerId,
                     )
                   : undefined;
+              signal?.throwIfAborted();
+              const markReceiptUnconfirmed = () => {
+                receipt = "unknown";
+              };
+              // 只有已经开始提交的输入在截止后仍需核对原接纳结果。
+              signal?.addEventListener("abort", markReceiptUnconfirmed, {
+                once: true,
+              });
               try {
-                await send.mutateAsync({ request, preview });
+                await send.mutateAsync({
+                  request,
+                  preview,
+                  signal,
+                  publicCommand: captureConversationCommand(client, queryKey),
+                  sourceCommand: sourceKey
+                    ? captureConversationCommand(client, sourceKey)
+                    : undefined,
+                });
+                signal?.throwIfAborted();
                 receipt = undefined;
                 return { published: true };
               } catch (error) {
                 // 本次准备失败无法证明之前丢失回执的尝试没有接纳。
-                if (receipt === "unknown") throw error;
+                if (signal?.aborted || receipt === "unknown") throw error;
                 const status =
                   error instanceof ApiError ? error.status : undefined;
                 const key =
@@ -364,9 +625,10 @@ export function MainConversationComposer({
                     ? applicationErrorKey(error.code)
                     : undefined;
                 if (
-                  status === 500 &&
-                  (key === "RuntimeSessionStartFailed" ||
-                    key === "RuntimeSessionRestoreFailed")
+                  key === "RuntimeSessionPreparationTimeout" ||
+                  (status === 500 &&
+                    (key === "RuntimeSessionStartFailed" ||
+                      key === "RuntimeSessionRestoreFailed"))
                 ) {
                   receipt = "preparation-failed";
                 } else if (
@@ -381,6 +643,8 @@ export function MainConversationComposer({
                   receipt = "unknown";
                 }
                 throw error;
+              } finally {
+                signal?.removeEventListener("abort", markReceiptUnconfirmed);
               }
             },
           };

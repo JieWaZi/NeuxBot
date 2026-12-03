@@ -3,9 +3,7 @@ package channels
 import (
 	"strings"
 
-	"github.com/JieWaZi/NeuxBot/server/apis/uploads"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
-	"github.com/JieWaZi/NeuxBot/server/global"
 	channelservice "github.com/JieWaZi/NeuxBot/server/services/channel"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/gin-gonic/gin"
@@ -59,23 +57,7 @@ func (c *CreateChannelThread) Validate(*gin.Context) error {
 	return nil
 }
 
-// Output 首次发送时才建立团队对话和全部成员独立 Chat。
-// [MessageAttachmentInvalid][40000000017][消息附件不合法或不可读取]
-func (c *CreateChannelThread) Output(ctx *gin.Context) (interface{}, error) {
-	result, err := global.ChannelService.SubmitMessage(ctx, channelservice.SubmitMessageInput{Create: &channelservice.CreateThreadInput{
-		ChannelID:        c.ChannelID,
-		ClientRequestID:  c.Body.ClientRequestID,
-		ProjectID:        c.Body.ProjectID,
-		WorkingDirectory: c.Body.WorkingDirectory,
-		MentionWakerID:   c.Body.MentionWakerID,
-		MemberConfigs:    memberExecutionConfigInputs(c.Body.MemberConfigs),
-		Input:            c.Body.workInput(),
-		ClaimAttachments: func(input *execution.WorkInput) (func(bool), error) {
-			return uploads.ClaimWork(ctx, input)
-		},
-	}})
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	return *result.Thread, nil
+// Output 拒绝旧线程首发。团队新会话由共用 Chat 入口接纳。
+func (c *CreateChannelThread) Output(*gin.Context) (interface{}, error) {
+	return channelservice.ThreadResult{}, status_error.AgentOperationForbidden
 }

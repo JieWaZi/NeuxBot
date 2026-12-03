@@ -35,7 +35,7 @@ export function ResourceListItem({
   to?: string;
   onClick?: () => void;
   descriptionLines?: 1 | 2;
-  headingLevel?: 2 | 3;
+  headingLevel?: 2 | 3 | 4;
   label: string;
   metadata?: ReactNode;
   footer?: ReactNode;
@@ -45,7 +45,7 @@ export function ResourceListItem({
   appearance?: "card" | "row";
 }) {
   const location = useLocation();
-  const Heading = headingLevel === 3 ? "h3" : "h2";
+  const Heading = `h${headingLevel}` as const;
   const hitProps = {
     "aria-label": label,
     title: [title, description].filter(Boolean).join("\n"),

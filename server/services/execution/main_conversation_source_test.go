@@ -240,7 +240,7 @@ func TestMainProjectScopeSurvivesProjectEdits(t *testing.T) {
 	manager := newMessageTestService(t, t.TempDir())
 	core := manager.execution.(*service)
 	ctx := t.Context()
-	project := models.Project{ID: "project", WakerID: "waker-1", Name: "initial"}
+	project := models.Project{ID: "project", Name: "initial"}
 	if err := manager.projects.Create(ctx, project); err != nil {
 		t.Fatal(err)
 	}
@@ -262,14 +262,14 @@ func TestMainProjectScopeSurvivesProjectEdits(t *testing.T) {
 	}
 	capture := func() *MainProjectScope {
 		t.Helper()
-		scope, err := CaptureMainProjectScope(ctx, manager.projects, core.onboardingTransactions, project.WakerID, project.ID)
+		scope, err := CaptureMainProjectScope(ctx, manager.projects, core.onboardingTransactions, project.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return scope
 	}
-	if _, err := CaptureMainProjectScope(ctx, manager.projects, core.onboardingTransactions, "another-partner", project.ID); !util.HasStatusCode(err, status_error.ProjectNotFound) {
-		t.Fatalf("granted another partner's project: %v", err)
+	if _, err := CaptureMainProjectScope(ctx, manager.projects, core.onboardingTransactions, "missing-project"); !util.HasStatusCode(err, status_error.ProjectNotFound) {
+		t.Fatalf("granted a missing project: %v", err)
 	}
 	original := capture()
 	project.Name = "renamed"
@@ -303,7 +303,7 @@ func TestMainProjectScopeSurvivesProjectEdits(t *testing.T) {
 	}
 	id := util.New()
 	accepted, err := core.Start(ctx, WorkIntent{
-		Chat:        ChatTarget{ChatID: id, MainConversationSource: &CreateChatSpec{WakerID: project.WakerID, ProjectID: project.ID, ProjectScope: original}},
+		Chat:        ChatTarget{ChatID: id, MainConversationSource: &CreateChatSpec{WakerID: "waker-1", ProjectID: project.ID, ProjectScope: original}},
 		Input:       WorkInput{Actor: "user", Content: "check this project", SubmissionID: "frozen-project"},
 		Options:     WorkOptions{RuntimeID: "codex", EntryPoint: MainConversationEntryPoint, PermissionLevel: constants.PermissionLevelAuto},
 		ExecutionID: util.New(), Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
@@ -319,6 +319,24 @@ func TestMainProjectScopeSurvivesProjectEdits(t *testing.T) {
 	if !slices.Equal(accepted.Chat.AdditionalWorkingDirectories, []string{oldRoot.Path}) ||
 		len(state.ProjectSources) != 1 || state.ProjectSources[0].SourcePath != oldRoot.Path || !state.ProjectSources[0].LoadInstructions {
 		t.Fatalf("first turn used the edited project: %+v %+v", accepted.Chat.AdditionalWorkingDirectories, state.ProjectSources)
+	}
+	if err := manager.wakers.Create(ctx, models.Waker{ID: "waker-2", Name: "另一个伙伴"}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := core.Start(ctx, WorkIntent{
+		ClientRequestID: "second-partner-project",
+		Chat:            ChatTarget{Create: &CreateChatSpec{WakerID: "waker-2", ProjectID: project.ID}},
+		Input:           WorkInput{Actor: "user", Content: "check the same workspace project"},
+		Options:         WorkOptions{RuntimeID: "codex", PermissionLevel: constants.PermissionLevelAuto},
+		Admission:       constants.ExecutionAdmissionCommitBeforeDispatch,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForChatTerminal(t, manager, other.Chat.ID)
+	if other.Chat.WakerID != "waker-2" || other.Chat.ProjectID != project.ID ||
+		!slices.Equal(other.Chat.AdditionalWorkingDirectories, []string{newRoot.Path, oldRoot.Path}) {
+		t.Fatalf("second partner did not execute with the same project and current directory scope: %+v", other.Chat)
 	}
 }
 

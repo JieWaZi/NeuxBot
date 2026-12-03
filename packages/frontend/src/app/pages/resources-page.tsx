@@ -1,7 +1,7 @@
 import { PartnerPicker, WakerDetailLayout } from "@/modules/waker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Package, Sparkles, Cable, Plus } from "lucide-react";
-import { useState } from "react";
+import { useState, type ChangeEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useLocation,
@@ -48,8 +48,12 @@ import {
 
 type Installation = { kind: "skill" | "connector"; id: string; name: string };
 export function ResourcesPage() {
-  const { t } = useTranslation("plugin");
   const { wakerId = "" } = useParams();
+  return <ResourcesContent wakerId={wakerId} />;
+}
+
+function ResourcesContent({ wakerId }: { wakerId: string }) {
+  const { t } = useTranslation("plugin");
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -64,7 +68,10 @@ export function ResourcesPage() {
   const skillLibraryParams = new URLSearchParams(params);
   skillLibraryParams.delete("skillCategory");
   skillLibraryParams.delete("source");
-  const skillLibraryHref = `${wakerId ? `/wakers/${wakerId}/resources` : "/resources"}?${skillLibraryParams}`;
+  const skillLibraryPath = wakerId
+    ? `/wakers/${wakerId}/resources`
+    : "/resources";
+  const skillLibraryHref = `${skillLibraryPath}?${skillLibraryParams}`;
   const pluginCategory =
     category === "plugins" && !wakerId
       ? pluginBrowseCategoryFromParam(params.get("pluginCategory"))
@@ -102,45 +109,29 @@ export function ResourcesPage() {
         : category === "connectors"
           ? t("connector:search")
           : t("workflow:search");
+  const searchProps = {
+    value: search,
+    "aria-label": searchLabel,
+    placeholder: searchLabel,
+    onChange: (event: ChangeEvent<HTMLInputElement>) =>
+      setParam("search", event.target.value),
+  };
   const searchField = (
-    <SearchField
-      appearance="catalog"
-      size="md"
-      width="full"
-      value={search}
-      aria-label={searchLabel}
-      placeholder={searchLabel}
-      onChange={(event) => setParam("search", event.target.value)}
-    />
+    <SearchField appearance="catalog" size="md" width="full" {...searchProps} />
   );
-  const skillAddAction = (
+  const addResourceAction = (kind: "skills" | "connectors") => (
     <Button
       variant="catalog-primary"
       size="catalog"
       className="shrink-0 whitespace-nowrap"
       onClick={() =>
         navigate(
-          `${wakerId ? `/wakers/${wakerId}/resources` : "/resources"}/skills/new?${new URLSearchParams({ returnTo: location.pathname + location.search })}`,
+          `${wakerId ? `/wakers/${wakerId}/resources` : "/resources"}/${kind}/new?${new URLSearchParams({ returnTo: location.pathname + location.search })}`,
         )
       }
     >
       <Plus />
-      {t("addSkill")}
-    </Button>
-  );
-  const connectorAddAction = (
-    <Button
-      variant="catalog-primary"
-      size="catalog"
-      className="shrink-0 whitespace-nowrap"
-      onClick={() =>
-        navigate(
-          `${wakerId ? `/wakers/${wakerId}/resources` : "/resources"}/connectors/new?${new URLSearchParams({ returnTo: location.pathname + location.search })}`,
-        )
-      }
-    >
-      <Plus />
-      {t("addConnector")}
+      {t(kind === "skills" ? "addSkill" : "addConnector")}
     </Button>
   );
   const workflowCreateAction = (
@@ -167,12 +158,85 @@ export function ResourcesPage() {
     : category === "skills" && skillCategory !== null
       ? { label: skillCategoryName, parentHref: skillLibraryHref }
       : undefined;
-  return (
-    <WakerDetailLayout
-      active="resources"
-      showBreadcrumbs={Boolean(wakerId) && !grouping}
-      breadcrumbItems={[{ label: resourceTitle }]}
-    >
+  const collections = (
+    <>
+      <div key={category} className="space-y-5">
+        {category === "plugins" ? (
+          <PluginResourceCollection
+            wakerId={wakerId}
+            targetPartnerId={targetPartner}
+            category={pluginCategory}
+            categoryHref={pluginCategoryHref}
+            searchField={searchField}
+            search={search}
+          />
+        ) : category === "skills" ? (
+          <SkillResourceCollection
+            wakerId={wakerId}
+            search={search}
+            filters={
+              <>
+                <div className="basis-field-search-min min-w-0 grow">
+                  {searchField}
+                </div>
+                {skillCategory === null && addResourceAction("skills")}
+              </>
+            }
+            category={skillCategory}
+            onCategoryChange={(value) =>
+              setParams((current) => {
+                const next = new URLSearchParams(current);
+                next.delete("source");
+                if (value === null) next.delete("skillCategory");
+                else next.set("skillCategory", value);
+                return next;
+              })
+            }
+            onInstall={(id, name) =>
+              setInstallation({ kind: "skill", id, name })
+            }
+          />
+        ) : category === "workflows" ? (
+          <WorkflowResourceCollection
+            search={search}
+            filters={
+              <>
+                <div className="basis-field-search-min min-w-0 grow">
+                  {searchField}
+                </div>
+                {workflowCreateAction}
+              </>
+            }
+          />
+        ) : (
+          <ConnectorResourceCollection
+            wakerId={wakerId}
+            search={search}
+            filters={
+              <>
+                <div className="basis-field-search-min min-w-0 grow">
+                  {searchField}
+                </div>
+                {addResourceAction("connectors")}
+              </>
+            }
+            onInstall={(id, name) =>
+              setInstallation({ kind: "connector", id, name })
+            }
+          />
+        )}
+      </div>
+      {installation && (
+        <IndependentInstallDialog
+          resource={installation}
+          targetPartner={targetPartner}
+          onClose={() => setInstallation(null)}
+        />
+      )}
+    </>
+  );
+  const content = (
+    <>
       {(!wakerId || grouping) && (
         <SceneBreadcrumbs
           ariaLabel={resourceTitle}
@@ -253,80 +317,17 @@ export function ResourcesPage() {
             />
           </div>
         ) : null}
-        <div key={category} className="space-y-5">
-          {category === "plugins" ? (
-            <PluginResourceCollection
-              wakerId={wakerId}
-              targetPartnerId={targetPartner}
-              category={pluginCategory}
-              categoryHref={pluginCategoryHref}
-              searchField={searchField}
-              search={search}
-            />
-          ) : category === "skills" ? (
-            <SkillResourceCollection
-              wakerId={wakerId}
-              search={search}
-              filters={
-                <>
-                  <div className="basis-field-search-min min-w-0 grow">
-                    {searchField}
-                  </div>
-                  {skillCategory === null && skillAddAction}
-                </>
-              }
-              category={skillCategory}
-              onCategoryChange={(value) =>
-                setParams((current) => {
-                  const next = new URLSearchParams(current);
-                  next.delete("source");
-                  if (value === null) next.delete("skillCategory");
-                  else next.set("skillCategory", value);
-                  return next;
-                })
-              }
-              onInstall={(id, name) =>
-                setInstallation({ kind: "skill", id, name })
-              }
-            />
-          ) : category === "workflows" ? (
-            <WorkflowResourceCollection
-              search={search}
-              filters={
-                <>
-                  <div className="basis-field-search-min min-w-0 grow">
-                    {searchField}
-                  </div>
-                  {workflowCreateAction}
-                </>
-              }
-            />
-          ) : (
-            <ConnectorResourceCollection
-              wakerId={wakerId}
-              search={search}
-              filters={
-                <>
-                  <div className="basis-field-search-min min-w-0 grow">
-                    {searchField}
-                  </div>
-                  {connectorAddAction}
-                </>
-              }
-              onInstall={(id, name) =>
-                setInstallation({ kind: "connector", id, name })
-              }
-            />
-          )}
-        </div>
-        {installation && (
-          <IndependentInstallDialog
-            resource={installation}
-            targetPartner={targetPartner}
-            onClose={() => setInstallation(null)}
-          />
-        )}
+        {collections}
       </ResourcePageSurface>
+    </>
+  );
+  return (
+    <WakerDetailLayout
+      active="resources"
+      showBreadcrumbs={Boolean(wakerId) && !grouping}
+      breadcrumbItems={[{ label: resourceTitle }]}
+    >
+      {content}
     </WakerDetailLayout>
   );
 }

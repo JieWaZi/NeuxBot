@@ -46,7 +46,9 @@ export function ProjectCard({
           <CardBody className="relative">
             <Link
               to={`/wakers/${wakerId}/projects/${project.id}`}
-              state={{ projectBack: `${location.pathname}${location.search}` }}
+              state={{
+                projectBack: `${location.pathname}${location.search}`,
+              }}
               aria-label={t("viewProject", { name: project.name })}
               title={[project.name, project.brief].filter(Boolean).join("\n")}
               className="focus-visible:ring-ring absolute inset-0 z-10 rounded-t-xl outline-none focus-visible:ring-2 focus-visible:ring-inset"
@@ -138,13 +140,11 @@ export function ProjectCard({
         open={editing}
         onOpenChange={setEditing}
         project={project}
-        wakerId={wakerId}
       />
       <ProjectDeleteDialog
         open={deleting}
         onOpenChange={setDeleting}
         project={project}
-        wakerId={wakerId}
       />
     </>
   );

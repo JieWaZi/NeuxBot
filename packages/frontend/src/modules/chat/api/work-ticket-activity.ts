@@ -1,6 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { listWorkTicketActivityOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
-import type { ListWorkTicketActivityResponse } from "@/shared/api/generated/types.gen";
+import type {
+  GetMainConversationResponse,
+  ListWorkTicketActivityResponse,
+} from "@/shared/api/generated/types.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import type { ConversationSubject } from "./main-conversation";
@@ -12,11 +15,12 @@ export function useWorkTicketActivity(
   subjectType: ConversationSubject["subjectType"],
   subjectId?: string,
   active = true,
+  selection?: { conversationId?: string; ticketId?: string; sidebar?: boolean },
 ) {
   const enabled = Boolean(subjectId);
   const options = listWorkTicketActivityOptions(
     withLocalErrorSurface({
-      query: { subjectType, subjectId: subjectId ?? "" },
+      query: { subjectType, subjectId: subjectId ?? "", ...selection },
     }),
   );
   const result = useQuery({ ...options, enabled: enabled && active });
@@ -29,4 +33,56 @@ export function useWorkTicketActivity(
     enabled,
   });
   return result;
+}
+
+/** 已加载的公开历史按原交办查询，侧栏的近期活动窗口不影响旧消息。 */
+export function useMainConversationDelegations(
+  subject: ConversationSubject,
+  pages: readonly GetMainConversationResponse[],
+  active: boolean,
+) {
+  const queries = pages.flatMap(({ messages }) => {
+    const ids = (messages ?? []).flatMap((row) =>
+      row.role === "user" && row.id ? [row.id] : [],
+    );
+    if (!ids.length) return [];
+    return [
+      listWorkTicketActivityOptions(
+        withLocalErrorSurface({
+          query: { ...subject, rootMessageId: [...new Set(ids)].sort() },
+        }),
+      ),
+    ];
+  });
+  const results = useQueries({
+    queries: queries.map((options) => ({ ...options, enabled: active })),
+  });
+  useQueryEvents({
+    topic: "main-conversations",
+    resource: { kind: subject.subjectType, id: subject.subjectId },
+    eventTypes: ["main-conversations.changed"],
+    queryKeys: queries.map(({ queryKey }) => queryKey),
+    active,
+    enabled: queries.length > 0,
+  });
+
+  const byMessage = new Map<string, WorkTicketActivity[]>();
+  const seen = new Set<string>();
+  for (const result of results) {
+    for (const row of result.data ?? []) {
+      if (
+        row.received ||
+        !row.parentTicketId ||
+        !row.sourceMessageId ||
+        !row.ticketId ||
+        seen.has(row.ticketId)
+      )
+        continue;
+      seen.add(row.ticketId);
+      const current = byMessage.get(row.sourceMessageId);
+      if (current) current.push(row);
+      else byMessage.set(row.sourceMessageId, [row]);
+    }
+  }
+  return byMessage;
 }

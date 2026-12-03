@@ -79,7 +79,7 @@ func Compile(source string) (Compilation, []Diagnostic, error) {
 	if err != nil {
 		return Compilation{}, diagnostics, err
 	}
-	c := &compiler{parsed: p, constants: map[string]ast.Expression{}, identities: map[string]bool{}, captures: map[ast.Node][]string{}, bundle: ProgramBundle{Version: constants.WorkflowIRVersion, Entry: "main", Programs: map[string]Program{}}, manifest: Manifest{Nodes: []Node{}, Groups: []Group{}, DisplayEdges: []DisplayEdge{}}}
+	c := &compiler{parsed: p, constants: map[string]ast.Expression{}, identities: map[string]bool{}, captures: map[ast.Node][]string{}, bundle: ProgramBundle{StructuredConclusion: true, Version: constants.WorkflowIRVersion, Entry: "main", Programs: map[string]Program{}}, manifest: Manifest{Nodes: []Node{}, Groups: []Group{}, DisplayEdges: []DisplayEdge{}}}
 	var metaExpression ast.Expression
 	for _, statement := range p.body {
 		if declaration, ok := statement.(*ast.LexicalDeclaration); ok && declaration.Token == token.CONST {
@@ -950,9 +950,13 @@ func (b *codeBuilder) hostCall(call *ast.CallExpression, awaited bool) *Expressi
 			c.fail(call, "LABEL_REQUIRED", "node label must be a nonempty static string")
 		}
 		if name == "worker" {
-			resolve, ok := opts["resolve"].(map[string]any)
-			if !ok || resolve["kind"] != "waker" || resolve["wakerId"] == nil || resolve["wakerId"] == "" {
-				c.fail(call, "RESOLVE_STATIC_REQUIRED", "worker requires a static waker resolve")
+			resolve, _ := opts["resolve"].(map[string]any)
+			kind, _ := resolve["kind"].(string)
+			wakerID, _ := resolve["wakerId"].(string)
+			teamID := WorkerTeamID(opts)
+			if (kind != "waker" || strings.TrimSpace(wakerID) == "" || resolve["teamId"] != nil) &&
+				(teamID == "" || len(resolve) != 2) {
+				c.fail(call, "RESOLVE_STATIC_REQUIRED", "worker requires a static waker or team resolve")
 			}
 		}
 		if name == "functionTask" {

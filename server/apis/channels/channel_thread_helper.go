@@ -6,25 +6,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
-	"github.com/JieWaZi/NeuxBot/server/services/channel"
 )
-
-// memberExecutionConfigInputs 转换对话首发的成员执行配置覆盖。
-func memberExecutionConfigInputs(members []ChannelMemberInput) []channel.MemberExecutionConfigInput {
-	configs := make([]channel.MemberExecutionConfigInput, 0, len(members))
-	for _, member := range members {
-		configs = append(configs, channel.MemberExecutionConfigInput{
-			WakerID:         member.WakerID,
-			RuntimeID:       member.RuntimeID,
-			AccountID:       member.AccountID,
-			Model:           member.Model,
-			Reasoning:       member.Reasoning,
-			Fast:            member.Fast,
-			PermissionLevel: member.PermissionLevel,
-		})
-	}
-	return configs
-}
 
 // channelThread 校验团队对话已经就绪且属于当前团队。
 func channelThread(

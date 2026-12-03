@@ -16,6 +16,8 @@ type MarkMainConversationUnread struct {
 	SubjectType string `in:"path" name:"subjectType" validate:"required,oneof=waker team"`
 	// 主体标识
 	SubjectID string `in:"path" name:"subjectId" validate:"required,max=32"`
+	// 独立团队会话
+	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 	// 请求体
 	Body chat_reading.MarkChatUnreadRequest `in:"body"`
 }
@@ -30,7 +32,7 @@ func (*MarkMainConversationUnread) Path() string { return "/:subjectType/:subjec
 // @err[ReadingIntentConflict][40900009201][阅读位置已变化]
 // @err[ReadingProjectionIncomplete][50300009201][阅读边界不可用]
 func (d *MarkMainConversationUnread) Output(ctx *gin.Context) (interface{}, error) {
-	request := ctx.Request.Context()
+	request := selectConversation(ctx.Request.Context(), d.SubjectType, d.SubjectID, d.ConversationID)
 	conversation, err := global.MainConversationService.Ensure(request, d.SubjectType, d.SubjectID)
 	if err != nil {
 		return nil, ginx.WithStack(err)

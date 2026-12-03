@@ -18,8 +18,8 @@ func (b MainConversationInput) workInput() (execution.WorkInput, *execution.Work
 			return execution.WorkInput{}, nil, "", "", status_error.BadRequest
 		}
 		var digest string
-		if b.StartWork {
-			identity, err := requestidempotency.NewSubmission(b.SubmissionID, []any{b.Content, map[string]bool{"startWork": true}})
+		if b.StartWork || b.DefaultConversation || b.MemberWakerID != "" || b.UseManagedWorkspace {
+			identity, err := requestidempotency.NewSubmission(b.SubmissionID, b.withSubmissionOptions([]any{b.Content}))
 			if err != nil {
 				return execution.WorkInput{}, nil, "", "", err
 			}
@@ -32,16 +32,28 @@ func (b MainConversationInput) workInput() (execution.WorkInput, *execution.Work
 		return input, nil, "", "", status_error.BadRequest
 	}
 	options.HistorySourceChatID = b.HistorySourceChatID
-	request := []any{input, options}
-	if b.StartWork {
-		request = append(request, map[string]bool{"startWork": true})
-	}
-	identity, err := requestidempotency.NewSubmission(b.SubmissionID, request)
+	identity, err := requestidempotency.NewSubmission(b.SubmissionID, b.withSubmissionOptions([]any{input, options}))
 	if err != nil {
 		return input, nil, "", "", err
 	}
 	content, err := publicInputContent(input)
 	return input, &options, content, identity.Hash, err
+}
+
+func (b MainConversationInput) withSubmissionOptions(request []any) []any {
+	if b.MemberWakerID != "" {
+		request = append(request, map[string]string{"memberWakerId": b.MemberWakerID})
+	}
+	if b.StartWork {
+		request = append(request, map[string]bool{"startWork": true})
+	}
+	if b.DefaultConversation {
+		request = append(request, map[string]bool{"defaultConversation": true})
+	}
+	if b.UseManagedWorkspace {
+		request = append(request, map[string]bool{"useManagedWorkspace": true})
+	}
+	return request
 }
 
 func publicInputContent(input execution.WorkInput) (string, error) {

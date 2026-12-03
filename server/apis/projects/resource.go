@@ -15,6 +15,8 @@ type ProjectInput struct {
 	Name string `json:"name" validate:"required,max=80"`
 	// 简介
 	Brief string `json:"brief" validate:"max=500"`
+	// 全局项目
+	Shared bool `json:"shared"`
 	// 目录列表
 	Directories []ProjectDirectoryInput `json:"directories" validate:"required,min=1,dive"`
 }
@@ -49,8 +51,8 @@ type ProjectSourceResource struct {
 type ProjectResource struct {
 	// 标识
 	ID string `json:"id"`
-	// 伙伴标识
-	WakerID string `json:"wakerId"`
+	// 全局项目
+	Shared bool `json:"shared"`
 	// 名称
 	Name string `json:"name"`
 	// 简介
@@ -63,6 +65,8 @@ type ProjectResource struct {
 	CreatedAt int64 `json:"createdAt"`
 	// 更新时间
 	UpdatedAt int64 `json:"updatedAt"`
+	// 查询的伙伴是否已选用
+	Selected *bool `json:"selected,omitempty"`
 }
 
 func normalizeProjectInput(input ProjectInput) (ProjectInput, error) {
@@ -140,7 +144,7 @@ func projectResource(
 	}
 	return ProjectResource{
 		ID:        project.ID,
-		WakerID:   project.WakerID,
+		Shared:    project.Shared,
 		Name:      project.Name,
 		Brief:     project.Brief,
 		Sources:   resources,

@@ -12,13 +12,123 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
+	protocol "github.com/JieWaZi/NeuxBot/server/internal/im"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
+	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/channel"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 )
+
+func TestIMStopUsesExactFirstAdmissionBeforeLinkProjection(t *testing.T) {
+	for _, name := range []string{"accepted", "draft", "successor"} {
+		t.Run(name, func(t *testing.T) {
+			f := newInboxQueueFixture(t)
+			ctx := t.Context()
+			attachConversationReaders(t, f.service, f.db)
+			runtime := &imFirstTurnStopExecutions{imRecoveryExecutions: &imRecoveryExecutions{chats: f.service.config.Chats, directory: f.service.config.DataDirectory}}
+			f.service.config.Executions = runtime
+			store := f.service.config.Store
+			binding := models.IMBinding{ID: protocol.StableID("binding", "c", "room"), ConnectionID: "c", ExternalChatID: "room", WakerID: "waker", State: constants.IMBindingStateApproved, Kind: constants.IMChatKindDirect}
+			if err := store.DiscoverBinding(ctx, binding); err != nil {
+				t.Fatal(err)
+			}
+			link := models.IMConversationLink{ID: "draft-link", BindingID: binding.ID, Configuration: models.IMConversationConfiguration{WakerID: binding.WakerID}}
+			if err := store.SaveLink(ctx, link); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetBindingActiveLink(ctx, binding.ID, link.ID); err != nil {
+				t.Fatal(err)
+			}
+			chatID := initialConversationChatID(link)
+			var executionID string
+			if name != "draft" {
+				if err := f.db.Exec(`CREATE TRIGGER fail_im_first_link BEFORE UPDATE OF state ON im_inbox WHEN NEW.state = 'accepted' BEGIN SELECT RAISE(ABORT, 'link unavailable'); END`).Error; err != nil {
+					t.Fatal(err)
+				}
+				f.receive(t, "room", "first", "first work", nil)
+				f.tick()
+				original := f.input(t, "first")
+				executionID = original.ExecutionID
+				stored, err := store.Link(ctx, link.ID)
+				if err != nil || original.State != constants.IMInboxStateRouted || stored.ChatID != "" {
+					t.Fatalf("expected committed turn with unprojected link: input=%+v link=%+v err=%v", original, stored, err)
+				}
+				if name == "successor" {
+					runtime.commitSuccessor(t, chatID, executionID, original.ID)
+				}
+			}
+			f.receive(t, "room", "stop", "/stop", nil)
+			f.tick()
+			stop := f.input(t, "stop")
+			reply, found, err := store.FindDelivery(ctx, "input:"+stop.ID)
+			if err != nil || !found || stop.State != constants.IMInboxStateProcessed {
+				t.Fatalf("stop command not settled: state=%s found=%t err=%v", stop.State, found, err)
+			}
+			if name == "accepted" {
+				if runtime.stoppedChat != chatID || runtime.stoppedExecution != executionID || !strings.Contains(reply.Content, "已停止") {
+					t.Fatalf("original execution was not stopped: chat=%s execution=%s reply=%q", runtime.stoppedChat, runtime.stoppedExecution, reply.Content)
+				}
+				return
+			}
+			if runtime.stoppedExecution != "" || strings.Contains(reply.Content, "已停止") {
+				t.Fatalf("acknowledged or canceled work outside the exact IM admission: execution=%s reply=%q", runtime.stoppedExecution, reply.Content)
+			}
+		})
+	}
+}
+
+type imFirstTurnStopExecutions struct {
+	// imRecoveryExecutions 通过真实 Chat 日志提交首发事实。
+	*imRecoveryExecutions
+	// stoppedChat 是收到停止命令的稳定 Chat 身份。
+	stoppedChat string
+	// stoppedExecution 是收到停止命令的精确执行。
+	stoppedExecution string
+}
+
+func (e *imFirstTurnStopExecutions) CancelExecutionAndWait(_ context.Context, chatID, executionID string) error {
+	e.stoppedChat = chatID
+	e.stoppedExecution = executionID
+	return nil
+}
+
+func (e *imFirstTurnStopExecutions) commitSuccessor(t *testing.T, chatID, initialID, originalSubmission string) {
+	t.Helper()
+	ctx := t.Context()
+	execution, err := e.chats.ReadSubmission(ctx, chatID, originalSubmission)
+	if err != nil || execution == nil || execution.ID != initialID {
+		t.Fatalf("missing original receipt: %+v %v", execution, err)
+	}
+	data, err := json.Marshal(eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCompleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished, err := e.chats.CommitTerminal(ctx, chat.TerminalFact{Type: constants.ChatEventTypeExecutionCompleted, Execution: *execution, Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.chats.PublishTerminal(finished)
+	base, err := e.chats.LoadExecutionChat(ctx, chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const messageID, executionID = "desktop-input", "desktop-execution"
+	message, _ := json.Marshal(eventlog.MessageCreatedData{Role: constants.MessageRoleUser, Content: "new desktop work"})
+	created, _ := json.Marshal(eventlog.ExecutionCreatedData{UserMessageID: messageID})
+	_, err = e.chats.CommitAcceptedTurn(ctx, chat.StartedTurn{
+		Chat: base, Execution: models.Execution{ID: executionID, ChatID: chatID, UserMessageID: messageID},
+		Facts: []eventlog.AppendInput{
+			{Type: constants.ChatEventTypeUserMessageCreated, MessageID: messageID, Data: message},
+			{Type: constants.ChatEventTypeExecutionCreated, ExecutionID: executionID, Data: created},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestIMAdmissionRetriesLinkageFailure(t *testing.T) {
 	for _, tc := range []struct {
@@ -96,6 +206,9 @@ func TestIMAdmissionRetriesLinkageFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.attachmentRemoved {
+				if err := s.config.Store.ReadInboxFiles(ctx, &queued[0]); err != nil || len(queued[0].Files) != 1 {
+					t.Fatalf("未恢复暂存附件: %+v %v", queued[0], err)
+				}
 				mediaPath := queued[0].Files[0].Path
 				if err := os.Remove(mediaPath); err != nil {
 					t.Fatal(err)
@@ -203,50 +316,39 @@ func TestIMRevocationDuringAttachmentDownloadPreventsAdmission(t *testing.T) {
 	}
 }
 
-func TestIMTeamQueueCommitsWithInbox(t *testing.T) {
+func TestIMRejectionAndFailureDeliveryCommitTogether(t *testing.T) {
 	ctx := t.Context()
-	s, db, _ := newIMFixture(t)
-	threads := controllers.NewChannelThreadController(db)
-	input := models.IMInbox{
-		ID: "im-queued", BindingID: "b", LinkID: "team-link", ConnectionID: "c",
-		State: constants.IMInboxStateRouted, ExecutionID: "not-a-lead-execution",
-	}
+	s, db, platform := newIMFixture(t)
+	input := models.IMInbox{ID: "im-rejected", BindingID: "b", ConnectionID: "c", State: constants.IMInboxStateRouted}
 	if err := s.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	queued := models.ChannelLeadInput{
-		ID: channel.LeadInputID("team", input.ID), ThreadID: "team", Status: constants.ChannelInputStatusPending,
-		Payload: execution.WorkInput{SubmissionID: input.ID, IMReplyLinkID: input.LinkID, Content: "Continue"},
-	}
-	admit := s.teamQueueAdmission(input, s.bindingAdmission(input.BindingID))
-	commit := func(ctx context.Context) error {
-		return s.config.Transactions.Transaction(ctx, func(tx context.Context) error {
-			return threads.CreateLeadInput(tx, queued)
-		})
-	}
-	if err := db.Exec(`CREATE TRIGGER im_queue_handoff_failure BEFORE UPDATE OF state ON im_inbox
-		WHEN NEW.id = 'im-queued' AND NEW.state = 'accepted'
-		BEGIN SELECT RAISE(ABORT, 'injected handoff failure'); END`).Error; err != nil {
+	if err := db.Exec(`CREATE TRIGGER fail_im_outbox BEFORE INSERT ON im_deliveries
+		BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := admit.Commit(ctx, commit); !hasCode(err, status_error.DatabaseError) {
-		t.Fatalf("预期收件提交失败: %v", err)
+	if err := s.rejectInput(ctx, input, status_error.RuntimeUnavailable); err == nil {
+		t.Fatal("outbox failure was not returned")
 	}
-	if _, found, err := threads.GetLeadInput(ctx, queued.ID); err != nil || found {
-		t.Fatalf("收件回滚后仍有负责人队列记录: exists=%v error=%v", found, err)
+	resumable, err := s.config.Store.Inbox(ctx, constants.IMInboxStateRouted, 10)
+	if err != nil || len(resumable) != 1 || resumable[0].ID != input.ID {
+		t.Fatalf("the original inbox was lost after rollback: %+v %v", resumable, err)
 	}
-	if err := db.Exec("DROP TRIGGER im_queue_handoff_failure").Error; err != nil {
+	if err := db.Exec("DROP TRIGGER fail_im_outbox").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := admit.Commit(ctx, commit); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := s.rejectInput(ctx, input, status_error.RuntimeUnavailable); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, found, err := threads.GetLeadInput(ctx, queued.ID); err != nil || !found {
-		t.Fatalf("收件已接纳但没有负责人队列记录: exists=%v error=%v", found, err)
+	failed, err := s.config.Store.Inbox(ctx, constants.IMInboxStateFailed, 10)
+	if err != nil || len(failed) != 1 || failed[0].ErrorCode != status_error.RuntimeUnavailable.Key() {
+		t.Fatalf("rejection was not committed: %+v %v", failed, err)
 	}
-	admitted, err := s.config.Store.Inbox(ctx, constants.IMInboxStateAccepted, 10)
-	if err != nil || len(admitted) != 1 || admitted[0].ID != input.ID || admitted[0].ExecutionID != "" {
-		t.Fatalf("团队排队未同步提交原收件: %+v %v", admitted, err)
+	deliveries, count, err := s.config.Store.Deliveries(ctx, constants.IMDeliveryStateUnspecified, 10, 0)
+	if err != nil || count != 1 || !strings.Contains(deliveries[0].Content, status_error.RuntimeUnavailable.Key()) || len(platform.ids) != 0 {
+		t.Fatalf("expected one durable unsent failure delivery: %+v %v", deliveries, err)
 	}
 }
 
@@ -266,6 +368,63 @@ func (p *blockedAdmissionDownload) Download(ctx context.Context, _ models.IMConn
 		return nil, status_error.IMFileInvalid
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+func TestIMTeamDownloadLeavesTeamAdmissionAvailable(t *testing.T) {
+	s, db, platform := newIMFixture(t)
+	attachConversationReaders(t, s, db)
+	configureIMTeam(t, s, db)
+	ctx := t.Context()
+	staged := &blockedAdmissionDownload{recordingPlatform: platform, started: make(chan struct{}, 1), release: make(chan struct{})}
+	s.config.Platforms[constants.IMPlatformWeixin] = staged
+	link := models.IMConversationLink{ID: "team-link", BindingID: "b", Configuration: models.IMConversationConfiguration{ChannelID: "team", WakerID: "waker"}}
+	if err := s.config.Store.SaveLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	input := models.IMInbox{ID: "team-file", BindingID: "b", LinkID: link.ID, ConnectionID: "c", Content: "Read file",
+		State: constants.IMInboxStateRouted, Files: []models.IMFile{{Name: "note.txt", Kind: "file"}}}
+	if err := s.config.Store.SaveInbox(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.accept(ctx, &input) }()
+	defer func() {
+		close(staged.release)
+		if err := <-done; !hasCode(err, status_error.IMFileInvalid) {
+			t.Errorf("下载终态: %v", err)
+		}
+	}()
+	select {
+	case <-staged.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("附件未进入下载")
+	}
+	deadline, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if _, release, err := teamwork.Acquire(deadline, "team"); err != nil {
+		t.Fatalf("附件下载阻塞了其他团队会话: %v", err)
+	} else {
+		release()
+	}
+}
+
+func TestIMTeamAdmissionRechecksActorAfterPreparation(t *testing.T) {
+	s, db, _ := newIMFixture(t)
+	configureIMTeam(t, s, db)
+	ctx := t.Context()
+	link := models.IMConversationLink{ID: "team-link", BindingID: "b", Configuration: models.IMConversationConfiguration{ChannelID: "team", WakerID: "waker"}}
+	boundary := s.bindingAdmission(link)
+	if err := s.config.Channels.Update(ctx, models.Channel{ID: "team", LeadWakerID: "new-lead", Name: "Team"}, []models.ChannelMember{
+		{ChannelID: "team", WakerID: "new-lead", RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.PermissionLevelDefault},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := boundary.Commit(ctx, func(context.Context) error {
+		t.Fatal("准备后已退队伙伴仍然接纳了输入")
+		return nil
+	}); !hasCode(err, status_error.CreateRequestInProgress) {
+		t.Fatalf("应保留原收件等待重新路由: %v", err)
 	}
 }
 
@@ -453,6 +612,13 @@ func TestIMTeamLeadFailureSurvivesOutboxRollbackAndRestart(t *testing.T) {
 			if err := s.config.Store.SaveInbox(ctx, input); err != nil {
 				t.Fatal(err)
 			}
+			inputID := channel.LeadInputID(thread.ID, input.ID)
+			if err := s.config.Threads.CreateLeadInput(ctx, models.ChannelLeadInput{
+				ID: inputID, ThreadID: thread.ID, Status: constants.ChannelInputStatusPending,
+				Payload: execution.WorkInput{SubmissionID: input.ID, IMReplyLinkID: link.ID, Content: input.Content},
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if err := db.Exec(`CREATE TRIGGER fail_im_team_outbox BEFORE INSERT ON im_deliveries
 				BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END`).Error; err != nil {
 				t.Fatal(err)
@@ -460,7 +626,10 @@ func TestIMTeamLeadFailureSurvivesOutboxRollbackAndRestart(t *testing.T) {
 			if err := s.accept(ctx, &input); err != nil {
 				t.Fatalf("未保存原 IM 队列接纳: %v", err)
 			}
-			inputID := channel.LeadInputID(thread.ID, input.ID)
+			if err := original.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			original.Close()
 			queued, found, err := s.config.Threads.GetLeadInput(ctx, inputID)
 			if err != nil || !found || queued.Status != constants.ChannelInputStatusPending {
 				t.Fatalf("失败交付回滚后原输入未留待恢复: %+v found=%t error=%v", queued, found, err)

@@ -81,6 +81,8 @@ type ChannelTaskController interface {
 	ListDirectDeliveredNotificationIDs(ctx context.Context, threadID string, ids []string) ([]string, error)
 	// HasLeadProcessingNotifications 判断负责人当前是否正等待或执行成员结果汇总。
 	HasLeadProcessingNotifications(ctx context.Context, threadID string, activeExecutionID string) (bool, error)
+	// HasConsumedLeadResult 核验指定负责人执行确实消费过同一团队的成员结果。
+	HasConsumedLeadResult(ctx context.Context, threadID, executionID string) (bool, error)
 	// UpdateNotifications 把一批通知推进到指定投递状态并关联负责人执行。
 	UpdateNotifications(ctx context.Context, ids []string, status constants.ChannelNotificationStatus, leadExecutionID string, updatedAt int64) error
 	// ConsumePendingNotification 在单项成果已投影时原子消费尚未派发的通知。
@@ -91,6 +93,8 @@ type ChannelTaskController interface {
 	FinalizeThreadCancellation(ctx context.Context, threadID string, updatedAt int64) error
 	// RecoverNotifications 重置中断投递并返回仍有待处理通知的团队对话标识。
 	RecoverNotifications(ctx context.Context, updatedAt int64) ([]string, error)
+	// ListDeliveringWorkflowNotifications 稳定分页读取需要按负责人执行对账的团队结果。
+	ListDeliveringWorkflowNotifications(ctx context.Context, after string, limit int) ([]models.ChannelLeadNotification, error)
 }
 
 // ChannelDispatchSnapshot 是一次团队调度循环使用的不可变持久化快照。
@@ -908,6 +912,18 @@ func (c *channelTaskController) HasLeadProcessingNotifications(
 	return count > 0, nil
 }
 
+// HasConsumedLeadResult 核验有任务的工作流步骤采用的确实是结果汇总回合。
+func (c *channelTaskController) HasConsumedLeadResult(ctx context.Context, threadID, executionID string) (bool, error) {
+	var count int64
+	err := controllerDB(ctx, c.db).Model(&models.ChannelLeadNotification{}).
+		Where("thread_id = ? AND lead_execution_id = ? AND status = ?", threadID, executionID, constants.ChannelNotificationStatusConsumed).
+		Count(&count).Error
+	if err != nil {
+		return false, databaseError("check_consumed_channel_lead_result", "thread_id="+threadID, err)
+	}
+	return count > 0, nil
+}
+
 // UpdateNotifications 把一批通知推进到指定投递状态并关联负责人执行。
 func (c *channelTaskController) UpdateNotifications(
 	ctx context.Context,
@@ -1035,7 +1051,7 @@ func (c *channelTaskController) RecoverNotifications(
 	writableThreadIDs := db.Model(&models.ChannelThread{}).
 		Select("channel_threads.id")
 	if err := db.Model(&models.ChannelLeadNotification{}).
-		Where("thread_id IN (?)", writableThreadIDs).
+		Where("thread_id IN (?)", db.Model(&models.ChannelThread{}).Select("id").Where("workflow_worker IS NULL")).
 		Where("status = ?", constants.ChannelNotificationStatusDelivering).
 		Updates(map[string]interface{}{
 			"status":            constants.ChannelNotificationStatusPending,
@@ -1054,6 +1070,20 @@ func (c *channelTaskController) RecoverNotifications(
 		return nil, databaseError("list_pending_channel_notification_threads", "channel_notification", err)
 	}
 	return threadIDs, nil
+}
+
+// ListDeliveringWorkflowNotifications 保留原负责人执行身份，直到领域端核验是否接纳。
+func (c *channelTaskController) ListDeliveringWorkflowNotifications(ctx context.Context, after string, limit int) ([]models.ChannelLeadNotification, error) {
+	db := controllerDB(ctx, c.db)
+	workflowThreads := db.Model(&models.ChannelThread{}).Select("id").Where("workflow_worker IS NOT NULL")
+	values := []models.ChannelLeadNotification{}
+	err := db.Where("thread_id IN (?)", workflowThreads).
+		Where("status = ? AND id > ?", constants.ChannelNotificationStatusDelivering, after).
+		Order("id ASC").Limit(limit).Find(&values).Error
+	if err != nil {
+		return nil, databaseError("list_delivering_workflow_notifications", "channel_notification", err)
+	}
+	return values, nil
 }
 
 // ReadNotifications 读取同团队中已投影报告的最终交付判定。

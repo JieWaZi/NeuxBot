@@ -1,8 +1,22 @@
 import type { CoreConnection } from "@neuxbot/platform-contracts/resources";
 import { uploadFileBytesLimit } from "@neuxbot/platform-contracts/upload-byte-limits";
+import { waitForAbortable } from "@/shared/lib/wait-for-abortable";
+import { platform } from "./provider";
 
 const isUploadReference = (value: unknown): value is string =>
   typeof value === "string" && value.startsWith("upload:");
+const uploadRequestTimeoutMs = 30_000;
+
+export async function stageAttachment(file: File): Promise<string> {
+  const signal = AbortSignal.timeout(uploadRequestTimeoutMs);
+  const body = await waitForAbortable(signal, () => file.arrayBuffer());
+  signal.throwIfAborted();
+  return platform().host.stage_attachment({
+    name: file.name,
+    bytes: new Uint8Array(body),
+    signal,
+  });
+}
 
 /** 同一 Core 上传租约承载桌面与网页的字节附件。 */
 export function createCoreUploads(
@@ -11,6 +25,7 @@ export function createCoreUploads(
   async function send(
     method: string,
     query: Record<string, string>,
+    signal: AbortSignal,
     bytes?: Uint8Array,
   ) {
     const connection = await getConnection();
@@ -23,12 +38,15 @@ export function createCoreUploads(
     if (bytes) headers.set("Content-Type", "application/octet-stream");
     const target = new URL("/api/v1/uploads", connection.baseUrl);
     target.search = new URLSearchParams(query).toString();
+    signal.throwIfAborted();
     const response = await fetch(target, {
       method,
       headers,
       credentials: connection.credentials ?? "omit",
       body: bytes && new Uint8Array(bytes),
+      signal,
     });
+    signal.throwIfAborted();
     if (response.status === 401 && connection.credentials === "same-origin")
       window.dispatchEvent(new Event("bot:web-session-expired"));
     if (!response.ok) {
@@ -48,14 +66,18 @@ export function createCoreUploads(
     async stage_attachment({
       name,
       bytes,
+      signal = AbortSignal.timeout(uploadRequestTimeoutMs),
     }: {
       name: string;
       bytes: Uint8Array;
+      signal?: AbortSignal;
     }): Promise<string> {
       if (bytes.byteLength > uploadFileBytesLimit)
         throw new Error("Attachment exceeds the upload limit");
-      const response = await send("POST", { name }, bytes);
-      const result: unknown = await response.json();
+      const result: unknown = await waitForAbortable(signal, async () => {
+        const response = await send("POST", { name }, signal, bytes);
+        return response.json();
+      });
       if (
         result &&
         typeof result === "object" &&
@@ -70,7 +92,11 @@ export function createCoreUploads(
     }: {
       sourcePath: string;
     }): Promise<void> {
-      if (isUploadReference(sourcePath)) await send("DELETE", { sourcePath });
+      if (!isUploadReference(sourcePath)) return;
+      const signal = AbortSignal.timeout(uploadRequestTimeoutMs);
+      await waitForAbortable(signal, () =>
+        send("DELETE", { sourcePath }, signal),
+      );
     },
   };
 }

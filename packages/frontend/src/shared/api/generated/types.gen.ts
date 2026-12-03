@@ -672,10 +672,6 @@ export type GithubComJieWaZiNeuxBotServerApisChannelsListChannelThreadsResponse 
      */
     nextCursor?: string;
     /**
-     * 页码
-     */
-    pageNum?: number;
-    /**
      * 每页数量
      */
     pageSize?: number;
@@ -683,10 +679,6 @@ export type GithubComJieWaZiNeuxBotServerApisChannelsListChannelThreadsResponse 
      * 资源列表
      */
     resources?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsChannelThread>;
-    /**
-     * 总数
-     */
-    totalSize?: number;
 };
 
 /**
@@ -881,6 +873,10 @@ export type GithubComJieWaZiNeuxBotServerApisChatsCreateChatRequest = GithubComJ
      * 创建工单
      */
     startWork?: boolean;
+    /**
+     * 团队标识
+     */
+    teamId?: string;
     /**
      * 伙伴标识
      */
@@ -1104,6 +1100,10 @@ export type GithubComJieWaZiNeuxBotServerApisChatsRetryChatWorkflowDeliveryReque
 };
 
 export type GithubComJieWaZiNeuxBotServerApisChatsSendMessageRequest = GithubComJieWaZiNeuxBotServerApisChatsMessageRequest & {
+    /**
+     * 仅引导指定的活动原生回合
+     */
+    nativeSteer?: boolean;
     /**
      * 引用消息标识
      */
@@ -3464,6 +3464,24 @@ export type GithubComJieWaZiNeuxBotServerApisKnowledgeWriteThemeInput = {
 };
 
 /**
+ * 更新伙伴主会话历史请求
+ */
+export type GithubComJieWaZiNeuxBotServerApisMainConversationsChangePartnerConversationHistoryRequest = {
+    /**
+     * 会话操作
+     */
+    action: string;
+    /**
+     * 已确认的默认来源
+     */
+    defaultSourceId?: string;
+    /**
+     * 已确认的历史版本
+     */
+    historyVersion?: number;
+};
+
+/**
  * 主会话接纳回执
  */
 export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationAcceptance = {
@@ -3484,9 +3502,17 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationIn
      */
     content?: string;
     /**
+     * 默认会话
+     */
+    defaultConversation?: boolean;
+    /**
      * 接力来源
      */
     historySourceChatId?: string;
+    /**
+     * 点名成员
+     */
+    memberWakerId?: string;
     message?: GithubComJieWaZiNeuxBotServerApisChatsMessageRequest & unknown;
     /**
      * 交办项目
@@ -3504,6 +3530,10 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationIn
      * 提交标识
      */
     submissionId: string;
+    /**
+     * 默认工作区
+     */
+    useManagedWorkspace?: boolean;
     /**
      * 临时目录
      */
@@ -3534,6 +3564,10 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQu
      * 公开消息标识
      */
     id?: string;
+    /**
+     * 点名成员
+     */
+    memberWakerId?: string;
     /**
      * 仅在来源会话显示
      */
@@ -3566,6 +3600,14 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationRe
      * 更早记录
      */
     hasMore?: boolean;
+    /**
+     * 历史操作核对的默认来源
+     */
+    historyDefaultSourceId?: string;
+    /**
+     * 主会话历史版本
+     */
+    historyVersion?: number;
     /**
      * 消息列表
      */
@@ -3733,6 +3775,16 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationTi
      * 可读发言
      */
     readable?: boolean;
+};
+
+/**
+ * 独立团队会话标题
+ */
+export type GithubComJieWaZiNeuxBotServerApisMainConversationsTeamConversationTitle = {
+    /**
+     * 标题
+     */
+    title: string;
 };
 
 /**
@@ -4934,6 +4986,16 @@ export type GithubComJieWaZiNeuxBotServerApisProjectsListProjectsResponse = {
 };
 
 /**
+ * 伙伴项目选用输入
+ */
+export type GithubComJieWaZiNeuxBotServerApisProjectsPartnerProjectSelectionInput = {
+    /**
+     * 是否选用
+     */
+    selected: boolean;
+};
+
+/**
  * 项目目录输入
  */
 export type GithubComJieWaZiNeuxBotServerApisProjectsProjectDirectoryInput = {
@@ -4967,6 +5029,10 @@ export type GithubComJieWaZiNeuxBotServerApisProjectsProjectInput = {
      * 名称
      */
     name: string;
+    /**
+     * 全局项目
+     */
+    shared?: boolean;
 };
 
 /**
@@ -4994,6 +5060,14 @@ export type GithubComJieWaZiNeuxBotServerApisProjectsProjectResource = {
      */
     name?: string;
     /**
+     * 查询的伙伴是否已选用
+     */
+    selected?: boolean;
+    /**
+     * 全局项目
+     */
+    shared?: boolean;
+    /**
      * 目录列表
      */
     sources?: Array<GithubComJieWaZiNeuxBotServerApisProjectsProjectSourceResource>;
@@ -5001,10 +5075,6 @@ export type GithubComJieWaZiNeuxBotServerApisProjectsProjectResource = {
      * 更新时间
      */
     updatedAt?: number;
-    /**
-     * 伙伴标识
-     */
-    wakerId?: string;
 };
 
 /**
@@ -6569,28 +6639,6 @@ export type GithubComJieWaZiNeuxBotServerApisWakersImportWakerNavigationGroupsRe
 };
 
 /**
- * 伙伴对话列表响应
- */
-export type GithubComJieWaZiNeuxBotServerApisWakersListWakerChatsResponse = {
-    /**
-     * 页码
-     */
-    pageNum?: number;
-    /**
-     * 每页数量
-     */
-    pageSize?: number;
-    /**
-     * 资源列表
-     */
-    resources?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsChat>;
-    /**
-     * 总数
-     */
-    totalSize?: number;
-};
-
-/**
  * 伙伴导航分组响应
  */
 export type GithubComJieWaZiNeuxBotServerApisWakersListWakerNavigationGroupsResponse = {
@@ -6655,6 +6703,13 @@ export type GithubComJieWaZiNeuxBotServerApisWakersUpdateWakerDefaultModelReques
 };
 
 /**
+ * 更新委派模型请求
+ */
+export type GithubComJieWaZiNeuxBotServerApisWakersUpdateWakerDelegationModelRequest = {
+    model: GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerDefaultModel & unknown;
+};
+
+/**
  * 更新文档请求
  */
 export type GithubComJieWaZiNeuxBotServerApisWakersUpdateWakerDocumentRequest = {
@@ -6688,6 +6743,29 @@ export type GithubComJieWaZiNeuxBotServerApisWakersUpdateWakerRequest = {
      * 角色名称
      */
     roleName?: string;
+};
+
+/**
+ * 伙伴执行偏好
+ */
+export type GithubComJieWaZiNeuxBotServerApisWakersWakerExecutionPreferences = {
+    /**
+     * 自行开启新对话
+     */
+    autoRenewDefaultConversation?: boolean;
+    /**
+     * 关闭内置记忆
+     */
+    builtinMemoryDisabled?: boolean;
+    /**
+     * 忙碌输入策略
+     */
+    busyInputMode?: string;
+    defaultPermissionLevel?: GithubComJieWaZiNeuxBotServerConstantsPermissionLevel & unknown;
+    /**
+     * 执行前展示计划
+     */
+    planBeforeLongWork?: boolean;
 };
 
 /**
@@ -6807,6 +6885,10 @@ export type GithubComJieWaZiNeuxBotServerApisWorkBoardWorkBoardLiveTarget = {
      * ChatID 是导航的实际会话标识。
      */
     chatId?: string;
+    /**
+     * ConversationID 是独立团队会话标识。
+     */
+    conversationId?: string;
     /**
      * DefinitionID 是原工作流定义标识。
      */
@@ -6984,57 +7066,80 @@ export type GithubComJieWaZiNeuxBotServerApisWorkTicketsTransferWorkTicketRespon
     ticketId?: string;
 };
 
+/**
+ * 工单活动
+ */
 export type GithubComJieWaZiNeuxBotServerApisWorkTicketsworkTicketActivity = {
     /**
-     * ExecutorWakerID 是当前实际责任伙伴。
+     * 委派正文
+     */
+    content?: string;
+    /**
+     * 工单创建时间
+     */
+    createdAt?: number;
+    /**
+     * 当前责任伙伴
      */
     executorWakerId?: string;
     /**
-     * ParentTicketID 是这项工作向其回件的直接工单。
+     * 直接父工单
      */
     parentTicketId?: string;
     /**
-     * Received 表明这行是按接收伙伴投影的受托工作。
+     * 受托工作
      */
     received?: boolean;
     /**
-     * RuntimeID 仅在已有执行记录时返回其真实运行时。
+     * 实际运行时
      */
     runtimeId?: string;
     /**
-     * SourceMessageID 是根工单对应的公开交办消息。
+     * 委派发起伙伴
+     */
+    senderWakerId?: string;
+    /**
+     * 来源独立会话
+     */
+    sourceConversationId?: string;
+    /**
+     * 公开交办消息
      */
     sourceMessageId?: string;
     /**
-     * SourceSubjectID 标记根工单的公开主体。
+     * 来源主体标识
      */
     sourceSubjectId?: string;
     /**
-     * SourceSubjectType 标记根工单的公开主体类型。
+     * 来源主体类型
      */
     sourceSubjectType?: string;
     /**
-     * State 用业务状态反映已接纳的工作，未启动的工作标为 queued。
+     * 工作状态
      */
     state?: string;
     /**
-     * TicketID 是跨入口稳定的工单标识。
+     * 工单标识
      */
     ticketId?: string;
     /**
-     * Title 是工作标题或精简的交办标题。
+     * 工作标题
      */
     title?: string;
     /**
-     * WorkChatID 是经过工作会话授权检查的来源。
+     * 工作会话标识
      */
     workChatId?: string;
     /**
-     * WorkSubjectID 是工作来源的可访问主体。
+     * 工作独立会话
+     */
+    workConversationId?: string;
+    /**
+     * 工作主体标识
      */
     workSubjectId?: string;
     /**
-     * WorkSubjectType 与 WorkSubjectID 共同定位来源所属会话。
+     * 工作主体类型
      */
     workSubjectType?: string;
 };
@@ -7468,6 +7573,10 @@ export type GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowInstanceResponse =
      * 运行版本
      */
     runVersion?: number;
+    /**
+     * 团队对话标识
+     */
+    teamThreadId?: string;
 };
 
 /**
@@ -8249,7 +8358,7 @@ export type GithubComJieWaZiNeuxBotServerConstantsAutomaticReportState = '' | 'd
  * * `` - AutomaticRunAdmissionUnspecified 表示尚无接纳阶段。
  * * `accepted` - AutomaticRunAdmissionAccepted 表示 Chat 与 Execution 已持久建立。
  * * `failed` - AutomaticRunAdmissionFailed 表示接纳前的配置或执行准备失败。
- * * `interrupted` - AutomaticRunAdmissionInterrupted 表示接纳过程中重启且未建立 Chat。
+ * * `interrupted` - AutomaticRunAdmissionInterrupted 表示接纳中断，或无法安全核验原接纳结果。
  * * `pending` - AutomaticRunAdmissionPending 表示已领取机会但尚未确认 Chat。
  * * `skipped` - AutomaticRunAdmissionSkipped 表示该计划机会因忙碌或错过被跳过。
  *
@@ -8274,7 +8383,7 @@ export type GithubComJieWaZiNeuxBotServerConstantsAutomaticRunSource = '' | 'api
  * * `canceled` - AutomaticRunStateCanceled 表示首次执行被取消。
  * * `completed` - AutomaticRunStateCompleted 表示首次执行已经完成。
  * * `failed` - AutomaticRunStateFailed 表示接纳或首次执行失败。
- * * `interrupted` - AutomaticRunStateInterrupted 表示未形成 Chat 的接纳在重启时中断。
+ * * `interrupted` - AutomaticRunStateInterrupted 表示原接纳中断或关联会话已无法读取。
  * * `pending` - AutomaticRunStatePending 表示等待持久接纳或运行时启动。
  * * `running` - AutomaticRunStateRunning 表示首次执行正在运行。
  * * `skipped` - AutomaticRunStateSkipped 表示计划机会因任务忙碌跳过。
@@ -12344,7 +12453,7 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsAutomaticTaskConfigur
     instruction?: string;
     knowledge?: GithubComJieWaZiNeuxBotServerRepositoriesModelsKnowledgeMaintenanceAuthorization & unknown;
     /**
-     * MemberConfigs 在任务配置中保存成员覆盖，在运行记录中保存接纳时的完整成员选择。
+     * 团队规则的成员覆盖
      */
     memberConfigs?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsAutomaticTaskMemberConfiguration>;
     /**
@@ -12820,6 +12929,14 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsChat = {
      */
     retentionProtected?: boolean;
     /**
+     * TeamConversation 表示列表项打开团队的公开对话。
+     */
+    teamConversation?: boolean;
+    /**
+     * TeamID 是普通会话所属的团队，WakerID 仍定位实际执行伙伴。
+     */
+    teamId?: string;
+    /**
      * Title 是任务列表和标题栏使用的当前标题投影。
      */
     title?: string;
@@ -13042,9 +13159,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsExecutorAttentionSumm
     latestChatId?: string;
     latestWork?: GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkRef & unknown;
     /**
-     * 主会话正等待交接的输入
+     * 主会话待继续工作
      */
     mainConversationPending?: boolean;
+    mainConversationPreview?: GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationPreview & unknown;
     /**
      * 主会话未读代次
      */
@@ -13232,6 +13350,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsImExecutionOptions = 
      * AccountID 是已解析的账号选择，合法空值保留原生默认。
      */
     accountId?: string;
+    /**
+     * Fast 保存执行伙伴冻结的加速选择。
+     */
+    fast?: boolean;
     /**
      * Model 是选择的模型。
      */
@@ -13485,7 +13607,7 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsMcpToolSummary = {
 };
 
 /**
- * MainConversation 是主体在本机持久可寻址的公开主会话。
+ * MainConversation 是伙伴或团队的公开对话。
  */
 export type GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversation = {
     /**
@@ -13500,12 +13622,20 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversation = {
      * 主体类型
      */
     subjectType?: string;
+    /**
+     * Title 是独立团队会话的标题。
+     */
+    title?: string;
 };
 
 /**
  * 主会话活跃工作
  */
 export type GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationActivity = {
+    /**
+     * 默认会话交办
+     */
+    defaultConversation?: boolean;
     /**
      * 伙伴默认会话
      */
@@ -13576,6 +13706,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationMessa
      * 消息标识
      */
     id?: string;
+    /**
+     * 点名成员
+     */
+    memberWakerId?: string;
     originalWork?: GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationOriginalWork & unknown;
     /**
      * QuoteReply 记录首次发布时的引用展示决定。
@@ -13624,6 +13758,20 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationOrigi
      * 原对话标题
      */
     title?: string;
+};
+
+/**
+ * MainConversationPreview 是主会话最近一条可见消息的侧栏摘要。
+ */
+export type GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationPreview = {
+    /**
+     * CreatedAt 是消息发送时间，单位为 Unix 毫秒。
+     */
+    createdAt?: number;
+    /**
+     * Text 是公开正文的有限长度预览。
+     */
+    text?: string;
 };
 
 /**
@@ -14078,6 +14226,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsSkillVersion = {
 export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWaker = {
     activityState?: GithubComJieWaZiNeuxBotServerConstantsWakerActivityState & unknown;
     /**
+     * AutoRenewDefaultConversation 允许默认会话在历史过长后自动接力。
+     */
+    autoRenewDefaultConversation?: boolean;
+    /**
      * Avatar 是头像 URL、Data URL 或内置头像标识。
      */
     avatar?: string;
@@ -14086,10 +14238,20 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWaker = {
      */
     bio?: string;
     /**
+     * BuiltinMemoryDisabled 关闭内置记忆的运行时使用，旧伙伴默认开启。
+     */
+    builtinMemoryDisabled?: boolean;
+    /**
+     * BusyInputMode 控制伙伴主会话在忙碌时沿用默认行为、排队或引导。
+     */
+    busyInputMode?: string;
+    /**
      * CreatedAt 是记录创建时的 Unix 毫秒时间。
      */
     createdAt?: number;
     defaultModel?: GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerDefaultModel & unknown;
+    defaultPermissionLevel?: GithubComJieWaZiNeuxBotServerConstantsPermissionLevel & unknown;
+    delegationModels?: GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerDelegationModels & unknown;
     /**
      * Expertise 保存建档或 AI 优化提交的擅长领域展示摘要。
      */
@@ -14111,6 +14273,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWaker = {
      */
     onboardingChatId?: string;
     onboardingStatus?: GithubComJieWaZiNeuxBotServerConstantsWakerOnboardingStatus & unknown;
+    /**
+     * PlanBeforeLongWork 要求长任务派发前先把执行计划写入主会话。
+     */
+    planBeforeLongWork?: boolean;
     /**
      * RoleName 是伙伴当前承担的角色名称。
      */
@@ -14135,6 +14301,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWaker = {
      * WorkStyle 保存建档或 AI 优化提交的工作风格展示摘要。
      */
     workStyle?: Array<string>;
+    /**
+     * WorkspaceDirectory 是详情查询展示的伙伴空间目录。
+     */
+    workspaceDirectory?: string;
 };
 
 /**
@@ -14157,6 +14327,15 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerDefaultModel = {
      * 智能体
      */
     runtimeId?: string;
+};
+
+/**
+ * WakerDelegationModels 保存伙伴的三个委派模型档位。
+ */
+export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerDelegationModels = {
+    complex?: GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerDefaultModel & unknown;
+    extreme?: GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerDefaultModel & unknown;
+    simple?: GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerDefaultModel & unknown;
 };
 
 /**
@@ -14223,6 +14402,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention = 
      * ChatID 定位实际等待操作的 Chat。
      */
     chatId?: string;
+    /**
+     * ConversationID 定位处理此请求的独立团队会话。
+     */
+    conversationId?: string;
     /**
      * CreatedAt 是请求开始等待的真实时间。
      */
@@ -14315,6 +14498,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardEntry = {
      * ChatID 定位原独立对话或团队主对话。
      */
     chatId?: string;
+    /**
+     * ConversationID 定位独立团队会话。
+     */
+    conversationId?: string;
     /**
      * ExecutorID 是伙伴、团队或工作流的身份，用于统一筛选。
      */
@@ -14698,6 +14885,7 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowExecutionDefa
      * RuntimeID 是用户明确选定的智能体。
      */
     runtimeId?: string;
+    teamWorker?: GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowTeamWorker & unknown;
     /**
      * WorkspaceReadOnly 表示批准范围只允许读取。
      */
@@ -14918,6 +15106,20 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowScopeBinding 
      * WorkingDirectory 是明确批准的目录，空值时由运行创建受管目录。
      */
     workingDirectory?: string;
+};
+
+/**
+ * WorkflowTeamWorker 是团队步骤接纳时确认的执行主体。
+ */
+export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowTeamWorker = {
+    /**
+     * LeadWakerID 是接纳时选定的唯一负责人。
+     */
+    leadWakerId?: string;
+    /**
+     * TeamID 是工作流步骤选择的团队。
+     */
+    teamId?: string;
 };
 
 export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkspaceAttentionSnapshot = GithubComJieWaZiNeuxBotServerRepositoriesModelsAttentionCompleteness & {
@@ -15195,6 +15397,10 @@ export type GithubComJieWaZiNeuxBotServerServicesChatPublicApprovalRequest = {
      */
     command?: string;
     /**
+     * 所属执行标识
+     */
+    executionId?: string;
+    /**
      * Kind 是 Runtime 提供的工具类别。
      */
     kind?: string;
@@ -15263,6 +15469,10 @@ export type GithubComJieWaZiNeuxBotServerServicesChatPublicElicitationRequest = 
      * ElicitationID 是 NeuxBot 为本次交互生成的稳定标识。
      */
     elicitationId?: string;
+    /**
+     * 所属执行标识
+     */
+    executionId?: string;
     /**
      * Message 是 Runtime 提供的用户可见说明。
      */
@@ -17318,6 +17528,9 @@ export type GithubComJieWaZiNeuxBotServerInternalWorkflowDslCanvasExecutionWorke
         reasoning?: string;
         runtimeId?: string;
         wakerId: string;
+    } | {
+        kind: 'team';
+        teamId: string;
     };
     toolPolicy?: {
         connectors?: {
@@ -17469,6 +17682,8 @@ export type ReadErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -17547,6 +17762,7 @@ export type ReadErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -17582,6 +17798,7 @@ export type ReadErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -17613,6 +17830,8 @@ export type ReadErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -17699,6 +17918,8 @@ export type ReadErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -17860,6 +18081,8 @@ export type CommandErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -17938,6 +18161,7 @@ export type CommandErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -17973,6 +18197,7 @@ export type CommandErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -18004,6 +18229,8 @@ export type CommandErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -18090,6 +18317,8 @@ export type CommandErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -18523,6 +18752,8 @@ export type StartAiAccountLoginErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -18601,6 +18832,7 @@ export type StartAiAccountLoginErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -18636,6 +18868,7 @@ export type StartAiAccountLoginErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -18667,6 +18900,8 @@ export type StartAiAccountLoginErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -18753,6 +18988,8 @@ export type StartAiAccountLoginErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -18923,6 +19160,8 @@ export type CancelAiAccountLoginErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -19001,6 +19240,7 @@ export type CancelAiAccountLoginErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -19036,6 +19276,7 @@ export type CancelAiAccountLoginErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -19067,6 +19308,8 @@ export type CancelAiAccountLoginErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -19153,6 +19396,8 @@ export type CancelAiAccountLoginErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -19418,6 +19663,8 @@ export type ListGlobalAutomaticTasksErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -19496,6 +19743,7 @@ export type ListGlobalAutomaticTasksErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -19531,6 +19779,7 @@ export type ListGlobalAutomaticTasksErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -19562,6 +19811,8 @@ export type ListGlobalAutomaticTasksErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -19648,6 +19899,8 @@ export type ListGlobalAutomaticTasksErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -19914,6 +20167,8 @@ export type GetGlobalAutomaticTaskErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -19992,6 +20247,7 @@ export type GetGlobalAutomaticTaskErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -20027,6 +20283,7 @@ export type GetGlobalAutomaticTaskErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -20058,6 +20315,8 @@ export type GetGlobalAutomaticTaskErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -20144,6 +20403,8 @@ export type GetGlobalAutomaticTaskErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -20310,6 +20571,8 @@ export type UpdateWorkflowAutomaticTaskErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -20388,6 +20651,7 @@ export type UpdateWorkflowAutomaticTaskErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -20423,6 +20687,7 @@ export type UpdateWorkflowAutomaticTaskErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -20454,6 +20719,8 @@ export type UpdateWorkflowAutomaticTaskErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -20540,6 +20807,8 @@ export type UpdateWorkflowAutomaticTaskErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -20771,10 +21040,6 @@ export type ListChannelThreadsData = {
          */
         cursor?: string;
         /**
-         * 页码
-         */
-        pageNum?: number;
-        /**
          * 每页数量
          */
         pageSize?: number;
@@ -20783,14 +21048,6 @@ export type ListChannelThreadsData = {
          */
         query?: string;
         status?: GithubComJieWaZiNeuxBotServerConstantsChannelActivityState & unknown;
-        /**
-         * 时间终点
-         */
-        updatedAtEnd?: number;
-        /**
-         * 时间起点
-         */
-        updatedAtStart?: number;
     };
     url: '/api/v1/channels/{channelId}/threads';
 };
@@ -20827,17 +21084,10 @@ export type CreateChannelThreadData = {
 export type CreateChannelThreadErrors = {
     /**
      * >
-     * * `[BadRequest][40000000001]`
-     * * `[MessageAttachmentInvalid][40000000017]`
+     * * `[AgentOperationForbidden][40300009001]`
      *
      */
-    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[StorageCleanupFailed][50000009705]`
-     *
-     */
-    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
 };
 
 export type CreateChannelThreadError = CreateChannelThreadErrors[keyof CreateChannelThreadErrors];
@@ -21104,24 +21354,10 @@ export type SendChannelMessageData = {
 export type SendChannelMessageErrors = {
     /**
      * >
-     * * `[BadRequest][40000000001]`
-     * * `[MessageAttachmentInvalid][40000000017]`
+     * * `[AgentOperationForbidden][40300009001]`
      *
      */
-    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[ChannelThreadNotFound][40400000013]`
-     * * `[ChatReplyTargetUnavailable][40400007202]`
-     *
-     */
-    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[StorageCleanupFailed][50000009705]`
-     *
-     */
-    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
 };
 
 export type SendChannelMessageError = SendChannelMessageErrors[keyof SendChannelMessageErrors];
@@ -21151,22 +21387,16 @@ export type CreateChannelTaskData = {
 export type CreateChannelTaskErrors = {
     /**
      * >
-     * * `[ChannelThreadNotFound][40400000013]`
+     * * `[AgentOperationForbidden][40300009001]`
      *
      */
-    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[ChannelTaskStateConflict][40900000018]`
-     *
-     */
-    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
 };
 
 export type CreateChannelTaskError = CreateChannelTaskErrors[keyof CreateChannelTaskErrors];
 
 export type CreateChannelTaskResponses = {
-    200: GithubComShrewxGinxCommonResponse;
+    204: void;
 };
 
 export type CreateChannelTaskResponse = CreateChannelTaskResponses[keyof CreateChannelTaskResponses];
@@ -21194,23 +21424,16 @@ export type FollowUpChannelTaskData = {
 export type FollowUpChannelTaskErrors = {
     /**
      * >
-     * * `[ChannelTaskNotFound][40400000015]`
-     * * `[ChannelThreadNotFound][40400000013]`
+     * * `[AgentOperationForbidden][40300009001]`
      *
      */
-    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[ChannelTaskStateConflict][40900000018]`
-     *
-     */
-    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
 };
 
 export type FollowUpChannelTaskError = FollowUpChannelTaskErrors[keyof FollowUpChannelTaskErrors];
 
 export type FollowUpChannelTaskResponses = {
-    200: GithubComShrewxGinxCommonResponse;
+    204: void;
 };
 
 export type FollowUpChannelTaskResponse = FollowUpChannelTaskResponses[keyof FollowUpChannelTaskResponses];
@@ -21393,7 +21616,7 @@ export type StopChannelWorkResponse = StopChannelWorkResponses[keyof StopChannel
 export type ListChatsData = {
     body?: never;
     path?: never;
-    query: {
+    query?: {
         /**
          * 标识游标
          */
@@ -21411,9 +21634,13 @@ export type ListChatsData = {
          */
         query?: string;
         /**
+         * 团队标识
+         */
+        teamId?: string;
+        /**
          * 伙伴标识
          */
-        wakerId: string;
+        wakerId?: string;
     };
     url: '/api/v1/chats';
 };
@@ -21435,10 +21662,17 @@ export type CreateChatErrors = {
     /**
      * >
      * * `[BadRequest][40000000001]`
+     * * `[ChannelLeadInvalid][40000000019]`
      * * `[MessageAttachmentInvalid][40000000017]`
      *
      */
     400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
      * * `[WorkTicketAttemptUnavailable][40900007212]`
@@ -21908,6 +22142,7 @@ export type SendMessageErrors = {
      * >
      * * `[ChatHasActiveExecution][40900000006]`
      * * `[CreateRequestConflict][40900000023]`
+     * * `[CreateRequestInProgress][40900000022]`
      * * `[WorkTicketAttemptUnavailable][40900007212]`
      * * `[WorkTicketCannotContinue][40900007211]`
      *
@@ -21919,6 +22154,7 @@ export type SendMessageErrors = {
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[DatabaseError][50000000002]`
      * * `[InternalServerError][50000000001]`
+     * * `[RuntimePolicyUnsupported][50000000011]`
      * * `[RuntimeUnavailable][50000000006]`
      * * `[StorageCleanupFailed][50000009705]`
      *
@@ -22304,6 +22540,8 @@ export type RetryChatWorkflowDeliveryErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -22382,6 +22620,7 @@ export type RetryChatWorkflowDeliveryErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -22417,6 +22656,7 @@ export type RetryChatWorkflowDeliveryErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -22448,6 +22688,8 @@ export type RetryChatWorkflowDeliveryErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -22534,6 +22776,8 @@ export type RetryChatWorkflowDeliveryErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -22969,6 +23213,8 @@ export type StreamEventsErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -23047,6 +23293,7 @@ export type StreamEventsErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -23082,6 +23329,7 @@ export type StreamEventsErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -23113,6 +23361,8 @@ export type StreamEventsErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -23199,6 +23449,8 @@ export type StreamEventsErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -23299,6 +23551,8 @@ export type SelectImConversationErrors = {
     /**
      * >
      * * `[BadRequest][40000000001]`
+     * * `[ChannelLeadInvalid][40000000019]`
+     * * `[IMConfigurationInvalid][40000004001]`
      *
      */
     400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
@@ -23310,6 +23564,8 @@ export type SelectImConversationErrors = {
     403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
+     * * `[ChannelNotFound][40400000012]`
+     * * `[ChatNotFound][40400000005]`
      * * `[IMResourceNotFound][40400004001]`
      *
      */
@@ -24084,6 +24340,8 @@ export type UpdateMcpServiceErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -24162,6 +24420,7 @@ export type UpdateMcpServiceErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -24197,6 +24456,7 @@ export type UpdateMcpServiceErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -24228,6 +24488,8 @@ export type UpdateMcpServiceErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -24314,6 +24576,8 @@ export type UpdateMcpServiceErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -24574,6 +24838,8 @@ export type UpdateApiServiceErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -24652,6 +24918,7 @@ export type UpdateApiServiceErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -24687,6 +24954,7 @@ export type UpdateApiServiceErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -24718,6 +24986,8 @@ export type UpdateApiServiceErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -24804,6 +25074,8 @@ export type UpdateApiServiceErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -32807,6 +33079,124 @@ export type GetWikiIndexResponses = {
 
 export type GetWikiIndexResponse = GetWikiIndexResponses[keyof GetWikiIndexResponses];
 
+export type DeleteTeamConversationData = {
+    body?: never;
+    path: {
+        /**
+         * 会话标识
+         */
+        conversationId: string;
+        /**
+         * 团队标识
+         */
+        teamId: string;
+    };
+    query?: never;
+    url: '/api/v1/main-conversations/team/{teamId}/conversations/{conversationId}';
+};
+
+export type DeleteTeamConversationErrors = {
+    /**
+     * >
+     * * `[ChatNotFound][40400000005]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseOperationCancelled][40800001001]`
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatHasActiveExecution][40900000006]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[InternalServerError][50000000001]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseBusy][50300001001]`
+     *
+     */
+    503: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type DeleteTeamConversationError = DeleteTeamConversationErrors[keyof DeleteTeamConversationErrors];
+
+export type DeleteTeamConversationResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type DeleteTeamConversationResponse = DeleteTeamConversationResponses[keyof DeleteTeamConversationResponses];
+
+export type RenameTeamConversationData = {
+    body: GithubComJieWaZiNeuxBotServerApisMainConversationsTeamConversationTitle & unknown;
+    path: {
+        /**
+         * 会话标识
+         */
+        conversationId: string;
+        /**
+         * 团队标识
+         */
+        teamId: string;
+    };
+    query?: never;
+    url: '/api/v1/main-conversations/team/{teamId}/conversations/{conversationId}';
+};
+
+export type RenameTeamConversationErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatNotFound][40400000005]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseOperationCancelled][40800001001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[InternalServerError][50000000001]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseBusy][50300001001]`
+     *
+     */
+    503: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type RenameTeamConversationError = RenameTeamConversationErrors[keyof RenameTeamConversationErrors];
+
+export type RenameTeamConversationResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type RenameTeamConversationResponse = RenameTeamConversationResponses[keyof RenameTeamConversationResponses];
+
 export type GetMainConversationData = {
     body?: never;
     path: {
@@ -32824,6 +33214,14 @@ export type GetMainConversationData = {
          * 消息游标
          */
         beforeSequence?: number;
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+        /**
+         * 默认会话
+         */
+        defaultConversation?: boolean;
         /**
          * 分页上限
          */
@@ -32953,6 +33351,8 @@ export type GetMainConversationErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -33031,6 +33431,7 @@ export type GetMainConversationErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -33066,6 +33467,7 @@ export type GetMainConversationErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -33097,6 +33499,8 @@ export type GetMainConversationErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -33183,6 +33587,8 @@ export type GetMainConversationErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -33216,6 +33622,65 @@ export type GetMainConversationResponses = {
 
 export type GetMainConversationResponse = GetMainConversationResponses[keyof GetMainConversationResponses];
 
+export type ChangePartnerConversationHistoryData = {
+    body: GithubComJieWaZiNeuxBotServerApisMainConversationsChangePartnerConversationHistoryRequest & unknown;
+    path: {
+        /**
+         * 伙伴标识
+         */
+        subjectId: string;
+        /**
+         * 主体类型
+         */
+        subjectType: string;
+    };
+    query?: never;
+    url: '/api/v1/main-conversations/{subjectType}/{subjectId}/history';
+};
+
+export type ChangePartnerConversationHistoryErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseOperationCancelled][40800001001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatHasActiveExecution][40900000006]`
+     * * `[CreateRequestConflict][40900000023]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[InternalServerError][50000000001]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseBusy][50300001001]`
+     *
+     */
+    503: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type ChangePartnerConversationHistoryError = ChangePartnerConversationHistoryErrors[keyof ChangePartnerConversationHistoryErrors];
+
+export type ChangePartnerConversationHistoryResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type ChangePartnerConversationHistoryResponse = ChangePartnerConversationHistoryResponses[keyof ChangePartnerConversationHistoryResponses];
+
 export type SendMainConversationMessageData = {
     body: GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationInput & unknown;
     path: {
@@ -33228,7 +33693,12 @@ export type SendMainConversationMessageData = {
          */
         subjectType: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
     url: '/api/v1/main-conversations/{subjectType}/{subjectId}/messages';
 };
 
@@ -33353,6 +33823,8 @@ export type SendMainConversationMessageErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -33431,6 +33903,7 @@ export type SendMainConversationMessageErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -33466,6 +33939,7 @@ export type SendMainConversationMessageErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -33497,6 +33971,8 @@ export type SendMainConversationMessageErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -33583,6 +34059,8 @@ export type SendMainConversationMessageErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -33632,7 +34110,12 @@ export type DeleteMainConversationMessageData = {
          */
         subjectType: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
     url: '/api/v1/main-conversations/{subjectType}/{subjectId}/messages/{messageId}';
 };
 
@@ -33692,7 +34175,12 @@ export type GetMainConversationReadingData = {
          */
         subjectType: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
     url: '/api/v1/main-conversations/{subjectType}/{subjectId}/reading';
 };
 
@@ -33752,7 +34240,12 @@ export type MarkMainConversationReadData = {
          */
         subjectType: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
     url: '/api/v1/main-conversations/{subjectType}/{subjectId}/reading';
 };
 
@@ -33827,7 +34320,12 @@ export type ResolveMainConversationSourceApprovalData = {
          */
         workChatId: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
     url: '/api/v1/main-conversations/{subjectType}/{subjectId}/sources/{workChatId}/approvals/{approvalId}';
 };
 
@@ -33899,7 +34397,12 @@ export type ResolveMainConversationSourceElicitationData = {
          */
         workChatId: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
     url: '/api/v1/main-conversations/{subjectType}/{subjectId}/sources/{workChatId}/elicitations/{elicitationId}';
 };
 
@@ -33972,6 +34475,10 @@ export type GetMainConversationSourceData = {
          * 消息游标
          */
         beforeSequence?: number;
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
         /**
          * 分页上限
          */
@@ -34050,6 +34557,10 @@ export type SendMainConversationSourceMessageData = {
     };
     query?: {
         /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+        /**
          * 会话切换
          */
         switchSession?: boolean;
@@ -34111,11 +34622,12 @@ export type SendMainConversationSourceMessageErrors = {
      * >
      * * `[ChatDirectoryOwnershipInvalid][50000000007]`
      * * `[ChatLogError][50000000004]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[DatabaseError][50000000002]`
      * * `[InternalServerError][50000000001]`
      * * `[ManagedWorkspaceError][50000000033]`
      * * `[MessageAttachmentStorageError][50000000032]`
-     * * `[RuntimeExecutionFailed][50000000045]`
+     * * `[RuntimePolicyUnsupported][50000000011]`
      * * `[RuntimeSessionRestoreFailed][50000000055]`
      * * `[RuntimeSessionStartFailed][50000000054]`
      * * `[RuntimeUnavailable][50000000006]`
@@ -34155,7 +34667,12 @@ export type SetMainConversationSourceModelData = {
          */
         workChatId: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
     url: '/api/v1/main-conversations/{subjectType}/{subjectId}/sources/{workChatId}/model';
 };
 
@@ -34212,7 +34729,12 @@ export type MarkMainConversationUnreadData = {
          */
         subjectType: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
     url: '/api/v1/main-conversations/{subjectType}/{subjectId}/unread';
 };
 
@@ -34861,6 +35383,8 @@ export type ListPluginsErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -34939,6 +35463,7 @@ export type ListPluginsErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -34974,6 +35499,7 @@ export type ListPluginsErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -35005,6 +35531,8 @@ export type ListPluginsErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -35091,6 +35619,8 @@ export type ListPluginsErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -35273,6 +35803,8 @@ export type BrowsePluginsErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -35351,6 +35883,7 @@ export type BrowsePluginsErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -35386,6 +35919,7 @@ export type BrowsePluginsErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -35417,6 +35951,8 @@ export type BrowsePluginsErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -35503,6 +36039,8 @@ export type BrowsePluginsErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -35664,6 +36202,8 @@ export type RefreshPluginCatalogErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -35742,6 +36282,7 @@ export type RefreshPluginCatalogErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -35777,6 +36318,7 @@ export type RefreshPluginCatalogErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -35808,6 +36350,8 @@ export type RefreshPluginCatalogErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -35894,6 +36438,8 @@ export type RefreshPluginCatalogErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -36065,6 +36611,8 @@ export type GetCatalogPluginErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -36143,6 +36691,7 @@ export type GetCatalogPluginErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -36178,6 +36727,7 @@ export type GetCatalogPluginErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -36209,6 +36759,8 @@ export type GetCatalogPluginErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -36295,6 +36847,8 @@ export type GetCatalogPluginErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -36474,6 +37028,8 @@ export type GetCatalogPluginConnectorErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -36552,6 +37108,7 @@ export type GetCatalogPluginConnectorErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -36587,6 +37144,7 @@ export type GetCatalogPluginConnectorErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -36618,6 +37176,8 @@ export type GetCatalogPluginConnectorErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -36704,6 +37264,8 @@ export type GetCatalogPluginConnectorErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -36870,6 +37432,8 @@ export type PrepareCatalogPluginErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -36948,6 +37512,7 @@ export type PrepareCatalogPluginErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -36983,6 +37548,7 @@ export type PrepareCatalogPluginErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -37014,6 +37580,8 @@ export type PrepareCatalogPluginErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -37100,6 +37668,8 @@ export type PrepareCatalogPluginErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -37279,6 +37849,8 @@ export type GetCatalogPluginReadmeErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -37357,6 +37929,7 @@ export type GetCatalogPluginReadmeErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -37392,6 +37965,7 @@ export type GetCatalogPluginReadmeErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -37423,6 +37997,8 @@ export type GetCatalogPluginReadmeErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -37509,6 +38085,8 @@ export type GetCatalogPluginReadmeErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -37692,6 +38270,8 @@ export type GetCatalogPluginSkillErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -37770,6 +38350,7 @@ export type GetCatalogPluginSkillErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -37805,6 +38386,7 @@ export type GetCatalogPluginSkillErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -37836,6 +38418,8 @@ export type GetCatalogPluginSkillErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -37922,6 +38506,8 @@ export type GetCatalogPluginSkillErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -38083,6 +38669,8 @@ export type CreatePluginFromSkillsErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -38161,6 +38749,7 @@ export type CreatePluginFromSkillsErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -38196,6 +38785,7 @@ export type CreatePluginFromSkillsErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -38227,6 +38817,8 @@ export type CreatePluginFromSkillsErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -38313,6 +38905,8 @@ export type CreatePluginFromSkillsErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -38614,6 +39208,8 @@ export type GetPluginErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -38692,6 +39288,7 @@ export type GetPluginErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -38727,6 +39324,7 @@ export type GetPluginErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -38758,6 +39356,8 @@ export type GetPluginErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -38844,6 +39444,8 @@ export type GetPluginErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -39513,6 +40115,8 @@ export type GetPluginConfigurationErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -39591,6 +40195,7 @@ export type GetPluginConfigurationErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -39626,6 +40231,7 @@ export type GetPluginConfigurationErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -39657,6 +40263,8 @@ export type GetPluginConfigurationErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -39743,6 +40351,8 @@ export type GetPluginConfigurationErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -40134,6 +40744,8 @@ export type InstallPluginErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -40212,6 +40824,7 @@ export type InstallPluginErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -40247,6 +40860,7 @@ export type InstallPluginErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -40278,6 +40892,8 @@ export type InstallPluginErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -40364,6 +40980,8 @@ export type InstallPluginErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -40679,6 +41297,8 @@ export type UpdatePluginInstallationsErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -40757,6 +41377,7 @@ export type UpdatePluginInstallationsErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -40792,6 +41413,7 @@ export type UpdatePluginInstallationsErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -40823,6 +41445,8 @@ export type UpdatePluginInstallationsErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -40909,6 +41533,8 @@ export type UpdatePluginInstallationsErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -40941,6 +41567,172 @@ export type UpdatePluginInstallationsResponses = {
 };
 
 export type UpdatePluginInstallationsResponse = UpdatePluginInstallationsResponses[keyof UpdatePluginInstallationsResponses];
+
+export type ListProjectsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * 页码
+         */
+        pageNum?: number;
+        /**
+         * 每页数量
+         */
+        pageSize?: number;
+        /**
+         * 项目标识
+         */
+        projectIds?: string;
+        /**
+         * 搜索内容
+         */
+        search?: string;
+        /**
+         * 仅返回该伙伴已选项目
+         */
+        selectedOnly?: boolean;
+        /**
+         * 查看选用状态的伙伴标识
+         */
+        selectionWakerId?: string;
+    };
+    url: '/api/v1/projects';
+};
+
+export type ListProjectsErrors = {
+    /**
+     * >
+     * * `[ProjectSourceUnavailable][50000000005]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type ListProjectsError = ListProjectsErrors[keyof ListProjectsErrors];
+
+export type ListProjectsResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisProjectsListProjectsResponse;
+};
+
+export type ListProjectsResponse = ListProjectsResponses[keyof ListProjectsResponses];
+
+export type CreateProjectData = {
+    body: GithubComJieWaZiNeuxBotServerApisProjectsProjectInput & unknown;
+    path?: never;
+    query?: {
+        /**
+         * 同时选用项目的伙伴标识
+         */
+        selectionWakerId?: string;
+    };
+    url: '/api/v1/projects';
+};
+
+export type CreateProjectErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ProjectSourceUnavailable][50000000005]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type CreateProjectError = CreateProjectErrors[keyof CreateProjectErrors];
+
+export type CreateProjectResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisProjectsCreateProjectResponse;
+};
+
+export type CreateProjectResponse = CreateProjectResponses[keyof CreateProjectResponses];
+
+export type DeleteProjectData = {
+    body?: never;
+    path: {
+        /**
+         * 项目标识
+         */
+        projectId: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{projectId}';
+};
+
+export type DeleteProjectResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type DeleteProjectResponse = DeleteProjectResponses[keyof DeleteProjectResponses];
+
+export type GetProjectData = {
+    body?: never;
+    path: {
+        /**
+         * 项目标识
+         */
+        projectId: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{projectId}';
+};
+
+export type GetProjectErrors = {
+    /**
+     * >
+     * * `[ProjectSourceUnavailable][50000000005]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type GetProjectError = GetProjectErrors[keyof GetProjectErrors];
+
+export type GetProjectResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisProjectsProjectResource;
+};
+
+export type GetProjectResponse = GetProjectResponses[keyof GetProjectResponses];
+
+export type UpdateProjectData = {
+    body: GithubComJieWaZiNeuxBotServerApisProjectsProjectInput & unknown;
+    path: {
+        /**
+         * 项目标识
+         */
+        projectId: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{projectId}';
+};
+
+export type UpdateProjectErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ProjectSourceUnavailable][50000000005]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type UpdateProjectError = UpdateProjectErrors[keyof UpdateProjectErrors];
+
+export type UpdateProjectResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type UpdateProjectResponse = UpdateProjectResponses[keyof UpdateProjectResponses];
 
 export type ListResourceCategoriesData = {
     body?: never;
@@ -43366,377 +44158,34 @@ export type CreateWakerData = {
 export type CreateWakerErrors = {
     /**
      * >
-     * * `[AIAccountConfigurationInvalid][40000000020]`
-     * * `[AgentInputInvalid][40000009001]`
-     * * `[AutomaticScheduleInvalid][40000001001]`
-     * * `[AutomaticTaskInputInvalid][40000001003]`
-     * * `[AutomaticTaskWorkspaceInvalid][40000001002]`
      * * `[BadRequest][40000000001]`
-     * * `[ChannelLeadInvalid][40000000019]`
-     * * `[ChannelMemberCountInvalid][40000000018]`
-     * * `[ChatEventCursorInvalid][40000000011]`
-     * * `[ChatIDInvalid][40000000010]`
-     * * `[ChatMessageCursorInvalid][40000000012]`
-     * * `[IMConfigurationInvalid][40000004001]`
-     * * `[IMFileInvalid][40000004002]`
-     * * `[IntegrationInvalid][40000009601]`
-     * * `[KnowledgeInvalid][40000009501]`
-     * * `[MainConversationProjectRequired][40000007201]`
-     * * `[MemoryCoreBudgetExceeded][40000000021]`
-     * * `[MemoryEmbeddingConflict][40000000009]`
-     * * `[MemoryEmbeddingNotConfigured][40000000007]`
-     * * `[MemoryProjectNotBound][40000000008]`
-     * * `[MessageAttachmentInvalid][40000000017]`
-     * * `[PluginContentInvalid][40000006502]`
-     * * `[PluginContentLimitExceeded][40000006503]`
-     * * `[PluginManifestInvalid][40000006501]`
-     * * `[ProfileDocumentEncodingInvalid][40000000004]`
-     * * `[ProfileDocumentKindInvalid][40000000002]`
-     * * `[ProfileDocumentTooLarge][40000000003]`
-     * * `[RuntimeNotRegistered][40000002001]`
-     * * `[RuntimeWorkspaceScopeUnsupported][40000007108]`
-     * * `[SkillContentInvalid][40000000013]`
-     * * `[SkillContentLimitExceeded][40000000014]`
-     * * `[SkillImportFailed][40000000006]`
-     * * `[SkillImportIntegrityInvalid][40000000016]`
-     * * `[SkillImportSourceInvalid][40000000015]`
-     * * `[TerminalInvalid][40000007109]`
-     * * `[WakerDeleteConfirmationMismatch][40000000005]`
-     * * `[WorkflowBudgetExceeded][40000003005]`
-     * * `[WorkflowCapabilityUnsupported][40000003003]`
-     * * `[WorkflowFileInvalid][40000003006]`
-     * * `[WorkflowIMTargetNotDeclared][40000003007]`
-     * * `[WorkflowResourceInvalid][40000003004]`
-     * * `[WorkflowRetryIdempotencyUnsupported][40000003009]`
-     * * `[WorkflowRetryRequiresReadOnly][40000003008]`
-     * * `[WorkflowSchemaInvalid][40000003002]`
-     * * `[WorkflowSourceInvalid][40000003001]`
-     * * `[WorkspaceGitTargetInvalid][40000007112]`
-     * * `[WorkspacePathInvalid][40000007102]`
      *
      */
     400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
-     * * `[AgentContextUnauthorized][40100009001]`
-     * * `[AutomaticTaskTokenInvalid][40100001001]`
-     * * `[IMLoginRequired][40100004001]`
-     * * `[IntegrationUnauthorized][40100009601]`
-     * * `[KnowledgeRemoteUnauthorized][40100009501]`
-     * * `[MemoryContextUnauthorized][40100000002]`
-     * * `[Unauthorized][40100000001]`
-     *
-     */
-    401: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
      * * `[AgentOperationForbidden][40300009001]`
-     * * `[IMChatNotAuthorized][40300004001]`
-     * * `[IMTargetNotAuthorized][40300004003]`
-     * * `[IMWorkflowDeliveryNotAllowed][40300004002]`
-     * * `[IntegrationForbidden][40300009601]`
-     * * `[KnowledgeForbidden][40300009501]`
-     * * `[PluginForbidden][40300006501]`
-     * * `[TerminalForbidden][40300007111]`
-     * * `[WorkspaceScopeInvalid][40300007101]`
      *
      */
     403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
-     * * `[AIAccountNotFound][40400000017]`
-     * * `[AgentReceiptNotFound][40400009001]`
-     * * `[AutomaticRunNotFound][40400000019]`
-     * * `[AutomaticTaskNotFound][40400000018]`
-     * * `[ChannelMemberNotFound][40400000014]`
-     * * `[ChannelNotFound][40400000012]`
-     * * `[ChannelTaskAttemptNotFound][40400000016]`
-     * * `[ChannelTaskNotFound][40400000015]`
-     * * `[ChannelThreadNotFound][40400000013]`
-     * * `[ChatMessageFileChangeNotFound][40400000011]`
-     * * `[ChatMessageNotFound][40400007201]`
-     * * `[ChatNotFound][40400000005]`
-     * * `[ChatReplyTargetUnavailable][40400007202]`
-     * * `[ExecutionNotFound][40400000004]`
-     * * `[IMResourceNotFound][40400004001]`
-     * * `[IMTargetUnavailable][40400004002]`
-     * * `[IntegrationNotFound][40400009601]`
-     * * `[KnowledgeNotFound][40400009501]`
-     * * `[MCPConnectorNotFound][40400000009]`
-     * * `[MemoryNotFound][40400000010]`
-     * * `[PluginNotFound][40400006501]`
-     * * `[ProfileDocumentNotFound][40400000003]`
-     * * `[ProjectNotFound][40400000006]`
-     * * `[RolePresetNotFound][40400000002]`
-     * * `[SkillNotFound][40400000007]`
-     * * `[SkillVersionNotFound][40400000008]`
-     * * `[TerminalNotFound][40400007110]`
      * * `[WakerNotFound][40400000001]`
-     * * `[WorkTicketNotFound][40400007211]`
-     * * `[WorkflowFileNotFound][40400003002]`
-     * * `[WorkflowNotFound][40400003001]`
-     * * `[WorkspaceResourceNotFound][40400007103]`
      *
      */
     404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
-     * * `[DatabaseOperationCancelled][40800001001]`
-     * * `[OperationCanceled][40800000001]`
-     * * `[OperationTimeout][40800000002]`
-     * * `[RuntimeWatchdogElapsed][40800009401]`
-     * * `[RuntimeWatchdogStall][40800009402]`
-     * * `[RuntimeWatchdogTokenBudget][40800009404]`
-     * * `[RuntimeWatchdogToolLoop][40800009403]`
-     *
-     */
-    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[AIAccountBusy][40900000027]`
-     * * `[AIAccountInUse][40900000029]`
-     * * `[AIAccountNameConflict][40900000030]`
-     * * `[AIAccountRevisionConflict][40900000028]`
-     * * `[AgentCommandOutcomeUnknown][40900009001]`
-     * * `[AgentCommandRequestConflict][40900009002]`
-     * * `[ApprovalAlreadyResolved][40900000014]`
-     * * `[AutomaticTaskAdmissionRevoked][40900000037]`
-     * * `[AutomaticTaskBusy][40900000033]`
-     * * `[AutomaticTaskDisabled][40900000034]`
-     * * `[AutomaticTaskInputChanged][40900003005]`
-     * * `[AutomaticTaskRequestConflict][40900000035]`
-     * * `[AutomaticTaskRevisionConflict][40900000036]`
-     * * `[BotCLIInstallationConflict][40900009003]`
-     * * `[BuiltInMCPConnectorCannotDelete][40900000011]`
-     * * `[BuiltInMCPConnectorReadOnly][40900000012]`
-     * * `[BuiltInSkillCannotUninstall][40900000009]`
-     * * `[ChannelHasActiveWork][40900000017]`
-     * * `[ChannelNameConflict][40900000016]`
-     * * `[ChannelTaskAttemptStale][40900000021]`
-     * * `[ChannelTaskLimitReached][40900000019]`
-     * * `[ChannelTaskRetryLimitReached][40900000020]`
-     * * `[ChannelTaskStateConflict][40900000018]`
-     * * `[ChatForkIndeterminate][40900000026]`
-     * * `[ChatForkUnavailable][40900000025]`
-     * * `[ChatHasActiveExecution][40900000006]`
-     * * `[ChatLogIdempotencyConflict][40900007202]`
-     * * `[ChatLogNativeOutcomePending][40900007203]`
-     * * `[ChatLogVersionConflict][40900007201]`
-     * * `[Conflict][40900000001]`
-     * * `[CoreStorageInUse][40900009701]`
      * * `[CreateRequestConflict][40900000023]`
-     * * `[CreateRequestInProgress][40900000022]`
-     * * `[DefaultWakerCannotDelete][40900000024]`
-     * * `[ElicitationAlreadyResolved][40900000015]`
-     * * `[IMConfigurationConflict][40900004001]`
-     * * `[IMConnectionDisabled][40900004006]`
-     * * `[IMConnectionHasWorkflowDependencies][40900004005]`
-     * * `[IMConnectionInUse][40900004004]`
-     * * `[IMConnectionReplaced][40900004007]`
-     * * `[IMDeliveryContextUnavailable][40900004002]`
-     * * `[IMDeliveryRetryUnsafe][40900004003]`
-     * * `[IntegrationConflict][40900009601]`
-     * * `[KnowledgeCancelled][40900009502]`
-     * * `[KnowledgeConflict][40900009501]`
-     * * `[KnowledgeFolderHasChildren][40900009503]`
-     * * `[KnowledgeFolderHasPages][40900009504]`
-     * * `[MCPConnectorNameConflict][40900000010]`
-     * * `[MCPConnectorTrustRequired][40900000013]`
-     * * `[PluginAccountConflict][40900006506]`
-     * * `[PluginBusy][40900006505]`
-     * * `[PluginConfigurationConflict][40900006502]`
-     * * `[PluginNotReady][40900006503]`
-     * * `[PluginSkillConflict][40900006504]`
-     * * `[PluginSkillSelectionConflict][40900006507]`
-     * * `[PluginVersionConflict][40900006501]`
-     * * `[ProjectNameConflict][40900000007]`
-     * * `[ReadingIntentConflict][40900009201]`
-     * * `[RolePresetNameConflict][40900000003]`
-     * * `[RuntimeInstallationBusy][40900007301]`
-     * * `[RuntimeRestartBusy][40900007302]`
-     * * `[RuntimeUpdateCheckBusy][40900007303]`
-     * * `[RuntimeVersionUnknown][40900007304]`
-     * * `[SkillNameConflict][40900000008]`
-     * * `[StorageMaintenanceBusy][40900009705]`
-     * * `[StoragePolicyConflict][40900009703]`
-     * * `[StoragePreviewExpired][40900009702]`
-     * * `[StorageSnapshotExpired][40900009704]`
-     * * `[SystemRolePresetReadOnly][40900000004]`
-     * * `[WakerHasRunningWork][40900000005]`
-     * * `[WakerNameConflict][40900000002]`
-     * * `[WakerOnboardingIncomplete][40900009101]`
-     * * `[WakerOnboardingInterviewPending][40900009102]`
-     * * `[WakerOnboardingInterviewRequired][40900009104]`
-     * * `[WakerOnboardingStateChanged][40900009100]`
-     * * `[WakerOnboardingUnavailable][40900009103]`
-     * * `[WakerProfileChanged][40900009105]`
-     * * `[WorkTicketAttemptUnavailable][40900007212]`
-     * * `[WorkTicketCannotContinue][40900007211]`
-     * * `[WorkflowAuthoringFinished][40900003007]`
-     * * `[WorkflowAuthoringSuperseded][40900003006]`
-     * * `[WorkflowFenceConflict][40900003004]`
-     * * `[WorkflowRequestConflict][40900003002]`
-     * * `[WorkflowRevisionConflict][40900003001]`
-     * * `[WorkflowStateConflict][40900003003]`
-     * * `[WorkspaceResourceConflict][40900007104]`
      *
      */
     409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
-     * * `[ReadingTargetLimitExceeded][41300009201]`
-     * * `[WakerProfileTooLong][41300009100]`
-     * * `[WorkspaceResourceTooLarge][41300007105]`
-     *
-     */
-    413: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[KnowledgeCandidateInvalid][42200009501]`
-     * * `[KnowledgeEmbeddingNotConfigured][42200009503]`
-     * * `[KnowledgeUnsupported][42200009502]`
-     * * `[PluginCapabilityUnsupported][42200006501]`
-     * * `[PluginPackageUnsupported][42200006502]`
-     * * `[RuntimeInstallationUnsupported][42200007301]`
-     * * `[RuntimeMaintenanceUnsupported][42200007302]`
-     * * `[WorkspaceGitHubUnsupported][42200007113]`
-     *
-     */
-    422: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[AutomaticTaskRateLimited][42900001001]`
-     *
-     */
-    429: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[AIAccountCredentialError][50000000046]`
-     * * `[AIAccountLoginFailed][50000000048]`
-     * * `[AIAccountWorkspaceError][50000000047]`
-     * * `[AgentContextStorageError][50000009001]`
-     * * `[AutomaticTaskAPIUnavailable][50000001003]`
-     * * `[AutomaticTaskServiceInvalid][50000001001]`
-     * * `[AutomaticTaskTokenGenerationFailed][50000001002]`
-     * * `[BotCLIInstallationFailed][50000009002]`
-     * * `[BuiltinRolePresetDefinitionInvalid][50000002001]`
-     * * `[ChannelToolDescriptorInvalid][50000002002]`
-     * * `[ChatDirectoryOwnershipInvalid][50000000007]`
-     * * `[ChatEventStreamUnavailable][50000000038]`
-     * * `[ChatLogCorrupted][50000000014]`
-     * * `[ChatLogError][50000000004]`
-     * * `[ChatLogIndexCorrupted][50000000015]`
-     * * `[ChatLogRecordInvalid][50000000016]`
-     * * `[ChatServiceNotStarted][50000000003]`
-     * * `[CoreChannelInitializationFailed][50000000042]`
-     * * `[CoreChatInitializationFailed][50000000028]`
-     * * `[CoreConfigurationInvalid][50000000023]`
-     * * `[CoreDataDirectoryError][50000000024]`
-     * * `[CoreDatabaseInitializationFailed][50000000025]`
-     * * `[CoreMemoryInitializationFailed][50000000026]`
-     * * `[CoreRuntimeInitializationFailed][50000000027]`
-     * * `[CoreShutdownFailed][50000000029]`
-     * * `[CoreTokenGenerationFailed][50000000030]`
-     * * `[DatabaseError][50000000002]`
-     * * `[IMCredentialError][50000004001]`
-     * * `[IntegrationCredentialError][50000009601]`
      * * `[InternalServerError][50000000001]`
-     * * `[KnowledgeStorageError][50000009501]`
-     * * `[MCPConnectorCredentialError][50000000022]`
-     * * `[ManagedWorkspaceError][50000000033]`
-     * * `[MemoryContextTokenGenerationFailed][50000000020]`
-     * * `[MemoryCredentialError][50000000019]`
-     * * `[MemoryEmbeddingRequestFailed][50000000017]`
-     * * `[MemoryEmbeddingResponseInvalid][50000000018]`
-     * * `[MemoryEmbeddingTestFailed][50000000010]`
-     * * `[MemoryMCPEndpointFailed][50000000021]`
-     * * `[MemoryReindexFailed][50000000009]`
-     * * `[MemoryServiceUnavailable][50000000036]`
-     * * `[MessageAttachmentStorageError][50000000032]`
-     * * `[PluginStorageError][50000006501]`
-     * * `[ProfileArchiveGenerationFailed][50000000037]`
-     * * `[ProjectServiceUnavailable][50000000034]`
-     * * `[ProjectSourceUnavailable][50000000005]`
-     * * `[RuntimeAuthRequired][50000000044]`
-     * * `[RuntimeConfigurationInvalid][50000000040]`
-     * * `[RuntimeEnvironmentServiceUnavailable][50000000035]`
-     * * `[RuntimeEventEncodingFailed][50000000039]`
-     * * `[RuntimeEventQueueOverflow][50000000050]`
-     * * `[RuntimeExecutionFailed][50000000045]`
-     * * `[RuntimeHandoffInvalid][50000000049]`
-     * * `[RuntimeInactivityTimeout][50000000013]`
-     * * `[RuntimeModelSelectionFailed][50000000053]`
-     * * `[RuntimePolicyUnsupported][50000000011]`
-     * * `[RuntimeProtocolIncompatible][50000000012]`
-     * * `[RuntimeQuotaExhausted][50000000051]`
-     * * `[RuntimeRateLimited][50000000052]`
-     * * `[RuntimeSessionNotFound][50000000043]`
-     * * `[RuntimeSessionRestoreFailed][50000000055]`
-     * * `[RuntimeSessionStartFailed][50000000054]`
-     * * `[RuntimeShutdownFailed][50000000041]`
-     * * `[RuntimeUnavailable][50000000006]`
-     * * `[SkillStorageError][50000000031]`
-     * * `[SkillUnavailable][50000000008]`
-     * * `[StorageCleanupFailed][50000009705]`
-     * * `[StoragePolicyInvalid][50000009701]`
-     * * `[StorageRootInvalid][50000009702]`
-     * * `[StorageScanIncomplete][50000009703]`
-     * * `[StorageVolumeUnavailable][50000009704]`
-     * * `[WakerProfileTokenizationFailed][50000009100]`
-     * * `[WorkflowBusinessCheckFailed][50000003006]`
-     * * `[WorkflowCancelled][50000003002]`
-     * * `[WorkflowEffectFailed][50000003001]`
-     * * `[WorkflowFileStorageError][50000003005]`
-     * * `[WorkflowHumanRequestTimedOut][50000003007]`
-     * * `[WorkflowStateInvalid][50000003004]`
-     * * `[WorkflowTimeout][50000003003]`
-     * * `[WorkspaceGitFailed][50000007107]`
-     * * `[WorkspaceStorageFailed][50000007106]`
      *
      */
     500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[AIAccountModelsResponseInvalid][50200000004]`
-     * * `[AIAccountModelsUnavailable][50200000003]`
-     * * `[IMPlatformUnavailable][50200004001]`
-     * * `[IMProtocolInvalid][50200004002]`
-     * * `[KnowledgeEmbeddingResponseInvalid][50200009602]`
-     * * `[KnowledgeEmbeddingUnavailable][50200009601]`
-     * * `[KnowledgeRemoteIncompatible][50200009502]`
-     * * `[KnowledgeRemoteUnreachable][50200009501]`
-     * * `[MCPConnectorProbeFailed][50200000005]`
-     * * `[MCPConnectorProtocolInvalid][50200000002]`
-     * * `[MemoryEmbeddingUnavailable][50200000001]`
-     * * `[PluginAuthorizationFailed][50200006501]`
-     * * `[PluginDependencyUnavailable][50200006503]`
-     * * `[PluginDistributionUnavailable][50200006502]`
-     * * `[PluginOAuthMetadataUnavailable][50200006505]`
-     * * `[PluginOAuthServiceUnavailable][50200006504]`
-     * * `[RuntimeInstallationFailed][50200007301]`
-     * * `[WorkspaceGitHubRequestFailed][50200007115]`
-     *
-     */
-    502: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[AgentConnectionUnavailable][50300009001]`
-     * * `[DatabaseBusy][50300001001]`
-     * * `[IMServiceUnavailable][50300004001]`
-     * * `[IntegrationListenerError][50300009601]`
-     * * `[ReadingExecutionInterrupted][50300009202]`
-     * * `[ReadingProjectionIncomplete][50300009201]`
-     * * `[TerminalUnavailable][50300007108]`
-     * * `[WorkspaceGitHubCLIUnavailable][50300007114]`
-     *
-     */
-    503: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[KnowledgeRemoteOutcomeUnknown][50400009501]`
-     *
-     */
-    504: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
 };
 
 export type CreateWakerError = CreateWakerErrors[keyof CreateWakerErrors];
@@ -43904,6 +44353,23 @@ export type GetWakerData = {
     url: '/api/v1/wakers/{wakerId}';
 };
 
+export type GetWakerErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ManagedWorkspaceError][50000000033]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type GetWakerError = GetWakerErrors[keyof GetWakerErrors];
+
 export type GetWakerResponses = {
     200: GithubComJieWaZiNeuxBotServerRepositoriesModelsWaker;
 };
@@ -43948,6 +44414,10 @@ export type ListAutomaticTasksData = {
         wakerId: string;
     };
     query?: {
+        /**
+         * 仅显示由伙伴直接执行的任务
+         */
+        directExecutor?: boolean;
         /**
          * 启停状态
          */
@@ -44090,6 +44560,8 @@ export type ListAutomaticTasksErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -44168,6 +44640,7 @@ export type ListAutomaticTasksErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -44203,6 +44676,7 @@ export type ListAutomaticTasksErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -44234,6 +44708,8 @@ export type ListAutomaticTasksErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -44320,6 +44796,8 @@ export type ListAutomaticTasksErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -44554,6 +45032,8 @@ export type ListAutomaticTaskAttentionErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -44632,6 +45112,7 @@ export type ListAutomaticTaskAttentionErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -44667,6 +45148,7 @@ export type ListAutomaticTaskAttentionErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -44698,6 +45180,8 @@ export type ListAutomaticTaskAttentionErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -44784,6 +45268,8 @@ export type ListAutomaticTaskAttentionErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -44983,6 +45469,8 @@ export type DeleteAutomaticTaskErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -45061,6 +45549,7 @@ export type DeleteAutomaticTaskErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -45096,6 +45585,7 @@ export type DeleteAutomaticTaskErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -45127,6 +45617,8 @@ export type DeleteAutomaticTaskErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -45213,6 +45705,8 @@ export type DeleteAutomaticTaskErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -45383,6 +45877,8 @@ export type GetAutomaticTaskErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -45461,6 +45957,7 @@ export type GetAutomaticTaskErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -45496,6 +45993,7 @@ export type GetAutomaticTaskErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -45527,6 +46025,8 @@ export type GetAutomaticTaskErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -45613,6 +46113,8 @@ export type GetAutomaticTaskErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -45855,6 +46357,8 @@ export type CheckAutomaticEventRuleErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -45933,6 +46437,7 @@ export type CheckAutomaticEventRuleErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -45968,6 +46473,7 @@ export type CheckAutomaticEventRuleErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -45999,6 +46505,8 @@ export type CheckAutomaticEventRuleErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -46085,6 +46593,8 @@ export type CheckAutomaticEventRuleErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -46336,6 +46846,8 @@ export type ListAutomaticRunsErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -46414,6 +46926,7 @@ export type ListAutomaticRunsErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -46449,6 +46962,7 @@ export type ListAutomaticRunsErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -46480,6 +46994,8 @@ export type ListAutomaticRunsErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -46566,6 +47082,8 @@ export type ListAutomaticRunsErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -46736,6 +47254,8 @@ export type TriggerAutomaticTaskErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -46814,6 +47334,7 @@ export type TriggerAutomaticTaskErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -46849,6 +47370,7 @@ export type TriggerAutomaticTaskErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -46880,6 +47402,8 @@ export type TriggerAutomaticTaskErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -46966,6 +47490,8 @@ export type TriggerAutomaticTaskErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -46998,45 +47524,6 @@ export type TriggerAutomaticTaskResponses = {
 };
 
 export type TriggerAutomaticTaskResponse = TriggerAutomaticTaskResponses[keyof TriggerAutomaticTaskResponses];
-
-export type ListWakerChatsData = {
-    body?: never;
-    path: {
-        /**
-         * 伙伴标识
-         */
-        wakerId: string;
-    };
-    query?: {
-        /**
-         * 页码
-         */
-        pageNum?: number;
-        /**
-         * 每页数量
-         */
-        pageSize?: number;
-        /**
-         * 搜索关键字
-         */
-        query?: string;
-        /**
-         * 时间终点
-         */
-        updatedAtEnd?: number;
-        /**
-         * 时间起点
-         */
-        updatedAtStart?: number;
-    };
-    url: '/api/v1/wakers/{wakerId}/chats';
-};
-
-export type ListWakerChatsResponses = {
-    200: GithubComJieWaZiNeuxBotServerApisWakersListWakerChatsResponse;
-};
-
-export type ListWakerChatsResponse = ListWakerChatsResponses[keyof ListWakerChatsResponses];
 
 export type ListWakerConnectorsData = {
     body?: never;
@@ -47363,6 +47850,39 @@ export type UpdateWakerDefaultModelResponses = {
 
 export type UpdateWakerDefaultModelResponse = UpdateWakerDefaultModelResponses[keyof UpdateWakerDefaultModelResponses];
 
+export type UpdateWakerDelegationModelData = {
+    body: GithubComJieWaZiNeuxBotServerApisWakersUpdateWakerDelegationModelRequest & unknown;
+    path: {
+        /**
+         * 委派难度
+         */
+        difficulty: string;
+        /**
+         * 伙伴标识
+         */
+        wakerId: string;
+    };
+    query?: never;
+    url: '/api/v1/wakers/{wakerId}/delegation-models/{difficulty}';
+};
+
+export type UpdateWakerDelegationModelErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type UpdateWakerDelegationModelError = UpdateWakerDelegationModelErrors[keyof UpdateWakerDelegationModelErrors];
+
+export type UpdateWakerDelegationModelResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type UpdateWakerDelegationModelResponse = UpdateWakerDelegationModelResponses[keyof UpdateWakerDelegationModelResponses];
+
 export type ListWakerDocumentsData = {
     body?: never;
     path: {
@@ -47541,6 +48061,35 @@ export type DuplicateWakerResponses = {
 };
 
 export type DuplicateWakerResponse = DuplicateWakerResponses[keyof DuplicateWakerResponses];
+
+export type UpdateWakerExecutionPreferencesData = {
+    body: GithubComJieWaZiNeuxBotServerApisWakersWakerExecutionPreferences & unknown;
+    path: {
+        /**
+         * 伙伴标识
+         */
+        wakerId: string;
+    };
+    query?: never;
+    url: '/api/v1/wakers/{wakerId}/execution-preferences';
+};
+
+export type UpdateWakerExecutionPreferencesErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type UpdateWakerExecutionPreferencesError = UpdateWakerExecutionPreferencesErrors[keyof UpdateWakerExecutionPreferencesErrors];
+
+export type UpdateWakerExecutionPreferencesResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type UpdateWakerExecutionPreferencesResponse = UpdateWakerExecutionPreferencesResponses[keyof UpdateWakerExecutionPreferencesResponses];
 
 export type MoveWakerToNavigationGroupData = {
     body: GithubComJieWaZiNeuxBotServerApisWakersMoveWakerToNavigationGroupRequest & unknown;
@@ -47781,6 +48330,8 @@ export type StartWakerOnboardingErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -47859,6 +48410,7 @@ export type StartWakerOnboardingErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -47894,6 +48446,7 @@ export type StartWakerOnboardingErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -47925,6 +48478,8 @@ export type StartWakerOnboardingErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -48011,6 +48566,8 @@ export type StartWakerOnboardingErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -48226,6 +48783,8 @@ export type ListWakerPluginsErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -48304,6 +48863,7 @@ export type ListWakerPluginsErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -48339,6 +48899,7 @@ export type ListWakerPluginsErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -48370,6 +48931,8 @@ export type ListWakerPluginsErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -48456,6 +49019,8 @@ export type ListWakerPluginsErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -48636,199 +49201,38 @@ export type ExportWakerProfileResponses = {
 
 export type ExportWakerProfileResponse = ExportWakerProfileResponses[keyof ExportWakerProfileResponses];
 
-export type ListProjectsData = {
-    body?: never;
+export type SetPartnerProjectSelectionData = {
+    body: GithubComJieWaZiNeuxBotServerApisProjectsPartnerProjectSelectionInput & unknown;
     path: {
         /**
-         * 伙伴标识
+         * 项目标识
          */
-        wakerId: string;
-    };
-    query?: {
-        /**
-         * 页码
-         */
-        pageNum?: number;
-        /**
-         * 每页数量
-         */
-        pageSize?: number;
-        /**
-         * 搜索内容
-         */
-        search?: string;
-    };
-    url: '/api/v1/wakers/{wakerId}/projects';
-};
-
-export type ListProjectsErrors = {
-    /**
-     * >
-     * * `[ProjectSourceUnavailable][50000000005]`
-     *
-     */
-    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-};
-
-export type ListProjectsError = ListProjectsErrors[keyof ListProjectsErrors];
-
-export type ListProjectsResponses = {
-    200: GithubComJieWaZiNeuxBotServerApisProjectsListProjectsResponse;
-};
-
-export type ListProjectsResponse = ListProjectsResponses[keyof ListProjectsResponses];
-
-export type CreateProjectData = {
-    body: GithubComJieWaZiNeuxBotServerApisProjectsProjectInput & unknown;
-    path: {
+        projectId: string;
         /**
          * 伙伴标识
          */
         wakerId: string;
     };
     query?: never;
-    url: '/api/v1/wakers/{wakerId}/projects';
+    url: '/api/v1/wakers/{wakerId}/project-selections/{projectId}';
 };
 
-export type CreateProjectErrors = {
+export type SetPartnerProjectSelectionErrors = {
     /**
      * >
      * * `[BadRequest][40000000001]`
      *
      */
     400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[ProjectSourceUnavailable][50000000005]`
-     *
-     */
-    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
 };
 
-export type CreateProjectError = CreateProjectErrors[keyof CreateProjectErrors];
+export type SetPartnerProjectSelectionError = SetPartnerProjectSelectionErrors[keyof SetPartnerProjectSelectionErrors];
 
-export type CreateProjectResponses = {
-    200: GithubComJieWaZiNeuxBotServerApisProjectsCreateProjectResponse;
-};
-
-export type CreateProjectResponse = CreateProjectResponses[keyof CreateProjectResponses];
-
-export type DeleteProjectData = {
-    body?: never;
-    path: {
-        /**
-         * 项目标识
-         */
-        projectId: string;
-        /**
-         * 伙伴标识
-         */
-        wakerId: string;
-    };
-    query?: never;
-    url: '/api/v1/wakers/{wakerId}/projects/{projectId}';
-};
-
-export type DeleteProjectErrors = {
-    /**
-     * >
-     * * `[ProjectNotFound][40400000006]`
-     *
-     */
-    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-};
-
-export type DeleteProjectError = DeleteProjectErrors[keyof DeleteProjectErrors];
-
-export type DeleteProjectResponses = {
+export type SetPartnerProjectSelectionResponses = {
     200: GithubComShrewxGinxCommonResponse;
 };
 
-export type DeleteProjectResponse = DeleteProjectResponses[keyof DeleteProjectResponses];
-
-export type GetProjectData = {
-    body?: never;
-    path: {
-        /**
-         * 项目标识
-         */
-        projectId: string;
-        /**
-         * 伙伴标识
-         */
-        wakerId: string;
-    };
-    query?: never;
-    url: '/api/v1/wakers/{wakerId}/projects/{projectId}';
-};
-
-export type GetProjectErrors = {
-    /**
-     * >
-     * * `[ProjectNotFound][40400000006]`
-     *
-     */
-    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[ProjectSourceUnavailable][50000000005]`
-     *
-     */
-    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-};
-
-export type GetProjectError = GetProjectErrors[keyof GetProjectErrors];
-
-export type GetProjectResponses = {
-    200: GithubComJieWaZiNeuxBotServerApisProjectsProjectResource;
-};
-
-export type GetProjectResponse = GetProjectResponses[keyof GetProjectResponses];
-
-export type UpdateProjectData = {
-    body: GithubComJieWaZiNeuxBotServerApisProjectsProjectInput & unknown;
-    path: {
-        /**
-         * 项目标识
-         */
-        projectId: string;
-        /**
-         * 伙伴标识
-         */
-        wakerId: string;
-    };
-    query?: never;
-    url: '/api/v1/wakers/{wakerId}/projects/{projectId}';
-};
-
-export type UpdateProjectErrors = {
-    /**
-     * >
-     * * `[BadRequest][40000000001]`
-     *
-     */
-    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[ProjectNotFound][40400000006]`
-     *
-     */
-    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[ProjectSourceUnavailable][50000000005]`
-     *
-     */
-    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-};
-
-export type UpdateProjectError = UpdateProjectErrors[keyof UpdateProjectErrors];
-
-export type UpdateProjectResponses = {
-    200: GithubComShrewxGinxCommonResponse;
-};
-
-export type UpdateProjectResponse = UpdateProjectResponses[keyof UpdateProjectResponses];
+export type SetPartnerProjectSelectionResponse = SetPartnerProjectSelectionResponses[keyof SetPartnerProjectSelectionResponses];
 
 export type GetWakerRecentProjectData = {
     body?: never;
@@ -49753,13 +50157,29 @@ export type ListWorkTicketActivityData = {
     path?: never;
     query: {
         /**
-         * 主会话的主体标识。
+         * 独立会话标识
+         */
+        conversationId?: string;
+        /**
+         * 原交办标识
+         */
+        rootMessageId?: Array<string>;
+        /**
+         * 侧栏当前活动
+         */
+        sidebar?: boolean;
+        /**
+         * 主体标识
          */
         subjectId: string;
         /**
-         * 主会话的主体类型。
+         * 主体类型
          */
         subjectType: string;
+        /**
+         * 工单标识
+         */
+        ticketId?: string;
     };
     url: '/api/v1/work-tickets/activity';
 };
@@ -49780,6 +50200,7 @@ export type ListWorkTicketActivityErrors = {
     /**
      * >
      * * `[ChatNotFound][40400000005]`
+     * * `[ExecutionNotFound][40400000004]`
      *
      */
     404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
@@ -49789,6 +50210,12 @@ export type ListWorkTicketActivityErrors = {
      *
      */
     408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatLogNativeOutcomePending][40900007203]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
      * * `[DatabaseError][50000000002]`
@@ -50113,6 +50540,8 @@ export type CreateWorkflowErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -50191,6 +50620,7 @@ export type CreateWorkflowErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -50226,6 +50656,7 @@ export type CreateWorkflowErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -50257,6 +50688,8 @@ export type CreateWorkflowErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -50343,6 +50776,8 @@ export type CreateWorkflowErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -50522,6 +50957,8 @@ export type DeleteWorkflowErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -50600,6 +51037,7 @@ export type DeleteWorkflowErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -50635,6 +51073,7 @@ export type DeleteWorkflowErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -50666,6 +51105,8 @@ export type DeleteWorkflowErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -50752,6 +51193,8 @@ export type DeleteWorkflowErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -50941,6 +51384,8 @@ export type CreateWorkflowAnnotationErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -51019,6 +51464,7 @@ export type CreateWorkflowAnnotationErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -51054,6 +51500,7 @@ export type CreateWorkflowAnnotationErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -51085,6 +51532,8 @@ export type CreateWorkflowAnnotationErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -51171,6 +51620,8 @@ export type CreateWorkflowAnnotationErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -51366,6 +51817,8 @@ export type EditWorkflowConfigurationErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -51444,6 +51897,7 @@ export type EditWorkflowConfigurationErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -51479,6 +51933,7 @@ export type EditWorkflowConfigurationErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -51510,6 +51965,8 @@ export type EditWorkflowConfigurationErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -51596,6 +52053,8 @@ export type EditWorkflowConfigurationErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -51762,6 +52221,8 @@ export type SendWorkflowCreationMessageErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -51840,6 +52301,7 @@ export type SendWorkflowCreationMessageErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -51875,6 +52337,7 @@ export type SendWorkflowCreationMessageErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -51906,6 +52369,8 @@ export type SendWorkflowCreationMessageErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -51992,6 +52457,8 @@ export type SendWorkflowCreationMessageErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -52246,6 +52713,8 @@ export type RestoreWorkflowRevisionErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -52324,6 +52793,7 @@ export type RestoreWorkflowRevisionErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -52359,6 +52829,7 @@ export type RestoreWorkflowRevisionErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -52390,6 +52861,8 @@ export type RestoreWorkflowRevisionErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -52476,6 +52949,8 @@ export type RestoreWorkflowRevisionErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -52673,6 +53148,8 @@ export type DeleteWorkflowRevisionErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -52751,6 +53228,7 @@ export type DeleteWorkflowRevisionErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -52786,6 +53264,7 @@ export type DeleteWorkflowRevisionErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -52817,6 +53296,8 @@ export type DeleteWorkflowRevisionErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -52903,6 +53384,8 @@ export type DeleteWorkflowRevisionErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -53100,6 +53583,8 @@ export type StartWorkflowRunErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -53178,6 +53663,7 @@ export type StartWorkflowRunErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -53213,6 +53699,7 @@ export type StartWorkflowRunErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -53244,6 +53731,8 @@ export type StartWorkflowRunErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -53330,6 +53819,8 @@ export type StartWorkflowRunErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -53500,6 +53991,8 @@ export type DeleteWorkflowRunErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -53578,6 +54071,7 @@ export type DeleteWorkflowRunErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -53613,6 +54107,7 @@ export type DeleteWorkflowRunErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -53644,6 +54139,8 @@ export type DeleteWorkflowRunErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -53730,6 +54227,8 @@ export type DeleteWorkflowRunErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -53997,6 +54496,8 @@ export type RetryWorkflowConclusionErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -54075,6 +54576,7 @@ export type RetryWorkflowConclusionErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -54110,6 +54612,7 @@ export type RetryWorkflowConclusionErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -54141,6 +54644,8 @@ export type RetryWorkflowConclusionErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -54227,6 +54732,8 @@ export type RetryWorkflowConclusionErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -54401,6 +54908,8 @@ export type AnswerWorkflowHumanErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -54479,6 +54988,7 @@ export type AnswerWorkflowHumanErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -54514,6 +55024,7 @@ export type AnswerWorkflowHumanErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -54545,6 +55056,8 @@ export type AnswerWorkflowHumanErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -54631,6 +55144,8 @@ export type AnswerWorkflowHumanErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -54805,6 +55320,8 @@ export type GetWorkflowInstanceErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -54883,6 +55400,7 @@ export type GetWorkflowInstanceErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -54918,6 +55436,7 @@ export type GetWorkflowInstanceErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -54949,6 +55468,8 @@ export type GetWorkflowInstanceErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -55035,6 +55556,8 @@ export type GetWorkflowInstanceErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -55209,6 +55732,8 @@ export type SkipWorkflowWorkerErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -55287,6 +55812,7 @@ export type SkipWorkflowWorkerErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -55322,6 +55848,7 @@ export type SkipWorkflowWorkerErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -55353,6 +55880,8 @@ export type SkipWorkflowWorkerErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -55439,6 +55968,8 @@ export type SkipWorkflowWorkerErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -55613,6 +56144,8 @@ export type AnswerWorkflowOperationErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -55691,6 +56224,7 @@ export type AnswerWorkflowOperationErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -55726,6 +56260,7 @@ export type AnswerWorkflowOperationErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -55757,6 +56292,8 @@ export type AnswerWorkflowOperationErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -55843,6 +56380,8 @@ export type AnswerWorkflowOperationErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -56013,6 +56552,8 @@ export type RetryWorkflowRunErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -56091,6 +56632,7 @@ export type RetryWorkflowRunErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -56126,6 +56668,7 @@ export type RetryWorkflowRunErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -56157,6 +56700,8 @@ export type RetryWorkflowRunErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -56243,6 +56788,8 @@ export type RetryWorkflowRunErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -56483,6 +57030,8 @@ export type SaveWorkflowSourceErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -56561,6 +57110,7 @@ export type SaveWorkflowSourceErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -56596,6 +57146,7 @@ export type SaveWorkflowSourceErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -56627,6 +57178,8 @@ export type SaveWorkflowSourceErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -56713,6 +57266,8 @@ export type SaveWorkflowSourceErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */
@@ -57351,6 +57906,8 @@ export type GitActionErrors = {
      * * `[DatabaseOperationCancelled][40800001001]`
      * * `[OperationCanceled][40800000001]`
      * * `[OperationTimeout][40800000002]`
+     * * `[RuntimeResponseTimeout][40800000004]`
+     * * `[RuntimeSessionPreparationTimeout][40800000003]`
      * * `[RuntimeWatchdogElapsed][40800009401]`
      * * `[RuntimeWatchdogStall][40800009402]`
      * * `[RuntimeWatchdogTokenBudget][40800009404]`
@@ -57429,6 +57986,7 @@ export type GitActionErrors = {
      * * `[StoragePreviewExpired][40900009702]`
      * * `[StorageSnapshotExpired][40900009704]`
      * * `[SystemRolePresetReadOnly][40900000004]`
+     * * `[TeamConversationLinkedWorkActive][40900007213]`
      * * `[WakerHasRunningWork][40900000005]`
      * * `[WakerNameConflict][40900000002]`
      * * `[WakerOnboardingIncomplete][40900009101]`
@@ -57464,6 +58022,7 @@ export type GitActionErrors = {
      * * `[KnowledgeUnsupported][42200009502]`
      * * `[PluginCapabilityUnsupported][42200006501]`
      * * `[PluginPackageUnsupported][42200006502]`
+     * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
@@ -57495,6 +58054,8 @@ export type GitActionErrors = {
      * * `[ChatLogIndexCorrupted][50000000015]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[ChatServiceNotStarted][50000000003]`
+     * * `[ConversationInputUnconfirmed][50000009202]`
+     * * `[ConversationReplyDeliveryFailed][50000009201]`
      * * `[CoreChannelInitializationFailed][50000000042]`
      * * `[CoreChatInitializationFailed][50000000028]`
      * * `[CoreConfigurationInvalid][50000000023]`
@@ -57581,6 +58142,8 @@ export type GitActionErrors = {
      * * `[PluginOAuthMetadataUnavailable][50200006505]`
      * * `[PluginOAuthServiceUnavailable][50200006504]`
      * * `[RuntimeInstallationFailed][50200007301]`
+     * * `[RuntimeNetworkError][50200000006]`
+     * * `[RuntimeUpstreamUnavailable][50200000007]`
      * * `[WorkspaceGitHubRequestFailed][50200007115]`
      *
      */

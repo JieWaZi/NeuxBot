@@ -26,10 +26,6 @@ type ChannelThreadController interface {
 	GetByClientRequestID(ctx context.Context, channelID string, clientRequestID string) (thread models.ChannelThread, exists bool, err error)
 	// ListByChannel 按不透明游标、搜索词和活动状态返回已就绪对话。
 	ListByChannel(ctx context.Context, query ChannelThreadListQuery) (ChannelThreadListResult, error)
-	// ListByChannelUpdatedRange 按搜索词和最近活动时间范围分页返回团队的已就绪对话。
-	ListByChannelUpdatedRange(ctx context.Context, channelID string, search string, updatedAtStart int64, updatedAtEnd int64, limit int, offset int) ([]models.ChannelThread, error)
-	// CountByChannelUpdatedRange 返回团队符合搜索词和最近活动时间筛选的已就绪对话总数。
-	CountByChannelUpdatedRange(ctx context.Context, channelID string, search string, updatedAtStart int64, updatedAtEnd int64) (int64, error)
 	// ListIDsByChannel 返回团队下包括初始化残留在内的全部对话标识。
 	ListIDsByChannel(ctx context.Context, channelID string) ([]string, error)
 	// ListMembers 按快照顺序返回团队对话的成员 Chat 映射。
@@ -238,8 +234,6 @@ func (c *channelThreadController) ListByChannel(
 			Select(channelThreadActivitySelect),
 		query.ChannelID,
 		query.Search,
-		0,
-		0,
 	)
 	switch query.Status {
 	case constants.ChannelActivityStateWaiting:
@@ -280,40 +274,6 @@ func (c *channelThreadController) ListByChannel(
 	return result, nil
 }
 
-// ListByChannelUpdatedRange 按搜索词和最近活动时间范围分页返回团队的已就绪对话。
-func (c *channelThreadController) ListByChannelUpdatedRange(
-	ctx context.Context,
-	channelID string,
-	search string,
-	updatedAtStart int64,
-	updatedAtEnd int64,
-	limit int,
-	offset int,
-) ([]models.ChannelThread, error) {
-	threads := []models.ChannelThread{}
-	err := filterChannelThreads(
-		controllerDB(ctx, c.db).
-			Table("channel_threads AS thread").
-			Select(channelThreadActivitySelect),
-		channelID,
-		search,
-		updatedAtStart,
-		updatedAtEnd,
-	).
-		Order("thread.updated_at DESC").
-		Order("thread.id DESC").
-		Limit(limit).
-		Offset(offset).
-		Find(&threads).Error
-	if err != nil {
-		return nil, databaseError("list_channel_threads_by_updated_range", "channel_id="+channelID, err)
-	}
-	if err := c.loadLeadExecutionSelections(ctx, threads); err != nil {
-		return nil, err
-	}
-	return threads, nil
-}
-
 // loadLeadExecutionSelections 只为当前分页读取负责人 Chat 的执行选择。
 func (c *channelThreadController) loadLeadExecutionSelections(ctx context.Context, threads []models.ChannelThread) error {
 	ids := make([]string, 0, len(threads))
@@ -343,34 +303,10 @@ func (c *channelThreadController) loadLeadExecutionSelections(ctx context.Contex
 	return nil
 }
 
-// CountByChannelUpdatedRange 返回团队符合搜索词和最近活动时间筛选的已就绪对话总数。
-func (c *channelThreadController) CountByChannelUpdatedRange(
-	ctx context.Context,
-	channelID string,
-	search string,
-	updatedAtStart int64,
-	updatedAtEnd int64,
-) (int64, error) {
-	var count int64
-	err := filterChannelThreads(
-		controllerDB(ctx, c.db).Table("channel_threads AS thread"),
-		channelID,
-		search,
-		updatedAtStart,
-		updatedAtEnd,
-	).Count(&count).Error
-	if err != nil {
-		return 0, databaseError("count_channel_threads_by_updated_range", "channel_id="+channelID, err)
-	}
-	return count, nil
-}
-
 func filterChannelThreads(
 	query *gorm.DB,
 	channelID string,
 	search string,
-	updatedAtStart int64,
-	updatedAtEnd int64,
 ) *gorm.DB {
 	query = query.Where("thread.channel_id = ? AND thread.ready_at IS NOT NULL", channelID)
 	if normalizedSearch := strings.ToLower(strings.TrimSpace(search)); normalizedSearch != "" {
@@ -382,12 +318,6 @@ func filterChannelThreads(
 			pattern,
 			pattern,
 		)
-	}
-	if updatedAtStart > 0 {
-		query = query.Where("thread.updated_at >= ?", updatedAtStart)
-	}
-	if updatedAtEnd > 0 {
-		query = query.Where("thread.updated_at <= ?", updatedAtEnd)
 	}
 	return query
 }

@@ -21,9 +21,10 @@ import {
   type ReactNode,
 } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type * as ChatModule from "@/modules/chat";
+import type * as ProjectModule from "@/modules/project";
 import type * as WakerModule from "@/modules/waker";
 import type { Waker } from "@/modules/waker";
 import { FloatingChat } from "@/modules/chat/components/floating-chat";
@@ -35,8 +36,14 @@ import { SettingsContextSidebar } from "@/modules/settings/components/settings-c
 import type { GlobalEventObserver } from "@/shared/api/global-events";
 import { client as apiClient } from "@/shared/api/generated/client.gen";
 import { i18n } from "@/shared/i18n";
+import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 import { configurePlatform, platform } from "@/shared/platform/provider";
 import { TooltipProvider } from "@/shared/ui/tooltip";
+import type { ChatSceneOwner } from "@/shared/workspace/app-scene-model";
+import {
+  chatPanelOwnerFromState,
+  withChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
 import {
   useSceneWorkspace,
   WorkspaceProvider,
@@ -50,6 +57,10 @@ const history = vi.hoisted(() => ({
   waitingApproval: false,
   waitingElicitation: false,
   nextPage: false,
+  extraPartnerChat: false,
+  noProjects: false,
+  sameNamedProject: false,
+  firstPageGate: undefined as Promise<void> | undefined,
   observers: new Set<GlobalEventObserver>(),
 }));
 const duplicateWaker = vi.hoisted(() => vi.fn());
@@ -65,6 +76,10 @@ const navigationGroups = vi.hoisted(() => ({
 }));
 
 beforeEach(() => {
+  history.firstPageGate = undefined;
+  history.extraPartnerChat = false;
+  history.noProjects = false;
+  history.sameNamedProject = false;
   removeWaker.mockClear();
   navigationGroups.groups = [];
   navigationGroups.ungrouped = [];
@@ -144,6 +159,21 @@ vi.mock("@/modules/chat/api/work-ticket-activity", () => ({
   useWorkTicketActivity: () => ({ data: [] }),
 }));
 
+vi.mock("@/modules/project", async (original) => ({
+  ...(await original<typeof ProjectModule>()),
+  listProjectsOptions: ({ query }: { query: { projectIds: string } }) => ({
+    queryKey: ["sidebar-projects", query.projectIds],
+    queryFn: async () => ({
+      resources: [
+        { id: "project-1", name: "项目甲", available: true },
+        { id: "project-2", name: "项目甲", shared: true, available: true },
+        { id: "project-empty", name: "空项目", available: true },
+      ].filter(({ id }) => query.projectIds.split(",").includes(id)),
+    }),
+  }),
+  ProjectCatalogPane: () => <div>全局项目选择器</div>,
+}));
+
 vi.mock(import("@/modules/waker/api/waker-queries"), async (original) => ({
   ...(await original()),
   deleteWakerMutation: () => ({ mutationFn: removeWaker }),
@@ -208,89 +238,157 @@ vi.mock(import("@/shared/api/global-events"), async (importOriginal) => ({
   },
 }));
 
-vi.mock("@/modules/chat", async (importOriginal) => ({
-  ...(await importOriginal<typeof ChatModule>()),
-  ChatForkMenuItem: () => null,
-  ChatTaskDialog: () => null,
-  chatListInfiniteOptions: (wakerId: string, query?: string) => ({
-    getNextPageParam: (page: { nextCursor?: string }) => page.nextCursor,
-    initialPageParam: "",
-    queryFn: async ({ pageParam }: { pageParam: string }) => ({
-      nextCursor: !pageParam && history.nextPage ? "older" : undefined,
-      resources:
-        query === "服务端深处的会话" && wakerId === "waker-6"
-          ? [{ id: "chat-remote", title: query, wakerId }]
-          : query === "项目会话" && wakerId === "waker-6"
-            ? [{ id: "chat-project", title: query, wakerId }]
-            : query
-              ? []
-              : pageParam === "older"
-                ? [{ id: "chat-older", title: "更早的会话", wakerId }]
-                : wakerId === "waker-6"
-                  ? [
-                      {
-                        id: "chat-project",
-                        activeExecutionId: history.executionId,
-                        waitingApproval: history.waitingApproval,
-                        waitingElicitation: history.waitingElicitation,
-                        lastRuntimeId: "codex",
-                        lastModel: "gpt-5.6",
-                        projectId: "project-1",
-                        projectName: "项目甲",
-                        title: "项目会话",
-                        updatedAt: Date.now(),
-                        wakerId,
-                      },
-                      {
-                        additionalWorkingDirectories: [
-                          "/managed/chat-a/workspace",
-                        ],
-                        projectName: "workspace",
-                        id: "chat-temp-a",
-                        title: "临时会话甲",
-                        updatedAt: 2,
-                        wakerId,
-                      },
-                      {
-                        additionalWorkingDirectories: [
-                          "C:\\managed\\chat-b\\workspace",
-                        ],
-                        id: "chat-temp-b",
-                        title: "临时会话乙",
-                        updatedAt: 1,
-                        wakerId,
-                      },
-                      {
-                        additionalWorkingDirectories: ["/tmp/临时目录"],
-                        id: "chat-folder",
-                        title: "临时会话",
-                        updatedAt: Date.now() - 60_000,
-                        wakerId,
-                      },
-                    ]
-                  : [],
+vi.mock("@/modules/chat", async (importOriginal) => {
+  const chat = await importOriginal<typeof ChatModule>();
+  return {
+    ...chat,
+    ChatForkMenuItem: () => null,
+    ChatTaskDialog: () => null,
+    teamChatListInfiniteOptions: (teamId: string, query?: string) => ({
+      queryKey: ["chats", "team", teamId, query],
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+      queryFn: async () => ({
+        resources:
+          teamId === "team-1"
+            ? [
+                {
+                  id: "thread-project",
+                  title: "团队项目会话",
+                  projectId: "project-1",
+                  projectName: "团队项目",
+                  teamId,
+                  wakerId: "waker-6",
+                  lastRuntimeId: "claude",
+                  lastModel: "claude-sonnet",
+                  updatedAt: 20,
+                },
+                {
+                  id: "thread-temp",
+                  title: "团队临时会话",
+                  teamId,
+                  wakerId: "waker-6",
+                  updatedAt: 10,
+                },
+              ].filter(({ title }) => !query || title.includes(query))
+            : [],
+      }),
     }),
-    queryKey: ["chats", wakerId, query],
-  }),
-  chatMessagesInfiniteOptions: (chatId: string) => ({
-    getNextPageParam: () => undefined,
-    initialPageParam: undefined,
-    queryFn: async () => ({ resources: [] }),
-    queryKey: ["chat-messages", chatId],
-  }),
-  getChatOptions: ({ path }: { path: { chatId: string } }) => ({
-    queryFn: async () => ({
-      chat: {
-        id: path.chatId,
-        projectId: "project-1",
-        projectName: "项目甲",
-        title: "项目会话",
-        wakerId: "waker-6",
-      },
+    chatListInfiniteOptions: (wakerId: string, query?: string) =>
+      query
+        ? chat.chatListInfiniteOptions(wakerId, query)
+        : {
+            getNextPageParam: (page: { nextCursor?: string }) =>
+              page.nextCursor,
+            initialPageParam: "",
+            queryFn: async ({ pageParam }: { pageParam: string }) => {
+              if (!pageParam && history.firstPageGate)
+                await history.firstPageGate;
+              return {
+                nextCursor:
+                  !pageParam &&
+                  history.nextPage &&
+                  (wakerId === "waker-6" ||
+                    (wakerId === "waker-2" && history.extraPartnerChat))
+                    ? "older"
+                    : undefined,
+                resources:
+                  pageParam === "older"
+                    ? [
+                        {
+                          id: `chat-older-${wakerId}`,
+                          title:
+                            wakerId === "waker-6"
+                              ? "更早的会话"
+                              : "其他伙伴更早的会话",
+                          wakerId,
+                        },
+                      ]
+                    : wakerId === "waker-6"
+                      ? [
+                          {
+                            id: "chat-project",
+                            activeExecutionId: history.executionId,
+                            waitingApproval: history.waitingApproval,
+                            waitingElicitation: history.waitingElicitation,
+                            lastRuntimeId: "codex",
+                            lastModel: "gpt-5.6",
+                            projectId: history.noProjects
+                              ? undefined
+                              : "project-1",
+                            projectName: history.noProjects
+                              ? undefined
+                              : "项目甲",
+                            title: "项目会话",
+                            updatedAt: Date.now(),
+                            wakerId,
+                          },
+                          {
+                            additionalWorkingDirectories: [
+                              "/managed/chat-a/workspace",
+                            ],
+                            projectName: "workspace",
+                            id: "chat-temp-a",
+                            title: "临时会话甲",
+                            updatedAt: 2,
+                            wakerId,
+                          },
+                          {
+                            additionalWorkingDirectories: [
+                              "C:\\managed\\chat-b\\workspace",
+                            ],
+                            id: "chat-temp-b",
+                            title: "临时会话乙",
+                            updatedAt: 1,
+                            wakerId,
+                          },
+                          {
+                            additionalWorkingDirectories: ["/tmp/临时目录"],
+                            id: "chat-folder",
+                            title: "临时会话",
+                            updatedAt: Date.now() - 60_000,
+                            wakerId,
+                          },
+                        ]
+                      : history.extraPartnerChat && wakerId === "waker-2"
+                        ? [
+                            {
+                              id: "chat-other",
+                              wakerId,
+                              projectId: history.sameNamedProject
+                                ? "project-2"
+                                : undefined,
+                              projectName: history.sameNamedProject
+                                ? "项目甲"
+                                : undefined,
+                              title: "另一个伙伴的会话",
+                            },
+                          ]
+                        : [],
+              };
+            },
+            queryKey: ["chats", wakerId, query],
+          },
+    chatMessagesInfiniteOptions: (chatId: string) => ({
+      getNextPageParam: () => undefined,
+      initialPageParam: undefined,
+      queryFn: async () => ({ resources: [] }),
+      queryKey: ["chat-messages", chatId],
     }),
-    queryKey: ["chat", path.chatId],
-  }),
-}));
+    getChatOptions: ({ path }: { path: { chatId: string } }) => ({
+      queryFn: async () => ({
+        chat: {
+          id: path.chatId,
+          projectId: "project-1",
+          projectName: "项目甲",
+          title: "项目会话",
+          wakerId: "waker-6",
+        },
+      }),
+      queryKey: ["chat", path.chatId],
+    }),
+  };
+});
 
 vi.mock("@/modules/team/api/channel-queries", () => ({
   deleteChannelMutation: () => ({ mutationFn: vi.fn() }),
@@ -377,6 +475,7 @@ const wakers = Array.from({ length: 6 }, (_, index) => ({
         : ("idle" as const),
   id: `waker-${index + 1}`,
   name: `伙伴 ${index + 1}`,
+  avatar: index === 0 ? "bloub:plush:nuage:curieux:38bdf8" : undefined,
   roleName: `角色 ${index + 1}`,
   runningCount: index === 5 ? 4 : 0,
   waitingCount: index === 4 ? 1 : 0,
@@ -387,7 +486,6 @@ const initialPreferences: PartnerNavigationPreferences = {
   contextSidebarWidth: 240,
   currentPartnerId: "waker-6",
   currentRailKey: "waker:waker-6",
-  entityMode: "waker",
   globalSidebarCollapsed: false,
   lastTeamThreads: {},
   railExpanded: false,
@@ -396,8 +494,12 @@ const initialPreferences: PartnerNavigationPreferences = {
 
 function LocationProbe() {
   const location = useLocation();
+  const owner = chatPanelOwnerFromState(location.state);
   return (
-    <output data-testid="current-route">
+    <output
+      data-testid="current-route"
+      data-chat-panel-owner={owner && `${owner.kind}:${owner.id}`}
+    >
       {location.pathname}
       {location.search}
     </output>
@@ -482,12 +584,22 @@ function TestLayout({
     ...navigationPreferences,
   });
   const [fullView, setFullView] = useState(floatingChat);
+  const selectOwner = (owner: ChatSceneOwner) =>
+    navigate(mainConversationHref(owner), {
+      state: withChatPanelOwner(undefined, owner),
+    });
   return (
     <PartnerNavigationLayout
       renderTitlebar={renderTitlebar}
       sidebarToolbar={sidebarToolbar}
       notificationBell={notificationBell}
       activeChatId={activeChatId}
+      chatPanelOwner={
+        chatPanelOwnerFromState(location.state) ?? {
+          kind: "waker",
+          id: selectedPartnerId,
+        }
+      }
       channels={channels ?? []}
       contextSidebarHidden={
         contextSidebarHidden ?? !location.pathname.startsWith("/wakers/")
@@ -506,8 +618,8 @@ function TestLayout({
         )
       }
       onPreferencesChange={setPreferences}
-      onSelectPartner={() => undefined}
-      onSelectTeam={() => undefined}
+      onSelectPartner={(id) => selectOwner({ kind: "waker", id })}
+      onSelectTeam={(id) => selectOwner({ kind: "team", id })}
       preferences={preferences}
       sceneContentFlush={sceneContentFlush}
       selectedPartnerId={selectedPartnerId}
@@ -639,6 +751,48 @@ function renderLayout({
     </QueryClientProvider>,
     { wrapper: TooltipProvider, reactStrictMode },
   );
+}
+
+function mockConversationSearch() {
+  const base = "http://conversation-search.test";
+  const server = setupServer(
+    http.get(`${base}/api/v1/chats`, ({ request }) => {
+      const { searchParams } = new URL(request.url);
+      const wakerId = searchParams.get("wakerId");
+      const query = searchParams.get("query");
+      const title = query === "服务端深处的会话" ? query : "项目会话";
+      const matches = wakerId === "waker-6" && (!query || query === title);
+      const older = searchParams.get("beforeId") === "chat-remote";
+      return HttpResponse.json({
+        hasMore: matches && title === "服务端深处的会话" && !older,
+        nextBeforeUpdatedAt: 2,
+        nextBeforeId: "chat-remote",
+        resources: matches
+          ? [
+              {
+                id: older
+                  ? "chat-remote-older"
+                  : title === "项目会话"
+                    ? "chat-project"
+                    : "chat-remote",
+                title: older ? "服务端深处的会话（更早）" : title,
+                wakerId,
+              },
+            ]
+          : [],
+      });
+    }),
+    http.get(`${base}/api/v1/work-tickets/activity`, () =>
+      HttpResponse.json([]),
+    ),
+  );
+  const config = apiClient.getConfig();
+  apiClient.setConfig({ baseUrl: base });
+  server.listen({ onUnhandledRequest: "error" });
+  onTestFinished(() => {
+    server.close();
+    apiClient.setConfig(config);
+  });
 }
 
 describe("PartnerNavigationLayout", () => {
@@ -1071,7 +1225,8 @@ describe("PartnerNavigationLayout", () => {
     ).not.toContainElement(bell);
   });
 
-  it("模块栏位于整窗首列，展开的伙伴侧栏提供收起入口", () => {
+  it("模块栏首项显示聊天图标和悬停提示，展开的侧栏提供收起入口", async () => {
+    const user = userEvent.setup();
     renderLayout({
       renderTitlebar: () => <header aria-label="内容顶栏">当前内容</header>,
       sidebarToolbar: <button>实体后退</button>,
@@ -1079,17 +1234,22 @@ describe("PartnerNavigationLayout", () => {
     const header = screen.getByRole("banner", { name: "内容顶栏" });
     const sidebar = document.querySelector("[data-app-context-sidebar]");
     const rail = screen.getByRole("navigation", { name: "模块导航" });
+    const chat = within(rail).getByRole("button", { name: "聊天" });
     expect(rail.parentElement?.firstElementChild).toBe(rail);
+    expect(within(rail).getAllByRole("button")[0]).toBe(chat);
+    expect(chat.querySelector(".lucide-messages-square")).toBeInTheDocument();
     expect(sidebar).not.toContainElement(header);
     expect(screen.getByRole("region", { name: "场景工作区" })).toContainElement(
       header,
     );
-    expect(screen.getByRole("radiogroup", { name: "身份列表" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "筛选聊天" })).toBeVisible();
     expect(screen.getByRole("button", { name: "实体后退" })).toBeVisible();
     expect(screen.getByRole("button", { name: "收起左侧栏" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
+    await user.hover(chat);
+    expect(await screen.findByRole("tooltip", { name: "聊天" })).toBeVisible();
   });
 
   it.each([
@@ -1139,7 +1299,7 @@ describe("PartnerNavigationLayout", () => {
       toolbarAction,
     );
     expect(entity).not.toBeVisible();
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
+    await user.click(screen.getByRole("button", { name: "聊天" }));
     expect(document.querySelector("[data-collapsed=false]")).toBe(entity);
     expect(entity).toBeVisible();
   });
@@ -1156,25 +1316,74 @@ describe("PartnerNavigationLayout", () => {
   );
 
   it("搜索能找到未加载到侧栏的历史会话", async () => {
+    mockConversationSearch();
     const user = userEvent.setup();
     renderLayout();
+    const trigger = screen.getByRole("button", { name: "搜索会话" });
+    expect(screen.queryByRole("searchbox")).toBeNull();
     expect(screen.queryByText("服务端深处的会话")).not.toBeInTheDocument();
-    await user.type(
-      screen.getByRole("searchbox", { name: "搜索会话" }),
-      "服务端深处的会话",
+    await user.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "搜索会话" });
+    const search = within(dialog).getByRole("searchbox", { name: "搜索会话" });
+    expect(search).toHaveFocus();
+    await user.type(search, "服务端深处的会话");
+    expect(await within(dialog).findByText("服务端深处的会话")).toBeVisible();
+    await user.click(
+      await within(dialog).findByRole("button", { name: "加载更多" }),
     );
-    expect(await screen.findByText("服务端深处的会话")).toBeVisible();
+    expect(
+      await within(dialog).findByText("服务端深处的会话（更早）"),
+    ).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(dialog).not.toBeInTheDocument();
   });
 
-  it("左侧切换会话列表不切换主内容，并保留会话搜索", async () => {
+  it("搜索打开时显示任务列表中各主体已加载的会话，包括较早页", async () => {
+    history.extraPartnerChat = true;
+    history.nextPage = true;
+    const user = userEvent.setup();
+    renderLayout({
+      channels: [{ channel: { id: "team-1", name: "研发团队" } }],
+      navigationPreferences: { conversationSidebarView: "conversations" },
+    });
+    const sidebar = screen.getByRole("region", { name: "会话" });
+    await user.click(
+      await within(sidebar).findByRole("button", { name: "加载更多" }),
+    );
+    const olderChat = await within(sidebar).findByRole("link", {
+      name: "其他伙伴更早的会话",
+    });
+    await user.click(within(sidebar).getByRole("button", { name: "搜索会话" }));
+    const results = within(
+      screen.getByRole("region", { name: "会话搜索结果" }),
+    );
+    expect(results.getByRole("link", { name: "项目会话" })).toBeVisible();
+    expect(
+      results.getByRole("link", { name: "另一个伙伴的会话" }),
+    ).toBeVisible();
+    expect(results.getByRole("link", { name: "团队项目会话" })).toBeVisible();
+    expect(
+      results.getByRole("link", { name: "其他伙伴更早的会话" }),
+    ).toHaveAttribute("href", olderChat.getAttribute("href"));
+  });
+
+  it("左侧用两个图标切换列表，关闭搜索后返回当前列表", async () => {
+    mockConversationSearch();
     const user = userEvent.setup();
     renderLayout();
     const main = screen.getByText("主内容");
     const route = screen.getByTestId("current-route").textContent;
-    const search = screen.getByRole("searchbox", { name: "搜索会话" });
-    await user.keyboard("{Control>}k{/Control}");
-    expect(search).toHaveFocus();
-    await user.click(screen.getByRole("radio", { name: "会话" }));
+    const view = screen.getByRole("radiogroup", { name: "左侧栏视图" });
+    const modes = within(view).getAllByRole("radio");
+    expect(modes).toHaveLength(2);
+    for (const mode of modes) {
+      expect(mode).toHaveTextContent("");
+      expect(mode.querySelector("svg")).not.toBeNull();
+    }
+    const conversations = within(view).getByRole("radio", { name: "会话" });
+    expect(conversations.querySelector("svg.lucide-list-todo")).not.toBeNull();
+    await user.click(conversations);
     expect(
       await within(screen.getByRole("region", { name: "会话" })).findByText(
         "项目会话",
@@ -1182,22 +1391,99 @@ describe("PartnerNavigationLayout", () => {
     ).toBeVisible();
     expect(screen.getByText("主内容")).toBe(main);
     expect(screen.getByTestId("current-route")).toHaveTextContent(route ?? "");
-    expect(screen.getByRole("searchbox", { name: "搜索会话" })).toBe(search);
     expect(screen.queryByRole("button", { name: "查看历史会话" })).toBeNull();
-    await user.click(
-      within(screen.getByRole("radiogroup", { name: "左侧栏视图" })).getByRole(
-        "radio",
-        { name: "伙伴" },
-      ),
-    );
-    expect(screen.getByRole("navigation", { name: "伙伴" })).toBeVisible();
+    await user.keyboard("{Control>}k{/Control}");
+    const search = screen.getByRole("searchbox", { name: "搜索会话" });
+    expect(search).toHaveFocus();
     await user.type(search, "项目会话");
     expect(
-      await within(screen.getByRole("region", { name: "会话" })).findByText(
-        "项目会话",
-      ),
+      await within(
+        screen.getByRole("region", { name: "会话搜索结果" }),
+      ).findByText("项目会话"),
     ).toBeVisible();
-    expect(screen.queryByText("临时会话")).toBeNull();
+    const dialog = screen.getByRole("dialog", { name: "搜索会话" });
+    expect(within(dialog).queryByText("临时会话")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "关闭搜索" }));
+    const restoredModes = screen.getByRole("radiogroup", {
+      name: "左侧栏视图",
+    });
+    expect(
+      within(restoredModes).getByRole("radio", { name: "会话" }),
+    ).toBeChecked();
+    await user.click(within(restoredModes).getByRole("radio", { name: "Bot" }));
+    expect(screen.getByRole("navigation", { name: "Bot" })).toBeVisible();
+  });
+
+  it("搜索伙伴与团队时使用对应头像，选中结果切换到主体的主会话", async () => {
+    mockConversationSearch();
+    const user = userEvent.setup();
+    renderLayout({
+      channels: [
+        {
+          channel: { id: "team-1", name: "研发团队" },
+          members: [{ waker: wakers[0] }],
+        },
+      ],
+    });
+    const openSearch = async () => {
+      await user.click(screen.getByRole("button", { name: "搜索会话" }));
+      return within(screen.getByRole("dialog", { name: "搜索会话" }));
+    };
+    const partnerSearch = await openSearch();
+
+    await user.type(partnerSearch.getByRole("searchbox"), "伙伴 1");
+    const bot = await partnerSearch.findByRole("link", { name: "伙伴 1" });
+    expect(bot.querySelector("svg[data-companion-avatar]")).toHaveAttribute(
+      "data-shape",
+      "nuage",
+    );
+    expect(bot).toHaveAttribute("href", "/chat/main/waker/waker-1");
+    await user.keyboard("{ArrowDown}{Enter}");
+    const route = screen.getByTestId("current-route");
+    expect(route).toHaveTextContent("/chat/main/waker/waker-1");
+    expect(route).toHaveAttribute("data-chat-panel-owner", "waker:waker-1");
+    expect(screen.queryByRole("dialog", { name: "搜索会话" })).toBeNull();
+
+    const teamSearch = await openSearch();
+    await user.type(teamSearch.getByRole("searchbox"), "研发");
+    const team = await teamSearch.findByRole("link", { name: "研发团队" });
+    expect(team.querySelector("svg[data-companion-avatar]")).toHaveAttribute(
+      "data-shape",
+      "nuage",
+    );
+    await user.click(team);
+    expect(route).toHaveTextContent("/chat/main/team/team-1");
+    expect(route).toHaveAttribute("data-chat-panel-owner", "team:team-1");
+    expect(screen.queryByRole("dialog", { name: "搜索会话" })).toBeNull();
+  });
+
+  it("搜索直接匹配所有主体，结果只显示会话标题并支持键盘打开", async () => {
+    mockConversationSearch();
+    const user = userEvent.setup();
+    renderLayout();
+    await user.click(screen.getByRole("button", { name: "搜索会话" }));
+    const dialog = screen.getByRole("dialog", { name: "搜索会话" });
+    expect(
+      within(dialog).queryByRole("button", { name: "会话范围" }),
+    ).toBeNull();
+    const search = within(dialog).getByRole("searchbox");
+    expect(search).toHaveFocus();
+    await user.type(search, "服务端深处的会话");
+    const result = await within(dialog).findByRole("link", {
+      name: "服务端深处的会话",
+    });
+    expect(result).toHaveTextContent(/^服务端深处的会话$/);
+    await user.keyboard("{ArrowDown}");
+    expect(result).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog", { name: "搜索会话" })).toBeNull();
+    expect(screen.getByTestId("current-route")).toHaveTextContent(
+      result.getAttribute("href") ?? "",
+    );
+    expect(screen.getByTestId("current-route")).toHaveAttribute(
+      "data-chat-panel-owner",
+      "waker:waker-6",
+    );
   });
 
   it("收起隐藏左栏并释放正文空间，键盘展开恢复宽度与原导航", async () => {
@@ -1211,7 +1497,7 @@ describe("PartnerNavigationLayout", () => {
     const scene = screen.getByRole("region", { name: "场景工作区" });
     const main = screen.getByText("主内容");
     const rail = screen.getByRole("navigation", { name: "模块导航" });
-    const entityList = screen.getByRole("radiogroup", { name: "身份列表" });
+    const entityList = screen.getByRole("button", { name: "筛选聊天" });
     const toggle = screen.getByRole("button", { name: "收起左侧栏" });
     const bell = screen.getByRole("button", { name: "通知入口" });
     const panelIcon = toggle.querySelector("svg");
@@ -1226,7 +1512,7 @@ describe("PartnerNavigationLayout", () => {
     expect(toggle).toHaveFocus();
     expect(screen.getByRole("button", { name: "实体后退" })).toBeVisible();
     expect(bell).toBeVisible();
-    expect(screen.queryByRole("radiogroup", { name: "身份列表" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "筛选聊天" })).toBeNull();
     expect(entityList.closest("[inert]")).toHaveAttribute(
       "id",
       toggle.getAttribute("aria-controls"),
@@ -1247,14 +1533,14 @@ describe("PartnerNavigationLayout", () => {
     expect(
       screen.getByRole("separator", { name: "调整模块侧栏宽度" }),
     ).toHaveAttribute("aria-valuenow", "300");
-    await user.click(screen.getByRole("searchbox", { name: "搜索会话" }));
+    await user.click(screen.getByRole("button", { name: "搜索会话" }));
     expect(screen.getByRole("searchbox", { name: "搜索会话" })).toHaveFocus();
   });
 
   it("跨模块保持收起状态，有侧栏页面可重新展开", async () => {
     const user = userEvent.setup();
     renderLayout({ navigationPreferences: { globalSidebarCollapsed: true } });
-    expect(screen.queryByRole("radiogroup", { name: "身份列表" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "筛选聊天" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "用量统计" }));
     expect(screen.queryByRole("button", { name: "展开左侧栏" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "资源库" }));
@@ -1278,7 +1564,7 @@ describe("PartnerNavigationLayout", () => {
     fireEvent.mouseDown(handle, { clientX: 280 });
     fireEvent.mouseUp(document, { clientX: 88 });
     expect(handle).toHaveAttribute("aria-valuenow", "216");
-    expect(screen.getByRole("radiogroup", { name: "身份列表" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "筛选聊天" })).toBeVisible();
     fireEvent.keyDown(handle, { key: "End" });
     expect(handle).toHaveAttribute("aria-valuenow", "400");
     fireEvent.keyDown(handle, { key: "Home" });
@@ -1311,7 +1597,7 @@ describe("PartnerNavigationLayout", () => {
         "aria-current",
         "page",
       );
-      expect(screen.queryByRole("navigation", { name: "伙伴" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Bot" })).toBeNull();
       expect(
         document.querySelector("[data-sidebar-entity-body]"),
       ).toBeInTheDocument();
@@ -1331,7 +1617,7 @@ describe("PartnerNavigationLayout", () => {
     await user.click(
       within(screen.getByRole("navigation", { name: "模块导航" })).getByRole(
         "button",
-        { name: "伙伴" },
+        { name: "聊天" },
       ),
     );
     expect(document.querySelector("[data-sidebar-entity-body]")).toBe(entity);
@@ -1343,8 +1629,8 @@ describe("PartnerNavigationLayout", () => {
 
   it("伙伴聊天保留原伙伴团队列表，不切换详情导航或插入Dock", () => {
     renderLayout({ initialEntry: "/chat?wakerId=waker-6" });
-    expect(screen.getByRole("navigation", { name: "伙伴" })).toBeVisible();
-    expect(screen.getByRole("radiogroup", { name: "身份列表" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "Bot" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "筛选聊天" })).toBeVisible();
     expect(
       screen.queryByRole("navigation", { name: "当前伙伴功能" }),
     ).toBeNull();
@@ -1354,17 +1640,19 @@ describe("PartnerNavigationLayout", () => {
   });
 
   it.each([
-    { mode: "waker", name: "伙伴 1", path: "/chat", wakerId: "waker-1" },
-    { mode: "team", name: "研发团队", path: "/teams/team-1", wakerId: null },
+    { mode: "waker", name: "伙伴 1", wakerId: "waker-1", teamId: null },
+    { mode: "team", name: "研发团队", wakerId: null, teamId: "team-1" },
   ] as const)(
     "$name 通过侧栏右键或键盘菜单打开该身份的新会话",
-    async ({ mode, name, path, wakerId }) => {
+    async ({ mode, name, wakerId, teamId }) => {
       const user = userEvent.setup();
       renderLayout({
         channels: [{ channel: { id: "team-1", name: "研发团队" } }],
-        navigationPreferences: { entityMode: mode },
+        navigationPreferences: { conversationFilter: mode },
       });
-      const rail = screen.getByRole("navigation", { name: "伙伴" });
+      const rail = screen.getByRole("navigation", {
+        name: mode === "team" ? "频道" : "Bot",
+      });
       const row = within(rail).getByRole("button", { name });
       const route = screen.getByTestId("current-route");
       expect(
@@ -1376,10 +1664,21 @@ describe("PartnerNavigationLayout", () => {
       await user.click(
         await screen.findByRole("menuitem", { name: "新建会话" }),
       );
-      const firstRoute = new URL(route.textContent ?? "", "https://bot.local");
-      expect(firstRoute.pathname).toBe(path);
-      expect(firstRoute.searchParams.get("wakerId")).toBe(wakerId);
-      expect(firstRoute.searchParams.get("draftId")).toBeTruthy();
+      const draftIdentity = () => {
+        const url = new URL(route.textContent ?? "", "https://bot.local");
+        if (teamId) {
+          expect(url.pathname).toMatch(
+            new RegExp(`^/chat/main/team/${teamId}/[0-9a-f]{32}$`),
+          );
+          return url.pathname;
+        }
+        expect(url.pathname).toBe("/chat");
+        expect(url.searchParams.get("wakerId")).toBe(wakerId);
+        const draft = url.searchParams.get("draftId");
+        expect(draft).toBeTruthy();
+        return draft;
+      };
+      const firstDraft = draftIdentity();
 
       row.focus();
       await user.keyboard("{Shift>}{F10}{/Shift}");
@@ -1387,13 +1686,7 @@ describe("PartnerNavigationLayout", () => {
         await screen.findByRole("menuitem", { name: "新建会话" }),
       ).toBeVisible();
       await user.keyboard("{Home}{Enter}");
-      const secondRoute = new URL(route.textContent ?? "", "https://bot.local");
-      expect(secondRoute.pathname).toBe(path);
-      expect(secondRoute.searchParams.get("wakerId")).toBe(wakerId);
-      expect(secondRoute.searchParams.get("draftId")).toBeTruthy();
-      expect(secondRoute.searchParams.get("draftId")).not.toBe(
-        firstRoute.searchParams.get("draftId"),
-      );
+      expect(draftIdentity()).not.toBe(firstDraft);
     },
   );
 
@@ -1438,7 +1731,7 @@ describe("PartnerNavigationLayout", () => {
     expect(
       screen.queryByRole("navigation", { name: "当前伙伴功能" }),
     ).toBeNull();
-    expect(screen.getByRole("navigation", { name: "伙伴" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "Bot" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "打开身份切换器" })).toBeNull();
     expect(
       screen.getByRole("region", { name: "场景工作区" }).children[1],
@@ -1451,11 +1744,36 @@ describe("PartnerNavigationLayout", () => {
     await user.click(screen.getByRole("radio", { name: "会话" }));
     const list = screen.getByRole("region", { name: "会话" });
     const chat = await within(list).findByRole("link", { name: "项目会话" });
-    expect(chat).toHaveAccessibleDescription("gpt-5.6");
+    expect(chat).toHaveAccessibleDescription(/^gpt-5\.6 .+/);
+    const row = chat.parentElement;
+    if (!row) throw new Error("会话行缺少容器");
+    const menu = within(row).getByRole("button", {
+      name: "会话“项目会话”操作",
+    });
+    const time = menu.parentElement?.querySelector("time");
+    expect(time).toHaveAttribute("datetime");
+    expect(time?.parentElement).toHaveClass(
+      "col-start-1",
+      "row-start-1",
+      "pointer-events-none",
+    );
+    expect(menu).toHaveClass("col-start-1", "row-start-1");
+    const route = screen.getByTestId("current-route").textContent;
+    await user.click(menu);
     expect(
-      within(chat).getByTitle("gpt-5.6").previousElementSibling,
-    ).toHaveAttribute("data-history-status");
+      await screen.findByRole("menuitem", { name: "重命名" }),
+    ).toBeVisible();
+    expect(screen.getByTestId("current-route").textContent).toBe(route);
+    await user.keyboard("{Escape}");
+    expect(within(chat).getByTitle("gpt-5.6")).toBeInTheDocument();
+    expect(chat.querySelector("[data-history-status]")).toBeNull();
     const oldChat = within(list).getByRole("link", { name: "临时会话" });
+    expect(oldChat.parentElement?.querySelector("time")).toHaveAttribute(
+      "datetime",
+    );
+    expect(
+      chat.compareDocumentPosition(oldChat) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(oldChat).not.toHaveAttribute("aria-description");
     await user.click(oldChat);
     expect(screen.getByTestId("current-route")).toHaveTextContent(
@@ -1466,6 +1784,7 @@ describe("PartnerNavigationLayout", () => {
   it("会话列表无需先滚动即可读取下一页", async () => {
     const user = userEvent.setup();
     history.nextPage = true;
+    history.extraPartnerChat = true;
     try {
       renderLayout();
       await user.click(screen.getByRole("radio", { name: "会话" }));
@@ -1477,6 +1796,9 @@ describe("PartnerNavigationLayout", () => {
       expect(
         await within(list).findByRole("link", { name: "更早的会话" }),
       ).toBeVisible();
+      expect(
+        await within(list).findByRole("link", { name: "其他伙伴更早的会话" }),
+      ).toHaveAttribute("href", "/chats/chat-older-waker-2?wakerId=waker-2");
     } finally {
       history.nextPage = false;
     }
@@ -1546,7 +1868,7 @@ describe("PartnerNavigationLayout", () => {
     const rail = screen.getByRole("navigation", { name: "模块导航" });
     const main = screen.getByText("主内容");
     await user.click(within(rail).getByRole("button", { name: "资源库" }));
-    expect(screen.queryByRole("navigation", { name: "伙伴" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Bot" })).toBeNull();
     expect(screen.getByRole("button", { name: "技能" })).toBeVisible();
     expect(screen.getByRole("navigation", { name: "模块导航" })).toBe(rail);
     await user.click(within(rail).getByRole("button", { name: "设置" }));
@@ -1599,7 +1921,7 @@ describe("PartnerNavigationLayout", () => {
       screen.getByRole("separator", { name: "调整模块侧栏宽度" }),
       { key: "ArrowRight" },
     );
-    await user.click(screen.getByRole("button", { name: "伙伴" }));
+    await user.click(screen.getByRole("button", { name: "聊天" }));
     expect(frame).toHaveStyle({ "--shell-sidebar-body-width": "313px" });
     await user.click(screen.getByRole("button", { name: "用量统计" }));
     expect(
@@ -1640,8 +1962,8 @@ describe("PartnerNavigationLayout", () => {
   });
 
   it.each([
-    ["zh-CN", "默认", "会话"],
-    ["en-US", "Default", "Conversations"],
+    ["zh-CN", "未归类", "会话"],
+    ["en-US", "Ungrouped", "Conversations"],
   ])(
     "%s 将不同临时路径合并为一个可折叠分组",
     async (language, label, historyLabel) => {
@@ -1682,27 +2004,101 @@ describe("PartnerNavigationLayout", () => {
     expect(screen.queryByRole("button", { name: "查看历史会话" })).toBeNull();
   });
 
-  it("团队会话列表展示负责人最近使用的模型，并省略列表内新建入口", async () => {
+  it("当前伙伴、其他伙伴和团队的任务共用项目分组，并按原归属打开", async () => {
+    history.extraPartnerChat = true;
     const user = userEvent.setup();
     renderLayout({
-      initialEntry: "/teams/team-1/threads/thread-project",
+      channels: [{ channel: { id: "team-1", name: "研发团队" } }],
+    });
+    await user.click(screen.getByRole("radio", { name: "会话" }));
+    const list = screen.getByRole("region", { name: "会话" });
+    expect(await within(list).findByText("项目会话")).toBeVisible();
+    const other = await within(list).findByRole("link", {
+      name: "另一个伙伴的会话",
+    });
+    expect(other).toHaveAttribute("href", "/chats/chat-other?wakerId=waker-2");
+    const teamChat = await within(list).findByRole("link", {
+      name: /团队临时会话/,
+    });
+    expect(teamChat).toBeVisible();
+    const unassigned = within(list).getByRole("button", { name: "未归类" });
+    expect(other.closest("[data-sidebar-task-group]")).toBe(
+      unassigned.closest("[data-sidebar-task-group]"),
+    );
+    expect(teamChat.closest("[data-sidebar-task-group]")).toBe(
+      unassigned.closest("[data-sidebar-task-group]"),
+    );
+    expect(
+      within(list).getAllByRole("button", { name: "未归类" }),
+    ).toHaveLength(1);
+    expect(
+      within(list).getAllByRole("button", { name: "项目甲" }),
+    ).toHaveLength(1);
+    expect(
+      within(list).queryByRole("heading", { name: /伙伴|研发团队/ }),
+    ).toBeNull();
+    await user.click(other);
+    expect(screen.getByTestId("current-route")).toHaveTextContent(
+      "/chats/chat-other?wakerId=waker-2",
+    );
+  });
+
+  it("没有项目时直接显示会话行", async () => {
+    history.noProjects = true;
+    const user = userEvent.setup();
+    renderLayout();
+    await user.click(screen.getByRole("radio", { name: "会话" }));
+    const list = screen.getByRole("region", { name: "会话" });
+    expect(
+      await within(list).findByRole("link", { name: "项目会话" }),
+    ).toBeVisible();
+    expect(within(list).getByRole("link", { name: "临时会话" })).toBeVisible();
+    expect(within(list).queryByRole("button", { name: "未归类" })).toBeNull();
+  });
+
+  it("同名的个人和全局项目合并为一个分组", async () => {
+    history.extraPartnerChat = true;
+    history.sameNamedProject = true;
+    const user = userEvent.setup();
+    renderLayout();
+    await user.click(screen.getByRole("radio", { name: "会话" }));
+    const list = screen.getByRole("region", { name: "会话" });
+    const first = await within(list).findByRole("link", { name: "项目会话" });
+    const second = await within(list).findByRole("link", {
+      name: "另一个伙伴的会话",
+    });
+    expect(
+      within(list).getAllByRole("button", { name: "项目甲" }),
+    ).toHaveLength(1);
+    const group = first.closest("[data-sidebar-task-group]");
+    expect(group).toHaveAttribute("data-sidebar-task-group", "project:项目甲");
+    expect(second.closest("[data-sidebar-task-group]")).toBe(group);
+  });
+
+  it("团队任务列表展示负责人最近使用的模型，并在页头新建任务", async () => {
+    const user = userEvent.setup();
+    renderLayout({
+      initialEntry: "/chats/thread-project?wakerId=waker-6&teamId=team-1",
+      activeChatId: "thread-project",
       teamContext: { channelId: "team-1", threadId: "thread-project" },
       channels: [{ channel: { id: "team-1", name: "研发团队" } }],
-      navigationPreferences: { entityMode: "team" },
+      navigationPreferences: { conversationFilter: "team" },
     });
     await user.click(screen.getByRole("radio", { name: "会话" }));
     const list = screen.getByRole("region", { name: "会话" });
     const chat = await within(list).findByRole("link", {
       name: /团队项目会话/,
     });
-    expect(chat).toHaveAccessibleDescription("claude-sonnet");
+    expect(chat).toHaveAccessibleDescription(/claude-sonnet/);
     expect(chat).toHaveAttribute("aria-current", "page");
-    expect(
-      within(chat).getByTitle("claude-sonnet").previousElementSibling,
-    ).toHaveAttribute("data-history-status");
-    expect(within(list).queryByRole("button", { name: "新建会话" })).toBeNull();
+    expect(within(chat).getByTitle("claude-sonnet")).toBeInTheDocument();
+    const newTask = within(list).getByRole("button", { name: "新建任务" });
     const olderChat = within(list).getByRole("link", { name: /团队临时会话/ });
-    expect(olderChat).not.toHaveAttribute("aria-description");
+    expect(within(olderChat).queryByTitle("claude-sonnet")).toBeNull();
+    await user.click(newTask);
+    expect(screen.getByTestId("current-route")).toHaveTextContent(
+      /^\/chat\/main\/team\/team-1\/[0-9a-f]{32}$/,
+    );
   });
 
   it("切换左栏时沿用两页轨道，离屏页不能交互", async () => {
@@ -1724,42 +2120,110 @@ describe("PartnerNavigationLayout", () => {
     expect(screen.getByRole("region", { name: "会话" })).toBe(conversations);
   });
 
-  it("会话列表标签按来源分组，列表顶部直接显示分组", async () => {
+  it("搜索后的筛选按钮可切换全部聊天、助手和频道，原列表行保持挂载", async () => {
+    const user = userEvent.setup();
+    renderLayout({
+      channels: [{ channel: { id: "team-1", name: "研发团队" } }],
+    });
+    const filter = screen.getByRole("button", { name: "筛选聊天" });
+    const search = screen.getByRole("button", { name: "搜索会话" });
+    const title = screen.getByRole("heading", { name: "Bot" });
+    expect(title.nextElementSibling).toBe(search);
+    expect(search).toHaveTextContent(/^$/);
+    expect(filter.previousElementSibling).toBe(search);
+    const bot = screen.getByRole("button", { name: "伙伴 1" });
+    const channel = screen.getByRole("button", { name: /^研发团队/ });
+    expect(bot).toBeVisible();
+    expect(channel).toBeVisible();
+
+    await user.click(filter);
+    expect(
+      screen.getByRole("menuitemradio", { name: "全部聊天" }),
+    ).toBeChecked();
+    await user.click(screen.getByRole("menuitemradio", { name: "频道" }));
+    expect(bot).not.toBeVisible();
+    expect(channel).toBeVisible();
+
+    await user.click(filter);
+    expect(screen.getByRole("menuitemradio", { name: "频道" })).toBeChecked();
+    await user.click(screen.getByRole("menuitemradio", { name: "助手" }));
+    expect(bot).toBeVisible();
+    expect(channel).not.toBeVisible();
+
+    await user.click(filter);
+    await user.click(screen.getByRole("menuitemradio", { name: "全部聊天" }));
+    expect(bot).toBeVisible();
+    expect(channel).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    expect(screen.getByRole("menuitem", { name: "新建伙伴" })).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: "新建团队" })).toBeVisible();
+  });
+
+  it("只在任务列表显示首次加载骨架，保持页头和切换可用", async () => {
+    let releaseFirstPage: (() => void) | undefined;
+    history.firstPageGate = new Promise<void>((resolve) => {
+      releaseFirstPage = resolve;
+    });
+    onTestFinished(() => releaseFirstPage?.());
     const user = userEvent.setup();
     renderLayout();
+    await user.click(screen.getByRole("radio", { name: "会话" }));
+
+    const panel = screen.getByRole("region", { name: "会话" });
+    const loading = within(panel).getByRole("status", { name: "正在载入会话" });
+    expect(loading).toHaveAttribute("aria-busy", "true");
+    expect(loading.querySelector(".animate-pulse")).toBeInTheDocument();
+    expect(loading.closest("[data-chat-history-list]")).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { name: "任务" })).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Bot" })).toBeEnabled();
+
+    releaseFirstPage?.();
+    expect(await within(panel).findByText("项目会话")).toBeVisible();
+    expect(loading).not.toBeInTheDocument();
+  });
+
+  it("任务页头和已添加的空项目分组保留", async () => {
+    const user = userEvent.setup();
+    renderLayout({
+      navigationPreferences: { sidebarProjectIds: ["project-empty"] },
+    });
     await user.click(screen.getByRole("radio", { name: "会话" }));
     const historyPanel = screen.getByRole("region", { name: "会话" });
     expect(historyPanel.querySelector("[data-chat-history-list]")).toHaveClass(
       "overflow-y-auto",
     );
     expect(
-      within(historyPanel).queryByRole("button", { name: "新建会话" }),
-    ).toBeNull();
+      within(historyPanel).getByRole("heading", { name: "任务" }),
+    ).toBeVisible();
     expect(
-      within(historyPanel).getByRole("combobox", { name: "会话范围" }),
-    ).toHaveTextContent("伙伴 6");
+      within(historyPanel).getByRole("button", { name: "新建任务" }),
+    ).toBeVisible();
+    expect(
+      within(historyPanel).getByRole("button", { name: "添加项目" }),
+    ).toBeVisible();
+    expect(
+      within(historyPanel).queryByRole("combobox", { name: "会话范围" }),
+    ).toBeNull();
     expect(
       within(historyPanel).queryByRole("button", { name: "伙伴 6，工作中" }),
     ).toBeNull();
     expect(
       within(historyPanel).queryByRole("button", { name: "置顶" }),
     ).toBeNull();
-    const taskListLink = await screen.findByRole("link", { name: "对话任务" });
-    expect(taskListLink).toHaveAttribute("href", "/wakers/waker-6/chats");
-    expect(taskListLink.textContent).toBe("");
-    expect(taskListLink.querySelector(".lucide-table-2")).not.toBeNull();
-    expect(taskListLink).toHaveClass(
-      "opacity-0",
-      "group-hover/group:opacity-100",
-    );
+    expect(
+      within(historyPanel).queryByRole("link", { name: "对话任务" }),
+    ).toBeNull();
     const projectGroup = await screen.findByRole("button", { name: "项目甲" });
     expect(projectGroup).toBeVisible();
-    expect(screen.getByRole("button", { name: "默认" })).toBeVisible();
+    const noProject = screen.getByRole("button", { name: "未归类" });
+    expect(
+      noProject.querySelector(".lucide-circle-dashed"),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "空项目" })).toBeVisible();
     expect(screen.getAllByText("项目会话")).toHaveLength(1);
     expect(screen.getByText("临时会话")).toBeVisible();
-    expect(
-      screen.getByText("项目会话").parentElement?.parentElement?.parentElement,
-    ).toHaveClass("pl-2");
+    expect(screen.getByText("项目会话").closest("li")).toHaveClass("pl-3");
     for (const menuButton of screen.getAllByRole("button", {
       name: "会话“项目会话”操作",
     })) {
@@ -1785,6 +2249,19 @@ describe("PartnerNavigationLayout", () => {
     );
   });
 
+  it("项目组内新建任务将稳定项目 ID 带入所选伙伴的草稿", async () => {
+    const user = userEvent.setup();
+    renderLayout();
+    await user.click(screen.getByRole("radio", { name: "会话" }));
+    await user.click(
+      await screen.findByRole("button", { name: "在项目甲中新建任务" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "伙伴 6" }));
+    expect(screen.getByTestId("current-route")).toHaveTextContent(
+      /\/chat\?draftId=.+&wakerId=waker-6&projectId=project-1/,
+    );
+  });
+
   it("进入具体会话后只保留一个会话选中态", async () => {
     const user = userEvent.setup();
     renderLayout({
@@ -1799,11 +2276,9 @@ describe("PartnerNavigationLayout", () => {
 
     await user.click(screen.getByRole("radio", { name: "会话" }));
 
-    const projectChatRows = await waitFor(() =>
-      screen.findAllByRole("link", {
-        name: /项目会话/,
-      }),
-    );
+    const projectChatRows = await screen.findAllByRole("link", {
+      name: /项目会话/,
+    });
     const selected = projectChatRows.filter(
       (link) => link.getAttribute("aria-current") === "page",
     );
@@ -1854,17 +2329,17 @@ it.each([
     type: "entities.ready",
     resource: { kind: "global" },
   },
-])("伙伴历史在$cause后刷新，终态清除运行状态点", async ({ type, resource }) => {
+])("伙伴历史在$cause后刷新，终态清除运行图标", async ({ type, resource }) => {
   history.executionId = "execution";
   const user = userEvent.setup();
   const view = renderLayout();
   try {
     await user.click(screen.getByRole("radio", { name: "会话" }));
     const link = await screen.findByRole("link", { name: /项目会话/ });
-    const dot = () => link.querySelector("[data-history-status]");
-    expect(dot()).toHaveAttribute("data-history-status", "running");
-    expect(dot()).toHaveClass("bg-success");
-    expect(link.querySelector(".lucide-loader-circle")).toBeNull();
+    const status = () => link.querySelector("[data-history-status]");
+    expect(status()).toHaveAttribute("data-history-status", "running");
+    expect(status()).toHaveClass("motion-safe:animate-spin");
+    expect(link.querySelector(".lucide-loader-circle")).toBeInTheDocument();
     history.executionId = undefined;
     act(() => {
       for (const observer of history.observers)
@@ -1880,9 +2355,7 @@ it.each([
           payload: { kind: "chat", id: "chat-project" },
         });
     });
-    await waitFor(() =>
-      expect(dot()).toHaveAttribute("data-history-status", "idle"),
-    );
+    await waitFor(() => expect(status()).toBeNull());
   } finally {
     view.unmount();
     history.executionId = undefined;
@@ -1892,7 +2365,7 @@ it.each([
 it("团队身份行通过侧栏菜单保留编辑和删除入口", async () => {
   renderLayout({
     channels: [{ channel: { id: "team-1", name: "研发团队" } }],
-    navigationPreferences: { entityMode: "team" },
+    navigationPreferences: { conversationFilter: "team" },
   });
   fireEvent.contextMenu(
     await screen.findByRole("button", { name: /^研发团队/ }),

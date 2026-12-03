@@ -2,8 +2,6 @@ package knowledge
 
 import (
 	"context"
-	"errors"
-	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"testing"
 )
@@ -21,14 +19,14 @@ func TestChatLibrariesUseActualChatProjectInsteadOfRequestedProject(t *testing.T
 	}
 }
 
-func TestChatLibrariesRejectsActualChatForeignProject(t *testing.T) {
+func TestChatLibrariesAcceptsWorkspaceProject(t *testing.T) {
 	s, _ := newServiceFixture(t)
 	ctx := context.Background()
-	if err := s.config.Projects.Create(ctx, models.Project{ID: "foreign-project", WakerID: "other-waker", Name: "Foreign"}); err != nil {
+	if err := s.config.Projects.Create(ctx, models.Project{ID: "foreign-project", Name: "Foreign"}); err != nil {
 		t.Fatal(err)
 	}
 	s.config.Chats = selectedChat{chat: models.Chat{WakerID: "waker", ProjectID: "foreign-project"}}
-	if _, err := s.ChatLibraries(ctx, "actual-chat", "ignored"); !errors.Is(err, status_error.KnowledgeForbidden) {
-		t.Fatalf("actual Chat project ownership bypassed: %v", err)
+	if values, err := s.ChatLibraries(ctx, "actual-chat", "ignored"); err != nil || len(values) != 1 {
+		t.Fatalf("workspace project denied knowledge: %+v %v", values, err)
 	}
 }

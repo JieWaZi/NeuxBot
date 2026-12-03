@@ -98,10 +98,13 @@ export type ChatMessageSource = {
     messages: ChatMessage[];
     latestSequence: number;
     ready: boolean;
+    /** 历史读取失败时，已核验 Chat 摘要覆盖的执行和交互游标。 */
+    lifecycleSequence?: number;
   };
   /** 返回原 Query 已覆盖的持久游标；无法证明连续时不提交部分批次。 */
   commit: (events: readonly ChatEvent[]) => number | undefined;
   reconcile: (signal?: AbortSignal) => Promise<number | undefined>;
+  reconcileLifecycle?: (signal: AbortSignal) => Promise<number | undefined>;
 };
 
 export type ChatMessageVisibility = (message: BotChatMessage) => boolean;

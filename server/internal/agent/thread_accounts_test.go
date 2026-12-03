@@ -64,8 +64,8 @@ func TestThreadRealAccountSteeringAndForkDoNotDiagnose(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	steer := chatTurn(1, "only one steering input")
-	receipt, err := turn.Steer(ctx, steer, chatPorts(req.ChatID, steer, false))
+	steer, steerPorts := steerChatTurn(req.ChatID, first, "host-1", "only one steering input")
+	receipt, err := turn.Steer(ctx, steer, steerPorts)
 	if err != nil || receipt.Outcome != "injected" {
 		t.Fatalf("real account steering: %+v %v", receipt, err)
 	}

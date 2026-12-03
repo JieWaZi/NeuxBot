@@ -15,20 +15,23 @@ import {
 export function MainConversationWait({
   subject,
   work,
+  memberWakerId,
   openSource,
 }: {
   subject: ConversationSubject;
   work?: MainConversationWork;
+  memberWakerId?: string;
   openSource: OpenMainConversationSource;
 }) {
   const { t } = useTranslation("chat");
   const isTeam = subject.subjectType === "team";
+  const sourceActor = work?.sourceWakerId || memberWakerId;
   const team = useQuery({
     ...getChannelOptions({ path: { channelId: subject.subjectId } }),
-    enabled: isTeam && !work?.sourceWakerId,
+    enabled: isTeam && !sourceActor,
   });
   const actor =
-    work?.sourceWakerId ||
+    sourceActor ||
     (isTeam ? team.data?.channel?.leadWakerId : subject.subjectId) ||
     "";
   const author = useQuery({

@@ -3,12 +3,13 @@ package workflows
 import (
 	"context"
 	"encoding/json"
-	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"strings"
+	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	workflowfiles "github.com/JieWaZi/NeuxBot/server/internal/workflow/files"
@@ -41,7 +42,7 @@ type SendWorkflowCreationMessageResponse struct {
 func (*SendWorkflowCreationMessage) Path() string { return "/:id/creation/messages" }
 func (o *SendWorkflowCreationMessage) Output(ctx *gin.Context) (interface{}, error) {
 	o.Body.DefinitionID = o.ID
-	accepted, err := sendCreationMessage(ctx, dependencies(), o.Body)
+	accepted, err := sendCreationMessage(ctx.Request.Context(), dependencies(), o.Body)
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
@@ -143,8 +144,16 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 	if command.Defaults.PermissionLevel == "" {
 		command.Defaults.PermissionLevel = constants.PermissionLevelDefault
 	}
-	d.State.CreationCommands.Lock()
-	defer d.State.CreationCommands.Unlock()
+	sessionID := command.SessionID
+	if sessionID == "" {
+		// 首发在提交收据前确定会话身份，首发重试和后续输入使用同一接纳锁。
+		sessionID = (requestidempotency.Identity{ID: command.RequestID}).ResourceID("workflow-creation-session", command.DefinitionID)
+	}
+	releaseCreation, err := d.State.AcquireCreation(ctx, sessionID)
+	if err != nil {
+		return SendWorkflowCreationMessageResponse{}, err
+	}
+	defer releaseCreation()
 	var continuation models.Chat
 	if command.SessionID != "" {
 		previous, err := d.CreationSessions.GetCreationSession(ctx, command.SessionID)
@@ -170,20 +179,18 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 					return SendWorkflowCreationMessageResponse{WorkflowCreationSession: previous}, err
 				}
 			} else {
+				// 即使原执行仍在等待交互，也要先补齐用户打开 Chat 所需的关联。
+				if previous.ChatID == "" || previous.AcceptedExecutionID != accepted.ID {
+					if err := commitCreationAcceptance(ctx, d, &previous, chatID, accepted.ID, ""); err != nil {
+						return SendWorkflowCreationMessageResponse{WorkflowCreationSession: previous}, err
+					}
+				}
 				if accepted.CompletedAt == nil {
 					return SendWorkflowCreationMessageResponse{WorkflowCreationSession: previous}, status_error.WorkflowStateConflict.WithField("reason", "creation_execution_active")
 				}
 				continuation, err = d.Chats.LoadExecutionChat(ctx, chatID)
 				if err != nil {
 					return SendWorkflowCreationMessageResponse{WorkflowCreationSession: previous}, err
-				}
-				// Core 已提交而确认写入未完成时，先保留已有 Chat，下一轮按续聊接纳。
-				if previous.ChatID == "" {
-					previous.ChatID = chatID
-					previous.AcceptedExecutionID = accepted.ID
-					if err := d.CreationSessions.UpdateCreationSession(ctx, previous); err != nil {
-						return SendWorkflowCreationMessageResponse{WorkflowCreationSession: previous}, err
-					}
 				}
 			}
 		}
@@ -234,7 +241,6 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 		resolvedDefaults.Fast = resolved.Fast
 		resolvedDefaults.PermissionLevel = resolved.PermissionLevel
 	}
-	d.State.Commands.Lock()
 	var session models.WorkflowCreationSession
 	err = d.Transactions.Transaction(ctx, func(ctx context.Context) error {
 		receipt, found, err := d.Store.FindReceipt(ctx, command.DefinitionID, command.RequestID)
@@ -270,7 +276,7 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 				return status_error.WorkflowStateConflict
 			}
 		} else {
-			session = models.WorkflowCreationSession{ID: util.New(), DefinitionID: definition.ID, WakerID: definition.CreationWakerID}
+			session = models.WorkflowCreationSession{ID: sessionID, DefinitionID: definition.ID, WakerID: definition.CreationWakerID}
 		}
 		session.ActiveExecutionID = util.New()
 		session.RequestID = command.RequestID
@@ -295,7 +301,6 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 		}
 		return d.Store.CreateReceipt(ctx, models.WorkflowCommandReceipt{AggregateID: definition.ID, RequestID: command.RequestID, Kind: "creation", PayloadDigest: digest, Result: map[string]any{"sessionId": session.ID, "executionId": session.ActiveExecutionID}})
 	})
-	d.State.Commands.Unlock()
 	if err != nil {
 		return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session}, err
 	}
@@ -311,20 +316,8 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 		chatID = requestidempotency.Identity{ID: session.ID}.ResourceID("chat", session.WakerID)
 	}
 	if actual, readErr := d.Chats.ReadExecution(ctx, chatID, session.ActiveExecutionID); readErr == nil {
-		if session.AcceptedExecutionID != actual.ID {
-			release, err := chatstorage.AcquireReferences(d.DataDirectory, chatID)
-			if err != nil {
-				return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session}, err
-			}
-			defer release()
-			session.ChatID, session.AcceptedExecutionID = chatID, actual.ID
-			if err := d.Transactions.Transaction(ctx, func(ctx context.Context) error {
-				if err := d.CreationSessions.UpdateCreationSession(ctx, session); err != nil {
-					return err
-				}
-				_, err := d.Store.AppendEvent(ctx, models.WorkflowEvent{StreamID: session.DefinitionID, EventID: util.New(), Type: "workflow.creation.changed", EntityID: session.ID, Payload: map[string]any{"sessionId": session.ID, "chatId": chatID}})
-				return err
-			}); err != nil {
+		if session.ChatID == "" || session.AcceptedExecutionID != actual.ID {
+			if err := commitCreationAcceptance(ctx, d, &session, chatID, actual.ID, ""); err != nil {
 				return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session}, err
 			}
 		}
@@ -384,31 +377,36 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 	if err != nil {
 		return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session}, err
 	}
-	release, err := chatstorage.AcquireReferences(d.DataDirectory, accepted.Chat.ID)
+	err = commitCreationAcceptance(ctx, d, &session, accepted.Chat.ID, accepted.Execution.ID, accepted.Execution.ID)
+	return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session, AcceptedExecution: accepted}, err
+}
+
+// commitCreationAcceptance 在原回合已落盘后完成领域确认，HTTP 断开不撤销该事实。
+func commitCreationAcceptance(ctx context.Context, d *workflowDependencies, session *models.WorkflowCreationSession, chatID, executionID, liveExecutionID string) error {
+	if chatID == "" || executionID == "" || executionID != session.ActiveExecutionID {
+		return status_error.WorkflowStateConflict
+	}
+	release, err := chatstorage.AcquireReferences(d.DataDirectory, chatID)
 	if err != nil {
-		return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session}, err
+		return err
 	}
 	defer release()
-	d.State.Commands.Lock()
-	defer d.State.Commands.Unlock()
-	err = d.Transactions.Transaction(ctx, func(ctx context.Context) error {
-		current, err := d.CreationSessions.GetCreationSession(ctx, session.ID)
-		if err != nil {
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	confirmed := *session
+	confirmed.ChatID, confirmed.AcceptedExecutionID = chatID, executionID
+	err = d.Transactions.Transaction(settle, func(tx context.Context) error {
+		changed, err := d.CreationSessions.AcceptCreationSession(tx, confirmed, liveExecutionID)
+		if err != nil || !changed {
 			return err
 		}
-		if current.ActiveExecutionID != accepted.Execution.ID {
-			return status_error.WorkflowStateConflict
-		}
-		current.ChatID = accepted.Chat.ID
-		current.AcceptedExecutionID = accepted.Execution.ID
-		session = current
-		if err := d.CreationSessions.AcceptCreationSession(ctx, current); err != nil {
-			return err
-		}
-		_, err = d.Store.AppendEvent(ctx, models.WorkflowEvent{StreamID: current.DefinitionID, EventID: util.New(), Type: "workflow.creation.changed", EntityID: current.ID, Payload: map[string]any{"sessionId": current.ID, "chatId": current.ChatID}})
+		_, err = d.Store.AppendEvent(tx, models.WorkflowEvent{StreamID: confirmed.DefinitionID, EventID: util.New(), Type: "workflow.creation.changed", EntityID: confirmed.ID, Payload: map[string]any{"sessionId": confirmed.ID, "chatId": chatID}})
 		return err
 	})
-	return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session, AcceptedExecution: accepted}, err
+	if err == nil {
+		session.ChatID, session.AcceptedExecutionID = chatID, executionID
+	}
+	return err
 }
 
 // resolveCanvasReferences 从权威版本读取标签，拒绝跨定义与不存在的目标。

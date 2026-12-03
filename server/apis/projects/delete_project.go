@@ -3,7 +3,6 @@ package projects
 import (
 	"context"
 
-	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
@@ -12,8 +11,6 @@ import (
 // 删除项目
 type DeleteProject struct {
 	ginx.MethodDelete
-	// 伙伴标识
-	WakerID string `in:"path" name:"wakerId" validate:"required"`
 	// 项目标识
 	ProjectID string `in:"path" name:"projectId" validate:"required"`
 }
@@ -23,20 +20,15 @@ func (d *DeleteProject) Path() string { return "/:projectId" }
 
 // Output 删除项目主体和目录关联配置。
 func (d *DeleteProject) Output(ctx *gin.Context) (interface{}, error) {
-	project, err := global.ProjectControllerManager.Get(ctx, d.ProjectID)
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	if project.WakerID != d.WakerID {
-		return nil, ginx.WithStack(status_error.ProjectNotFound.WithParams(
-			map[string]interface{}{"ProjectID": d.ProjectID},
-		))
-	}
 	run := func() error {
 		return global.TransactionControllerManager.Transaction(ctx, func(transactionContext context.Context) error {
+			if _, err := global.ProjectControllerManager.Get(transactionContext, d.ProjectID); err != nil {
+				return err
+			}
 			return global.ProjectControllerManager.Delete(transactionContext, d.ProjectID)
 		})
 	}
+	var err error
 	if global.KnowledgeService != nil {
 		err = global.KnowledgeService.WithPolicyWrite(run)
 	} else {

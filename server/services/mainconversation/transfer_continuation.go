@@ -15,15 +15,18 @@ func (s *Service) AdmitTransferredUser(ctx context.Context, origin models.MainCo
 			msg.SourceChatID != ticket.WorkChatID || !msg.SourceReadOnly {
 			return "", status_error.WorkTicketCannotContinue
 		}
-		conversation, err := s.Ensure(tx, origin.SubjectType, origin.SubjectID)
+		conversation, err := s.store.Get(tx, origin.ID)
 		if err != nil {
+			return "", err
+		}
+		if _, err := s.subjectActor(tx, conversation.SubjectType, conversation.SubjectID); err != nil {
 			return "", err
 		}
 		quote, err := s.store.Message(tx, conversation.ID, msg.ReplyToMessageID)
 		if err != nil {
 			return "", err
 		}
-		if conversation.ID != origin.ID || quote.AdmissionPending || quote.RemovedAt != 0 {
+		if conversation.SubjectType != origin.SubjectType || conversation.SubjectID != origin.SubjectID || quote.AdmissionPending || quote.RemovedAt != 0 {
 			return "", status_error.ChatReplyTargetUnavailable
 		}
 		work, owner, err := s.authorizedWork(tx, ticket.WorkChatID)

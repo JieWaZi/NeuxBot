@@ -52,10 +52,10 @@ func (c *workBoardController) attentionPageFacts(ctx context.Context, at int64, 
 const pendingChatPredicate = "active_execution_id<>'' AND (waiting_approval=1 OR waiting_elicitation=1)"
 
 // boardPendingQueries 是全局扫描与精确定位共用的等待候选查询。
-func boardPendingQueries(db *gorm.DB, at int64) (chats, tasks, humans, operations *gorm.DB) {
+func boardPendingQueries(db *gorm.DB, at int64) (chats, humans, operations *gorm.DB) {
 	// OR 等待条件会让 SQLite 误选两个布尔索引并在每批重复排序；该部分索引按主键有序续批。
-	chats = db.Model(&models.Chat{}).Table("chats INDEXED BY idx_chat_pending_id").Select("id,waker_id,title,active_execution_id,waiting_approval,waiting_elicitation,pending_approvals,pending_elicitations,hidden_from_waker_history").Where(pendingChatPredicate)
-	tasks = db.Model(&models.ChannelTask{}).Select("id,thread_id,assignee_waker_id,subject,current_fence,finished_at,updated_at").Where("status = ?", constants.ChannelTaskStatusInReview)
+	chats = db.Model(&models.Chat{}).Table("chats INDEXED BY idx_chat_pending_id").Select("id,waker_id,team_id,title,active_execution_id,waiting_approval,waiting_elicitation,pending_approvals,pending_elicitations,hidden_from_waker_history").
+		Where(pendingChatPredicate).Where(strings.ReplaceAll(workBoardCurrentChat, "chat.id", "chats.id"))
 	humans = db.Model(&models.WorkflowHumanRequest{}).Select("id,run_id,instance_id,prompt,created_at,deadline_at").Where("status='waiting' AND (deadline_at=0 OR deadline_at>?)", at)
 	operations = db.Model(&models.WorkflowOperationRequest{}).Select("id,run_id,instance_id,description,created_at").Where("status='waiting'")
 	return
@@ -71,29 +71,27 @@ type boardAttentionScope struct {
 // walkAttention 按原表主键分批遍历当前等待集合，不积累全部待办或关联正文。
 func (c *workBoardController) walkAttention(ctx context.Context, at int64, scope boardAttentionScope, details bool, visit func(models.WorkBoardAttention) error) error {
 	db := controllerDB(ctx, c.db)
-	chats, tasks, humans, operations := boardPendingQueries(db, at)
+	chats, humans, operations := boardPendingQueries(db, at)
 	if scope.owners != nil || scope.executors != nil {
 		direct := db.Model(&models.Chat{}).Select("id")
-		threads := db.Model(&models.ChannelThread{}).Select("id")
 		visibleRuns := db.Model(&models.WorkflowRun{})
 		main := db.Model(&models.MainConversation{}).Select("id")
 		if scope.executors != nil {
-			direct = direct.Table("chats chat INDEXED BY idx_chat_pending_waker").Where(pendingChatPredicate).
-				Where("waker_id IN ?", scope.executors).Where(workBoardIndependentChat).
+			partners := db.Model(&models.Chat{}).Table("chats INDEXED BY idx_chat_pending_waker").Select("id").
+				Where(pendingChatPredicate).Where("team_id = '' AND waker_id IN ?", scope.executors)
+			teams := db.Model(&models.Chat{}).Select("id").Where(pendingChatPredicate).Where("team_id IN ?", scope.executors)
+			direct = direct.Table("chats chat").Where("chat.id IN (?)", db.Raw("? UNION ALL ?", partners, teams)).Where(workBoardIndependentChat).
 				Where("NOT EXISTS (SELECT 1 FROM main_conversation_work WHERE work_chat_id=chat.id)").
 				Where("NOT EXISTS (SELECT 1 FROM workflow_creation_sessions WHERE chat_id=chat.id)").
 				Where("NOT EXISTS (SELECT 1 FROM workflow_effects WHERE execution_id=chat.active_execution_id AND " + unboundWorkerEffect + ")")
-			threads = threads.Where("channel_id IN ? AND ready_at IS NOT NULL", scope.executors)
 			visibleRuns = visibleRuns.Where("definition_id IN ? AND (parent_run_id='' OR NOT joined) AND history_deleted_at IS NULL", scope.executors)
 			main = main.Where("subject_type IN ('waker','team') AND subject_id IN ?", scope.executors)
 		} else {
-			chatIDs, threadIDs, runIDs, mainIDs := []string{}, []string{}, []string{}, []string{}
+			chatIDs, runIDs, mainIDs := []string{}, []string{}, []string{}
 			for _, owner := range scope.owners {
 				switch owner.OwnerKind {
 				case constants.WorkOwnerKindChat:
 					chatIDs = append(chatIDs, owner.OwnerID)
-				case constants.WorkOwnerKindTeamThread:
-					threadIDs = append(threadIDs, owner.OwnerID)
 				case constants.WorkOwnerKindWorkflowRun:
 					runIDs = append(runIDs, owner.OwnerID)
 				case constants.WorkOwnerKindMainConversation:
@@ -101,7 +99,6 @@ func (c *workBoardController) walkAttention(ctx context.Context, at int64, scope
 				}
 			}
 			direct = direct.Where("id IN ?", chatIDs)
-			threads = threads.Where("id IN ?", threadIDs)
 			visibleRuns = visibleRuns.Where("id IN ?", runIDs)
 			main = main.Where("id IN ?", mainIDs)
 		}
@@ -109,20 +106,18 @@ func (c *workBoardController) walkAttention(ctx context.Context, at int64, scope
 		// 候选受 WorkflowMaxChildren 约束，返回前再校验准确的可见归属。
 		trees := visibleRuns.Session(&gorm.Session{}).Select("COALESCE(NULLIF(root_run_id,''),id)")
 		runs := db.Model(&models.WorkflowRun{}).Select("id").Where("id IN (?) OR root_run_id IN (?)", visibleRuns.Select("id"), trees)
-		members := db.Model(&models.ChannelThreadMember{}).Select("chat_id").Where("thread_id IN (?)", threads)
 		workers := db.Model(&models.WorkflowEffect{}).Select("chat_id").Where("run_id IN (?) AND chat_id<>''", runs)
 		unboundWorkers := db.Model(&models.WorkflowEffect{}).Select("execution_id").Where("run_id IN (?) AND "+unboundWorkerEffect, runs)
 		unboundChats := db.Model(&models.Chat{}).Select("id").Where("active_execution_id IN (?)", unboundWorkers)
 		mainSources := db.Model(&models.MainConversationWork{}).Select("work_chat_id").Where("conversation_id IN (?)", main)
 		// 合并窄身份后按待办索引点查，避免 OR 过滤扫描其他对象的待办。
-		candidates := db.Raw("? UNION ALL ? UNION ALL ? UNION ALL ? UNION ALL ?", direct, members, workers, unboundChats, mainSources)
+		candidates := db.Raw("? UNION ALL ? UNION ALL ? UNION ALL ?", direct, workers, unboundChats, mainSources)
 		chats = chats.Where("id IN (?)", candidates)
-		tasks = tasks.Where("thread_id IN (?)", threads)
 		humans = humans.Where("run_id IN (?)", runs)
 		operations = operations.Where("run_id IN (?)", runs)
 	}
-	emit := func(chats []models.Chat, tasks []models.ChannelTask, humans []models.WorkflowHumanRequest, operations []models.WorkflowOperationRequest) error {
-		facts, err := c.attentionBatch(ctx, at, chats, tasks, humans, operations, details)
+	emit := func(chats []models.Chat, humans []models.WorkflowHumanRequest, operations []models.WorkflowOperationRequest) error {
+		facts, err := c.attentionBatch(ctx, at, chats, humans, operations, details)
 		if err != nil {
 			return err
 		}
@@ -133,24 +128,21 @@ func (c *workBoardController) walkAttention(ctx context.Context, at int64, scope
 		}
 		return nil
 	}
-	if err := walkRepositoryRows(chats, func(rows []models.Chat) error { return emit(rows, nil, nil, nil) }); err != nil {
+	if err := walkRepositoryRows(chats, func(rows []models.Chat) error { return emit(rows, nil, nil) }); err != nil {
 		return err
 	}
-	if err := walkRepositoryRows(tasks, func(rows []models.ChannelTask) error { return emit(nil, rows, nil, nil) }); err != nil {
+	if err := walkRepositoryRows(humans, func(rows []models.WorkflowHumanRequest) error { return emit(nil, rows, nil) }); err != nil {
 		return err
 	}
-	if err := walkRepositoryRows(humans, func(rows []models.WorkflowHumanRequest) error { return emit(nil, nil, rows, nil) }); err != nil {
-		return err
-	}
-	return walkRepositoryRows(operations, func(rows []models.WorkflowOperationRequest) error { return emit(nil, nil, nil, rows) })
+	return walkRepositoryRows(operations, func(rows []models.WorkflowOperationRequest) error { return emit(nil, nil, rows) })
 }
 
 const unboundWorkerEffect = "chat_id='' AND json_extract(boundary,'$.primitive')='worker'"
 
 // attentionBatch 只为当前候选批补齐归属，在 Go 中统一解析生命周期与真实请求身份。
-func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chats []models.Chat, tasks []models.ChannelTask, humans []models.WorkflowHumanRequest, operations []models.WorkflowOperationRequest, details bool) ([]models.WorkBoardAttention, error) {
+func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chats []models.Chat, humans []models.WorkflowHumanRequest, operations []models.WorkflowOperationRequest, details bool) ([]models.WorkBoardAttention, error) {
 	db := controllerDB(ctx, c.db)
-	chatIDs, wakerIDs, threadIDs, runIDs, definitionIDs := []string{}, []string{}, []string{}, []string{}, []string{}
+	chatIDs, wakerIDs, runIDs, definitionIDs := []string{}, []string{}, []string{}, []string{}
 	for _, v := range chats {
 		chatIDs = append(chatIDs, v.ID)
 		if details {
@@ -164,42 +156,6 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 	mainTargets, err := mainWorkRequestTargets(db, mainSources)
 	if err != nil {
 		return nil, err
-	}
-	members, err := readRelatedRows[models.ChannelThreadMember](db, "chat_id", "thread_id,chat_id,waker_id,display_name", chatIDs)
-	if err != nil {
-		return nil, err
-	}
-	memberByChat := map[string]models.ChannelThreadMember{}
-	for _, v := range members {
-		memberByChat[v.ChatID] = v
-		threadIDs = append(threadIDs, v.ThreadID)
-	}
-	for _, v := range tasks {
-		threadIDs = append(threadIDs, v.ThreadID)
-	}
-	reviewKeys := [][]any{}
-	if details {
-		for _, task := range tasks {
-			reviewKeys = append(reviewKeys, []any{task.ThreadID, task.AssigneeWakerID})
-		}
-	}
-	var reviewMembers []models.ChannelThreadMember
-	if len(reviewKeys) > 0 {
-		if err := db.Select("thread_id,chat_id,waker_id,display_name").Where("(thread_id,waker_id) IN ?", reviewKeys).Find(&reviewMembers).Error; err != nil {
-			return nil, databaseError("read_review_members", "", err)
-		}
-	}
-	memberByActor := map[string]models.ChannelThreadMember{}
-	for _, v := range reviewMembers {
-		memberByActor[v.ThreadID+":"+v.WakerID] = v
-	}
-	threads, err := readRelatedRows[models.ChannelThread](db, "id", "id,channel_id,title,ready_at", threadIDs)
-	if err != nil {
-		return nil, err
-	}
-	threadByID := map[string]models.ChannelThread{}
-	for _, v := range threads {
-		threadByID[v.ID] = v
 	}
 	// Worker 的 ExecutionID 在派发前已写入，首个请求可能先于 ChatID 回执。
 	effectsByChat := map[string]string{}
@@ -277,10 +233,6 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 	if err != nil {
 		return nil, err
 	}
-	threadSources, err := boardSources(db, "thread_id", threadIDs)
-	if err != nil {
-		return nil, err
-	}
 	runSources, err := boardSources(db, "workflow_run_id", runIDs)
 	if err != nil {
 		return nil, err
@@ -303,11 +255,6 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 	}
 	facts := []models.WorkBoardAttention{}
 	for _, chat := range chats {
-		member, hasMember := memberByChat[chat.ID]
-		thread := threadByID[member.ThreadID]
-		if hasMember && thread.ReadyAt == nil {
-			continue
-		}
 		runID, hasEffect := effectsByChat[chat.ID]
 		run := runs[runID]
 		root := rootOf(run)
@@ -324,13 +271,16 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 			continue
 		}
 		main, hasMain := mainTargets[chat.ID]
-		if hasMain && (main.Title == nil || main.Work.WakerID != chat.WakerID || !chat.HiddenFromWakerHistory || hasMember || hasEffect || hasCreation) {
+		if hasMain && (main.Title == nil || main.Work.WakerID != chat.WakerID || !chat.HiddenFromWakerHistory || hasEffect || hasCreation) {
 			continue
 		}
-		if !hasMain && !hasMember && !hasEffect && !hasCreation && chat.HiddenFromWakerHistory && chatSources[chat.ID] == "" {
+		if !hasMain && !hasEffect && !hasCreation && chat.HiddenFromWakerHistory && chatSources[chat.ID] == "" {
 			continue
 		}
 		a := models.WorkBoardAttention{OwnerKind: constants.WorkOwnerKindChat, OwnerID: chat.ID, WorkTitle: chat.Title, ExecutorID: chat.WakerID, ActorName: wakerNames[chat.WakerID], Source: "chat", ChatID: chat.ID, WakerID: chat.WakerID}
+		if chat.TeamID != "" {
+			a.ChannelID, a.ExecutorID, a.Source = chat.TeamID, chat.TeamID, "team"
+		}
 		if hasCreation {
 			a.WorkTitle = creation.Title
 			a.WorkflowID = creation.ID
@@ -345,18 +295,11 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 			a.RunID = run.ID
 			a.Source = "workflow"
 		}
-		if hasMember {
-			a.OwnerKind = constants.WorkOwnerKindTeamThread
-			a.OwnerID = thread.ID
-			a.WorkTitle = thread.Title
-			a.ExecutorID = thread.ChannelID
-			a.ChannelID = thread.ChannelID
-			a.Source = "team"
-		}
-		a.Source = source(a.Source, chatSources[chat.ID], threadSources[thread.ID], runSources[root.ID])
+		a.Source = source(a.Source, chatSources[chat.ID], runSources[root.ID])
 		if hasMain {
 			a.OwnerKind = constants.WorkOwnerKindMainConversation
 			a.OwnerID, a.ExecutorID, a.WorkTitle = main.Owner.ID, main.Owner.SubjectID, *main.Title
+			a.ConversationID = main.Owner.ScopeID
 			a.Source = "chat"
 			if main.Owner.SubjectType == "team" {
 				a.ChannelID, a.Source = main.Owner.SubjectID, "team"
@@ -384,18 +327,6 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 				facts = append(facts, v)
 			}
 		}
-	}
-	for _, task := range tasks {
-		thread := threadByID[task.ThreadID]
-		if thread.ReadyAt == nil {
-			continue
-		}
-		member := memberByActor[task.ThreadID+":"+task.AssigneeWakerID]
-		created := task.UpdatedAt
-		if task.FinishedAt != nil {
-			created = *task.FinishedAt
-		}
-		facts = append(facts, models.WorkBoardAttention{ID: "review:" + task.ID, RequestID: task.ID, RequestFence: int64(task.CurrentFence), Kind: "review", OwnerKind: constants.WorkOwnerKindTeamThread, OwnerID: thread.ID, Title: task.Subject, WorkTitle: thread.Title, ExecutorID: thread.ChannelID, ActorName: member.DisplayName, Source: source("team", threadSources[thread.ID]), ChatID: member.ChatID, WakerID: task.AssigneeWakerID, ChannelID: thread.ChannelID, TaskID: task.ID, CreatedAt: created})
 	}
 	workflowRequest := func(id, kind, title, runID, instanceID string, created int64) {
 		run := runs[runID]
@@ -433,7 +364,7 @@ func boardContains(text, query string) bool {
 }
 
 func boardAttentionMatches(a models.WorkBoardAttention, q WorkBoardQuery) bool {
-	return (a.Kind == "review" || a.ChatID == "" || !slices.Contains(q.IsolatedChats, a.ChatID)) && (len(q.States) == 0 || slices.Contains(q.States, a.Kind)) && (q.ExecutorID == "" || q.ExecutorID == a.ExecutorID) && (q.Source == "" || q.Source == a.Source) && (q.Query == "" || boardContains(a.WorkTitle, q.Query))
+	return (a.ChatID == "" || !slices.Contains(q.IsolatedChats, a.ChatID)) && (len(q.States) == 0 || slices.Contains(q.States, a.Kind)) && (q.ExecutorID == "" || q.ExecutorID == a.ExecutorID) && (q.Source == "" || q.Source == a.Source) && (q.Query == "" || boardContains(a.WorkTitle, q.Query))
 }
 
 // Attention 在一次候选遍历中统计请求和原容器，仅为选中页补齐请求详情。
@@ -485,7 +416,7 @@ func (c *workBoardController) attachAttentionCounts(ctx context.Context, values 
 		positions[string(v.OwnerKind)+":"+v.OwnerID] = i
 	}
 	return c.walkAttention(ctx, time.Now().UnixMilli(), boardAttentionScope{owners: values}, false, func(a models.WorkBoardAttention) error {
-		if a.Kind != "review" && a.ChatID != "" && slices.Contains(isolated, a.ChatID) {
+		if a.ChatID != "" && slices.Contains(isolated, a.ChatID) {
 			return nil
 		}
 		i, ok := positions[string(a.OwnerKind)+":"+a.OwnerID]
@@ -497,8 +428,6 @@ func (c *workBoardController) attachAttentionCounts(ctx context.Context, values 
 			values[i].ApprovalCount++
 		case "input":
 			values[i].InputCount++
-		case "review":
-			values[i].ReviewCount++
 		}
 		return nil
 	})

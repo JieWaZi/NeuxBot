@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TaskFormDialog } from "./task-dialogs";
@@ -8,10 +8,11 @@ import { ApiError } from "@/shared/api/errors";
 import type * as AutomaticTaskSDK from "@/shared/api/generated/sdk.gen";
 import "@/shared/i18n";
 
-const { create, update, selectDirectory } = vi.hoisted(() => ({
+const { create, update, selectDirectory, listProjects } = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   selectDirectory: vi.fn(),
+  listProjects: vi.fn(),
 }));
 vi.mock("@/shared/platform", () => ({ selectDirectory }));
 vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
@@ -126,7 +127,7 @@ vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
       ],
     },
   }),
-  listProjects: async () => ({ data: { resources: [] } }),
+  listProjects,
   listAutomaticEventSources: async () => ({
     data: {
       resources: [
@@ -163,9 +164,69 @@ beforeEach(() => {
   create.mockReset().mockResolvedValue({ data: { taskId: "task-1" } });
   update.mockReset().mockResolvedValue({ data: { taskId: "task-1" } });
   selectDirectory.mockReset().mockResolvedValue("/workspace/authorized");
+  listProjects
+    .mockReset()
+    .mockResolvedValue({ data: { resources: [], totalSize: 0 } });
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("自动任务可以选择全局目录第 101 个项目", async () => {
+  const user = userEvent.setup();
+  const rows = Array.from({ length: 101 }, (_, index) => ({
+    id: `project-${index + 1}`,
+    name: `工作区项目 ${index + 1}`,
+    available: true,
+  }));
+  listProjects.mockImplementation(async ({ query }) => {
+    const { pageNum, pageSize } = query;
+    return {
+      data: {
+        resources: rows.slice((pageNum - 1) * pageSize, pageNum * pageSize),
+        pageNum,
+        pageSize,
+        totalSize: rows.length,
+      },
+    };
+  });
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <TaskFormDialog
+        open
+        wakerId="waker-1"
+        onOpenChange={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    </QueryClientProvider>,
+  );
+  await vi.dynamicImportSettled();
+  fireEvent.change(await screen.findByLabelText("任务名称"), {
+    target: { value: "第 101 个项目交办" },
+  });
+  fireEvent.change(screen.getByLabelText("执行指令"), {
+    target: { value: "汇总进度" },
+  });
+  await user.click(screen.getByRole("radio", { name: "API" }));
+  await user.click(screen.getByRole("combobox", { name: "伙伴项目" }));
+  await user.click(
+    await screen.findByRole("option", { name: "工作区项目 101" }),
+  );
+  expect(screen.getByRole("combobox", { name: "伙伴项目" })).toHaveTextContent(
+    "工作区项目 101",
+  );
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({ projectId: "project-101" }),
+      }),
+    ),
+  );
+});
 
 it("新建监控复用定时任务入口", async () => {
   render(

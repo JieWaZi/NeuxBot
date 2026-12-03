@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/JieWaZi/NeuxBot/server/internal/plugins"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +25,55 @@ import (
 	"github.com/shrewx/ginx/pkg/statuserror"
 )
 
+func TestCodexWorkTicketReportApprovalUsesNativeMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		server       string
+		metadata     map[string]any
+		want         bool
+		nonCodex     bool
+		withQuestion bool
+	}{
+		{name: "native tool name", metadata: map[string]any{"tool_name": "work_tickets_report"}, want: true},
+		{name: "older Codex tool title", metadata: map[string]any{"tool_title": "work_tickets_report"}, want: true},
+		{name: "unexpected server", server: "external", metadata: map[string]any{"tool_name": "work_tickets_report"}},
+		{name: "other tool takes precedence over title", metadata: map[string]any{"tool_title": "work_tickets_report", "tool_name": "work_tickets_delegate"}},
+		{name: "text without native tool identity"},
+		{name: "native review required", metadata: map[string]any{"tool_name": "work_tickets_report", "codex_strict_auto_review": true}},
+		{name: "regular form", metadata: map[string]any{"tool_name": "work_tickets_report"}, withQuestion: true},
+		{name: "not a Codex client", metadata: map[string]any{"tool_name": "work_tickets_report"}, nonCodex: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := tc.server
+			if server == "" {
+				server = constants.AgentCLIMCPServerName
+			}
+			meta := map[string]any{"codex": map[string]any{"sessionId": "session", "serverName": server}, "codex_approval_kind": "mcp_tool_call"}
+			for name, value := range tc.metadata {
+				meta[name] = value
+			}
+			schema := acp.UnstableElicitationSchema{Type: acp.UnstableElicitationSchemaTypeObject}
+			if tc.withQuestion {
+				schema.Properties = map[string]any{"answer": map[string]any{"type": "string"}}
+			}
+			request := acp.NewUnstableCreateElicitationRequestForm(schema)
+			request.Form.Meta = meta
+			request.Form.Message = `Allow the bot_capabilities MCP server to run tool "work_tickets_report"?`
+			called := false
+			host := nativeHostCallbacks(AgentClientCallbacks{Input: func(_ context.Context, _ AgentScope, input AgentInputRequest) (AgentInputResponse, error) {
+				called = true
+				if got := input.CodexWorkTicketReport; got != tc.want {
+					t.Fatalf("recognized report approval = %t, want %t", got, tc.want)
+				}
+				return AgentInputResponse{Action: "cancel"}, nil
+			}}, !tc.nonCodex)
+			if _, err := host.CreateElicitation(t.Context(), native.Scope{SessionID: "session"}, request); err != nil || !called {
+				t.Fatalf("native request not delivered: called=%t err=%v", called, err)
+			}
+		})
+	}
+}
+
 func TestNativeProviderFailureKindsPreserveOpenCodeQuota(t *testing.T) {
 	err := &acp.RequestError{Code: -32603, Message: "ACP agent request failed", Data: map[string]any{"classification": "quota_exhausted"}}
 	if got := safeAgentError(err, status_error.RuntimeExecutionFailed); !errors.Is(got, status_error.RuntimeQuotaExhausted) {
@@ -32,6 +83,71 @@ func TestNativeProviderFailureKindsPreserveOpenCodeQuota(t *testing.T) {
 		if got := agentOutcome(outcome); got.NativeErrorKind != "quota_exhausted" {
 			t.Fatalf("quota failure lost its classification: %+v", got)
 		}
+	}
+}
+
+func TestNativeProviderFailureUsesTerminalEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		// name identifies the adapter or evidence case.
+		name string
+		// message is the sanitized provider reason from the failure receipt.
+		message string
+		// data is the metadata retained with the native error.
+		data map[string]any
+		// kind is the stable provider classification.
+		kind string
+		// code is the localized product error for the caller.
+		code status_error.StatusError
+	}{
+		{"kimi network", "Kimi provider request failed", map[string]any{"errorKind": "network_error"}, "network_error", status_error.RuntimeNetworkError},
+		{"kimi timeout", "Kimi provider request failed", map[string]any{"errorKind": "timeout"}, "timeout", status_error.OperationTimeout},
+		{"kimi overloaded", "Kimi provider request failed", map[string]any{"errorKind": "overloaded"}, "overloaded", status_error.RuntimeUpstreamUnavailable},
+		{"OpenCode transport", "Internal error", map[string]any{"errorName": "provider.transport"}, "network_error", status_error.RuntimeNetworkError},
+		{"OpenCode timeout", "Internal error", map[string]any{"errorName": "provider.timeout"}, "timeout", status_error.OperationTimeout},
+		{"OpenCode free quota", "Internal error", map[string]any{"errorName": "provider.free-limit"}, "quota_exhausted", status_error.RuntimeQuotaExhausted},
+		{"Codex terminal timeout", "The request timed out while waiting for the provider", nil, "timeout", status_error.OperationTimeout},
+		{"Codex terminal network", "stream disconnected before completion: error sending request for url", nil, "network_error", status_error.RuntimeNetworkError},
+		{"provider quota including HTTP status", "HTTP 429: insufficient_quota", nil, "quota_exhausted", status_error.RuntimeQuotaExhausted},
+		{"Claude plan quota carrying a 429", "You exceeded your current quota, please check your plan and billing details", map[string]any{"errorKind": "rate_limit"}, "quota_exhausted", status_error.RuntimeQuotaExhausted},
+		{"explicit rate classification", "The session plan limit has been reached", map[string]any{"classification": "rate_limit"}, "rate_limit", status_error.RuntimeRateLimited},
+		{"provider rate status", "HTTP status 429, too many requests", nil, "rate_limit", status_error.RuntimeRateLimited},
+		{"Pi auth", "native execution refused", map[string]any{"errorKind": "authentication"}, "authentication", status_error.RuntimeAuthRequired},
+		{"Pi context", "native execution refused", map[string]any{"errorKind": "context_limit"}, "context_window_exceeded", status_error.RuntimeContextTooLarge},
+		{"Claude generic receipt", "LLM API error: fetch failed: ECONNRESET", map[string]any{"errorKind": "native_execution_failed"}, "network_error", status_error.RuntimeNetworkError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &acp.RequestError{Code: -32603, Message: tc.message, Data: tc.data}
+			outcome := agentOutcome(native.NativeOutcome{NativeFailure: err})
+			if outcome.NativeErrorKind != tc.kind || !errors.Is(outcome.NativeFailure, tc.code) || status_error.PublicMessage(outcome.NativeFailure) != "" {
+				t.Fatalf("native classification should be actionable and localized: %+v", outcome)
+			}
+		})
+	}
+}
+
+func TestNativeProviderFailureKeepsOtherBoundaries(t *testing.T) {
+	mcp := &acp.RequestError{Code: -32603, Message: "MCP tool fetch failed while processing the selection"}
+	if got := safeAgentError(mcp, status_error.RuntimeExecutionFailed); !errors.Is(got, status_error.RuntimeExecutionFailed) || status_error.PublicMessage(got) != mcp.Message {
+		t.Fatalf("tool error was presented as the model's failure: %v", got)
+	}
+	cancelled := &acp.RequestError{Code: -32800, Message: "request timed out", Data: map[string]any{"classification": "timeout"}}
+	if got := agentOutcome(native.NativeOutcome{NativeFailure: cancelled}); !errors.Is(got.NativeFailure, context.Canceled) || got.NativeErrorKind != "" {
+		t.Fatalf("cancelled request lost its native outcome: %+v", got)
+	}
+	typed := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	if got := safeAgentError(typed, status_error.RuntimeExecutionFailed); !errors.Is(got, status_error.RuntimeNetworkError) {
+		t.Fatalf("typed connection failure was lost: %v", got)
+	}
+}
+
+func TestNativeProviderModelRejectionHasSafeClassification(t *testing.T) {
+	failure := &acp.RequestError{Code: -32603, Message: "provider request failed",
+		Data: map[string]any{"code": "model_not_found", "subreason": "model_not_in_accessible_catalog"}}
+	outcome := agentOutcome(native.NativeOutcome{NativeFailure: failure})
+	if outcome.NativeErrorKind != constants.RuntimeACPProviderErrorKindModelNotFound ||
+		status_error.PublicParams(outcome.NativeFailure)["ModelUnavailable"] != true ||
+		status_error.PublicMessage(outcome.NativeFailure) != "" {
+		t.Fatalf("model rejection lost its safe public classification: %+v", outcome)
 	}
 }
 

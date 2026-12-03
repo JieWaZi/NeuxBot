@@ -8,11 +8,16 @@ import type { ConversationDestination } from "@/shared/lib/main-conversation-nav
 import { chatDraftHref } from "@/shared/lib/chat-navigation";
 import type { ChatSceneOwner } from "@/shared/workspace/app-scene-model";
 import { useAppSceneWorkspace } from "@/shared/workspace/app-scene-workspace";
+import {
+  withChatPanelOwner,
+  type ChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
 import type { PartnerNavigationPreferences } from "./partner-navigation-preferences";
 import { mainConversationHref } from "../scenes/main-conversation-route";
 
 export function useSubjectChatNavigation(
   owner: ChatSceneOwner | undefined,
+  chatPanelOwner: ChatPanelOwner,
   updatePreferences: Dispatch<SetStateAction<PartnerNavigationPreferences>>,
   closeRightPanel: () => void,
 ) {
@@ -32,12 +37,11 @@ export function useSubjectChatNavigation(
         currentPartnerId:
           target.kind === "waker" ? target.id : current.currentPartnerId,
         currentRailKey: `${target.kind}:${target.id}`,
-        entityMode: target.kind,
       }));
       closeRightPanel();
       navigate(mainConversationHref(target), {
         flushSync: true,
-        state:
+        state: withChatPanelOwner(
           reading && !target.workChatId && !target.recordMessageId
             ? captureMainConversationOpenIntent(
                 client,
@@ -45,25 +49,31 @@ export function useSubjectChatNavigation(
                 reading,
               )
             : undefined,
+          { kind: target.kind, id: target.id },
+        ),
       });
     });
   }
 
   function openDraft() {
-    if (scenes.openNewChat?.(owner) || !owner) return;
+    if (
+      !owner ||
+      (owner.kind === "waker" && scenes.openNewChat?.(owner, chatPanelOwner))
+    )
+      return;
     closeRightPanel();
     const href =
       owner.kind === "team"
-        ? `/teams/${owner.id}?draftId=${crypto.randomUUID()}`
+        ? chatDraftHref(undefined, owner.id)
         : chatDraftHref(owner.id);
-    navigate(href, { flushSync: true });
+    navigate(href, {
+      flushSync: true,
+      state: withChatPanelOwner(undefined, chatPanelOwner),
+    });
   }
   return {
     openMain,
     openDraft,
-    draftLabel:
-      owner?.kind === "team"
-        ? t("chat:newTeamThread")
-        : t("common:partnerNavigation.newChat"),
+    draftLabel: t("common:partnerNavigation.newChat"),
   };
 }

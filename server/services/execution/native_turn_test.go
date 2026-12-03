@@ -85,6 +85,211 @@ func TestNativeTurnFailurePreservesAPIMeaning(t *testing.T) {
 	}
 }
 
+func TestNativeTeamFirstSendRejectsRevokedAdmissionBeforeProviderInput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	fixture := newNativeProductFixture(t, ctx, "codex", "TestNativeExecutionCodexChild", constants.PermissionLevelAuto)
+	core, _, store, closeRuntime := fixture.open()
+	defer closeRuntime()
+	const text = "first-success"
+	intent := WorkIntent{
+		ClientRequestID: "same-team-first-message", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker", TeamID: "team"}},
+		Input: WorkInput{Actor: "user", Content: text}, Options: WorkOptions{RuntimeID: "codex", Model: "fixture-model", PermissionLevel: constants.PermissionLevelAuto},
+		Admission: constants.ExecutionAdmissionCommitOnRuntimeAccept,
+		AdmissionBoundary: func(context.Context, func(context.Context) error) error {
+			wire, err := os.ReadFile(fixture.trace)
+			if err != nil || !strings.Contains(string(wire), "thread/start") {
+				t.Errorf("团队复核应在原生准备之后: %q %v", wire, err)
+			}
+			return status_error.ChannelLeadInvalid
+		},
+	}
+	if _, err := core.Start(ctx, intent); !errors.Is(err, status_error.ChannelLeadInvalid) {
+		t.Fatalf("失效团队资格未保留原接纳错误: %v", err)
+	}
+	if wire, err := os.ReadFile(fixture.trace); err != nil || strings.Contains(string(wire), text) {
+		t.Fatalf("被拒绝的首发进入 Provider: %q %v", wire, err)
+	}
+	if ids, err := store.ListChatIDs(); err != nil || len(ids) != 0 {
+		t.Fatalf("被拒绝的首发留下业务接纳: %v %v", ids, err)
+	}
+	intent.AdmissionBoundary = func(ctx context.Context, commit func(context.Context) error) error { return commit(ctx) }
+	accepted, err := core.Start(ctx, intent)
+	if err != nil || accepted.Chat.TeamID != "team" || accepted.Execution.ID == "" || accepted.Replayed {
+		t.Fatalf("同一请求未能重新接纳: %+v %v", accepted, err)
+	}
+	waitNativeProductStatus(t, ctx, store, accepted, constants.ExecutionStatusCompleted)
+	if replay, err := core.Start(ctx, intent); err != nil || !replay.Replayed || replay.Chat.ID != accepted.Chat.ID || replay.Execution.ID != accepted.Execution.ID {
+		t.Fatalf("首发回执未从原接纳幂等恢复: %+v %v", replay, err)
+	}
+}
+
+func TestNativeProductContinuesAfterTerminalHistoryHandoff(t *testing.T) {
+	for _, name := range []string{"continue", "explicit-new-after-restart", "exact-receipt-before-chat-link", "user-stop-without-native-terminal"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+			defer cancel()
+			userStopped := name == "user-stop-without-native-terminal"
+			provider, child := "codex", "TestNativeExecutionCodexChild"
+			permission := constants.PermissionLevelAuto
+			disconnected := "disconnect-before-handoff-ack"
+			if userStopped {
+				provider, child = "claude", "TestNativeExecutionClaudeCursorChild"
+				permission = constants.PermissionLevelDefault
+				disconnected = "hold-for-native-cancel-without-terminal"
+				t.Setenv("NEUX_EXECUTION_FIXTURE_PROVIDER", provider)
+			}
+			fixture := newNativeProductFixture(t, ctx, provider, child, permission)
+			core, chats, store, closeRuntime := fixture.open()
+			defer func() { closeRuntime() }()
+			options := WorkOptions{RuntimeID: provider, Model: "fixture-model", PermissionLevel: permission}
+			const original = "Original successful context for handoff."
+			const next = "Continue with this newly requested work."
+			start := func(target ChatTarget, policy constants.RuntimeSessionPolicy, text string) AcceptedExecution {
+				t.Helper()
+				options.SessionPolicy = policy
+				intent := WorkIntent{Chat: target, Input: WorkInput{Actor: "user", Content: text}, Options: options}
+				if target.Create != nil {
+					intent.ClientRequestID = "handoff-first-message"
+				}
+				accepted, err := core.Start(ctx, intent)
+				if err != nil {
+					t.Fatalf("接纳 %q: %v", text, err)
+				}
+				return accepted
+			}
+			await := func(accepted AcceptedExecution, terminal constants.ExecutionStatus) {
+				t.Helper()
+				waitNativeProductStatus(t, ctx, store, accepted, terminal)
+				if err := core.CancelExecutionAndWait(ctx, accepted.Chat.ID, accepted.Execution.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := start(ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker"}}, constants.RuntimeSessionPolicyContinue, original)
+			await(first, constants.ExecutionStatusCompleted)
+			target := ChatTarget{ChatID: first.Chat.ID}
+			interrupted := start(target, constants.RuntimeSessionPolicyNew, disconnected)
+			if userStopped {
+				waitNativeProductStream(t, ctx, chats, interrupted, "native fixture partial")
+				if err := core.CancelExecutionAndWait(ctx, target.ChatID, interrupted.Execution.ID); err != nil {
+					t.Fatal(err)
+				}
+				await(interrupted, constants.ExecutionStatusCanceled)
+			} else {
+				await(interrupted, constants.ExecutionStatusFailed)
+			}
+			state, err := chats.LoadExecutionChat(ctx, target.ChatID)
+			if err != nil || state.ActiveExecutionID != "" {
+				t.Fatalf("旧执行已经结算并应释放占位: %+v %v", state, err)
+			}
+			oldBinding, err := store.ReadBinding(ctx, target.ChatID)
+			if err != nil || oldBinding == nil || oldBinding.Handoff == nil || oldBinding.Handoff.Claim == nil {
+				t.Fatalf("断开前应持久登记历史接力: %+v %v", oldBinding, err)
+			}
+			ref := agent.HostInputRef{ChatID: target.ChatID, HostInvocationID: interrupted.Execution.ID}
+			input, consumed, err := store.ReadHostInputConsumption(ctx, ref)
+			if err != nil || consumed != nil || input.AdapterInputID != oldBinding.Handoff.Claim.AdapterInputID {
+				t.Fatalf("不确定的原输入应保留但没有消费证明: %+v %+v %v", input, consumed, err)
+			}
+			policy := constants.RuntimeSessionPolicyContinue
+			if name == "explicit-new-after-restart" {
+				closeRuntime()
+				core, chats, store, closeRuntime = fixture.open()
+				policy = constants.RuntimeSessionPolicyNew
+			}
+			keepSession := name == "exact-receipt-before-chat-link"
+			if keepSession {
+				key := agent.NativeResultKey{Session: input.Session, InvocationID: "exact-late-terminal"}
+				if err := store.CommitNativeResult(ctx, agent.NativeResult{Key: key, Turn: acpmeta.NativeTurn{
+					InvocationID: key.InvocationID, Origin: acpmeta.NativeTurnOriginHost, Status: acpmeta.NativeTurnCompleted,
+					ConsumedInputIDs: []string{input.AdapterInputID},
+				}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			continued := start(target, policy, next)
+			await(continued, constants.ExecutionStatusCompleted)
+			newBinding, err := store.ReadBinding(ctx, target.ChatID)
+			if err != nil || newBinding == nil || (newBinding.Session == oldBinding.Session) != keepSession {
+				t.Fatalf("原生恢复路径不符: old=%+v new=%+v err=%v", oldBinding, newBinding, err)
+			}
+			_, consumed, err = store.ReadHostInputConsumption(ctx, ref)
+			if err != nil || (consumed != nil) != keepSession {
+				t.Fatalf("原输入消费只应按原生回执写入: %+v %v", consumed, err)
+			}
+			historyOccurrences := 3
+			if keepSession {
+				historyOccurrences = 2
+			}
+			wire, err := os.ReadFile(fixture.trace)
+			if err != nil || strings.Count(string(wire), disconnected) != 1 || strings.Count(string(wire), next) != 1 ||
+				strings.Count(string(wire), original) != historyOccurrences {
+				t.Fatalf("原中断正文不应重发，确认的历史按原生绑定接力: %s %v", wire, err)
+			}
+		})
+	}
+}
+
+func TestNativeProductReplacesMissingSessionAfterConsumedHandoff(t *testing.T) {
+	for _, name := range []string{"ordinary", "main"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+			defer cancel()
+			fixture := newNativeProductFixture(t, ctx, "codex", "TestNativeExecutionCodexChild", constants.PermissionLevelAuto)
+			core, _, store, closeRuntime := fixture.open()
+			defer func() { closeRuntime() }()
+			options := WorkOptions{RuntimeID: "codex", Model: "fixture-model", PermissionLevel: constants.PermissionLevelAuto}
+			var admissionPolicy constants.ExecutionAdmission
+			if name == "main" {
+				options.EntryPoint = MainConversationEntryPoint
+				admissionPolicy = constants.ExecutionAdmissionCommitBeforeDispatch
+			}
+			start := func(target ChatTarget, policy constants.RuntimeSessionPolicy, text string) AcceptedExecution {
+				t.Helper()
+				options.SessionPolicy = policy
+				intent := WorkIntent{Chat: target, Input: WorkInput{Actor: "user", Content: text}, Options: options, Admission: admissionPolicy}
+				if target.Create != nil {
+					intent.ClientRequestID = "completed-handoff-first"
+				}
+				run, err := core.Start(ctx, intent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitNativeProductStatus(t, ctx, store, run, constants.ExecutionStatusCompleted)
+				if err := core.CancelExecutionAndWait(ctx, run.Chat.ID, run.Execution.ID); err != nil {
+					t.Fatal(err)
+				}
+				return run
+			}
+			first := start(ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker", HiddenFromWakerHistory: name == "main"}},
+				constants.RuntimeSessionPolicyContinue, "First completed turn.")
+			target := ChatTarget{ChatID: first.Chat.ID}
+			second := start(target, constants.RuntimeSessionPolicyNew, "Completed turn with handoff.")
+			binding, err := store.ReadBinding(ctx, first.Chat.ID)
+			if err != nil || binding == nil || binding.Handoff == nil || binding.Handoff.Claim == nil {
+				t.Fatalf("the completed handoff must retain its durable binding claim: %+v %v", binding, err)
+			}
+			_, consumed, err := store.ReadHostInputConsumption(ctx, agent.HostInputRef{ChatID: first.Chat.ID, HostInvocationID: second.Execution.ID})
+			if err != nil || consumed == nil {
+				t.Fatalf("missing exact handoff consumption: %+v %v", consumed, err)
+			}
+			closeRuntime()
+			if name == "main" {
+				t.Setenv("NEUX_EXECUTION_FIXTURE_REFUSE_RESUME", "1")
+			} else {
+				t.Setenv("NEUX_EXECUTION_FIXTURE_SESSION_MISSING", "1")
+			}
+			core, _, store, closeRuntime = fixture.open()
+			third := start(target, constants.RuntimeSessionPolicyContinue, "New input after confirmed loss.")
+			recovered, err := store.ReadBinding(ctx, target.ChatID)
+			if err != nil || recovered == nil || recovered.Session == binding.Session || third.Chat.ID != target.ChatID {
+				t.Fatalf("expected a replacement native session in the same Chat: %+v %v", recovered, err)
+			}
+			start(target, constants.RuntimeSessionPolicyContinue, "Reuse the new native session.")
+		})
+	}
+}
+
 func nativePromptFixture() recordedRun {
 	return recordedRun{
 		Message: agent.Message{
@@ -772,6 +977,82 @@ func TestNativeProductDurationStartsBeforePreparation(t *testing.T) {
 	}
 }
 
+func TestNativeProductSteeringUsesExactExecutionAndReplays(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { testNativeProductSteering(t, false) })
+	t.Run("team", func(t *testing.T) { testNativeProductSteering(t, true) })
+}
+
+func testNativeProductSteering(t *testing.T, team bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	fixture := newNativeProductFixture(t, ctx, "codex", "TestNativeExecutionCodexChild", constants.PermissionLevelAuto)
+	core, chats, store, closeRuntime := fixture.open()
+	defer closeRuntime()
+	options := WorkOptions{RuntimeID: "codex", Model: "fixture-model", Reasoning: "high",
+		PermissionLevel: constants.PermissionLevelAuto, SessionPolicy: constants.RuntimeSessionPolicyContinue, EntryPoint: WorkbenchEntryPoint}
+	start := WorkIntent{ClientRequestID: "native-steer-first", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker"}},
+		Input: WorkInput{Actor: "user", Content: "hold-for-stream"}, Options: options}
+	if team {
+		const chatID = "11111111111111111111111111111111"
+		_, err := core.PrepareChatGroup(ctx, PrepareChatGroupIntent{ThreadID: "team-steering-thread", ProvisioningID: "team-steering-provision",
+			Scope: CreateChatSpec{WakerID: "native-waker"}, Title: "Team steering",
+			Members: []PrepareChatMember{{ChatID: chatID, WakerID: "native-waker", RuntimeID: options.RuntimeID, PermissionLevel: options.PermissionLevel}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start.ClientRequestID, start.Chat = "", ChatTarget{ChatID: chatID}
+		start.Input.Actor, start.Options.EntryPoint = string(constants.ChannelMessageActorLead), ""
+	}
+	first, err := core.Start(ctx, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.AccountID = first.Execution.AccountID
+	input := WorkIntent{Chat: ChatTarget{ChatID: first.Chat.ID}, Options: options,
+		Input: WorkInput{Actor: "user", Content: "fixture steered input", SubmissionID: "second", SteerExecutionID: "previous-execution"}}
+	steerer := core.(NativeChatSteerer)
+	if _, err := steerer.SteerChat(ctx, input); !errors.Is(err, status_error.RuntimePolicyUnsupported) ||
+		!core.IsExecutionActive(first.Chat.ID, first.Execution.ID) {
+		t.Fatalf("stale steering affected the active execution: %v", err)
+	}
+	input.Input.SteerExecutionID = first.Execution.ID
+	rejected := input
+	rejected.Input.SubmissionID, rejected.Input.Content = "rejected", "fixture rejected steer"
+	for range 2 {
+		if _, err := steerer.SteerChat(ctx, rejected); !errors.Is(err, status_error.RuntimePolicyUnsupported) {
+			t.Fatalf("definitive rejection did not release the input: %v", err)
+		}
+	}
+	accepted, err := steerer.SteerChat(ctx, input)
+	if err != nil || accepted.Execution.ID != first.Execution.ID {
+		t.Fatalf("steering accepted a different execution: %+v %v", accepted.Execution, err)
+	}
+	waitNativeProductStatus(t, ctx, store, first, constants.ExecutionStatusCompleted)
+	history, err := chats.ReadMessageHistory(ctx, first.Chat.ID, 0, 10)
+	if err != nil || len(history.Resources) != 3 ||
+		!slices.ContainsFunc(history.Resources, func(message messageview.Message) bool {
+			return message.Role == constants.MessageRoleUser && message.SubmissionID == "second" &&
+				message.ExecutionID == first.Execution.ID && message.Content == "fixture steered input"
+		}) {
+		t.Fatalf("steering did not store both inputs and one reply: %+v %v", history.Resources, err)
+	}
+	replayed, err := steerer.SteerChat(ctx, input)
+	if err != nil || !replayed.Replayed || replayed.Execution.ID != first.Execution.ID {
+		t.Fatalf("steering replay did not use native consumption: %+v %v", replayed, err)
+	}
+	input.Input.Content = "different input"
+	if _, err := steerer.SteerChat(ctx, input); !errors.Is(err, status_error.CreateRequestConflict) {
+		t.Fatalf("changed replay: %v", err)
+	}
+	wire, err := os.ReadFile(fixture.trace)
+	if err != nil || strings.Count(string(wire), `"method":"turn/steer"`) != 2 ||
+		strings.Count(string(wire), `"method":"turn/start"`) != 1 || strings.Contains(string(wire), `"method":"turn/interrupt"`) {
+		t.Fatalf("steering sent an unexpected native command: %v", err)
+	}
+}
+
 func TestNativeProductCodexCompletesStreamsCancelsAndRestarts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
@@ -1385,6 +1666,9 @@ func TestNativeExecutionCodexChild(t *testing.T) {
 					"supportedReasoningEfforts": []any{map[string]any{"reasoningEffort": "medium"}},
 					"serviceTiers":              []any{map[string]any{"id": "other-priority", "name": "Fast"}}},
 			}
+			if os.Getenv("NEUX_EXECUTION_FIXTURE_RETIRED_DEFAULT") == "1" {
+				models = models[3:]
+			}
 			ack(map[string]any{"data": models})
 		case "config/read":
 			ack(map[string]any{"config": map[string]any{}})
@@ -1399,6 +1683,12 @@ func TestNativeExecutionCodexChild(t *testing.T) {
 		case "thread/start", "thread/resume":
 			params, _ := frame["params"].(map[string]any)
 			thread, _ = params["threadId"].(string)
+			if frame["method"] == "thread/resume" && os.Getenv("NEUX_EXECUTION_FIXTURE_SESSION_MISSING") == "1" {
+				_ = out.Encode(map[string]any{"id": frame["id"], "error": map[string]any{
+					"code": -32002, "message": "Session not found",
+				}})
+				continue
+			}
 			if frame["method"] == "thread/start" && os.Getenv("NEUX_EXECUTION_FIXTURE_REFUSE_START") == "1" {
 				_ = out.Encode(map[string]any{"id": frame["id"], "error": map[string]any{
 					"code": -32603, "message": "ACP agent did not verify restored history",
@@ -1419,8 +1709,25 @@ func TestNativeExecutionCodexChild(t *testing.T) {
 					thread = uuid.NewString()
 				}
 			}
-			ack(map[string]any{"thread": map[string]any{"id": thread}, "model": "fixture-model"})
+			model := "fixture-model"
+			if os.Getenv("NEUX_EXECUTION_FIXTURE_RETIRED_DEFAULT") == "1" {
+				model = "fixture-retired"
+			}
+			ack(map[string]any{"thread": map[string]any{"id": thread}, "model": model})
 		case "turn/start":
+			if strings.Contains(line, "disconnect-before-handoff-ack") {
+				os.Exit(0)
+			}
+			if strings.Contains(line, "delegated-model-admission:") {
+				params, _ := frame["params"].(map[string]any)
+				if model, _ := params["model"].(string); model == "" {
+					_ = out.Encode(map[string]any{"id": frame["id"], "error": map[string]any{
+						"code": -32603, "message": "The default model is not supported by this account.",
+						"data": map[string]any{"code": "model_not_found", "subreason": "model_not_in_accessible_catalog"},
+					}})
+					continue
+				}
+			}
 			if os.Getenv("NEUX_EXECUTION_FIXTURE_CHECK_GRANT") == "1" {
 				connection, err := capability.ReadConnection(os.Getenv(constants.AgentCLIContextEnvironment))
 				if err != nil {
@@ -1472,6 +1779,19 @@ func TestNativeExecutionCodexChild(t *testing.T) {
 			}
 			emit("item/completed", map[string]any{"threadId": thread, "turnId": turnID,
 				"item": map[string]any{"id": turnID + "-message", "type": "agentMessage", "phase": "final_answer", "text": reply}})
+			emit("turn/completed", turn("completed"))
+		case "turn/steer":
+			params, _ := frame["params"].(map[string]any)
+			if strings.Contains(line, "fixture rejected steer") {
+				_ = out.Encode(map[string]any{"id": frame["id"], "error": map[string]any{"code": -32602, "message": "The input was not admitted"}})
+				continue
+			}
+			if params["expectedTurnId"] != turnID || params["threadId"] != thread || !strings.Contains(line, "fixture steered input") {
+				os.Exit(3)
+			}
+			ack(map[string]any{"turnId": turnID})
+			emit("item/completed", map[string]any{"threadId": thread, "turnId": turnID,
+				"item": map[string]any{"id": turnID + "-message", "type": "agentMessage", "phase": "final_answer", "text": "fixture steered reply"}})
 			emit("turn/completed", turn("completed"))
 		case "turn/interrupt":
 			ack(map[string]any{})
@@ -1554,7 +1874,7 @@ func TestNativeExecutionClaudeCursorChild(t *testing.T) {
 		if provider == "claude" {
 			fmt.Println("2.1.309 (Claude Code)")
 		} else {
-			fmt.Println("2026.10.22-27dcf5f")
+			os.Exit(3)
 		}
 		os.Exit(0)
 	}
@@ -1589,6 +1909,7 @@ func TestNativeExecutionClaudeCursorChild(t *testing.T) {
 func serveNativeExecutionClaude(out *json.Encoder, read func() (map[string]any, string, bool)) {
 	cwd, _ := os.Getwd()
 	var session, active string
+	var omitCancelTerminal bool
 	for _, arg := range os.Args {
 		for _, prefix := range []string{"--session-id=", "--resume="} {
 			if id, ok := strings.CutPrefix(arg, prefix); ok {
@@ -1659,7 +1980,9 @@ func serveNativeExecutionClaude(out *json.Encoder, read func() (map[string]any, 
 			case "get_context_usage":
 				reply["totalTokens"], reply["rawMaxTokens"] = 50, 1000
 			case "interrupt":
-				finish("", "aborted_streaming")
+				if !omitCancelTerminal {
+					finish("", "aborted_streaming")
+				}
 			default:
 				os.Exit(3)
 			}
@@ -1669,6 +1992,7 @@ func serveNativeExecutionClaude(out *json.Encoder, read func() (map[string]any, 
 		case "user":
 			active = frame["uuid"].(string)
 			held := strings.Contains(line, "hold-for-native-cancel")
+			omitCancelTerminal = strings.Contains(line, "hold-for-native-cancel-without-terminal")
 			reply := "native fixture answer"
 			if held {
 				reply = "native fixture partial"
@@ -1777,6 +2101,21 @@ func TestNativeThreadReceivesInstructionsWithoutWorkspaceFiles(t *testing.T) {
 	}
 }
 
+func TestNativeThreadUsesCodexSessionOptionsForImplicitModel(t *testing.T) {
+	workspace := agent.Workspace{Path: t.TempDir(), Managed: true}
+	environment := models.RuntimeEnvironment{RuntimeID: constants.RuntimeIDCodex}
+	request := pendingMessage{runtime: runtimeSelection{RuntimeID: constants.RuntimeIDCodex}}
+	thread := nativeThreadRequest("chat", workspace, nil, request, environment, agent.ResourceSelection{}, "key")
+	if !thread.Selection.ResolveCodexDefault || thread.Connection.Account.Model != "" {
+		t.Fatalf("implicit model must be based on the opened session: %+v", thread.Selection)
+	}
+	request.runtime.Model = "explicit-model"
+	thread = nativeThreadRequest("chat", workspace, nil, request, environment, agent.ResourceSelection{}, "key")
+	if thread.Selection.ResolveCodexDefault || thread.Connection.Account.Model != request.runtime.Model {
+		t.Fatalf("an explicit user choice must remain bound to the request: %+v", thread.Selection)
+	}
+}
+
 func TestNativeFullAccessApprovalsUseFrozenPolicy(t *testing.T) {
 	for _, provider := range []string{"codex", "claude", "cursor", "workbuddy", "qoder", "kimi", "gemini", "grok", "opencode", "pi"} {
 		t.Run(provider, func(t *testing.T) {
@@ -1810,6 +2149,38 @@ func TestNativeFullAccessApprovalsUseFrozenPolicy(t *testing.T) {
 			work.input.runtime.WorkspaceReadOnly = true
 			if work.ports(&service{}).Approve != nil {
 				t.Fatal("read-only invocation exposes approvals")
+			}
+		})
+	}
+}
+
+func TestNativeWorkTicketReportApprovalUsesCurrentGrant(t *testing.T) {
+	const chatID, executionID = "chat", "current-execution"
+	manager := &service{executions: &executionRegistry{active: map[string]activeExecution{chatID: {executionID: executionID}}}}
+	for _, tc := range []struct {
+		name              string
+		providerConfirmed bool
+		grant             bool
+		permission        constants.PermissionLevel
+		invocation        string
+		workspaceReadOnly bool
+		want              string
+	}{
+		{name: "auto", providerConfirmed: true, grant: true, permission: constants.PermissionLevelAuto, invocation: executionID, want: "accept"},
+		{name: "full access", providerConfirmed: true, grant: true, permission: constants.PermissionLevelFullAccess, invocation: executionID, want: "accept"},
+		{name: "read-only mode", providerConfirmed: true, grant: true, permission: constants.PermissionLevelDefault, invocation: executionID, want: "cancel"},
+		{name: "read-only workspace", providerConfirmed: true, grant: true, permission: constants.PermissionLevelAuto, invocation: executionID, workspaceReadOnly: true, want: "cancel"},
+		{name: "report without grant", providerConfirmed: true, permission: constants.PermissionLevelAuto, invocation: executionID, want: "cancel"},
+		{name: "unconfirmed input", grant: true, permission: constants.PermissionLevelFullAccess, invocation: executionID, want: "cancel"},
+		{name: "different execution", providerConfirmed: true, grant: true, permission: constants.PermissionLevelAuto, invocation: "previous-execution", want: "cancel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := nativeExecutionWork{chat: models.Chat{ID: chatID}, execution: models.Execution{ID: executionID}, ticketMCPReport: tc.grant,
+				input: pendingMessage{runtime: runtimeSelection{PermissionLevel: tc.permission, WorkspaceReadOnly: tc.workspaceReadOnly}}}
+			input := agent.AgentInputRequest{CodexWorkTicketReport: tc.providerConfirmed, Schema: json.RawMessage(`{"type":"object","properties":{}}`)}
+			response, err := work.ports(manager).Input(t.Context(), agent.AgentScope{HostInvocationID: tc.invocation}, input)
+			if err != nil || response.Action != tc.want {
+				t.Fatalf("native response=%+v err=%v, want %q", response, err, tc.want)
 			}
 		})
 	}

@@ -1,6 +1,8 @@
 import { readChatDraftIntent } from "@/shared/lib/chat-draft-intent";
 import {
   cancelFirstChatExecutionMutation,
+  getChannelOptions,
+  getWakerOptions,
   getWakerRecentProjectOptions,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { applicationErrorMessage } from "@/shared/api/error-presentation";
@@ -10,7 +12,10 @@ import type { ExecutionSelection } from "@/shared/hooks/use-execution-selection"
 import { ChatConversation } from "../components/chat-conversation";
 import type { ComposerWorkTicketTransfer } from "../components/use-composer-work-ticket-transfer";
 import { useChatAccountSelection } from "../model/use-chat-account-selection";
-import { useDraftWorkspaceSelections } from "./use-draft-workspace-selections";
+import {
+  useDraftWorkspaceSelections,
+  type WorkspaceSelection,
+} from "./use-draft-workspace-selections";
 import {
   useInfiniteQuery,
   useMutation,
@@ -24,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import type {
@@ -32,9 +38,10 @@ import type {
 } from "@/shared/api/generated/types.gen";
 import type { ChatWorkspaceMainContent } from "../components/chat-workspace-surface";
 import { useWorkbench } from "../workbench/workbench-store";
-import type {
-  ChatCodeReference,
-  ChatSendSelection,
+import {
+  useChatQueueStore,
+  type ChatCodeReference,
+  type ChatSendSelection,
 } from "../runtime/chat-queue-store";
 import type {
   BotChatMessage,
@@ -71,15 +78,22 @@ import {
 } from "../api/chat-queries";
 import { listAiAccountsOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { useQueryEvents } from "@/shared/api/use-query-events";
+import { teamChatListKey } from "@/shared/api/chat-list-key";
 import {
   ChatWorkspaceSurface,
   type ChatWorkspaceAdapter,
 } from "../components/chat-workspace-surface";
 import { WorkTicketLoadError } from "../components/work-ticket-load-error";
 import { useWorkTickets, type WorkTicketOrigin } from "../api/work-tickets";
-import type { ChatComposerContextReference } from "../components/chat-composer-input";
+import type {
+  ChatComposerContextReference,
+  ChatMemberMentionOption,
+} from "../components/chat-composer-input";
 import {
+  captureTeamComposerDraft,
+  setChatComposerDraftReply,
   useChatWorkflowPicker,
+  useTeamComposerDraftAttachments,
   type ChatComposerDrafts,
 } from "../components/chat-workflow-reference";
 import { useChatWorkflowTimeline } from "../components/chat-workflow-timeline";
@@ -93,7 +107,6 @@ import { workspaceFilesOf } from "../model/chat-workspace-files";
 import { resolveGitWorkspaceDirectories } from "../model/git-workspace-directories";
 import { useChatWorkspaceBindings } from "../components/use-chat-workspace-bindings";
 import { useComposerScopeTransition } from "../model/use-composer-scope-transition";
-import { isSendFailureActive } from "../runtime/chat-send-failure";
 import { useChatViewState } from "../model/use-chat-view-state";
 import { chatFileRoots } from "../model/project-files-scope";
 import {
@@ -118,7 +131,8 @@ import {
   chatHref,
   wakerProfileOptimizationParam,
 } from "@/shared/lib/chat-navigation";
-import { listProjectsOptions } from "@/modules/project";
+import { getProjectOptions, useWorkspaceProjects } from "@/modules/project";
+import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import {
   connectorSelectableInComposer,
   listWakerConnectorsOptions,
@@ -135,7 +149,11 @@ import {
   clearStableCreateRequest,
   withStableCreateRequest,
 } from "@/shared/lib/create-request-idempotency";
-import type { PermissionLevel } from "@/shared/lib/runtime-permissions";
+import {
+  defaultNewChatPermission,
+  permissionLevelOf,
+  type PermissionLevel,
+} from "@/shared/lib/runtime-permissions";
 import { useSceneWorkspace } from "@/shared/workspace/workspace-context";
 import type { WorkspaceMemberTab } from "@/shared/workspace/workspace-tab";
 import type { ChatOutletContext } from "./chat-page-shared";
@@ -161,6 +179,8 @@ export type ChatWorkspaceEntry = {
   directoryLabel?: string;
   /** 主会话输入与公开发言的引用由外层持有，工作来源可锁定本次目录。 */
   conversation?: {
+    /** 新授权周期独立结算发送，沿用原编辑器和工作台。 */
+    submissionQueueKey?: string;
     reply?: ChatReplyReference;
     setReply: (reply: ChatReplyReference | undefined) => void;
     source?: {
@@ -178,12 +198,15 @@ export type ChatWorkspaceEntry = {
     executionFailure?: BotChatMessage;
     view: "main" | "source";
     fixedMember: boolean;
+    independentTeam?: boolean;
   };
   mainContent?: ChatWorkspaceMainContent;
   history?: ReactNode;
   draft?: string;
   codeReferenceRequest?: ChatCodeReference;
   composerReferences?: ChatComposerContextReference[];
+  composerMembers?: ChatMemberMentionOption[];
+  onMemberMentionChange?: (wakerId?: string) => void;
   onComposerReferencesChange?: (ids: string[]) => void;
   emptyState?:
     | ReactNode
@@ -201,6 +224,7 @@ export type ChatWorkspaceEntry = {
   prepareSubmission: (
     message: ChatMessageRequest,
     targetChatId?: string,
+    workspace?: WorkspaceSelection,
   ) => PreparedChatSubmission;
   onAccepted: (result: AcceptedExecution) => void;
   onRefresh?: () => void;
@@ -231,6 +255,7 @@ type ChatPageContentProps = {
 export function ChatPageContent(props: ChatPageContentProps) {
   const [searchParams] = useSearchParams();
   const [workflowDrafts] = useState<ChatComposerDrafts>(() => new Map());
+  const queueStore = useChatQueueStore();
   const composerHost = useChatWorkspaceHost();
   const workspaceScopeKey =
     (props.boardDraft ? props.presentationScopeKey : undefined) ??
@@ -249,7 +274,9 @@ export function ChatPageContent(props: ChatPageContentProps) {
       key={JSON.stringify([props.presentationScopeKey, member?.id ?? null])}
       {...props}
       workspaceScopeKey={workspaceScopeKey}
-      workflowDrafts={workflowDrafts}
+      workflowDrafts={
+        props.entry?.conversation ? queueStore.composerDrafts : workflowDrafts
+      }
     />
   );
 }
@@ -311,8 +338,18 @@ function ChatView({
   const setChatRightPanel = entry
     ? setLocalPanel
     : (outlet?.setChatRightPanel ?? setLocalPanel);
+  const conversation = entry?.conversation;
+  const queueStore = useChatQueueStore();
+  const restoredComposerDraft = useSyncExternalStore(
+    queueStore.subscribe,
+    () =>
+      conversation
+        ? workflowDrafts.get(workspaceScopeKey)?.restoredSubmission
+        : undefined,
+  );
+  const teamWorkspace = Boolean(conversation?.independentTeam);
   const [draftWorkspaceSelections, selectDraftWorkspace] =
-    useDraftWorkspaceSelections();
+    useDraftWorkspaceSelections(!teamWorkspace);
   const [selectedSkillIDsByWaker, setSelectedSkillIDsByWaker] = useState<
     Record<string, string[]>
   >(() =>
@@ -334,14 +371,23 @@ function ChatView({
         : {},
     );
   const [composerRestoreRevision, setComposerRestoreRevision] = useState(0);
-  const conversation = entry?.conversation;
   const [localReply, setLocalReply] = useState<ChatReplyReference>();
   const replyTo = conversation ? conversation.reply : localReply;
+  const canConfigureTeamTurn = teamWorkspace && !replyTo;
+  const teamSelectionReady = canConfigureTeamTurn && Boolean(entry?.wakerId);
   const setReplyTo = conversation?.setReply ?? setLocalReply;
   const replyToRef = useRef<ChatReplyReference | undefined>(undefined);
+  const receivedReply = useRef(replyTo);
   useLayoutEffect(() => {
     replyToRef.current = replyTo;
-  }, [replyTo]);
+    if (conversation && (replyTo || receivedReply.current !== replyTo))
+      setChatComposerDraftReply(
+        workflowDrafts,
+        workspaceScopeKey,
+        replyTo ? { chatId: workspaceScopeKey, target: replyTo } : undefined,
+      );
+    receivedReply.current = replyTo;
+  }, [conversation, replyTo, workflowDrafts, workspaceScopeKey]);
   const replyDraftRef = useRef<ChatReplyDraftEditor | null>(null);
   const registerReplyDraftEditor = useCallback(
     (editor: ChatReplyDraftEditor) => {
@@ -355,10 +401,32 @@ function ChatView({
   const changeReplyTo = useCallback(
     (target: ChatReplyReference | undefined) => {
       replyToRef.current = target;
+      if (conversation)
+        setChatComposerDraftReply(
+          workflowDrafts,
+          workspaceScopeKey,
+          target ? { chatId: workspaceScopeKey, target } : undefined,
+        );
       setReplyTo(target);
     },
-    [setReplyTo],
+    [conversation, setReplyTo, workflowDrafts, workspaceScopeKey],
   );
+  const restoredReplyKey = useRef<string | symbol>(undefined);
+  useLayoutEffect(() => {
+    if (!conversation) return;
+    const key = restoredComposerDraft ?? workspaceScopeKey;
+    if (restoredReplyKey.current === key) return;
+    restoredReplyKey.current = key;
+    if (replyToRef.current) return;
+    const restored = workflowDrafts.get(workspaceScopeKey)?.replyTo?.target;
+    if (restored) setReplyTo(restored);
+  }, [
+    conversation,
+    restoredComposerDraft,
+    setReplyTo,
+    workflowDrafts,
+    workspaceScopeKey,
+  ]);
   const [sessionSwitch, setSessionSwitch] = useState<{
     chatId: string;
     patch: Partial<{
@@ -400,7 +468,9 @@ function ChatView({
     !boardDraft || (sceneActive && boardModelPickerOpen);
   const selectionScopeKey = boardDraft
     ? `${workspaceScopeKey}:partner:${boardDraft.partner?.id ?? ""}`
-    : workspaceScopeKey;
+    : teamWorkspace
+      ? `${workspaceScopeKey}:member:${entry?.wakerId ?? ""}`
+      : workspaceScopeKey;
   const { state: chatViewState, update: updateChatViewState } =
     useChatViewState(selectionScopeKey);
   const workspace = useSceneWorkspace(workspaceScopeKey);
@@ -411,15 +481,22 @@ function ChatView({
   );
   const activeMemberWakerId = activeMemberTab?.wakerId;
   const activeChatId = activeMemberTab?.chatId ?? chatId;
+  const startingChat = !activeChatId && !conversation?.source?.id;
   const {
     workflow,
     workflowOnly,
     picker: workflowPicker,
   } = useChatWorkflowPicker(
     workflowDrafts,
-    JSON.stringify([presentationScopeKey, activeMemberTab?.id ?? "partner"]),
+    conversation
+      ? workspaceScopeKey
+      : JSON.stringify([
+          presentationScopeKey,
+          activeMemberTab?.id ?? "partner",
+        ]),
     Boolean(conversation && !conversation.fixedMember) ||
       (!entry && !boardDraft && presentation === "workspace"),
+    { preserveTextDraft: Boolean(conversation) },
   );
   const currentChatKey = conversationKeyOf(workspaceScopeKey, activeChatId);
   const { accountId, selectAccount } = useChatAccountSelection(
@@ -447,7 +524,8 @@ function ChatView({
   // 独立指令只提交当前输入，不消费原聊天已排队的消息。
   const runtimeQueueKey =
     presentation === "composer"
-      ? `composer:${entry?.scopeKey ?? workspaceScopeKey}`
+      ? (conversation?.submissionQueueKey ??
+        `composer:${entry?.scopeKey ?? workspaceScopeKey}`)
       : (activeChatId ?? workspaceScopeKey);
   const chatInvocationGuard = useChatInvocationGuard(currentChatKey);
   const {
@@ -489,25 +567,47 @@ function ChatView({
   });
   const wakers = wakersQuery.data?.resources ?? [];
   const requestedWaker = searchParams.get("wakerId")?.trim() ?? "";
+  const draftTeamId =
+    !activeChatId && !entry && !boardDraft
+      ? searchParams.get("teamId")?.trim() || ""
+      : "";
+  const teamQuery = useQuery({
+    ...getChannelOptions({ path: { channelId: draftTeamId || "pending" } }),
+    enabled: sceneActive && Boolean(draftTeamId),
+  });
+  const teamLeadId = teamQuery.data?.channel?.leadWakerId;
+  const teamLead = teamQuery.data?.members?.find(
+    (member) => member.waker?.id === teamLeadId,
+  );
+  const fetchedLead = useQuery({
+    ...getWakerOptions({ path: { wakerId: teamLeadId ?? "pending" } }),
+    enabled:
+      sceneActive &&
+      Boolean(teamLeadId) &&
+      !wakers.some(({ id }) => id === teamLeadId),
+  });
   const targetWakerID = boardDraft
     ? (boardDraft.partner?.id ?? "")
-    : activeMemberWakerId ||
-      detailQuery.data?.chat?.wakerId ||
-      entry?.wakerId ||
-      resolvedWakerId ||
-      requestedWaker ||
-      wakers[0]?.id ||
-      "";
+    : draftTeamId
+      ? teamLeadId || ""
+      : activeMemberWakerId ||
+        detailQuery.data?.chat?.wakerId ||
+        entry?.wakerId ||
+        resolvedWakerId ||
+        requestedWaker ||
+        wakers[0]?.id ||
+        "";
   const selectedWaker = boardDraft
     ? boardDraft.partner
-    : (wakers.find((waker) => waker.id === targetWakerID) ??
-      (targetWakerID ? undefined : wakers[0]));
+    : draftTeamId
+      ? (wakers.find(({ id }) => id === teamLeadId) ?? fetchedLead.data)
+      : (wakers.find((waker) => waker.id === targetWakerID) ??
+        (targetWakerID ? undefined : wakers[0]));
   const selectedWakerID = targetWakerID || selectedWaker?.id;
   const activeChat = detailQuery.data?.chat;
+  const teamId = activeChat?.teamId ?? draftTeamId;
   const ordinaryChatDestination =
-    !entry &&
-    !activeMemberTab &&
-    (presentation === "workspace" || Boolean(boardDraft));
+    !entry && (presentation === "workspace" || Boolean(boardDraft));
   const replyEnabled =
     Boolean(conversation) ||
     Boolean(
@@ -547,15 +647,16 @@ function ChatView({
     (Boolean(conversation && !conversation.fixedMember) ||
       (!entry && (Boolean(boardDraft) || presentation !== "composer")));
   const wakerDefaultModel = ordinaryDraft
-    ? selectedWaker?.defaultModel
+    ? (teamLead ?? selectedWaker?.defaultModel)
     : undefined;
-  const projectsQuery = useQuery({
-    ...listProjectsOptions({
-      path: { wakerId: selectedWakerID ?? "pending" },
-      query: { pageNum: 1, pageSize: 100 },
-    }),
-    enabled: !conversation && readDraftResources && Boolean(selectedWakerID),
-  });
+  const partnerDefaultPermission = !teamLead
+    ? permissionLevelOf(selectedWaker?.defaultPermissionLevel)
+    : undefined;
+  const projectsQuery = useWorkspaceProjects(
+    (!conversation || (teamSelectionReady && sceneActive)) &&
+      readDraftResources &&
+      Boolean(selectedWakerID),
+  );
   const pluginsQuery = useInstalledPluginReferences(
     selectedWakerID,
     sceneActive,
@@ -615,7 +716,7 @@ function ChatView({
     enabled: sceneActive && !activeChatId && !entry && Boolean(selectedWakerID),
   });
   const recentProjectID = recentProjectQuery.data?.projectId ?? "";
-  const projects = projectsQuery.data?.resources ?? [];
+  const projectPage = projectsQuery.projects;
   const enabledSkills = useMemo(
     () =>
       (skillsQuery.data ?? []).flatMap((item) => {
@@ -784,6 +885,7 @@ function ChatView({
     (matchesWakerDefault ? wakerDefaultModel?.model : undefined);
   const executionSelection = useExecutionSelection({
     runtime: selectedRuntime,
+    allowUnconfirmedConfiguration: true,
     value: {
       runtimeId: effectiveRuntimeID,
       accountId: selectedAccountId,
@@ -799,7 +901,9 @@ function ChatView({
           : (fast ??
             (matchesLastExecutionSelection
               ? detailQuery.data?.chat?.lastFast
-              : undefined)),
+              : matchesWakerDefault
+                ? teamLead?.fast
+                : undefined)),
       reasoning:
         (model ? reasoning : undefined) ??
         (reasoning ||
@@ -812,13 +916,16 @@ function ChatView({
           entry?.defaults?.reasoning ||
           (matchesWakerDefault ? wakerDefaultModel?.reasoning : undefined)),
       permissionLevel:
-        permissionLevel ||
+        ((!teamWorkspace || canConfigureTeamTurn) && permissionLevel) ||
         (presentation === "composer"
           ? entry?.defaults?.permissionLevel
           : undefined) ||
         detailQuery.data?.chat?.lastPermissionLevel ||
         entry?.defaults?.permissionLevel ||
-        undefined,
+        teamLead?.permissionLevel ||
+        (startingChat
+          ? (partnerDefaultPermission ?? defaultNewChatPermission)
+          : undefined),
     },
     enabled: Boolean(selectedRuntime) && readExecutionCatalog,
   });
@@ -826,13 +933,7 @@ function ChatView({
     !boardDraft &&
     matchesWakerDefault &&
     !runtimesQuery.isPending &&
-    (!selectedRuntime ||
-      (selectedAccountId !== "system" &&
-        !accountsQuery.isPending &&
-        !executionSelection.accounts.some(
-          (account) =>
-            account.id === selectedAccountId && account.hasCredential,
-        )));
+    !executionSelection.valid;
   const boardExecution = boardDraft
     ? resolveNewChatExecution({
         runtime: selectedRuntime,
@@ -843,8 +944,7 @@ function ChatView({
           : [],
         reasoning,
         partnerDefault: matchesWakerDefault ? wakerDefaultModel : undefined,
-        permission: permissionLevel,
-        configuredPermission: executionSelection.selection.permissionLevel,
+        permission: permissionLevel ?? partnerDefaultPermission,
       })
     : undefined;
   const availableModels = boardExecution?.models ?? executionSelection.models;
@@ -865,17 +965,15 @@ function ChatView({
     );
   const defaultPermissionWasDowngraded =
     !permissionLevel &&
-    (boardExecution
-      ? boardExecution.permissionKnown &&
-        selectedPermissionLevel !== "full-access"
-      : Boolean(
-          selectedRuntime &&
-          !detailQuery.data?.chat?.lastPermissionLevel &&
-          (selectedRuntime.defaultPermissionLevel !== selectedPermissionLevel ||
-            selectedRuntime.diagnostics?.some(
-              (item) => item.code === "PERMISSION_DEFAULT_DOWNGRADED",
-            )),
-        ));
+    !startingChat &&
+    Boolean(
+      selectedRuntime &&
+      !detailQuery.data?.chat?.lastPermissionLevel &&
+      (selectedRuntime.defaultPermissionLevel !== selectedPermissionLevel ||
+        selectedRuntime.diagnostics?.some(
+          (item) => item.code === "PERMISSION_DEFAULT_DOWNGRADED",
+        )),
+    );
   const availableReasoningOptions =
     boardExecution?.reasoningOptions ?? executionSelection.reasoningOptions;
   const selectedReasoning =
@@ -984,10 +1082,41 @@ function ChatView({
     }
     updateChatViewState(viewPatch);
   };
-  const explicitDraftSelection =
-    !entry && selectedWakerID
-      ? draftWorkspaceSelections[selectedWakerID]
+  const requestedProjectId =
+    !activeChatId && (!entry || teamSelectionReady)
+      ? searchParams.get("projectId")?.trim()
       : undefined;
+  const workspaceSelectionKey = requestedProjectId
+    ? workspaceScopeKey
+    : selectedWakerID;
+  const explicitDraftSelection =
+    (!entry || teamSelectionReady) && workspaceSelectionKey
+      ? (draftWorkspaceSelections[workspaceSelectionKey] ??
+        (requestedProjectId
+          ? { type: "project" as const, projectId: requestedProjectId }
+          : undefined))
+      : undefined;
+  const exactProjectId =
+    explicitDraftSelection?.type === "project"
+      ? explicitDraftSelection.projectId
+      : recentProjectID;
+  const exactProject = useQuery({
+    ...getProjectOptions(
+      withLocalErrorSurface({
+        path: { projectId: exactProjectId || "" },
+      }),
+    ),
+    enabled:
+      sceneActive &&
+      !activeChatId &&
+      Boolean(exactProjectId) &&
+      !projectPage.some((project) => project.id === exactProjectId),
+  });
+  const projects =
+    exactProject.data &&
+    !projectPage.some((project) => project.id === exactProjectId)
+      ? [...projectPage, exactProject.data]
+      : projectPage;
   const selectedDraftProject =
     explicitDraftSelection?.type === "project"
       ? projects.find(
@@ -1005,7 +1134,7 @@ function ChatView({
       ? explicitDraftSelection.path
       : "";
   const workspaceDirectory = conversation
-    ? (conversation.source?.workspaceDirectory ?? "")
+    ? (conversation.source?.workspaceDirectory ?? draftWorkingDirectory)
     : (detailQuery.data?.chat?.workspaceDirectory ??
       (entry ? "" : draftWorkingDirectory));
   const linkAdditionalWorkingDirectories =
@@ -1023,7 +1152,7 @@ function ChatView({
         workspaceDirectory)
       : undefined;
   const fileRoots = (() => {
-    if (conversation)
+    if (conversation && !canConfigureTeamTurn)
       return chatFileRoots(
         workspaceDirectory,
         linkAdditionalWorkingDirectories,
@@ -1053,8 +1182,13 @@ function ChatView({
           queryKey: chatListKey(targetWakerId),
         });
       }
+      if (teamId) {
+        void queryClient.invalidateQueries({
+          queryKey: teamChatListKey(teamId),
+        });
+      }
     },
-    [queryClient],
+    [queryClient, teamId],
   );
   const refreshEntry = entry?.onRefresh;
   const refreshDetail = useCallback(() => {
@@ -1082,7 +1216,9 @@ function ChatView({
           toScopeKey: `chat:${createdID}`,
         });
         const wakerId = result.chat?.wakerId ?? selectedWaker?.id ?? "";
-        navigate(chatHref(createdID, wakerId), { replace: !boardDraft });
+        navigate(chatHref(createdID, wakerId, result.chat?.teamId || teamId), {
+          replace: !boardDraft,
+        });
       }
     },
     [
@@ -1093,6 +1229,7 @@ function ChatView({
       markSkipComposerClearOnCreate,
       navigate,
       selectedWaker?.id,
+      teamId,
       workbench,
       workspace,
     ],
@@ -1116,11 +1253,20 @@ function ChatView({
     },
     [queryClient, selectedWakerID],
   );
-  const messageSource = chatMessageSource(queryClient, activeChatId, {
-    messages: runtimeMessages,
-    latestSequence: latestMessageSequence,
-    ready: !activeChatId || Boolean(messagesQuery.data),
-  });
+  const messageSource = chatMessageSource(
+    queryClient,
+    activeChatId,
+    {
+      messages: runtimeMessages,
+      latestSequence: latestMessageSequence,
+      ready: !activeChatId || Boolean(messagesQuery.data),
+    },
+    {
+      summary: detailQuery.data?.chat,
+      summaryError: detailQuery.error,
+      historyError: messagesQuery.error,
+    },
+  );
   const composerWorkTicketTransfer =
     entry?.workTicketTransfer ??
     (ticketOrigin && sceneActive
@@ -1137,11 +1283,16 @@ function ChatView({
     queueKey: runtimeQueueKey,
     queueActive: sceneActive,
     singleSubmission: Boolean(
-      conversation || boardDraft || (optimizeProfile && !activeChatId),
+      presentation === "composer" ||
+      conversation ||
+      boardDraft ||
+      (optimizeProfile && !activeChatId),
     ),
+    scopedSubmissions: Boolean(conversation),
     chatId: activeChatId,
     messageSource,
     activeExecutionId: detailQuery.data?.chat?.activeExecutionId,
+    lastEndedExecutionId: detailQuery.data?.chat?.lastEndedExecutionId,
     initialInteractionSequence: detailQuery.data?.chat?.latestSequence,
     initialPendingApprovals: detailQuery.data?.chat?.pendingApprovals,
     initialPendingElicitations: detailQuery.data?.chat?.pendingElicitations,
@@ -1154,18 +1305,20 @@ function ChatView({
       entry?.isHistoryLoading ||
       entry?.isSendDisabled ||
       !selectedWakerID ||
+      Boolean(draftTeamId && (!teamLead || !selectedWaker)) ||
       !effectiveRuntimeID ||
       (boardDraft && !selectedRuntime) ||
-      (boardExecution && selectedPermissionUnsupported) ||
-      (ordinaryDraft && !boardDraft && wakersQuery.isPending) ||
+      (ordinaryDraft &&
+        !boardDraft &&
+        !conversation?.sessionSource?.lastRuntimeId &&
+        wakersQuery.isPending) ||
       wakerDefaultUnavailable ||
       (!boardDraft &&
         executionSelection.usesNativeCatalog &&
-        !executionSelection.valid) ||
-      (presentation === "composer" &&
-        Boolean(detailQuery.data?.chat?.activeExecutionId)),
+        !executionSelection.valid),
     ),
     serverManagedQueue: false,
+    supportsNativeSteering: !entry && !freshSession,
 
     attachmentOnlyText: t("attachmentOnlyMessage"),
     referenceOnlyText: t("codeReferenceOnlyMessage"),
@@ -1173,7 +1326,7 @@ function ChatView({
     selection: {
       optimizeProfile: optimizeProfile && !activeChatId,
       accountId: selectedAccountId,
-      runtimeId: selectedRuntime?.id ?? "",
+      runtimeId: executionSelection.selection.runtimeId,
       model: selectedModel,
       reasoning: selectedReasoning,
       fast: selectedFast,
@@ -1201,6 +1354,16 @@ function ChatView({
       changeReplyTo(undefined);
       clearComposer();
     },
+    captureDraft: conversation
+      ? (message) =>
+          captureTeamComposerDraft(
+            workflowDrafts,
+            workspaceScopeKey,
+            message,
+            queueStore.notifyComposerDraftRestored,
+            { renewAttachments: true },
+          )
+      : undefined,
     captureReplyDraft: () => {
       const editor = replyDraftRef.current;
       const target = replyToRef.current;
@@ -1259,6 +1422,7 @@ function ChatView({
       selection,
     ) => {
       const message = {
+        nativeSteer: selection?.nativeSteer,
         steerExecutionId: selection?.steerExecutionId,
         text,
         ...((conversation || ordinaryChatDestination) &&
@@ -1276,7 +1440,7 @@ function ChatView({
         reasoning: selection?.reasoning ?? "",
         fast: selection?.fast,
         contextWindow: selection?.contextWindow,
-        permissionLevel: selection?.permissionLevel ?? "auto",
+        permissionLevel: selection?.permissionLevel ?? selectedPermissionLevel,
         attachments: attachmentPaths.map((sourcePath) => ({ sourcePath })),
         skillIds: selection?.skillIds ?? [],
         pluginIds: selection?.pluginIds ?? [],
@@ -1315,7 +1479,15 @@ function ChatView({
             }
           : {}),
       };
-      if (entry) return entry.prepareSubmission(body, targetChatId);
+      if (entry) {
+        // 显式权限需要固定工作范围，避免 Router 将输入续到权限已冻结的工单。
+        const workspace =
+          explicitDraftSelection ??
+          (canConfigureTeamTurn && permissionLevel
+            ? { type: "managed" as const }
+            : undefined);
+        return entry.prepareSubmission(body, targetChatId, workspace);
+      }
       if (targetChatId) {
         const sendBody = {
           ...body,
@@ -1338,18 +1510,21 @@ function ChatView({
               );
           },
           confirmRejected: (error) => {
+            if (!(error instanceof ApiError)) return false;
+            const code = applicationErrorKey(error.code);
             if (
-              !(error instanceof ApiError) ||
-              applicationErrorKey(error.code) !== "OperationCanceled"
+              code !== "OperationCanceled" &&
+              !(selection?.nativeSteer && code === "RuntimePolicyUnsupported")
             )
               return false;
             retire();
             return true;
           },
-          accept: async () => {
+          accept: async (_message, signal) => {
             const result = await send.mutateAsync({
               path: { chatId: targetChatId },
               body: { ...sendBody, submissionId },
+              signal,
             });
             return result.published ? { published: true } : result;
           },
@@ -1359,8 +1534,15 @@ function ChatView({
         ...message,
         ...(selection?.optimizeProfile ? { optimizeProfile: true } : {}),
         wakerId: selectedWaker?.id ?? "",
-        projectId: selectedDraftProject?.id ?? "",
-        workingDirectory: selectedDraftProject ? "" : workspaceDirectory,
+        ...(draftTeamId ? { teamId: draftTeamId } : {}),
+        projectId:
+          explicitDraftSelection?.type === "project"
+            ? explicitDraftSelection.projectId
+            : (selectedDraftProject?.id ?? ""),
+        workingDirectory:
+          selectedDraftProject || explicitDraftSelection?.type === "project"
+            ? ""
+            : workspaceDirectory,
       };
       const createRequest = withStableCreateRequest(
         workspaceScopeKey,
@@ -1384,7 +1566,7 @@ function ChatView({
         return {
           ...prepareFirstChatSubmission(
             createRequest,
-            (body) => create.mutateAsync({ body }),
+            (body, signal) => create.mutateAsync({ body, signal }),
             finish,
           ),
           cancel: cancelSubmission,
@@ -1403,7 +1585,8 @@ function ChatView({
           return true;
         },
         cancel: cancelSubmission,
-        accept: () => create.mutateAsync({ body: createRequest }),
+        accept: (_message, signal) =>
+          create.mutateAsync({ body: createRequest, signal }),
       };
     },
     cancel: async (target) => {
@@ -1438,6 +1621,27 @@ function ChatView({
     },
     onTerminal: refreshDetail,
   });
+  const { addPastedFiles, attachmentsPending } =
+    useTeamComposerDraftAttachments(
+      chatRuntime.runtime.thread.composer,
+      workflowDrafts,
+      workspaceScopeKey,
+      Boolean(conversation),
+    );
+  const scopedComposer = chatRuntime.runtime.thread.composer;
+  const subscribeToRecoveryDraft = useCallback(
+    (listener: () => void) => scopedComposer.subscribe(listener),
+    [scopedComposer],
+  );
+  const recoveryDraftOccupied = useSyncExternalStore(
+    subscribeToRecoveryDraft,
+    () => {
+      const { text, attachments } = scopedComposer.getState();
+      return Boolean(
+        conversation && (text.trim() || attachments.length || replyTo),
+      );
+    },
+  );
   useEffect(() => {
     const pending = pendingAcceptedRef.current;
     if (!sceneActiveRef.current || !pending || pending.key !== currentChatKey)
@@ -1541,8 +1745,8 @@ function ChatView({
 
   const pickDirectory = async () => {
     const selected = await selectDirectory();
-    if (selected && selectedWaker?.id) {
-      selectDraftWorkspace(selectedWaker.id, {
+    if (selected && workspaceSelectionKey) {
+      selectDraftWorkspace(workspaceSelectionKey, {
         type: "folder",
         path: selected,
       });
@@ -1553,7 +1757,7 @@ function ChatView({
   const conversationAvatar = selectedWaker?.avatar;
   const conversationWakerId = selectedWakerID;
   const workspaceLabel =
-    (conversation
+    (conversation && !canConfigureTeamTurn
       ? conversation.source?.projectName || t("defaultWorkspace")
       : "") ||
     entry?.directoryLabel ||
@@ -1562,16 +1766,25 @@ function ChatView({
       ? t("defaultWorkspace")
       : "") ||
     selectedDraftProject?.name ||
+    (explicitDraftSelection?.type === "project"
+      ? exactProject.isFetching || projectsQuery.isFetching
+        ? t("projects")
+        : t("projectUnavailable")
+      : "") ||
     (workspaceDirectory ? workspaceDirectory.split(/[\\/]/).pop() : "") ||
     t("selectWorkspace");
   const permissionEvidenceReady = supportedPermissions.size > 0;
-  const permissionWarning = !permissionEvidenceReady
-    ? ""
-    : selectedPermissionUnsupported
+  const permissionWarning =
+    permissionEvidenceReady && selectedPermissionUnsupported
       ? t("permissionUnsupported")
-      : defaultPermissionWasDowngraded
-        ? t("permissionDowngraded")
-        : "";
+      : undefined;
+  const permissionNote =
+    permissionEvidenceReady &&
+    !selectedPermissionUnsupported &&
+    !supportedPermissions.has("full-access") &&
+    defaultPermissionWasDowngraded
+      ? t("permissionDowngraded")
+      : undefined;
 
   const emptyState = selectedWaker ? null : (
     <div className="text-content-secondary type-body grid h-full place-items-center px-6 text-center">
@@ -1594,24 +1807,29 @@ function ChatView({
 
   const retryFirstSubmission = chatRuntime.retryFirstSubmission;
   const firstSendUnconfirmed = t("firstSendUnconfirmed");
-  const sendFailure = chatRuntime.sendFailure;
+  const showRecoveryPreviews = chatRuntime.scopedRecovery.length > 1;
   const boardInputLocked = Boolean(boardDraft && retryFirstSubmission);
   const {
     composerEffects,
     renderComposerSettings,
     renderContextStrip: renderComposerContextStrip,
   } = useChatComposerControls({
-    hideWorkspace: conversation?.view === "main",
+    hideWorkspace: conversation?.view === "main" && !canConfigureTeamTurn,
     preservePermissionOnModelChange: !boardDraft,
     executionControlsDisabled: Boolean(
       conversation?.fixedMember ||
       (boardDraft &&
         (boardInputLocked || chatRuntime.isRunning || !sceneActive)),
     ),
+    permissionDisabled: teamWorkspace
+      ? !teamSelectionReady || !selectedRuntime
+      : undefined,
     loadAccounts: readExecutionCatalog,
     onModelPickerOpenChange: boardDraft ? setBoardModelPickerOpen : undefined,
     workspaceReadOnly: Boolean(
-      entry || boardInputLocked || (boardDraft && chatRuntime.isRunning),
+      (entry && !teamSelectionReady) ||
+      boardInputLocked ||
+      (boardDraft && chatRuntime.isRunning),
     ),
     selectedAccountId,
     activeChatId,
@@ -1637,12 +1855,15 @@ function ChatView({
     wakerDefaultUnavailable,
     onPickDirectory: pickDirectory,
     onSelectManaged: () => {
-      if (!selectedWakerID) return;
-      selectDraftWorkspace(selectedWakerID, { type: "managed" });
+      if (!workspaceSelectionKey) return;
+      selectDraftWorkspace(workspaceSelectionKey, { type: "managed" });
     },
     onSelectProject: (projectId) => {
-      if (!selectedWakerID) return;
-      selectDraftWorkspace(selectedWakerID, { type: "project", projectId });
+      if (!workspaceSelectionKey) return;
+      selectDraftWorkspace(workspaceSelectionKey, {
+        type: "project",
+        projectId,
+      });
     },
     projects,
     runtimeId,
@@ -1650,6 +1871,7 @@ function ChatView({
     selectedDraftProject,
     selectedModel,
     selectedModelName,
+    permissionNote,
     selectedPermissionLevel,
     selectedReasoning,
     selectedRuntime,
@@ -1691,7 +1913,7 @@ function ChatView({
     chatId: activeChatId,
     scopeKey: workspaceScopeKey,
     active: sceneActive,
-    enabled: Boolean(workflowPicker),
+    enabled: Boolean(workflowPicker?.search),
     messages: chatRuntime.messages,
     onOpenWorkbench: () => setChatRightPanel("workspace"),
   });
@@ -1773,6 +1995,7 @@ function ChatView({
       messages: chatRuntime.messages,
       workTickets,
       deferredSteeringIds: chatRuntime.deferredSteeringIds,
+      queuedSteering: chatRuntime.queuedSteering,
       afterMessages: workTicketLoadError ? (
         <>
           {skillTimeline.loadError}
@@ -1786,51 +2009,80 @@ function ChatView({
       timelineEvents: [...workflowTimeline.events, ...skillTimeline.events],
       workflowInvocation: workflowTimeline.workflowInvocation,
       composerRecovery:
-        conversation && retryFirstSubmission ? (
-          <div
-            role="alert"
-            className="type-ui flex w-full min-w-0 flex-wrap items-center gap-2"
-          >
-            <div className="flex min-w-0 flex-1 basis-32 items-center gap-2">
-              <AlertTriangle
-                aria-hidden="true"
-                className="text-destructive size-icon-md shrink-0"
-              />
-              <p className="text-destructive min-w-0 flex-1 break-words">
-                {isSendFailureActive(sendFailure)
-                  ? applicationErrorMessage({
-                      code: sendFailure.errorCode,
-                      params: sendFailure.errorParams,
-                      message: sendFailure.message,
-                      messageSource: sendFailure.messageSource,
-                      fallback: firstSendUnconfirmed,
-                    })
-                  : firstSendUnconfirmed}
-              </p>
-            </div>
-            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-              {chatRuntime.editFirstSubmission ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={chatRuntime.isRunning || !sceneActive}
-                  onClick={chatRuntime.editFirstSubmission}
+        chatRuntime.scopedRecovery.length > 0 ? (
+          <div className="flex w-full min-w-0 flex-col gap-2">
+            {chatRuntime.scopedRecovery.map(
+              ({ id, text, failure, retry, edit }) => (
+                <div
+                  key={id}
+                  role="alert"
+                  className="type-ui flex w-full min-w-0 flex-wrap items-center gap-2"
                 >
-                  {t("editFirstSend")}
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="ml-auto shrink-0"
-                disabled={chatRuntime.isRunning || !sceneActive}
-                onClick={retryFirstSubmission}
-              >
-                {t("retryFirstSend")}
-              </Button>
-            </div>
+                  <div className="flex min-w-0 flex-1 basis-32 items-center gap-2">
+                    <AlertTriangle
+                      aria-hidden="true"
+                      className="text-destructive size-icon-md shrink-0"
+                    />
+                    <p
+                      className="text-destructive min-w-0 flex-1 break-words"
+                      title={text || undefined}
+                    >
+                      {failure.kind !== "none"
+                        ? applicationErrorMessage({
+                            code: failure.errorCode,
+                            params: failure.errorParams,
+                            message: failure.message,
+                            messageSource: failure.messageSource,
+                            fallback: firstSendUnconfirmed,
+                          })
+                        : firstSendUnconfirmed}
+                      {showRecoveryPreviews && text && (
+                        <span className="text-content-secondary block truncate">
+                          {text}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+                    {edit ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={
+                          showRecoveryPreviews && text
+                            ? `${t("editFirstSend")} · ${text}`
+                            : undefined
+                        }
+                        disabled={
+                          chatRuntime.isRunning ||
+                          !sceneActive ||
+                          recoveryDraftOccupied
+                        }
+                        onClick={edit}
+                      >
+                        {t("editFirstSend")}
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={
+                        showRecoveryPreviews && text
+                          ? `${t("retryFirstSend")} · ${text}`
+                          : undefined
+                      }
+                      className="ml-auto shrink-0"
+                      disabled={chatRuntime.isRunning || !sceneActive}
+                      onClick={retry}
+                    >
+                      {t("retryFirstSend")}
+                    </Button>
+                  </div>
+                </div>
+              ),
+            )}
           </div>
         ) : undefined,
       activityStatus:
@@ -1906,7 +2158,13 @@ function ChatView({
       composerSkillsError: skillsQuery.isError,
       composerPlugins: enabledPlugins,
       composerPluginsError: pluginsQuery.isError,
-      composerWorkflowPicker: workflowPicker,
+      composerMembers: entry?.composerMembers,
+      onMemberMentionChange: entry?.onMemberMentionChange,
+      composerWorkflowPicker:
+        workflowPicker && conversation
+          ? { ...workflowPicker, addPastedFiles }
+          : workflowPicker,
+      composerSendBlocked: Boolean(conversation && attachmentsPending),
       composerWorkTicketTransfer: composerWorkTicketTransfer && {
         ...composerWorkTicketTransfer,
         onAccepted: () => {
@@ -1958,7 +2216,7 @@ function ChatView({
         messagesQuery
           .fetchNextPage({ cancelRefetch: false, throwOnError: true })
           .then(() => {}),
-      warning: permissionWarning || undefined,
+      warning: permissionWarning,
       requestedInteractionId: searchParams.get("request") ?? undefined,
       pendingApprovals: sceneActive ? requests.pendingApprovals : [],
       approvalSubmissionState,
@@ -1996,7 +2254,11 @@ function ChatView({
               : activeChatId
           }
           composerAutoFocus={!boardDraft}
-          composerLayout={boardDraft ? "tall" : conversation && "compact"}
+          composerLayout={
+            boardDraft || canConfigureTeamTurn
+              ? "tall"
+              : conversation && "compact"
+          }
           composerSingleSubmission={Boolean(boardDraft || conversation)}
           composerBeforeSend={
             conversationSourceId
@@ -2025,25 +2287,26 @@ function ChatView({
               : undefined
           }
           composerDisabled={Boolean(
-            (conversation && retryFirstSubmission) ||
             boardInputLocked ||
             (boardDraft && chatRuntime.isRunning) ||
             entry?.isSendDisabled ||
-            detailQuery.data?.chat?.activeExecutionId,
+            chatRuntime.activeExecutionId,
           )}
           isRunning={chatAdapter.snapshot.isRunning}
         />
       ) : (
         <ChatWorkspaceSurface
           chatOwner={
-            activeChatId === chatId && detailQuery.data?.chat?.wakerId
-              ? { kind: "waker", id: detailQuery.data.chat.wakerId }
-              : entry?.wakerId || resolvedWakerId || requestedWaker
-                ? {
-                    kind: "waker",
-                    id: entry?.wakerId || resolvedWakerId || requestedWaker,
-                  }
-                : undefined
+            teamId
+              ? { kind: "team", id: teamId }
+              : activeChatId === chatId && detailQuery.data?.chat?.wakerId
+                ? { kind: "waker", id: detailQuery.data.chat.wakerId }
+                : entry?.wakerId || resolvedWakerId || requestedWaker
+                  ? {
+                      kind: "waker",
+                      id: entry?.wakerId || resolvedWakerId || requestedWaker,
+                    }
+                  : undefined
           }
           active={entry?.active}
           mainContent={entry?.mainContent}

@@ -40,6 +40,22 @@ func (f *deletionChatFake) DeleteChatsAtomically(
 	return nil
 }
 
+// DeleteChatsAtomicallyChecked 先执行聚合预检，然后记录删除请求。
+func (f *deletionChatFake) DeleteChatsAtomicallyChecked(ctx context.Context, chatIDs []string, options chatservice.DeletionOptions, finalize func(context.Context) error) error {
+	commit := func(ctx context.Context) error {
+		if options.Check != nil {
+			if err := options.Check(ctx); err != nil {
+				return err
+			}
+		}
+		return f.DeleteChatsAtomically(ctx, chatIDs, finalize)
+	}
+	if options.Commit != nil {
+		return options.Commit(ctx, commit)
+	}
+	return commit(ctx)
+}
+
 // deletionFixture 汇集团队删除契约测试使用的真实仓储和服务。
 type deletionFixture struct {
 	// db 是用于核对级联结果的临时数据库。

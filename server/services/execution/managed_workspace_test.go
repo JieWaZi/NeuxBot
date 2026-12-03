@@ -93,7 +93,7 @@ func TestHostDirectoriesFreezeRealPathsAndPreserveBusinessScope(t *testing.T) {
 				if err := manager.projectSources.Ensure(ctx, source); err != nil {
 					t.Fatal(err)
 				}
-				project := models.Project{ID: util.New(), WakerID: "waker-1", Name: "业务项目"}
+				project := models.Project{ID: util.New(), Name: "业务项目"}
 				if err := manager.projects.Create(ctx, project); err != nil {
 					t.Fatal(err)
 				}

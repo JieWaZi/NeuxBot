@@ -167,6 +167,55 @@ func (s *service) reclaimUnadmittedThread(ctx context.Context, thread models.Cha
 	return s.deleteInitializingThread(ctx, thread, chatIDs)
 }
 
+// recoverWorkflowNotifications 核验每个已登记的汇总回合，保留真实终态并仅重派明确未接纳的工作。
+func (s *service) recoverWorkflowNotifications(ctx context.Context, now int64) error {
+	const pageSize = 64
+	for after := ""; ; {
+		page, err := s.tasks.ListDeliveringWorkflowNotifications(ctx, after, pageSize)
+		if err != nil {
+			return err
+		}
+		batches := make(map[[2]string][]string)
+		for _, row := range page {
+			key := [2]string{row.ThreadID, row.LeadExecutionID}
+			batches[key] = append(batches[key], row.ID)
+		}
+		threads := make(map[string]models.ChannelThread)
+		for key, ids := range batches {
+			threadID, executionID := key[0], key[1]
+			thread, found := threads[threadID]
+			if !found {
+				thread, err = s.threads.Get(ctx, threadID)
+				if err != nil {
+					return err
+				}
+				threads[threadID] = thread
+			}
+			if thread.CancelingAt != nil {
+				continue
+			}
+			receipt, readErr := s.chats.ReadExecution(ctx, thread.LeadChatID, executionID)
+			status := constants.ChannelNotificationStatusConsumed
+			if hasStatusErrorCode(readErr, status_error.ExecutionNotFound.Code()) {
+				status = constants.ChannelNotificationStatusPending
+			} else if readErr != nil {
+				return readErr
+			} else if !executionTerminal(receipt.Status) {
+				s.watchLeadExecution(thread, executionID, ids, nil, "")
+				continue
+			}
+			processing := leaderProcessingEvent{AgentID: thread.LeadWakerID, Tasks: len(ids), ExecutionID: executionID}
+			if err := s.finishWorkflowNotification(ctx, thread, processing, ids, status, now); err != nil {
+				return err
+			}
+		}
+		if len(page) < pageSize {
+			return nil
+		}
+		after = page[len(page)-1].ID
+	}
+}
+
 // ReconcileThreadPublication 补齐已接纳的首发，只读取原 Chat 收据和提交团队发布。
 func (s *service) ReconcileThreadPublication(ctx context.Context, threadID string) (models.ChannelThread, error) {
 	threadID = strings.TrimSpace(threadID)

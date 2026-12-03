@@ -39,9 +39,11 @@ func (m *service) prepareWakerOnboarding(
 	instructions, contextInstructions *[]agent.Instruction,
 ) ([]capability.Binding, error) {
 	// 只有由 Core 分配的绑定 Chat 需要查询伙伴状态；普通工作无需再读档案元数据。
-	if m.onboardingCommands == nil || m.onboardingTransactions == nil || chat.HiddenFromWakerHistory ||
-		request.automaticRunID != "" || request.allowedAgentDomains != nil ||
-		chat.ID != requestidempotency.WakerOnboardingChatID(chat.WakerID) {
+	if m.onboardingCommands == nil || m.onboardingTransactions == nil || request.automaticRunID != "" || request.allowedAgentDomains != nil {
+		return nil, nil
+	}
+	if chat.HiddenFromWakerHistory && (request.message.Actor != constants.WakerOnboardingActor || request.entryPoint != MainConversationEntryPoint) ||
+		!chat.HiddenFromWakerHistory && chat.ID != requestidempotency.WakerOnboardingChatID(chat.WakerID) {
 		return nil, nil
 	}
 	waker, err := m.wakerController.Get(ctx, chat.WakerID)
@@ -72,13 +74,20 @@ func (m *service) prepareWakerOnboarding(
 			Name: "Partner interview answers", Content: string(answers),
 		})
 	}
-	return m.wakerProfileBindings(chat, executionID), nil
+	completion := "伙伴设置成功"
+	for _, instruction := range *contextInstructions {
+		if instruction.Name == constants.WakerOnboardingLanguageContextName && instruction.Content == constants.WakerOnboardingEnglishLanguage {
+			completion = "Your partner is ready."
+			break
+		}
+	}
+	return m.wakerProfileBindings(chat, executionID, completion), nil
 }
 
-func (m *service) wakerProfileBindings(chat models.Chat, executionID string) []capability.Binding {
+func (m *service) wakerProfileBindings(chat models.Chat, executionID, completion string) []capability.Binding {
 	return []capability.Binding{
 		{Operation: constants.WakerProfileSaveOperation, Call: func(ctx context.Context, request capability.Request) (capability.Result, error) {
-			return m.saveWakerProfile(ctx, chat, request)
+			return m.saveWakerProfile(ctx, chat, executionID, completion, request)
 		}, Receipt: func(ctx context.Context, requestID string) (capability.Result, error) {
 			return capability.Lookup(ctx, m.onboardingCommands, chat.ID, constants.WakerProfileSaveOperation, requestID)
 		}},
@@ -91,7 +100,7 @@ func (m *service) pendingOnboardingWaker(ctx context.Context, chat models.Chat) 
 	if err != nil {
 		return models.Waker{}, err
 	}
-	if waker.OnboardingChatID != chat.ID || chat.HiddenFromWakerHistory {
+	if waker.OnboardingChatID != chat.ID {
 		return models.Waker{}, status_error.AgentContextUnauthorized
 	}
 	if waker.OnboardingStatus != constants.WakerOnboardingStatusPending {
@@ -100,7 +109,7 @@ func (m *service) pendingOnboardingWaker(ctx context.Context, chat models.Chat) 
 	return waker, nil
 }
 
-func (m *service) saveWakerProfile(ctx context.Context, chat models.Chat, request capability.Request) (capability.Result, error) {
+func (m *service) saveWakerProfile(ctx context.Context, chat models.Chat, executionID, completion string, request capability.Request) (capability.Result, error) {
 	m.onboardingMu.Lock()
 	defer m.onboardingMu.Unlock()
 	return capability.Execute(ctx, m.onboardingCommands, chat.ID, request, func(commandContext context.Context) error {
@@ -144,6 +153,14 @@ func (m *service) saveWakerProfile(ctx context.Context, chat models.Chat, reques
 			}
 			if err := m.profileController.SaveWakerAgents(tx, waker.ID, input.Content, now); err != nil {
 				return err
+			}
+			if chat.HiddenFromWakerHistory {
+				if m.onboardingPublications == nil {
+					return status_error.RuntimeUnavailable
+				}
+				if _, _, err := m.onboardingPublications.PublishWithReceipt(tx, chat.ID, executionID, constants.WakerOnboardingCompletedKey, completion, ""); err != nil {
+					return err
+				}
 			}
 			return capability.Commit(tx, map[string]any{"wakerId": waker.ID, "saved": true})
 		})

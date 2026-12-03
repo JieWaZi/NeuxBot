@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -321,6 +322,59 @@ func TestTerminalCommitCatchesUpLaggingProjection(t *testing.T) {
 	}
 	if indexed.LatestSequence != commit.records[len(commit.records)-1].Sequence || indexed.ActiveExecutionID != "" || indexed.LastEndedExecutionID != executionID || indexed.LastEndedExecutionStatus != constants.ExecutionStatusCompleted {
 		t.Fatalf("durable terminal did not repair lagging projection: %+v", indexed)
+	}
+}
+
+func TestTerminalCommitReconcilesEarlierSettlementWithoutRewritingIt(t *testing.T) {
+	ctx := t.Context()
+	_, manager := newRecoveryTestService(t, t.TempDir())
+	const chatID = "91919191919191919191919191919197"
+	const executionID = "terminal-retry"
+	workspace := t.TempDir()
+	if _, err := manager.CreateDormantChats(ctx, []DormantChat{{Chat: models.Chat{
+		ID: chatID, WakerID: "worker", WorkspaceDirectory: workspace, AdditionalWorkingDirectories: []string{workspace},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.logStore.Append(chatID, []eventlog.AppendInput{
+		{Type: constants.ChatEventTypeExecutionCreated, ExecutionID: executionID, Data: marshalData(eventlog.ExecutionCreatedData{})},
+		{Type: constants.ChatEventTypeExecutionStarted, ExecutionID: executionID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	completed := TerminalFact{
+		Execution: models.Execution{ID: executionID, ChatID: chatID},
+		Type:      constants.ChatEventTypeExecutionCompleted,
+		Status:    constants.ExecutionStatusCompleted,
+		Data:      marshalData(eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCompleted}),
+	}
+	// 首次写入已落盘，但结算所有者在推进查询投影前失去回执。
+	durable, err := manager.logStore.Append(chatID, []eventlog.AppendInput{{
+		Type: completed.Type, ExecutionID: executionID, Data: completed.Data,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled := TerminalFact{
+		Execution: completed.Execution,
+		Type:      constants.ChatEventTypeExecutionCanceled,
+		Status:    constants.ExecutionStatusCanceled,
+		Data:      marshalData(eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCanceled}),
+	}
+	if _, err := manager.CommitTerminal(ctx, canceled); !errors.Is(err, status_error.ChatLogIdempotencyConflict) {
+		t.Fatalf("different terminal error = %v", err)
+	}
+	indexed, err := manager.queryIndexes.chatController.Get(ctx, chatID)
+	if err != nil || indexed.ActiveExecutionID != "" || indexed.LastEndedExecutionStatus != constants.ExecutionStatusCompleted {
+		t.Fatalf("original settlement was not projected: %+v, %v", indexed, err)
+	}
+	commit, err := manager.CommitTerminal(ctx, completed)
+	if err != nil || len(commit.records) != 1 || commit.records[0].Sequence != durable[0].Sequence {
+		t.Fatalf("identical terminal retry changed its receipt: %+v, %v", commit.records, err)
+	}
+	latest, err := manager.logStore.ReadLatestSequence(chatID)
+	if err != nil || latest != durable[0].Sequence {
+		t.Fatalf("terminal retried into an extra log row: latest=%d, err=%v", latest, err)
 	}
 }
 

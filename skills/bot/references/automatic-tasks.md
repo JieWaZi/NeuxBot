@@ -24,11 +24,40 @@ saved receipt and task link.
 
 For change-only reporting, use `reportPolicy: "changes_only"`. Establish the
 initial baseline without announcing old items when the user asks about new
-changes. Scope persisted state to what is being checked. Return the exact
-text `[NEUX_NO_CHANGES]` after a successful check with nothing to report. For
-a workflow, return that text as the final value, or return a short report
-with links when there is a change. Preserve a failed check as a failure.
+changes. Scope persisted state to what is being checked. For a partner or
+team check, submit `routine.reports.submit` with outcome `no_changes` after
+verifying that nothing meets the reporting condition, or outcome `report`
+with the result text. Core applies a `no_changes` decision after a successful run.
+For a workflow check, return `{automaticReport:{outcome:'no_changes'}}` from
+the workflow after its check confirms no change. A worker producing the
+structured evidence uses `workflow.results.submit`. Preserve a failed
+check as a failure.
 
 Use the actual task ID from list or get to edit, pause or resume. Use a
 separate request ID per mutation and recover a missing receipt with the
 original request ID. Delete existing rules only when explicitly requested.
+
+## Command examples
+
+<!-- input: schedule.json -->
+
+```json
+{"name":"Weekly release check","instruction":"Check the example repository for newly published releases and link to any new release notes.","schedule":{"kind":"weekly","timezone":"Asia/Shanghai","weekday":1,"hour":9,"minute":30},"reportPolicy":"changes_only"}
+```
+
+<!-- input: pause.json -->
+
+```json
+{"taskId":"example-rule","enabled":false}
+```
+
+```sh
+botcli routine rules list
+botcli routine rules get --task-id example-rule
+botcli routine rules create --input schedule.json --request-id schedule-weekly-01
+botcli routine rules update --input pause.json --request-id pause-weekly-01
+botcli routine rules delete --task-id example-rule --request-id delete-weekly-01
+botcli routine reports submit --outcome no_changes --request-id run-report-01
+botcli routine reports submit --outcome report --content "Release notes are available." --request-id run-report-02
+botcli receipts get --operation routine.reports.submit --request-id run-report-01
+```

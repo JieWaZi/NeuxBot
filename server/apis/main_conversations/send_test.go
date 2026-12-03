@@ -56,9 +56,15 @@ type capturedTurns struct {
 	projectedError error
 	// admissionError 模拟已写入公开交办后、写入来源日志前发生的一次错误。
 	admissionError error
+	// beforeAdmission 模拟执行准备完成后、耐久接纳前发生的一次并发变更。
+	beforeAdmission func()
 }
 
 func (c *capturedTurns) Start(ctx context.Context, intent execution.WorkIntent) (execution.AcceptedExecution, error) {
+	if before := c.beforeAdmission; before != nil {
+		c.beforeAdmission = nil
+		before()
+	}
 	err := intent.AdmissionBoundary.Commit(ctx, func(context.Context) error {
 		failure := c.admissionError
 		c.admissionError = nil
@@ -119,6 +125,11 @@ func (c capturedReceipts) GetChatSummary(_ context.Context, id string) (chat.Cha
 	return chat.ChatSummary{}, status_error.ChatNotFound
 }
 
+func (c capturedReceipts) LoadExecutionChat(ctx context.Context, id string) (models.Chat, error) {
+	result, err := c.GetChatSummary(ctx, id)
+	return result.Chat, err
+}
+
 func (c capturedReceipts) PublicReadingMessage(_ context.Context, chatID, messageID string) (*messageview.Message, error) {
 	c.runner.projectedReads = append(c.runner.projectedReads, [2]string{chatID, messageID})
 	if c.runner.projectedError != nil {
@@ -175,7 +186,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b"} {
-		if err = global.ProjectControllerManager.Create(ctx, models.Project{ID: id, Name: id, WakerID: "partner"}); err != nil {
+		if err = global.ProjectControllerManager.Create(ctx, models.Project{ID: id, Name: id}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -235,7 +246,8 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		t.Fatal(err)
 	}
 	turn := runner.turns[0]
-	if turn.Options.RuntimeID != "partner-runtime" || turn.Options.EntryPoint != execution.MainConversationEntryPoint || turn.Chat.MainConversationSource.ProjectID != "a" {
+	if turn.Options.RuntimeID != "partner-runtime" || turn.Options.PermissionLevel != constants.PermissionLevelFullAccess ||
+		turn.Options.EntryPoint != execution.MainConversationEntryPoint || turn.Chat.MainConversationSource.ProjectID != "a" {
 		t.Fatalf("first dispatch: %#v", turn)
 	}
 	var post capability.Binding
@@ -570,6 +582,58 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			t.Fatalf("ended execution stayed active: %+v", active)
 		}
 	})
+	t.Run("default activity stays out of the public head", func(t *testing.T) {
+		work, err := global.MainConversationService.ReserveWork(ctx, "waker", "partner", "partner", "default-activity-privacy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const title = "default-only prompt-derived title"
+		const executionID = "default-activity-execution"
+		if err := controllers.NewChatController(db.DB).Create(ctx, models.Chat{
+			ID: work.WorkChatID, WakerID: "partner", Title: title,
+			HiddenFromWakerHistory: true, ActiveExecutionID: executionID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = global.MainConversationControllerManager.Append(ctx, models.MainConversationMessage{
+			ID: "default-activity-input", ConversationID: work.ConversationID, Role: "user", Content: title,
+			DefaultConversation: true, AdmissionPending: true, SourceChatID: work.WorkChatID, SourceExecutionID: executionID,
+		}, "waker", "partner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(defaultView bool) MainConversationResponse {
+			t.Helper()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("GET", "/api/v1/main-conversations/waker/partner", nil)
+			raw, err := (&GetMainConversation{SubjectType: "waker", SubjectID: "partner", DefaultConversation: defaultView}).Output(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw.(MainConversationResponse)
+		}
+		checkPublic := func() {
+			t.Helper()
+			for _, activity := range read(false).ActiveWork {
+				if activity.WorkChatID == work.WorkChatID || activity.Title == title || activity.DefaultConversation {
+					t.Fatalf("private activity leaked to the public head: %+v", activity)
+				}
+			}
+		}
+		checkPublic()
+		pending := read(true).ActiveWork
+		if len(pending) != 1 || pending[0].WorkChatID != work.WorkChatID || pending[0].InputMessageID != "" {
+			t.Fatalf("unconfirmed activity exposed an input identity: %+v", pending)
+		}
+		if _, err := global.MainConversationControllerManager.ConfirmUserAdmission(ctx, work.ConversationID, "default-activity-input"); err != nil {
+			t.Fatal(err)
+		}
+		checkPublic()
+		active := read(true).ActiveWork
+		if len(active) != 1 || active[0].WorkChatID != work.WorkChatID || active[0].Title != title || active[0].InputMessageID != "default-activity-input" {
+			t.Fatalf("default head lost the original request identity: %+v", active)
+		}
+	})
 	source.SubjectType = "team"
 	source.SubjectID = "team"
 	if _, err := sendSource(); !util.HasStatusCode(err, status_error.ChatNotFound) {
@@ -763,10 +827,17 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 	t.Run("normal sends route to authorized project sources and clarify in the main conversation", func(t *testing.T) {
 		projects := global.ProjectControllerManager
 		sources := controllers.NewProjectSourceController(db.DB)
-		for _, name := range []string{"RoutedAlpha", "RoutedBeta", "Unavailable"} {
-			if err := projects.Create(ctx, models.Project{ID: name, Name: name, WakerID: "partner"}); err != nil {
+		selectProject := func(id string, selected bool) {
+			t.Helper()
+			if err := projects.SetSelected(ctx, "partner", id, selected); err != nil {
 				t.Fatal(err)
 			}
+		}
+		for _, name := range []string{"RoutedAlpha", "RoutedBeta", "Unavailable"} {
+			if err := projects.Create(ctx, models.Project{ID: name, Name: name, Shared: name == "RoutedAlpha"}); err != nil {
+				t.Fatal(err)
+			}
+			selectProject(name, true)
 			if name == "Unavailable" {
 				continue
 			}
@@ -781,7 +852,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 				t.Fatal(err)
 			}
 		}
-		if err := projects.Create(ctx, models.Project{ID: "foreign-project", Name: "Foreign", WakerID: "other"}); err != nil {
+		if err := projects.Create(ctx, models.Project{ID: "foreign-project", Name: "Foreign", Shared: true}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -809,12 +880,12 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			}
 			for _, candidate := range prompt.Candidates {
 				if candidate.Name == "Foreign" {
-					t.Fatal("foreign project disclosed to Router")
+					t.Fatal("unselected global project was exposed to the Router")
 				}
 			}
 			switch prompt.Content {
 			case "Hello!":
-				return `{"action":"answer","message":"Hello from your partner!"}`, nil
+				return `{"action":"default"}`, nil
 			case "Which project is this concurrently?":
 				concurrentEntered <- struct{}{}
 				<-concurrentRelease
@@ -823,7 +894,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 				if prompt.Quote["role"] != "assistant" || prompt.Quote["content"] != "Hello to you." {
 					return "", status_error.RuntimeProtocolIncompatible
 				}
-				return `{"action":"answer","message":"I greeted you earlier."}`, nil
+				return `{"action":"default"}`, nil
 			case "Please inspect the project README":
 				return `{"action":"clarify","message":"Which project contains the README?"}`, nil
 			case "The backend one", "The demo one":
@@ -873,8 +944,13 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		if post.CommandID == "" {
 			t.Fatalf("missing Worker publication receipt: %+v", post)
 		}
+		var questionID string
 		for i, prompt := range []string{"Check the Foreign project", "Inspect Unavailable", "Please inspect the project README", "The backend one", "The demo one"} {
-			answer, err := route(MainConversationInput{SubmissionID: "router-public-" + string(rune('a'+i)), Content: prompt})
+			body := MainConversationInput{SubmissionID: "router-public-" + string(rune('a'+i)), Content: prompt}
+			if prompt == "The demo one" {
+				body.ReplyToMessageID = questionID
+			}
+			answer, err := route(body)
 			if err != nil || answer.ExecutionID != "" || answer.Message.SourceChatID != "" || len(runner.turns) != turns+1 {
 				t.Fatalf("public-only input %q started a Worker: %+v %v", prompt, answer, err)
 			}
@@ -883,6 +959,13 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			if last.Role != "assistant" || last.ReplyToMessageID != answer.Message.ID || last.SourceChatID != "" {
 				t.Fatalf("public reply missing for %q: %+v", prompt, last)
 			}
+			if answer.Message.ReplyToMessageID != body.ReplyToMessageID {
+				t.Fatalf("clarification answer %q changed the requested quote: %+v", prompt, answer.Message)
+			}
+			if prompt == "The backend one" && answer.Message.ClarificationQuestionID != questionID {
+				t.Fatalf("implicit clarification answer %q lost its context or gained a quote: %+v", prompt, answer.Message)
+			}
+			questionID = last.ID
 		}
 		b, err := route(MainConversationInput{SubmissionID: "router-b", Content: "RoutedBeta"})
 		if err != nil || b.ExecutionID == "" || a.Message.SourceChatID == b.Message.SourceChatID || len(runner.turns) != turns+2 {
@@ -892,8 +975,8 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		if betaTurn.Chat.MainConversationSource.ProjectID != "RoutedBeta" || len(betaTurn.Input.ContextInstructions) != 1 || !strings.Contains(betaTurn.Input.ContextInstructions[0].Content, "Please inspect the project README") {
 			t.Fatalf("Worker lost the original assignment when its scope was clarified: %+v", betaTurn)
 		}
-		if b.Message.ReplyToMessageID == "" {
-			t.Fatal("clarification continuation did not keep its original public thread")
+		if b.Message.ReplyToMessageID != "" || b.Message.ClarificationQuestionID != questionID {
+			t.Fatalf("clarification dispatch lost its context or gained a quote: %+v", b.Message)
 		}
 		if replay, err := route(MainConversationInput{SubmissionID: "router-b", Content: "RoutedBeta"}); err != nil || !reflect.DeepEqual(replay, b) {
 			t.Fatalf("implicit reply changed the user's submission identity: %+v %v", replay, err)
@@ -914,7 +997,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		greeting := readMainPage(t).Messages
 		greetingID := greeting[len(greeting)-1].ID
 		oldAnswerReply, err := route(MainConversationInput{SubmissionID: "route-old-answer-quote", Content: "What did you say in the old greeting?", ReplyToMessageID: greetingID})
-		if err != nil || oldAnswerReply.ExecutionID != "" || oldAnswerReply.Message.SourceChatID != "" || oldAnswerReply.Message.ReplyToMessageID != greetingID || len(runner.turns) != turns+3 {
+		if err != nil || oldAnswerReply.ExecutionID == "" || oldAnswerReply.Message.SourceChatID == "" || oldAnswerReply.Message.ReplyToMessageID != greetingID || len(runner.turns) != turns+4 || runner.turns[turns+3].Ticket.Start {
 			t.Fatalf("old source-less quote did not continue in the default conversation: %+v %v", oldAnswerReply, err)
 		}
 		temporaryDirectory := filepath.Join(t.TempDir(), "temp scope with spaces")
@@ -926,11 +1009,11 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			t.Fatal(err)
 		}
 		directory, err := route(MainConversationInput{SubmissionID: "route-temp", Content: "Work in `" + temporaryDirectory + "` to inspect the README"})
-		if err != nil || directory.ExecutionID == "" || len(runner.turns) != turns+4 || runner.turns[turns+3].Chat.MainConversationSource.WorkingDirectory != resolvedDirectory {
+		if err != nil || directory.ExecutionID == "" || len(runner.turns) != turns+5 || runner.turns[turns+4].Chat.MainConversationSource.WorkingDirectory != resolvedDirectory {
 			t.Fatalf("explicit temp directory did not reach the original Worker path: %+v %v", directory, err)
 		}
 		missing, err := route(MainConversationInput{SubmissionID: "route-missing-temp", Content: "Work in `" + filepath.Join(temporaryDirectory, "missing") + "` to inspect the README"})
-		if err != nil || missing.ExecutionID != "" || missing.Message.SourceChatID != "" || len(runner.turns) != turns+4 {
+		if err != nil || missing.ExecutionID != "" || missing.Message.SourceChatID != "" || len(runner.turns) != turns+5 {
 			t.Fatalf("missing directory launched a Worker: %+v %v", missing, err)
 		}
 
@@ -951,7 +1034,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			t.Fatalf("same input did not recover one original result: %+v %+v %v %v", firstAnswer, secondAnswer, firstErr, secondErr)
 		}
 		rich := MainConversationInput{SubmissionID: "route-ambiguous-rich", Message: &chats.MessageRequest{Text: "Please inspect the project README", RuntimeID: "partner-runtime", SkillIDs: []string{"selected-skill"}}}
-		if _, err := route(rich); !util.HasStatusCode(err, status_error.MainConversationProjectRequired) || len(runner.turns) != turns+4 {
+		if _, err := route(rich); !util.HasStatusCode(err, status_error.MainConversationProjectRequired) || len(runner.turns) != turns+5 {
 			t.Fatalf("route accepted a message it could not process with its selected resource: %v", err)
 		}
 		publicID := mainconversation.UserMessageID(a.Message.ConversationID, rich.SubmissionID)
@@ -959,10 +1042,11 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			t.Fatalf("resource-bearing message was acknowledged without retaining its resources: %v", err)
 		}
 
-		oldest := models.Project{ID: "oldest-router-project", WakerID: "partner", Name: "RoutedOldest", CreatedAt: 1, UpdatedAt: 1}
+		oldest := models.Project{ID: "oldest-router-project", Name: "RoutedOldest", CreatedAt: 1, UpdatedAt: 1}
 		if err := projects.Create(ctx, oldest); err != nil {
 			t.Fatal(err)
 		}
+		selectProject(oldest.ID, true)
 		root, err := projectsource.Resolve(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -975,20 +1059,22 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		}
 		for index := range 34 {
 			id := fmt.Sprintf("routing-catalog-%d", index)
-			if err := projects.Create(ctx, models.Project{ID: id, WakerID: "partner", Name: id, CreatedAt: 2, UpdatedAt: 2}); err != nil {
+			if err := projects.Create(ctx, models.Project{ID: id, Name: id, CreatedAt: 2, UpdatedAt: 2}); err != nil {
 				t.Fatal(err)
 			}
+			selectProject(id, true)
 		}
 		oldWork, err := route(MainConversationInput{SubmissionID: "route-oldest-project", Content: "Inspect the project RoutedOldest"})
-		if err != nil || oldWork.ExecutionID == "" || len(runner.turns) != turns+5 || runner.turns[turns+4].Chat.MainConversationSource.ProjectID != oldest.ID {
+		if err != nil || oldWork.ExecutionID == "" || len(runner.turns) != turns+6 || runner.turns[turns+5].Chat.MainConversationSource.ProjectID != oldest.ID {
 			t.Fatalf("oldest exact project was omitted before checking all names: %+v %v", oldWork, err)
 		}
-		collision := models.Project{ID: "age-collision-project", WakerID: "partner", Name: "ROUTEDOLDEST", CreatedAt: 1, UpdatedAt: 1}
+		collision := models.Project{ID: "age-collision-project", Name: "ROUTEDOLDEST", CreatedAt: 1, UpdatedAt: 1}
 		if err := projects.Create(ctx, collision); err != nil {
 			t.Fatal(err)
 		}
+		selectProject(collision.ID, true)
 		ambiguous, err := route(MainConversationInput{SubmissionID: "route-old-project-collision", Content: "Inspect the project RoutedOldest"})
-		if err != nil || ambiguous.ExecutionID != "" || ambiguous.Message.SourceChatID != "" || len(runner.turns) != turns+5 {
+		if err != nil || ambiguous.ExecutionID != "" || ambiguous.Message.SourceChatID != "" || len(runner.turns) != turns+6 {
 			t.Fatalf("omitted project name collision admitted a Worker: %+v %v", ambiguous, err)
 		}
 
@@ -1017,7 +1103,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			}
 			for _, turn := range runner.turns[before:] {
 				source := turn.Chat.MainConversationSource
-				if source == nil || source.ProjectScope == nil || source.ProjectID != "RoutedAlpha" || source.ProjectScope.Project.WakerID != "partner" {
+				if source == nil || source.ProjectScope == nil || source.ProjectID != "RoutedAlpha" || source.WakerID != "partner" {
 					t.Fatalf("task lost its frozen project authorization: %+v", source)
 				}
 			}
@@ -1055,6 +1141,229 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			accepted, err := route(input)
 			if err != nil || accepted.Message.SourceChatID != pending.SourceChatID || calls.Load() != routeCalls || accepted.Message.AdmissionPending {
 				t.Fatalf("retry lost the pending source or rerouted the request: %+v %v", accepted, err)
+			}
+		})
+		t.Run("cancelled project selection cannot reach a new automatic work binding", func(t *testing.T) {
+			before := len(runner.turns)
+			runner.beforeAdmission = func() { selectProject("RoutedAlpha", false) }
+			result, err := route(MainConversationInput{SubmissionID: "cancel-during-admission", Content: "Inspect RoutedAlpha after the project is selected"})
+			if err != nil || result.Message.ID == "" || result.Message.SourceChatID != "" || result.ExecutionID != "" || len(runner.turns) != before {
+				t.Fatalf("selection cancelled before direct admission still dispatched work: %+v %v", result, err)
+			}
+
+			selectProject("RoutedAlpha", true)
+			const submission = "cancel-during-queued-binding"
+			content := "Inspect RoutedAlpha from the work queue"
+			intent := models.MainConversationInput{
+				ConversationID: conversation.ID, RouterWakerID: "partner", PublicMessageID: mainconversation.UserMessageID(conversation.ID, submission),
+				PublicContent: content, Input: execution.WorkInput{SubmissionID: submission, Content: content},
+			}
+			service := global.MainConversationService
+			err = service.ProcessRoutedInput(ctx, projects, conversation, intent, model,
+				func(_ context.Context, _, projectID, _ string) (models.MainConversationRoutedSource, error) {
+					if projectID != "RoutedAlpha" {
+						t.Fatalf("unexpected planned project: %s", projectID)
+					}
+					selectProject(projectID, false)
+					return models.MainConversationRoutedSource{ProjectID: projectID, ScopeKey: "project:" + projectID}, nil
+				}, nil, nil, func(context.Context, models.MainConversationInput) error {
+					t.Fatal("selection cancelled before queued binding still promoted work")
+					return nil
+				})
+			message, readErr := service.Message(ctx, conversation.ID, intent.PublicMessageID)
+			if err != nil || readErr != nil || message.SourceChatID != "" || message.AdmissionPending {
+				t.Fatalf("queued cancellation did not publish a source-less message: %+v %v %v", message, err, readErr)
+			}
+		})
+
+		t.Run("an explicit task can still use an unselected project", func(t *testing.T) {
+			selectProject("RoutedAlpha", false)
+			turns := len(runner.turns)
+			answer, err := route(MainConversationInput{SubmissionID: "removed-project-implicit", Content: "Inspect RoutedAlpha"})
+			if err != nil || answer.ExecutionID != "" || len(runner.turns) != turns {
+				t.Fatalf("an unselected project still started automatic work: %+v %v", answer, err)
+			}
+			explicit, err := route(MainConversationInput{SubmissionID: "removed-project-explicit", ProjectID: "RoutedAlpha", StartWork: true, Content: "Inspect the project"})
+			if err != nil || explicit.ExecutionID == "" || len(runner.turns) != turns+1 || runner.turns[turns].Chat.MainConversationSource.ProjectID != "RoutedAlpha" {
+				t.Fatalf("explicit project did not reach the Worker: %+v %v", explicit, err)
+			}
+			if ids, err := projects.SelectedIDs(ctx, "partner", []string{"RoutedAlpha"}); err != nil || len(ids) != 0 {
+				t.Fatalf("explicit project use changed the partner's selections: %v %v", ids, err)
+			}
+		})
+	})
+
+	t.Run("directed team input uses the same public history and stable member source", func(t *testing.T) {
+		const teamID, memberID = "directed-team", "directed-member"
+		if err := wakers.Create(ctx, models.Waker{ID: memberID, Name: "Member"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := teams.Create(ctx, models.Channel{ID: teamID, Name: "Directed team", LeadWakerID: "partner"}, []models.ChannelMember{
+			{ChannelID: teamID, WakerID: "partner", RuntimeID: "lead-runtime", PermissionLevel: constants.PermissionLevelAuto},
+			{ChannelID: teamID, WakerID: memberID, RuntimeID: "member-runtime", Model: "member-model", PermissionLevel: constants.PermissionLevelAuto},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		input := MainConversationInput{SubmissionID: "member-first", Content: "Answer directly", MemberWakerID: memberID}
+		before := len(runner.turns)
+		first, err := invoke("team", teamID, input)
+		if err != nil || first.Message.SourceChatID == "" || first.Message.MemberWakerID != memberID || len(runner.turns) != before+1 {
+			t.Fatalf("the member turn was not admitted to the team conversation: %+v %v", first, err)
+		}
+		turn := runner.turns[before]
+		if turn.Chat.MainConversationSource == nil || turn.Chat.MainConversationSource.WakerID != memberID || turn.Options.Model != "member-model" ||
+			turn.Options.RuntimeID != "member-runtime" || len(turn.Options.ToolCapabilities) != 1 {
+			t.Fatalf("direct input used the wrong source or reply capabilities: %+v", turn)
+		}
+		if replay, err := invoke("team", teamID, input); err != nil || replay.ExecutionID != first.ExecutionID || replay.Message.MemberWakerID != memberID || len(runner.turns) != before+1 {
+			t.Fatalf("retry did not return the original member execution: %+v %v", replay, err)
+		}
+		input.MemberWakerID = "partner"
+		if _, err := invoke("team", teamID, input); !util.HasStatusCode(err, status_error.CreateRequestConflict) {
+			t.Fatalf("a retry changed the recipient: %v", err)
+		}
+		input.SubmissionID, input.MemberWakerID = "member-second", memberID
+		second, err := invoke("team", teamID, input)
+		if err != nil || second.Message.SourceChatID != first.Message.SourceChatID || second.Message.ConversationID != first.Message.ConversationID {
+			t.Fatalf("member follow-up did not reuse its actual work Chat: %+v %v", second, err)
+		}
+		rows, _, err := global.MainConversationService.Messages(ctx, first.Message.ConversationID, 0, 10)
+		if err != nil || len(rows) != 2 || rows[0].MemberWakerID != memberID || rows[1].MemberWakerID != memberID {
+			t.Fatalf("history did not retain both directed inputs: %+v %v", rows, err)
+		}
+		input.SubmissionID, input.MemberWakerID = "outside-team", "outside"
+		if _, err := invoke("team", teamID, input); !util.HasStatusCode(err, status_error.ChatReplyTargetUnavailable) {
+			t.Fatalf("an unrelated actor was admitted: %v", err)
+		}
+
+		independent := util.New()
+		get := func(id string) MainConversationResponse {
+			t.Helper()
+			request, _ := gin.CreateTestContext(httptest.NewRecorder())
+			request.Request = httptest.NewRequest("GET", "/", nil).WithContext(ctx)
+			response, err := (&GetMainConversation{SubjectType: "team", SubjectID: teamID, ConversationID: id}).Output(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return response.(MainConversationResponse)
+		}
+		if draft := get(independent); draft.ID != independent || len(draft.Messages) != 0 {
+			t.Fatalf("new team conversation did not have an independent empty history: %+v", draft)
+		}
+		input = MainConversationInput{SubmissionID: "member-first", Content: "Independent team conversation", MemberWakerID: memberID}
+		op := &SendMainConversationMessage{SubjectType: "team", SubjectID: teamID, ConversationID: independent, Body: input}
+		request, _ := gin.CreateTestContext(httptest.NewRecorder())
+		request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+		accepted, err := op.send(ctx, request, nil)
+		if err != nil || accepted.Message.ConversationID != independent || accepted.Message.SourceChatID == first.Message.SourceChatID ||
+			accepted.Message.ID == first.Message.ID || accepted.Message.MemberWakerID != memberID {
+			t.Fatalf("same team and submission key must have a separate timeline and source: %+v %v", accepted, err)
+		}
+		posted := false
+		for _, tool := range runner.turns[len(runner.turns)-1].Options.ToolCapabilities[0].Bindings {
+			if tool.Operation == constants.ConversationMessagePostOperation {
+				_, err := tool.Call(ctx, capability.Request{RequestID: "independent-reply", Params: map[string]any{"content": "Direct member reply"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				posted = true
+			}
+		}
+		page := get(independent)
+		if !posted || len(page.Messages) != 2 || page.Messages[1].SourceWakerID != memberID || page.Messages[1].Content != "Direct member reply" {
+			t.Fatalf("the member reply did not reach its own conversation: %+v", page.Messages)
+		}
+		if fixed := get(""); fixed.ID != first.Message.ConversationID || len(fixed.Messages) != 2 {
+			t.Fatalf("member turn leaked into the fixed team conversation: %+v", fixed)
+		}
+		selected := selectConversation(ctx, "team", teamID, independent)
+		if _, err := global.MainConversationService.Source(selected, "team", teamID, first.Message.SourceChatID); !util.HasStatusCode(err, status_error.ChatNotFound) {
+			t.Fatalf("a fixed-team source opened in another team conversation: %v", err)
+		}
+		if _, err := global.MainConversationService.Source(selected, "team", teamID, accepted.Message.SourceChatID); err != nil {
+			t.Fatalf("the independent conversation could not open its own member source: %v", err)
+		}
+		items, err := controllers.NewChatController(db.DB).ListByTeamBefore(ctx, teamID, 0, "", 50)
+		if err != nil || len(items) != 1 || items[0].ID != independent || items[0].Title != input.Content || !items[0].TeamConversation {
+			t.Fatalf("the independent conversation was not the team task list entry: %+v %v", items, err)
+		}
+		store := global.MainConversationControllerManager
+		if err := store.RenameTeamConversation(ctx, teamID, independent, "Renamed team conversation"); err != nil {
+			t.Fatal(err)
+		}
+		if title := get(independent).Title; title != "Renamed team conversation" {
+			t.Fatalf("opening the task did not show its updated title: %q", title)
+		}
+		if err := global.TransactionControllerManager.Transaction(ctx, func(tx context.Context) error {
+			return store.DeleteTeamConversation(tx, teamID, independent)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := global.MainConversationService.Ensure(selected, "team", teamID); !util.HasStatusCode(err, status_error.ChatNotFound) {
+			t.Fatalf("a stale tab reopened a deleted conversation: %v", err)
+		}
+		if fixed := get(""); len(fixed.Messages) != 2 {
+			t.Fatalf("deleting the independent conversation modified the fixed history: %+v", fixed.Messages)
+		}
+
+		t.Run("explicit team scope and permission reach execution", func(t *testing.T) {
+			const projectID = "member-project"
+			projects := global.ProjectControllerManager
+			if err := projects.Create(ctx, models.Project{ID: projectID, Name: projectID}); err != nil {
+				t.Fatal(err)
+			}
+			root, err := projectsource.Resolve(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := controllers.NewProjectSourceController(db.DB).Ensure(ctx, root); err != nil {
+				t.Fatal(err)
+			}
+			if err := projects.ReplaceDirectories(ctx, projectID, []models.ProjectDirectory{{Source: root, IsDefault: true}}); err != nil {
+				t.Fatal(err)
+			}
+			op := &SendMainConversationMessage{
+				SubjectType: "team", SubjectID: teamID, ConversationID: util.New(),
+				Body: MainConversationInput{
+					SubmissionID: "project-choice", MemberWakerID: memberID, ProjectID: projectID,
+					Message: &chats.MessageRequest{Text: "Execute in the member project", PermissionLevel: constants.PermissionLevelDefault, RuntimeID: "unselected-runtime"},
+				},
+			}
+			before := len(runner.turns)
+			accepted, err := op.send(ctx, request, nil)
+			if err != nil || accepted.ExecutionID == "" || len(runner.turns) != before+1 {
+				t.Fatalf("project input was not admitted: %+v %v", accepted, err)
+			}
+			turn := runner.turns[before]
+			source := turn.Chat.MainConversationSource
+			if source == nil || source.ProjectID != projectID || source.ProjectScope == nil || source.WakerID != memberID ||
+				turn.Options.PermissionLevel != constants.PermissionLevelDefault || turn.Options.RuntimeID != "member-runtime" || turn.Options.Model != "member-model" {
+				t.Fatalf("execution did not use the selected project and permission with the member runtime: %+v", turn)
+			}
+			if replay, err := op.send(ctx, request, nil); err != nil || replay.ExecutionID != accepted.ExecutionID || len(runner.turns) != before+1 {
+				t.Fatalf("retry did not return the same admission: %+v %v", replay, err)
+			}
+			op.Body.SubmissionID, op.Body.MemberWakerID = "leader-same-project", ""
+			if _, err := op.send(ctx, request, nil); err != nil {
+				t.Fatalf("leader could not select the same workspace project: %v", err)
+			}
+			leaderSource := runner.turns[before+1].Chat.MainConversationSource
+			if leaderSource == nil || leaderSource.ProjectID != projectID || leaderSource.WakerID != "partner" {
+				t.Fatalf("leader did not receive the same project: %+v", leaderSource)
+			}
+
+			op.Body.SubmissionID, op.Body.ProjectID, op.Body.UseManagedWorkspace = "managed-choice", "", true
+			managed, err := op.send(ctx, request, func(string, string, execution.WorkOptions, bool) mainconversation.ProjectRoutingModel {
+				t.Fatal("explicit managed scope went through project routing")
+				return nil
+			})
+			if err != nil || managed.ExecutionID == "" || len(runner.turns) != before+3 {
+				t.Fatalf("managed workspace input was not admitted: %+v %v", managed, err)
+			}
+			turn = runner.turns[before+2]
+			if source = turn.Chat.MainConversationSource; source == nil || source.ProjectID != "" || source.WorkingDirectory != "" ||
+				source.WakerID != "partner" || turn.Options.PermissionLevel != constants.PermissionLevelDefault {
+				t.Fatalf("managed workspace did not reach execution with the selected permission: %+v", turn)
 			}
 		})
 	})

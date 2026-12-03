@@ -13,7 +13,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { toThreadMessage } from "./chat-projection";
 import { useChatRuntime as useProductionChatRuntimeImpl } from "./use-chat-runtime";
-import { ChatQueueProvider, useChatQueueStore } from "./chat-queue-store";
+import {
+  ChatQueueProvider,
+  useChatQueueStore,
+  type ChatSubmissionPreparer,
+} from "./chat-queue-store";
 import { classifyChatSendFailure } from "./chat-send-failure";
 import { conversationKeyOf } from "../model/conversation-identity";
 import { ApiError, toApiError } from "@/shared/api/errors";
@@ -195,23 +199,23 @@ function RuntimeRemountHarness({
   );
 }
 
+beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  runtimeAdapter.current = undefined;
+  projectedMessages.current = [];
+  subscriptionOptions.current = undefined;
+  subscribeChatMock.mockClear();
+  const notices = renderHook(useErrorNotices);
+  act(() => {
+    for (const notice of notices.result.current) dismissErrorNotice(notice.id);
+  });
+  notices.unmount();
+});
+
 describe("useChatRuntime queue", () => {
   const wrapper = TestProviders;
-  beforeEach(() => {
-    queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    runtimeAdapter.current = undefined;
-    projectedMessages.current = [];
-    subscriptionOptions.current = undefined;
-    subscribeChatMock.mockClear();
-    const notices = renderHook(useErrorNotices);
-    act(() => {
-      for (const notice of notices.result.current)
-        dismissErrorNotice(notice.id);
-    });
-    notices.unmount();
-  });
 
   it("保留原排队消息的引用目标并在出队时显示在乐观消息中", async () => {
     const replyTo = {
@@ -1713,6 +1717,7 @@ describe("useChatRuntime queue", () => {
         sequence: 2,
         type: "approval.requested",
         approvalRequest: {
+          executionId: "execution-1",
           approvalId: "approval-current",
           toolCallId: "tool-current",
           title: "当前会话审批",
@@ -1738,6 +1743,7 @@ describe("useChatRuntime queue", () => {
         sequence: 4,
         type: "elicitation.requested",
         elicitationRequest: {
+          executionId: "execution-1",
           elicitationId: "elicitation-stale",
           message: "旧会话输入",
           mode: "form",
@@ -1776,6 +1782,7 @@ describe("useChatRuntime queue", () => {
         sequence: 2,
         type: "approval.requested",
         approvalRequest: {
+          executionId: "execution-1",
           approvalId: "approval-current",
           toolCallId: "tool-current",
           title: "当前会话审批",
@@ -1801,6 +1808,7 @@ describe("useChatRuntime queue", () => {
         sequence: 4,
         type: "elicitation.requested",
         elicitationRequest: {
+          executionId: "execution-1",
           elicitationId: "elicitation-stale",
           message: "旧会话输入",
           mode: "form",
@@ -2520,6 +2528,7 @@ describe("useChatRuntime queue", () => {
         recordedAt: 200,
         type: "approval.requested",
         approvalRequest: {
+          executionId: "execution-1",
           approvalId: "approval-1",
           toolCallId: "tool-1",
           title: "执行命令",
@@ -2579,6 +2588,79 @@ describe("useChatRuntime queue", () => {
     );
   });
 
+  it("历史首屏读取失败时依靠摘要恢复交互与执行，历史修复后从原游标接续", async () => {
+    const options = runtimeOptions("chat-history-unavailable");
+    const reconcile = vi
+      .fn<() => Promise<number | undefined>>()
+      .mockRejectedValue(new ApiError("历史读取失败", "ChatLogCorrupted", 500));
+    const reconcileLifecycle = vi.fn().mockResolvedValue(6);
+    const commit = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ ready }) =>
+        useProductionChatRuntime({
+          ...options,
+          initialInteractionSequence: 3,
+          messageSource: {
+            snapshot: {
+              messages: [],
+              latestSequence: ready ? 4 : 0,
+              ready,
+              lifecycleSequence: ready ? undefined : 3,
+            },
+            commit,
+            reconcile,
+            reconcileLifecycle,
+          },
+          prepareSubmission: vi.fn(),
+        }),
+      { initialProps: { ready: false }, wrapper },
+    );
+    expect(subscribeChatMock).toHaveBeenLastCalledWith(
+      options.chatId,
+      expect.objectContaining({ after: 3 }),
+    );
+    const signal = new AbortController().signal;
+    await expect(
+      subscriptionOptions.current?.reconcileCursor?.(signal),
+    ).resolves.toBe(6);
+    expect(reconcileLifecycle).toHaveBeenCalledWith(signal);
+    expect(reconcile).not.toHaveBeenCalled();
+
+    act(() =>
+      subscriptionOptions.current?.onEvent({
+        sequence: 7,
+        type: "approval.requested",
+        approvalRequest: {
+          approvalId: "approval-1",
+          executionId: "execution-1",
+        },
+      }),
+    );
+    expect(result.current.pendingApprovals).toHaveLength(1);
+    act(() =>
+      subscriptionOptions.current?.onEvent({
+        sequence: 8,
+        type: "execution.completed",
+        message: {
+          id: "assistant-1",
+          role: "assistant",
+          executionId: "execution-1",
+          status: "completed",
+          revision: 8,
+        },
+      }),
+    );
+    expect(result.current.isRunning).toBe(false);
+    expect(result.current.pendingApprovals).toEqual([]);
+    expect(commit).not.toHaveBeenCalled();
+
+    rerender({ ready: true });
+    expect(subscribeChatMock).toHaveBeenLastCalledWith(
+      options.chatId,
+      expect.objectContaining({ after: 4 }),
+    );
+  });
+
   it("SSE 重连或降级时清除仅由旧连接投影的结构化输入", async () => {
     const { result } = renderHook(
       () => useChatRuntime(runtimeOptions("chat-1")),
@@ -2589,6 +2671,7 @@ describe("useChatRuntime queue", () => {
         sequence: 2,
         type: "elicitation.requested",
         elicitationRequest: {
+          executionId: "execution-1",
           elicitationId: "elicitation-1",
           message: "请选择",
           mode: "form",
@@ -2661,6 +2744,7 @@ describe("useChatRuntime queue", () => {
       {
         id: "question-new",
         role: "assistant",
+        executionId: "execution-1",
         createdSequence: 5,
         revision: 5,
         question: {
@@ -3016,6 +3100,7 @@ describe("useChatRuntime queue", () => {
         sequence: 2,
         type: "approval.requested",
         approvalRequest: {
+          executionId: "execution-1",
           approvalId: "approval-old",
           title: "批准读取",
           options: [],
@@ -3025,6 +3110,7 @@ describe("useChatRuntime queue", () => {
         sequence: 3,
         type: "elicitation.requested",
         elicitationRequest: {
+          executionId: "execution-1",
           elicitationId: "question-old",
           mode: "form",
           message: "选择来源",
@@ -3043,6 +3129,7 @@ describe("useChatRuntime queue", () => {
         sequence: 6,
         type: "elicitation.requested",
         elicitationRequest: {
+          executionId: "execution-1",
           elicitationId: "question-new",
           mode: "form",
           message: "选择交付方式",
@@ -3176,6 +3263,181 @@ describe("chat send failure", () => {
   );
 });
 
+it("停止原提交即释放下一条排队输入，迟到失败不会接管新提交", async () => {
+  const options = {
+    ...runtimeOptions("stop-before-receipt"),
+    activeExecutionId: undefined,
+    cancel: vi.fn(async () => {}),
+  };
+  let rejectFirst!: (error: unknown) => void;
+  let settleSecond!: (result: MessageResult) => void;
+  const first = new Promise<MessageResult>((_resolve, reject) => {
+    rejectFirst = reject;
+  });
+  const second = new Promise<MessageResult>((resolve) => {
+    settleSecond = resolve;
+  });
+  const accept = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
+  const { result, unmount } = renderHook(
+    () =>
+      useProductionChatRuntime({
+        ...options,
+        messageSource: chatMessageSource(queryClient, options.chatId, {
+          messages: [],
+          latestSequence: 1,
+          ready: true,
+        }),
+        prepareSubmission: () => ({
+          submissionId: `input-${accept.mock.calls.length + 1}`,
+          accept,
+        }),
+      }),
+    { wrapper: TestProviders },
+  );
+  try {
+    act(() => {
+      runtimeAdapter.current?.queue?.enqueue(queuedMessage, { steer: false });
+      runtimeAdapter.current?.queue?.enqueue(queuedMessage, { steer: false });
+    });
+    await waitFor(() => expect(accept).toHaveBeenCalledOnce());
+    await act(async () => {
+      await runtimeAdapter.current?.onCancel?.();
+    });
+    expect(options.cancel).toHaveBeenCalledWith({ submissionId: "input-1" });
+    await waitFor(() => expect(accept).toHaveBeenCalledTimes(2));
+    expect(accept.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(accept.mock.calls[1]?.[1]?.aborted).toBe(false);
+    await act(async () => {
+      rejectFirst(new ApiError("旧连接失败", "NETWORK"));
+      await first.catch(() => {});
+    });
+    expect(result.current.isRunning).toBe(true);
+    expect(result.current.sendFailure.kind).toBe("none");
+    expect(accept.mock.calls[1]?.[1]?.aborted).toBe(false);
+  } finally {
+    settleSecond({});
+    unmount();
+  }
+});
+
+it("同一执行的持久终态清除过时的审批，后续执行仍可等待审批", async () => {
+  const options = {
+    ...runtimeOptions("terminal-approval"),
+    initialInteractionSequence: 2,
+    initialPendingApprovals: [{ approvalId: "old-approval" }],
+  };
+  const { result, rerender } = renderHook(
+    (current: RuntimeOptions) => useChatRuntime(current),
+    {
+      wrapper: TestProviders,
+      initialProps: options,
+    },
+  );
+  expect(
+    result.current.pendingApprovals.map(({ approvalId }) => approvalId),
+  ).toEqual(["old-approval"]);
+  const messages: RuntimeOptions["messages"] = [
+    {
+      id: "execution-1",
+      role: "assistant",
+      executionId: "execution-1",
+      status: "completed",
+    },
+  ];
+  rerender({ ...options, messages, latestSequence: 6 });
+  expect(result.current.pendingApprovals).toEqual([]);
+  expect(runtimeAdapter.current?.isSendDisabled).toBe(false);
+  rerender({
+    ...options,
+    messages,
+    latestSequence: 6,
+    activeExecutionId: "next-execution",
+    initialInteractionSequence: 9,
+    initialPendingApprovals: [{ approvalId: "new-approval" }],
+  });
+  expect(
+    result.current.pendingApprovals.map(({ approvalId }) => approvalId),
+  ).toEqual(["new-approval"]);
+  expect(runtimeAdapter.current?.isSendDisabled).toBe(true);
+});
+
+it.each(["approval", "elicitation"] as const)(
+  "终态结束推送登记的 %s，保留后续执行的交互",
+  async (kind) => {
+    const options = {
+      ...runtimeOptions("stream-interaction-terminal"),
+      initialInteractionSequence: 1,
+    };
+    const { result, rerender } = renderHook(
+      (current: RuntimeOptions) => useChatRuntime(current),
+      { wrapper: TestProviders, initialProps: options },
+    );
+    const request = (executionId: string, id: string, sequence: number) => {
+      act(() => {
+        subscriptionOptions.current?.onEvent(
+          kind === "approval"
+            ? {
+                sequence,
+                type: "approval.requested",
+                approvalRequest: { approvalId: id, executionId },
+              }
+            : {
+                sequence,
+                type: "elicitation.requested",
+                elicitationRequest: { elicitationId: id, executionId },
+              },
+        );
+      });
+    };
+    const pendingIds = () =>
+      kind === "approval"
+        ? result.current.pendingApprovals.map(({ approvalId }) => approvalId)
+        : result.current.pendingElicitations.map(
+            ({ elicitationId }) => elicitationId,
+          );
+
+    request("execution-1", "old", 2);
+    expect(pendingIds()).toEqual(["old"]);
+    expect(runtimeAdapter.current?.isSendDisabled).toBe(true);
+    const terminal = {
+      ...options,
+      latestSequence: 6,
+      messages: [
+        {
+          id: "execution-1",
+          executionId: "execution-1",
+          role: "assistant",
+          status: "canceled",
+        },
+      ],
+    } satisfies RuntimeOptions;
+    rerender({ ...terminal, queueActive: false });
+    rerender({ ...terminal, queueActive: true });
+    expect(result.current.isRunning).toBe(false);
+    expect(pendingIds()).toEqual([]);
+    expect(runtimeAdapter.current?.isSendDisabled).toBe(false);
+
+    request("execution-1", "old", 2);
+    expect(pendingIds()).toEqual([]);
+    request("execution-2", "next", 8);
+    expect(pendingIds()).toEqual(["next"]);
+    expect(runtimeAdapter.current?.isSendDisabled).toBe(true);
+    act(() => {
+      subscriptionOptions.current?.onEvent({
+        sequence: 9,
+        type: "execution.canceled",
+        message: {
+          id: "execution-1",
+          executionId: "execution-1",
+          role: "assistant",
+          status: "canceled",
+        },
+      });
+    });
+    expect(pendingIds()).toEqual(["next"]);
+  },
+);
+
 it("按原首发提交停止，并恢复被明确取消的草稿", async () => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -3228,12 +3490,10 @@ it("按原首发提交停止，并恢复被明确取消的草稿", async () => {
 });
 
 it.each(["enqueue", "promote"] as const)(
-  "%s steer 保留接续身份并在交接时抑制取消收尾",
+  "%s 将追加引导送到原执行，保留队列身份和原助手消息",
   async (mode) => {
-    queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
     const options = runtimeOptions("chat-steer");
+    options.supportsNativeSteering = true;
     options.messages = [
       {
         id: "assistant-old",
@@ -3242,121 +3502,212 @@ it.each(["enqueue", "promote"] as const)(
         status: "running",
       },
     ];
-    options.send = vi.fn().mockResolvedValue({
-      chat: { id: "chat-steer" },
-      execution: { id: "execution-2", status: "running" },
-    });
-    const { result } = renderHook(() => useChatRuntime(options), {
+    let acceptSteer!: (result: MessageResult) => void;
+    options.send = vi.fn().mockImplementation(
+      () =>
+        new Promise<MessageResult>((resolve) => {
+          acceptSteer = resolve;
+        }),
+    );
+    const { result, rerender } = renderHook(() => useChatRuntime(options), {
       wrapper: TestProviders,
     });
     act(() => {
-      runtimeAdapter.current?.queue?.enqueue(queuedMessage, {
-        steer: mode === "enqueue",
-      });
+      runtimeAdapter.current?.queue?.enqueue(queuedMessage, { steer: false });
+      runtimeAdapter.current?.queue?.enqueue(
+        { ...queuedMessage, content: [{ type: "text", text: "修正当前任务" }] },
+        { steer: mode === "enqueue" },
+      );
     });
-    if (mode === "promote")
-      act(() => {
-        const id = runtimeAdapter.current?.queue?.items?.[0]?.id;
-        if (id) runtimeAdapter.current?.queue?.steer(id);
-      });
-    expect(options.cancel).toHaveBeenCalledTimes(1);
-    expect(options.cancel).toHaveBeenCalledWith({ executionId: "execution-1" });
-    act(() =>
-      subscriptionOptions.current?.onEvent({
-        sequence: 2,
-        type: "execution.canceled",
-        executionStatus: "canceled",
-        message: {
-          id: "assistant-old",
-          executionId: "execution-1",
-          role: "assistant",
-          status: "canceled",
-          revision: 2,
-        },
-      }),
-    );
+    const queued = runtimeAdapter.current?.queue?.items ?? [];
+    expect(queued.map((item) => item.prompt)).toEqual([
+      "排队消息",
+      "修正当前任务",
+    ]);
+    if (mode === "promote") {
+      const item = queued[1];
+      if (!item) throw new Error("missing queued input");
+      act(() => runtimeAdapter.current?.queue?.steer(item.id));
+    }
     await waitFor(() => expect(options.send).toHaveBeenCalledTimes(1));
     expect(options.send).toHaveBeenCalledWith(
-      expect.any(String),
+      "修正当前任务",
       "chat-steer",
       [],
-      expect.objectContaining({ steerExecutionId: "execution-1" }),
+      expect.objectContaining({
+        nativeSteer: true,
+        steerExecutionId: "execution-1",
+      }),
     );
-    expect(
-      result.current.messages.find(
-        (message) =>
-          message.role === "assistant" && message.executionId === "execution-2",
-      )?.steerExecutionId,
-    ).toBe("execution-1");
+    expect(runtimeAdapter.current?.queue?.items).toEqual(queued);
+    expect([...result.current.queuedSteering]).toEqual([
+      [queued[0]?.id, undefined],
+      [queued[1]?.id, "sending"],
+    ]);
+    expect(options.cancel).not.toHaveBeenCalled();
+    expect(result.current.messages).toHaveLength(1);
+    options.messages = [
+      ...options.messages,
+      {
+        id: "steered-input",
+        role: "user",
+        content: "修正当前任务",
+        executionId: "execution-1",
+        submissionId: "input:chat-steer",
+      },
+    ];
+    rerender();
+    expect(runtimeAdapter.current?.queue?.items).toEqual(queued);
+    expect(result.current.messages.map(({ id }) => id)).toEqual([
+      "assistant-old",
+    ]);
+    await act(async () =>
+      acceptSteer({ execution: { id: "execution-1", status: "running" } }),
+    );
+    expect(runtimeAdapter.current?.queue?.items).toEqual([queued[0]]);
+    expect([...result.current.queuedSteering.keys()]).toEqual([queued[0]?.id]);
+    expect(result.current.messages.map(({ id }) => id)).toEqual([
+      "assistant-old",
+      "steered-input",
+    ]);
   },
 );
 
-it("steer 追加发送失败后恢复前段取消状态，不残留连续工作标记", async () => {
-  queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+it("原生引导不支持时保留队列顺序，原回合结束后才正常发送", async () => {
+  const options = runtimeOptions("chat-steer-unsupported");
+  options.supportsNativeSteering = true;
+  options.send = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new ApiError("不支持引导", "RuntimePolicyUnsupported", 400),
+    )
+    .mockResolvedValue({ execution: { id: "execution-2", status: "running" } });
+  const { rerender } = renderHook(() => useChatRuntime(options), {
+    wrapper: TestProviders,
   });
-  const options = runtimeOptions("chat-steer-rejected");
-  options.messages = [
-    {
-      id: "old",
-      executionId: "execution-1",
-      role: "assistant",
-      status: "running",
-    },
-  ];
-  options.send = vi.fn().mockRejectedValue(new Error("send rejected"));
-  const { result, rerender } = renderHook(() => useChatRuntime(options), {
+  act(() => {
+    runtimeAdapter.current?.queue?.enqueue(queuedMessage, { steer: false });
+    runtimeAdapter.current?.queue?.enqueue(
+      { ...queuedMessage, content: [{ type: "text", text: "需要的新消息" }] },
+      { steer: true },
+    );
+  });
+  await waitFor(() => expect(options.send).toHaveBeenCalledTimes(1));
+  expect(
+    runtimeAdapter.current?.queue?.items?.map((item) => item.prompt),
+  ).toEqual(["排队消息", "需要的新消息"]);
+  expect(options.cancel).not.toHaveBeenCalled();
+  options.activeExecutionId = undefined;
+  rerender();
+  await waitFor(() => expect(options.send).toHaveBeenCalledTimes(2));
+  expect(options.send).toHaveBeenNthCalledWith(
+    2,
+    "排队消息",
+    "chat-steer-unsupported",
+    [],
+    expect.not.objectContaining({ nativeSteer: true }),
+  );
+});
+
+it("恢复队列时已切换执行配置，让未发送的引导回到普通排队", async () => {
+  const options = runtimeOptions("chat-steer-config-changed");
+  options.supportsNativeSteering = true;
+  options.queueActive = false;
+  options.send = vi.fn().mockResolvedValue({
+    execution: { id: "execution-2", status: "running" },
+  });
+  const { rerender } = renderHook(() => useChatRuntime(options), {
     wrapper: TestProviders,
   });
   act(() =>
     runtimeAdapter.current?.queue?.enqueue(queuedMessage, { steer: true }),
   );
-  expect(
-    result.current.messages.find((message) => message.id === "old")
-      ?.steerPending,
-  ).toBe(true);
-  act(() =>
-    subscriptionOptions.current?.onEvent({
-      sequence: 2,
-      type: "execution.canceled",
-      executionStatus: "canceled",
-      message: {
-        id: "old",
-        executionId: "execution-1",
-        role: "assistant",
-        status: "canceled",
-        revision: 2,
-      },
-    }),
-  );
-  options.messages = [
-    {
-      id: "old",
-      executionId: "execution-1",
-      role: "assistant",
-      status: "canceled",
-      revision: 2,
-    },
-  ];
-  options.latestSequence = 2;
+  expect(options.send).not.toHaveBeenCalled();
+  options.supportsNativeSteering = false;
+  options.queueActive = true;
   options.activeExecutionId = undefined;
   rerender();
-  await waitFor(() => expect(options.send).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(result.current.messages).toHaveLength(1));
-  expect(result.current.messages[0]).toMatchObject({
-    id: "old",
-    status: "canceled",
-  });
-  expect(result.current.messages[0]?.steerPending).not.toBe(true);
+  await waitFor(() => expect(options.send).toHaveBeenCalledOnce());
+  expect(options.send).toHaveBeenCalledWith(
+    "排队消息",
+    "chat-steer-config-changed",
+    [],
+    expect.not.objectContaining({ nativeSteer: true }),
+  );
+  expect(options.cancel).not.toHaveBeenCalled();
 });
 
-it.each(["enqueue", "promote", "stale-enqueue", "stale-promote"] as const)(
-  "%s steer 在原输入尚未返回执行 ID 时按提交身份接续",
-  async (mode) => {
-    queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+it.each(["NETWORK", "CreateRequestInProgress"])(
+  "引导结果 %s 不确定时后续消息继续，并可用原提交对账",
+  async (code) => {
+    const options = runtimeOptions("chat-steer-uncertain");
+    const accept = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError("匹配原生回执", code))
+      .mockResolvedValue({
+        execution: { id: "execution-1", status: "completed" },
+      });
+    const nextAccept = vi.fn().mockResolvedValue({
+      execution: { id: "execution-2", status: "completed" },
     });
+    const prepareSubmission = vi.fn<ChatSubmissionPreparer>(
+      (_prompt, _chatId, _attachments, selection) =>
+        selection?.nativeSteer
+          ? { submissionId: "stable-steer", accept }
+          : { submissionId: "next-submission", accept: nextAccept },
+    );
+    const { rerender } = renderHook(
+      () =>
+        useProductionChatRuntime({
+          ...options,
+          supportsNativeSteering: true,
+          messageSource: chatMessageSource(queryClient, options.chatId, {
+            messages: options.messages,
+            latestSequence: options.latestSequence,
+            ready: true,
+          }),
+          prepareSubmission,
+        }),
+      { wrapper: TestProviders },
+    );
+    act(() =>
+      runtimeAdapter.current?.queue?.enqueue(queuedMessage, { steer: true }),
+    );
+    await waitFor(() => expect(accept).toHaveBeenCalledOnce());
+    options.activeExecutionId = undefined;
+    rerender();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(prepareSubmission).toHaveBeenCalledOnce();
+    const id = runtimeAdapter.current?.queue?.items?.[0]?.id;
+    if (!id) throw new Error("missing queued input");
+    await act(async () => {
+      await runtimeAdapter.current?.onNew?.({
+        ...queuedMessage,
+        content: [{ type: "text", text: "随后发送的消息" }],
+      });
+    });
+    await waitFor(() => expect(nextAccept).toHaveBeenCalledOnce());
+    act(() => runtimeAdapter.current?.queue?.clear("edit"));
+    expect(
+      runtimeAdapter.current?.queue?.items?.map((item) => item.id),
+    ).toEqual([id]);
+    act(() => runtimeAdapter.current?.queue?.steer(id));
+    await waitFor(() =>
+      expect(runtimeAdapter.current?.queue?.items).toHaveLength(0),
+    );
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(prepareSubmission).toHaveBeenCalledTimes(2);
+    expect(options.cancel).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["enqueue", "promote", "stale-enqueue", "stale-promote"] as const)(
+  "%s 在原输入取得执行 ID 前等它接纳",
+  async (mode) => {
     const options = runtimeOptions("chat-steer-pending");
+    options.supportsNativeSteering = true;
     options.activeExecutionId = mode.startsWith("stale")
       ? "stale-prior"
       : undefined;
@@ -3368,7 +3719,7 @@ it.each(["enqueue", "promote", "stale-enqueue", "stale-promote"] as const)(
         status: "completed",
       },
     ];
-    let acceptFirst: ((result: MessageResult) => void) | undefined;
+    let acceptFirst!: (result: MessageResult) => void;
     const firstReceipt = new Promise<MessageResult>((resolve) => {
       acceptFirst = resolve;
     });
@@ -3376,8 +3727,7 @@ it.each(["enqueue", "promote", "stale-enqueue", "stale-promote"] as const)(
       .fn()
       .mockReturnValueOnce(firstReceipt)
       .mockResolvedValue({
-        chat: { id: "chat-steer-pending" },
-        execution: { id: "next", status: "running" },
+        execution: { id: "accepted-run", status: "running" },
       });
     renderHook(() => useChatRuntime(options), { wrapper: TestProviders });
     act(() => {
@@ -3388,41 +3738,31 @@ it.each(["enqueue", "promote", "stale-enqueue", "stale-promote"] as const)(
         steer: mode.endsWith("enqueue"),
       }),
     );
-    if (mode.endsWith("promote"))
-      act(() => {
-        const id = runtimeAdapter.current?.queue?.items?.[0]?.id;
-        if (id) runtimeAdapter.current?.queue?.steer(id);
+    if (mode.endsWith("promote")) {
+      const id = runtimeAdapter.current?.queue?.items?.[0]?.id;
+      if (!id) throw new Error("missing queued input");
+      act(() => runtimeAdapter.current?.queue?.steer(id));
+    }
+    expect(options.send).toHaveBeenCalledOnce();
+    expect(options.cancel).not.toHaveBeenCalled();
+    await act(async () => {
+      acceptFirst({
+        chat: { id: "chat-steer-pending" },
+        execution: { id: "accepted-run", status: "running" },
       });
-    act(() =>
-      subscriptionOptions.current?.onEvent({
-        sequence: 2,
-        type: "execution.canceled",
-        executionStatus: "canceled",
-        message: {
-          id: "accepted-old",
-          submissionId: "input:chat-steer-pending",
-          executionId: "accepted-run",
-          role: "assistant",
-          status: "canceled",
-          revision: 2,
-        },
-      }),
-    );
+    });
     await waitFor(() => expect(options.send).toHaveBeenCalledTimes(2));
     expect(options.send).toHaveBeenNthCalledWith(
       2,
       expect.any(String),
       "chat-steer-pending",
       [],
-      expect.objectContaining({ steerExecutionId: "accepted-run" }),
+      expect.objectContaining({
+        nativeSteer: true,
+        steerExecutionId: "accepted-run",
+      }),
     );
-    await act(async () => {
-      acceptFirst?.({
-        chat: { id: "chat-steer-pending" },
-        execution: { id: "accepted-run", status: "canceled" },
-      });
-      await firstReceipt;
-    });
+    expect(options.cancel).not.toHaveBeenCalled();
   },
 );
 

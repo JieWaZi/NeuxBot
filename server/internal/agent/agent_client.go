@@ -274,6 +274,8 @@ type AgentScope struct {
 
 // AgentClientCallbacks projects native activity into consumer-owned callbacks.
 type AgentClientCallbacks struct {
+	// TurnReady receives the exact host turn once the provider has confirmed it.
+	TurnReady func(context.Context, AgentScope)
 	// Observe receives ordered observations for their confirmed scope.
 	Observe func(context.Context, AgentScope, AgentEvent) error
 	// Approve returns a provided option ID or an empty value to cancel the request.
@@ -417,6 +419,8 @@ type AgentInputRequest struct {
 	URL string
 	// Schema is the form's JSON Schema and is absent for URL input.
 	Schema json.RawMessage
+	// CodexWorkTicketReport identifies a native tool approval for the host's work ticket report.
+	CodexWorkTicketReport bool
 }
 
 // AgentInputResponse carries the user's native elicitation decision.
@@ -483,6 +487,17 @@ type AgentSteerResult struct {
 	Reason string
 	// Receipt contains independent input evidence and may accompany an error.
 	Receipt *AgentPromptReceipt
+}
+
+// Accepted reports whether the adapter confirmed the extra input in its target turn.
+func (r AgentSteerResult) Accepted() bool {
+	return r.Receipt != nil && r.Receipt.Admission == string(native.AdmissionConfirmed)
+}
+
+// Rejected reports whether the adapter ruled out admission of the additional input.
+func (r AgentSteerResult) Rejected() bool {
+	return r.Receipt != nil && (r.Receipt.Submission == string(native.SubmissionNotSent) ||
+		r.Receipt.Admission == string(native.AdmissionNotAccepted))
 }
 
 // AgentCompactResult contains the native compaction outcome.
@@ -638,7 +653,10 @@ func newDirectAgentClient(ctx context.Context, account AccountRequest, launch Pr
 		claude.Tools = []string{}
 	}
 	if launch.RequireNoTools || launch.EphemeralText || launch.ContinuedText {
-		callbacks.Approve, callbacks.Input, callbacks.CompleteInput = nil, nil, nil
+		if launch.RequireNoTools || !launch.RequireVerifiedMCP {
+			callbacks.Approve = nil
+		}
+		callbacks.Input, callbacks.CompleteInput = nil, nil
 	}
 	if (launch.EphemeralText || launch.ContinuedText) && callbacks.Observe != nil {
 		observe := callbacks.Observe
@@ -664,7 +682,7 @@ func newDirectAgentClient(ctx context.Context, account AccountRequest, launch Pr
 		}
 		directories = append(directories, plugin.Directory)
 	}
-	host := nativeHostCallbacks(callbacks)
+	host := nativeHostCallbacks(callbacks, account.Provider == constants.RuntimeIDCodex)
 	client := &directAgentClient{
 		cwd: account.CWD, mcp: mcp, requireVerifiedMCP: launch.RequireVerifiedMCP, requireNoTools: launch.RequireNoTools,
 		continuedText: launch.ContinuedText,
@@ -704,10 +722,17 @@ func newDirectAgentClient(ctx context.Context, account AccountRequest, launch Pr
 			config["features.shell_tool"] = json.RawMessage("false")
 			config["features.apply_patch_freeform"] = json.RawMessage("false")
 		}
-		client.native, err = codex.NewClient(ctx, codex.Options{
+		var codexClient *codex.Client
+		codexClient, err = codex.NewClient(ctx, codex.Options{
 			Executable: launch.Executable, PrefixArgs: launch.PrefixArgs, WorkingDirectory: account.CWD,
 			Environment: env, StartupConfig: startup, ConfigOverrides: config,
 		}, host)
+		if err == nil && callbacks.TurnReady != nil {
+			codexClient.SetTurnReadyObserver(func(ctx context.Context, scope native.Scope) {
+				callbacks.TurnReady(ctx, agentScope(scope))
+			})
+		}
+		client.native = codexClient
 	case constants.RuntimeIDClaude:
 		if lease.ConfigHome != "" {
 			// Account settings have been projected into the selected lease. Native
@@ -816,6 +841,16 @@ func acpDirectoryArguments(launch ProviderLaunch, provider string) []string {
 		args = append(args, flag, directory)
 	}
 	return args
+}
+
+// usesACPDeliveryDeadline identifies adapters sharing acpclient's short callback drain.
+func (c *directAgentClient) usesACPDeliveryDeadline() bool {
+	switch c.native.(type) {
+	case *acpclient.Client, *cursor.Client, *qoder.Client, *workbuddy.Client:
+		return true
+	default:
+		return false
+	}
 }
 
 func nativeLaunchEnvironment(provider string, launch ProviderLaunch, lease AccountLease, auth LaunchAuthLease, resources ResourceLease) ([]string, error) {
@@ -1129,7 +1164,7 @@ func (c *directAgentClient) ResumeSession(ctx context.Context, sessionID string,
 func (c *directAgentClient) failedSessionRestore(ctx context.Context, operation, id string, err error) (AgentSession, error) {
 	_, isCodex := c.native.(*codex.Client)
 	session := AgentSession{restoreRejected: isCodex && codexRestoreRejected(err, id)}
-	mapped := safeAgentError(err, status_error.RuntimeSessionRestoreFailed)
+	mapped := nativeSessionPreparationFailure(safeAgentError(err, status_error.RuntimeSessionRestoreFailed))
 	reason := ""
 	if session.restoreRejected {
 		reason = "missing_persisted_history"
@@ -1371,6 +1406,10 @@ func (c *directAgentClient) ConfigureCodexTurn(ctx context.Context, sessionID, m
 		return nil, status_error.RuntimePolicyUnsupported
 	}
 	options, err := native.ConfigureTurn(ctx, acp.SessionId(sessionID), model, effort, fast)
+	var rejection *acp.RequestError
+	if errors.As(err, &rejection) && rejection != nil && codexTurnConfigurationCause(rejection) == "model_unavailable" {
+		return nil, nativePreparationError(ctx, configureCodexTurnOperation, err, status_error.RuntimeModelSelectionFailed)
+	}
 	return convertSessionOptions(options, true), nativePreparationError(ctx, configureCodexTurnOperation, err, status_error.RuntimeConfigurationInvalid)
 }
 
@@ -1452,12 +1491,15 @@ func safeAgentError(err error, fallback status_error.StatusError) error {
 	case errors.Is(err, cursor.ErrQuotaUnauthorized), errors.Is(err, cursor.ErrQuotaCredential):
 		return status_error.RuntimeAuthRequired
 	case errors.As(err, &request) && request != nil:
+		if request.Code == -32800 {
+			return context.Canceled
+		}
+		kind := safeNativeErrorKind(request)
+		if status := NativeProviderFailureStatus(kind); status != 0 {
+			return status
+		}
 		mapped := fallback
-		switch safeNativeErrorKind(request) {
-		case "quota_exhausted":
-			mapped = status_error.RuntimeQuotaExhausted
-		case "rate_limit":
-			mapped = status_error.RuntimeRateLimited
+		switch kind {
 		case "session_restore_unverified":
 			mapped = status_error.RuntimeProtocolIncompatible
 		case "session_missing":
@@ -1466,8 +1508,6 @@ func safeAgentError(err error, fallback status_error.StatusError) error {
 			switch request.Code {
 			case -32000:
 				mapped = status_error.RuntimeAuthRequired
-			case -32800:
-				return context.Canceled
 			case -32700:
 				mapped = status_error.RuntimeProtocolIncompatible
 			case -32002:
@@ -1478,10 +1518,16 @@ func safeAgentError(err error, fallback status_error.StatusError) error {
 		}
 		return nativeStatusError(mapped, request)
 	}
+	if status := nativeNetworkStatus(err); status != 0 {
+		return status
+	}
 	return fallback
 }
 
 func nativeStatusError(mapped status_error.StatusError, request *acp.RequestError) error {
+	if safeNativeErrorKind(request) == constants.RuntimeACPProviderErrorKindModelNotFound {
+		return mapped.WithParams(map[string]interface{}{"ModelUnavailable": true})
+	}
 	message := native.NativeFailureMessage(request.Message)
 	switch message {
 	case "", "ACP agent request failed", "Codex rejected the native request", "Internal error":
@@ -1489,18 +1535,6 @@ func nativeStatusError(mapped status_error.StatusError, request *acp.RequestErro
 	default:
 		return mapped.WithMessage(message)
 	}
-}
-
-func safeNativeErrorKind(request *acp.RequestError) string {
-	data, _ := request.Data.(map[string]any)
-	for _, key := range []string{"classification", "errorKind"} {
-		kind, _ := data[key].(string)
-		switch kind {
-		case "session_missing", "session_restore_unverified", "authentication_lost", "authentication", "billing_error", "rate_limit", "quota_exhausted", "native_execution_failed":
-			return kind
-		}
-	}
-	return ""
 }
 
 func stringValue[T ~string](p *T) string {
@@ -1627,7 +1661,7 @@ func agentScope(scope native.Scope) AgentScope {
 	return AgentScope{SessionID: string(scope.SessionID), HostInvocationID: scope.HostInvocationID, NativeInvocationID: scope.NativeInvocationID}
 }
 
-func nativeHostCallbacks(callbacks AgentClientCallbacks) native.HostCallbacks {
+func nativeHostCallbacks(callbacks AgentClientCallbacks, isCodex bool) native.HostCallbacks {
 	host := native.HostCallbacks{
 		RequestPermission: func(ctx context.Context, scope native.Scope, request acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 			cancelled := acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
@@ -1675,7 +1709,8 @@ func nativeHostCallbacks(callbacks AgentClientCallbacks) native.HostCallbacks {
 				if err != nil {
 					return cancelled, status_error.RuntimeProtocolIncompatible
 				}
-				input = AgentInputRequest{Message: request.Form.Message, Schema: schema}
+				input = AgentInputRequest{Message: request.Form.Message, Schema: schema,
+					CodexWorkTicketReport: isCodex && codexWorkTicketReportApproval(request.Form.Meta, scope, request.Form.RequestedSchema)}
 			case request.Url != nil && callbacks.CompleteInput != nil:
 				input = AgentInputRequest{ID: string(request.Url.ElicitationId), Message: request.Url.Message, URL: request.Url.Url}
 			default:
@@ -1703,6 +1738,29 @@ func nativeHostCallbacks(callbacks AgentClientCallbacks) native.HostCallbacks {
 		}
 	}
 	return host
+}
+
+func codexWorkTicketReportApproval(meta map[string]any, scope native.Scope, schema acp.UnstableElicitationSchema) bool {
+	// The Codex adapter writes the server and session from the native envelope.
+	// The native approval discriminant identifies tool calls independently of localized UI text.
+	codexScope, _ := meta["codex"].(map[string]any)
+	if scope.SessionID == "" || codexScope["sessionId"] != string(scope.SessionID) || codexScope["serverName"] != constants.AgentCLIMCPServerName ||
+		meta["codex_approval_kind"] != "mcp_tool_call" || len(schema.Properties) != 0 || len(schema.Required) != 0 {
+		return false
+	}
+	for _, key := range []string{"codex_strict_auto_review", "codex_sensitive_action", "codex_requires_user_input"} {
+		if value, present := meta[key]; present && value != false {
+			return false
+		}
+	}
+	if reviewer, present := meta["approvals_reviewer"]; present && reviewer != "user" {
+		return false
+	}
+	name, present := meta["tool_name"]
+	if !present {
+		name = meta["tool_title"]
+	}
+	return name == strings.ReplaceAll(constants.WorkTicketReportOperation, ".", "_")
 }
 
 func agentEvent(notification acp.SessionNotification) (AgentEvent, bool) {

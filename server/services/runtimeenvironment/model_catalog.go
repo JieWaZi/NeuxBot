@@ -153,6 +153,7 @@ func (s *service) refreshModelCatalog(ctx context.Context, environment models.Ru
 	if probed.State == agent.CatalogUnavailable && cached.Snapshot.DetectedAt > 0 {
 		previous := cached.Snapshot
 		previous.State, previous.ErrorCode = agent.CatalogStale, probed.ErrorCode
+		previous.NativeInitialized = probed.NativeInitialized
 		previous.QoderLoginVerified = probed.QoderLoginVerified
 		previous.KimiLoginVerified = probed.KimiLoginVerified
 		previous.WorkBuddyLoginVerified = probed.WorkBuddyLoginVerified
@@ -342,7 +343,7 @@ func (s *service) detectNative(ctx context.Context, summary agent.RuntimeSummary
 	}
 	workBuddyVerified := environment.BaseRuntimeID == constants.RuntimeIDWorkBuddy && (snapshot.WorkBuddyLoginVerified || s.workBuddyLoginVerified(ctx, environment))
 	result.Version = snapshot.Capabilities.Version
-	if snapshot.Capabilities.Version != "" {
+	if snapshot.NativeInitialized {
 		result.State = agent.DetectionStateReady
 	}
 	if snapshot.QoderLoginVerified || snapshot.KimiLoginVerified || workBuddyVerified {

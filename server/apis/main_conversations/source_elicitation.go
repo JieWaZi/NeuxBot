@@ -17,6 +17,8 @@ type ResolveMainConversationSourceElicitation struct {
 	SubjectType string `in:"path" name:"subjectType" validate:"required,oneof=waker team"`
 	// 主体标识
 	SubjectID string `in:"path" name:"subjectId" validate:"required,max=32"`
+	// 独立团队会话
+	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 	// 工作对话
 	WorkChatID string `in:"path" name:"workChatId" validate:"required,max=32"`
 	// 补充输入标识
@@ -45,7 +47,7 @@ func (op *ResolveMainConversationSourceElicitation) Validate(*gin.Context) error
 // @err[DatabaseError][50000000002][数据库操作失败]
 // @err[DatabaseBusy][50300001001][数据库暂忙]
 func (op *ResolveMainConversationSourceElicitation) Output(ctx *gin.Context) (interface{}, error) {
-	err := resolveSourceInteraction(ctx.Request.Context(), op.SubjectType, op.SubjectID, op.WorkChatID, func(ctx context.Context) error {
+	err := resolveSourceInteraction(selectConversation(ctx.Request.Context(), op.SubjectType, op.SubjectID, op.ConversationID), op.SubjectType, op.SubjectID, op.WorkChatID, func(ctx context.Context) error {
 		return global.ExecutionService.ResolveElicitation(ctx, op.WorkChatID, op.ElicitationID, op.Body.Content, op.Body.Declined)
 	})
 	if err != nil {

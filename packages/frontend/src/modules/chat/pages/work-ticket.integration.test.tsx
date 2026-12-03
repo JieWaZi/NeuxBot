@@ -14,7 +14,6 @@ import {
   vi,
 } from "vitest";
 import type * as GlobalEvents from "@/shared/api/global-events";
-import { listRuntimesOptions } from "@/shared/api/runtime-queries";
 import { initializeApi } from "@/shared/api/runtime";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import { WorkspaceProvider } from "@/shared/workspace/workspace-context";
@@ -51,11 +50,12 @@ const server = setupServer(
   http.get(`${api}/wakers/${subjectId}`, () =>
     HttpResponse.json({ id: subjectId, name: "测试伙伴" }),
   ),
-  http.get(`${api}/wakers/${subjectId}/projects`, () =>
+  http.get(`${api}/projects`, () =>
     HttpResponse.json({ resources: [] }),
   ),
   http.get(`${api}/ai-accounts`, () => HttpResponse.json({ resources: [] })),
   http.get(`${api}/work-tickets`, () => HttpResponse.json([])),
+  http.get(`${api}/work-tickets/activity`, () => HttpResponse.json([])),
 );
 
 const originalScrollTo = HTMLElement.prototype.scrollTo;
@@ -82,12 +82,11 @@ afterAll(() => {
   HTMLElement.prototype.scrollTo = originalScrollTo;
 });
 
-function mountMain(seed?: (client: QueryClient) => void) {
+function mountMain() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   seedChatComposerResources(client, subjectId, "测试伙伴");
-  seed?.(client);
   const router = createMemoryRouter(
     [
       {
@@ -385,120 +384,6 @@ it("主会话来源记录按时间线展示公开回报，进入记录不读取�
   expect(screen.queryByRole("button", { name: "停止工单" })).toBeNull();
   expect(screen.queryByText("等待输入")).toBeNull();
   expect(readTickets).toHaveBeenCalledTimes(1);
-});
-
-it("主会话摘要只显示正在执行的任务，使用来源会话标题和 CLI 标识", async () => {
-  const finishedChatId = "f".repeat(32);
-  const waitingChatId = "1".repeat(32);
-  const approvalChatId = "2".repeat(32);
-  const runningTitle = "A 交付记录";
-  const waitingTitle = "B 资料整理";
-  server.use(
-    http.get(main, () =>
-      HttpResponse.json({
-        ...emptyTimeline,
-        messages: [
-          original,
-          { ...other, sourceChatId: waitingChatId },
-          {
-            id: "3".repeat(32),
-            role: "user",
-            content: "已完成的旧工作",
-            sourceChatId: finishedChatId,
-            sequence: 3,
-          },
-        ],
-        activeWork: [
-          {
-            workChatId,
-            executionId: "execution-running",
-            inputMessageId: original.id,
-            sourceWakerId: subjectId,
-            title: runningTitle,
-            runtimeId: "delivery-profile",
-            hasPublicReply: false,
-            running: true,
-          },
-          {
-            workChatId: waitingChatId,
-            executionId: "execution-waiting",
-            inputMessageId: other.id,
-            sourceWakerId: subjectId,
-            title: waitingTitle,
-            runtimeId: "codex",
-            waitingElicitation: true,
-            hasPublicReply: false,
-            running: false,
-          },
-          {
-            workChatId: approvalChatId,
-            executionId: "execution-approval",
-            sourceWakerId: subjectId,
-            title: "C 等待审批",
-            runtimeId: "codex",
-            waitingApproval: true,
-            hasPublicReply: false,
-          },
-          {
-            workChatId: "4".repeat(32),
-            executionId: "execution-pending",
-            sourceWakerId: subjectId,
-            title: "待启动的工作",
-            runtimeId: "codex",
-            hasPublicReply: false,
-            running: false,
-          },
-          {
-            workChatId: "5".repeat(32),
-            executionId: "execution-from-work-record",
-            sourceWakerId: subjectId,
-            title: "来源记录启动的工作",
-            runtimeId: "codex",
-            hasPublicReply: false,
-            running: false,
-          },
-        ],
-      }),
-    ),
-    sourceFixture(),
-    http.get(`${main}/sources/:chatId/messages`, ({ params }) =>
-      HttpResponse.json({
-        chat: { id: params.chatId, wakerId: subjectId },
-        resources: [],
-      }),
-    ),
-  );
-  const router = mountMain((client) => {
-    client.setQueryData(listRuntimesOptions().queryKey, (current) => ({
-      resources: [
-        ...(current?.resources ?? []),
-        { id: "delivery-profile", baseRuntimeId: "workbuddy" },
-      ],
-    }));
-  });
-  const user = userEvent.setup();
-  expect(await screen.findByText(original.content)).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "查看摘要" }));
-  const summary = within(
-    await screen.findByRole("dialog", { name: "查看摘要" }),
-  );
-  const section = summary.getByRole("region", { name: "任务" });
-  expect(summary.getAllByRole("region")).toEqual([section]);
-  const tasks = within(section);
-  const task = tasks.getByRole("button", { name: runningTitle });
-  expect(task.firstElementChild).toHaveAttribute(
-    "src",
-    expect.stringContaining("workbuddy.svg"),
-  );
-  expect(tasks.getAllByRole("button")).toEqual([task]);
-  expect(tasks.queryByText(original.content)).toBeNull();
-  expect(summary.queryByText("正在等待回复")).toBeNull();
-  expect(screen.queryByText("等待审批")).toBeNull();
-  expect(screen.queryByText("等待输入")).toBeNull();
-  await user.click(task);
-  const target = new URLSearchParams(router.state.location.search);
-  expect(target.get("source")).toBe(workChatId);
-  expect(target.get("message")).toBe(original.id);
 });
 
 it("在原消息的回复输入框移交工单，并在原对话显示接手人", async () => {

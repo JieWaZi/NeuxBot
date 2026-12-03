@@ -2,13 +2,13 @@ import { lazy } from "react";
 
 export {
   chatListInfiniteOptions,
+  teamChatListInfiniteOptions,
   chatMessagesInfiniteOptions,
   chatMessagesKey,
   chatMessageSource,
   evictDeletedChatsFromCache,
   getChatOptions,
   listChatsOptions,
-  listWakerChatsOptions,
 } from "./api/chat-queries";
 export type { ChatRightPanel } from "./components/chat-right-panel-host";
 export { ChatTaskDialog } from "./components/chat-task-dialog";
@@ -31,6 +31,7 @@ export { WorkspaceDetailSplit } from "./components/workspace-detail-split";
 export { FloatingChat } from "./components/floating-chat";
 export { ChatQueueProvider } from "./runtime/chat-queue-store";
 export { WorkbenchProvider } from "./workbench/workbench-store";
+export { WorkspaceProjectWorkbench } from "./components/chat-workspace-host";
 
 export type { ChatWorkspaceEntry } from "./pages/chat-page";
 

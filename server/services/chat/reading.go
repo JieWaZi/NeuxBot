@@ -10,6 +10,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/messageview"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/acp-go/pkg/acpmeta"
 )
@@ -176,8 +177,9 @@ func (m *service) PublicReadingMessage(ctx context.Context, chatID, messageID st
 	return message, err
 }
 
-// appendInterruptedRecovery 先关闭未答问题，再记录 Core 重启中断的执行结果。
-func (c *recoveryCoordinator) appendInterruptedRecovery(ctx context.Context, chatID, executionID string, pending []models.PendingElicitation) ([]eventlog.Record, error) {
+// settleRecoveredExecution 先交给原领域核对交付，再用本地原生证据结算直接输入。
+func (c *recoveryCoordinator) settleRecoveredExecution(ctx context.Context, chat models.Chat) (constants.ChatRecoveryIssue, error) {
+	chatID, executionID := chat.ID, chat.ActiveExecutionID
 	status := constants.ExecutionStatusCanceled
 	kind := constants.ChatEventTypeExecutionCanceled
 	data := eventlog.ExecutionFinishedData{Status: status, ExitCode: -1}
@@ -188,27 +190,75 @@ func (c *recoveryCoordinator) appendInterruptedRecovery(ctx context.Context, cha
 	}
 	records, err := c.logStore.ReadMessage(chatID, executionID)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
+	var input eventlog.ExecutionCreatedData
+	canRecoverCompletion := true
+	var evidenceErr error
 	for _, record := range records {
+		if record.Type == constants.ChatEventTypeExecutionCreated && record.ExecutionID == executionID {
+			if json.Unmarshal(record.Data, &input) != nil {
+				return "", status_error.ChatLogCorrupted
+			}
+		}
 		if record.Type != constants.ChatEventTypeExecutionWatchdogStopRequested || record.ExecutionID != executionID {
 			continue
 		}
 		var stop eventlog.WatchdogStopRequestedData
 		if json.Unmarshal(record.Data, &stop) != nil {
-			return nil, status_error.ChatLogCorrupted
+			return "", status_error.ChatLogCorrupted
 		}
-		result, err := c.logStore.nativeOutcome(ctx, chatID, executionID)
+		result, err := c.logStore.recoveryNativeOutcome(ctx, chatID, executionID)
 		if err != nil {
-			return nil, err
+			evidenceErr = err
+			canRecoverCompletion = false
+			break
 		}
 		kind = constants.ChatEventTypeExecutionFailed
 		data.Status = constants.ExecutionStatusFailed
 		data.ErrorCode = stop.ReasonCode
 		data.ErrorMessageSource = constants.ErrorMessageSourceLocalized
 		data.ErrorParams = map[string]interface{}{"Confirmed": result != nil && result.Turn.Status == acpmeta.NativeTurnCancelled, "Settled": true}
+		// 巡检记录的是请求。只有原生先完成时，才继续走原领域的完成和交付核对。
+		canRecoverCompletion = result != nil && result.Turn.Status == acpmeta.NativeTurnCompleted && result.Failure == nil
 		break
 	}
+	recovered := false
+	sourceHandled := false
+	if canRecoverCompletion && c.recoverSource != nil {
+		finished, handled, err := c.recoverSource(ctx, chat, input)
+		evidenceErr = err
+		sourceHandled = handled
+		if err == nil && finished != nil {
+			recovered = true
+			data = *finished
+			kind = constants.ChatEventTypeExecutionCompleted
+			if data.Status == constants.ExecutionStatusFailed {
+				kind = constants.ChatEventTypeExecutionFailed
+			}
+		}
+	}
+	if evidenceErr == nil && canRecoverCompletion && !sourceHandled && input.UserMessageID != "" && input.ParentExecutionID == "" {
+		completed, err := c.recoverDirectCompletion(ctx, chat, input)
+		evidenceErr = err
+		if err == nil && completed {
+			recovered = true
+			kind = constants.ChatEventTypeExecutionCompleted
+			data = eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCompleted}
+		}
+	}
+	if evidenceErr != nil {
+		var failure *chatstorage.LogReadError
+		if !errors.As(evidenceErr, &failure) || failure.ChatID != "" ||
+			!hasStatusErrorCode(failure.Cause, status_error.ChatLogCorrupted.Code()) {
+			return "", evidenceErr
+		}
+		// 公开执行确实接纳。只知原生证据损坏，按原身份记录结果待核对。
+		kind = constants.ChatEventTypeExecutionFailed
+		data = eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusFailed, ExitCode: -1,
+			ErrorCode: status_error.ConversationInputUnconfirmed.Key(), ErrorMessageSource: constants.ErrorMessageSourceLocalized}
+	}
+	pending := chat.PendingElicitations
 	facts := make([]eventlog.AppendInput, 0, len(pending)+1)
 	for _, question := range pending {
 		facts = append(facts, eventlog.AppendInput{
@@ -219,18 +269,56 @@ func (c *recoveryCoordinator) appendInterruptedRecovery(ctx context.Context, cha
 			}),
 		})
 	}
-	facts = append(facts, eventlog.AppendInput{Type: kind, ExecutionID: executionID, Data: marshalData(data)})
-	// 大量并发 Runtime 请求可能超过单个日志批次的容量。中途失败时，重放会去除已关闭的请求。
+	// 先关闭未答问题，再以原执行身份提交唯一终态。中途失败时重放会移除已关闭的问题。
 	const recoveryBatchSize = 64
-	records = nil
 	for batch := range slices.Chunk(facts, recoveryBatchSize) {
-		committed, err := c.logStore.Append(chatID, batch)
-		if err != nil {
-			return nil, err
+		if _, err := c.logStore.Append(chatID, batch); err != nil {
+			return "", err
 		}
-		records = append(records, committed...)
 	}
-	return records, nil
+	terminal := eventlog.AppendInput{Type: kind, ExecutionID: executionID, Data: marshalData(data)}
+	if evidenceErr != nil {
+		return constants.ChatRecoveryIssueLogCorruptOrRecoveryFailed, c.logStore.settleCorruptNativeEvidence(ctx, chatID, terminal)
+	}
+	_, err = c.logStore.Append(chatID, []eventlog.AppendInput{terminal})
+	if recovered {
+		return "", err
+	}
+	return constants.ChatRecoveryIssueInterruptedExecutionCanceled, err
+}
+
+// recoverDirectCompletion 只结算直接输入的 Chat 终态，原 IM 和调度交付继续读取各自关联。
+func (c *recoveryCoordinator) recoverDirectCompletion(ctx context.Context, chat models.Chat, input eventlog.ExecutionCreatedData) (bool, error) {
+	// 原接纳冻结的 IM 或自动运行身份允许隐藏和团队所属的直接执行。
+	if input.AutomaticRunID == "" && input.IMReplyLinkID == "" && (chat.HiddenFromWakerHistory || chat.TeamID != "") {
+		return false, nil
+	}
+	records, err := c.logStore.ReadMessage(chat.ID, input.UserMessageID)
+	if err != nil {
+		return false, err
+	}
+	for _, record := range records {
+		if record.Type != constants.ChatEventTypeUserMessageCreated || record.MessageID != input.UserMessageID {
+			continue
+		}
+		var user eventlog.MessageCreatedData
+		if json.Unmarshal(record.Data, &user) != nil {
+			return false, status_error.ChatLogCorrupted
+		}
+		actorMatches := user.Actor == "" || user.Actor == "user"
+		if input.AutomaticRunID != "" {
+			actorMatches = user.Actor == constants.AutomaticTaskActor && input.IMReplyLinkID == ""
+		}
+		if user.Role != constants.MessageRoleUser || !actorMatches || user.Workflow != nil {
+			return false, nil
+		}
+		completed, err := c.logStore.recoverNativeCompletion(ctx, chat.ID, chat.ActiveExecutionID)
+		if errors.Is(err, status_error.ChatLogNativeOutcomePending) {
+			return false, nil
+		}
+		return completed, err
+	}
+	return false, nil
 }
 
 // readProjectionSequence validates the original Chat checkpoint before reading its fixed tail.

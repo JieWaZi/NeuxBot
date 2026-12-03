@@ -1,8 +1,11 @@
 package controllers
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,12 +19,16 @@ import (
 
 // ChatController 定义 Chat 查询投影的持久化操作。
 type ChatController interface {
+	// LinkedWorkDeletionExecutions 核对外部工单依赖并返回需要读取权威终态的执行。
+	LinkedWorkDeletionExecutions(context.Context, []string, ChatDeletionScope) ([]WorkDeletionExecution, error)
 	// ChatRetentionReader 提供使用相同归属条件的候选分页、选中项与计数。
 	ChatRetentionReader
 	// ExcludingRetentionChats 在同一查法中排除本次快照内未完成的活动或恢复操作。
 	ExcludingRetentionChats(ids []string) ChatRetentionReader
 	// IsRetentionCandidate 在删除围栏内复核当前投影及领域归属。
 	IsRetentionCandidate(ctx context.Context, candidate ChatRetentionCandidate, cutoff int64) (bool, error)
+	// DeleteRetentionCandidate 在同一事务内复核候选并删除其 Chat 索引和来源绑定。
+	DeleteRetentionCandidate(ctx context.Context, candidate ChatRetentionCandidate, cutoff int64) error
 	// ListRetentionBackfill 读取尚未核验活动时间的有界历史会话页。
 	ListRetentionBackfill(context.Context, string, int) ([]ChatRetentionCandidate, error)
 	// BackfillRetentionProjection 只更新仍处于原日志游标且未核验的保留字段。
@@ -42,8 +49,8 @@ type ChatController interface {
 	Get(ctx context.Context, id string) (models.Chat, error)
 	// ListByWakerBefore 按稳定活动游标返回一位伙伴更早的 Chat。
 	ListByWakerBefore(ctx context.Context, wakerID string, beforeUpdatedAt int64, beforeID string, limit int, titleQuery ...string) ([]models.Chat, error)
-	// ListByWakerUpdatedRange 按标题和最近活动时间范围分页返回一位伙伴的 Chat。
-	ListByWakerUpdatedRange(ctx context.Context, wakerID string, titleQuery string, updatedAtStart int64, updatedAtEnd int64, limit int, offset int) ([]models.Chat, error)
+	// ListByTeamBefore 按同一活动游标返回团队所属的普通 Chat。
+	ListByTeamBefore(ctx context.Context, teamID string, beforeUpdatedAt int64, beforeID string, limit int, titleQuery ...string) ([]models.Chat, error)
 	// ListRecentProjectCandidates 按稳定活动游标读取有界项目候选。
 	ListRecentProjectCandidates(ctx context.Context, wakerID string, beforeUpdatedAt int64, beforeID string, limit int) ([]RecentProjectCandidate, error)
 	// ListIDsByWaker 返回伙伴拥有的全部 Chat 标识。
@@ -52,8 +59,6 @@ type ChatController interface {
 	ListProjectionIDs(ctx context.Context) ([]string, error)
 	// CountByWaker 返回伙伴对话总数。
 	CountByWaker(ctx context.Context, wakerID string) (int64, error)
-	// CountByWakerUpdatedRange 返回伙伴符合标题和最近活动时间筛选的对话总数。
-	CountByWakerUpdatedRange(ctx context.Context, wakerID string, titleQuery string, updatedAtStart int64, updatedAtEnd int64) (int64, error)
 	// CountActiveByWaker 返回伙伴普通对话中 active_execution_id 非空的数量。
 	CountActiveByWaker(ctx context.Context, wakerID string) (int64, error)
 	// HasActiveWakerWork 核对伙伴是否存在执行中会话，包括隐藏任务。
@@ -180,8 +185,9 @@ func (c *chatController) Get(
 	ctx context.Context,
 	id string,
 ) (models.Chat, error) {
+	db := controllerDB(ctx, c.db)
 	var chat models.Chat
-	err := controllerDB(ctx, c.db).Where("id = ?", id).First(&chat).Error
+	err := db.Where("id = ?", id).First(&chat).Error
 	if err == nil {
 		return chat, nil
 	}
@@ -189,6 +195,20 @@ func (c *chatController) Get(
 		return models.Chat{}, status_error.ChatNotFound.WithParams(
 			map[string]interface{}{"ChatID": id},
 		)
+	}
+	var syntax *json.SyntaxError
+	var shape *json.UnmarshalTypeError
+	if errors.As(err, &syntax) || errors.As(err, &shape) {
+		// 恢复仍需核对旧游标，单独读取标量避免依赖损坏的查询字段。
+		var identity models.Chat
+		identityErr := db.Select("id", "latest_sequence").Where("id = ?", id).First(&identity).Error
+		if identityErr == nil {
+			return identity, status_error.ChatLogIndexCorrupted
+		}
+		if errors.Is(identityErr, gorm.ErrRecordNotFound) {
+			return models.Chat{}, status_error.ChatNotFound.WithParams(map[string]interface{}{"ChatID": id})
+		}
+		err = identityErr
 	}
 	return models.Chat{}, databaseError(
 		"get_chat",
@@ -206,8 +226,32 @@ func (c *chatController) ListByWakerBefore(
 	limit int,
 	titleQuery ...string,
 ) ([]models.Chat, error) {
-	query := controllerDB(ctx, c.db).
-		Where("waker_id = ? AND hidden_from_waker_history = ?", wakerID, false)
+	query := controllerDB(ctx, c.db).Where("waker_id = ? AND team_id = ''", wakerID)
+	return listVisibleChatsBefore(query, beforeUpdatedAt, beforeID, limit, titleQuery)
+}
+
+func (c *chatController) ListByTeamBefore(ctx context.Context, teamID string, beforeUpdatedAt int64, beforeID string, limit int, titleQuery ...string) ([]models.Chat, error) {
+	db := controllerDB(ctx, c.db)
+	chats, err := listVisibleChatsBefore(db.Where("team_id = ?", teamID), beforeUpdatedAt, beforeID, limit, titleQuery)
+	if err != nil {
+		return nil, err
+	}
+	public, err := listTeamConversations(db, teamID, beforeUpdatedAt, beforeID, limit, titleQuery)
+	if err != nil {
+		return nil, err
+	}
+	chats = append(chats, public...)
+	slices.SortFunc(chats, func(a, b models.Chat) int {
+		if order := cmp.Compare(b.UpdatedAt, a.UpdatedAt); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return chats[:min(limit, len(chats))], nil
+}
+
+func listVisibleChatsBefore(query *gorm.DB, beforeUpdatedAt int64, beforeID string, limit int, titleQuery []string) ([]models.Chat, error) {
+	query = query.Where("hidden_from_waker_history = ?", false)
 	if len(titleQuery) > 0 {
 		if keyword := strings.TrimSpace(titleQuery[0]); keyword != "" {
 			query = query.Where("instr(lower(title), lower(?)) > 0", keyword)
@@ -230,41 +274,7 @@ func (c *chatController) ListByWakerBefore(
 	if err != nil {
 		return nil, databaseError(
 			"list_chats_by_activity_cursor",
-			"waker_id="+wakerID,
-			err,
-		)
-	}
-	return chats, nil
-}
-
-// ListByWakerUpdatedRange 按标题和最近活动时间范围分页返回一位伙伴的 Chat。
-func (c *chatController) ListByWakerUpdatedRange(
-	ctx context.Context,
-	wakerID string,
-	titleQuery string,
-	updatedAtStart int64,
-	updatedAtEnd int64,
-	limit int,
-	offset int,
-) ([]models.Chat, error) {
-	query := filterWakerChats(
-		controllerDB(ctx, c.db),
-		wakerID,
-		titleQuery,
-		updatedAtStart,
-		updatedAtEnd,
-	)
-	var chats []models.Chat
-	err := query.
-		Order("updated_at DESC").
-		Order("id DESC").
-		Limit(limit).
-		Offset(offset).
-		Find(&chats).Error
-	if err != nil {
-		return nil, databaseError(
-			"list_chats_by_updated_range",
-			"waker_id="+wakerID,
+			beforeID,
 			err,
 		)
 	}
@@ -339,52 +349,6 @@ func (c *chatController) CountByWaker(
 		)
 	}
 	return count, nil
-}
-
-// CountByWakerUpdatedRange 返回伙伴符合标题和最近活动时间筛选的对话总数。
-func (c *chatController) CountByWakerUpdatedRange(
-	ctx context.Context,
-	wakerID string,
-	titleQuery string,
-	updatedAtStart int64,
-	updatedAtEnd int64,
-) (int64, error) {
-	var count int64
-	err := filterWakerChats(
-		controllerDB(ctx, c.db).Model(&models.Chat{}),
-		wakerID,
-		titleQuery,
-		updatedAtStart,
-		updatedAtEnd,
-	).Count(&count).Error
-	if err != nil {
-		return 0, databaseError(
-			"count_chats_by_updated_range",
-			"waker_id="+wakerID,
-			err,
-		)
-	}
-	return count, nil
-}
-
-func filterWakerChats(
-	query *gorm.DB,
-	wakerID string,
-	titleQuery string,
-	updatedAtStart int64,
-	updatedAtEnd int64,
-) *gorm.DB {
-	query = query.Where("waker_id = ? AND hidden_from_waker_history = ?", wakerID, false)
-	if normalizedTitle := strings.ToLower(strings.TrimSpace(titleQuery)); normalizedTitle != "" {
-		query = query.Where("LOWER(title) LIKE ?", "%"+normalizedTitle+"%")
-	}
-	if updatedAtStart > 0 {
-		query = query.Where("updated_at >= ?", updatedAtStart)
-	}
-	if updatedAtEnd > 0 {
-		query = query.Where("updated_at <= ?", updatedAtEnd)
-	}
-	return query
 }
 
 // CountActiveByWaker 返回伙伴普通对话中 active_execution_id 非空的数量。
@@ -520,6 +484,10 @@ func (c *chatController) AdvanceProjection(
 
 // Delete 删除一条 Chat 索引。
 func (c *chatController) Delete(ctx context.Context, id string) error {
+	return c.deleteChat(ctx, id, false)
+}
+
+func (c *chatController) deleteChat(ctx context.Context, id string, preserveWorkHistory bool) error {
 	db := controllerDB(ctx, c.db)
 	var bindings []models.IMBinding
 	var affectedEntities []events.Resource
@@ -529,11 +497,15 @@ func (c *chatController) Delete(ctx context.Context, id string) error {
 	if registered && publishesEvents && publisher != nil {
 		// 删除前保留普通 Chat 的伙伴归属，提交后不依赖已经移除的索引行恢复活动范围。
 		var chat models.Chat
-		if err := db.Select("id", "waker_id", "hidden_from_waker_history").Where("id = ?", id).Find(&chat).Error; err != nil {
+		if err := db.Select("id", "waker_id", "team_id", "hidden_from_waker_history").Where("id = ?", id).Find(&chat).Error; err != nil {
 			return databaseError("capture_deleted_chat_activity", "chat_id="+id, err)
 		}
-		if chat.ID != "" && chat.WakerID != "" && !chat.HiddenFromWakerHistory {
-			affectedEntities = append(affectedEntities, eventsResource("waker", chat.WakerID))
+		if chat.ID != "" && !chat.HiddenFromWakerHistory {
+			if chat.TeamID != "" {
+				affectedEntities = append(affectedEntities, eventsResource("channel", chat.TeamID))
+			} else if chat.WakerID != "" {
+				affectedEntities = append(affectedEntities, eventsResource("waker", chat.WakerID))
+			}
 		}
 		if chat.HiddenFromWakerHistory {
 			var err error
@@ -549,8 +521,10 @@ func (c *chatController) Delete(ctx context.Context, id string) error {
 			return databaseError("capture_deleted_chat_im_bindings", "chat_id="+id, err)
 		}
 	}
-	if err := deleteChatWorkTickets(db, id); err != nil {
-		return err
+	if !preserveWorkHistory {
+		if err := deleteChatWorkTickets(db, id); err != nil {
+			return err
+		}
 	}
 	if err := releaseMainWorkChat(db, id); err != nil {
 		return err

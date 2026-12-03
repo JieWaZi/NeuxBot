@@ -33,12 +33,17 @@ type emptyWakerChats struct {
 }
 
 // DeleteWakerChats 表示当前伙伴没有需要删除的聊天文件。
-func (emptyWakerChats) DeleteWakerChats(ctx context.Context, _ string, _ []string, prepare func([]string) (func() error, error), finalize func(context.Context) error) error {
+func (emptyWakerChats) DeleteWakerChats(ctx context.Context, _ string, _ []string, prepare func([]string) (func() error, error), finalize func(context.Context) error, options ...chatservice.DeletionOptions) error {
 	settle, err := prepare(nil)
 	if err != nil {
 		return err
 	}
-	err = global.TransactionControllerManager.Transaction(ctx, finalize)
+	commit := func(ctx context.Context) error { return global.TransactionControllerManager.Transaction(ctx, finalize) }
+	if len(options) != 0 && options[0].Commit != nil {
+		err = options[0].Commit(ctx, commit)
+	} else {
+		err = commit(ctx)
+	}
 	if settle != nil {
 		err = errors.Join(err, settle())
 	}

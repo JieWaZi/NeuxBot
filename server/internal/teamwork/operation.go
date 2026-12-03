@@ -6,7 +6,13 @@ import (
 	"sync"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 )
+
+// InitialLeadChatID 由团队和稳定派发身份计算负责人首发 Chat。
+func InitialLeadChatID(channelID, requestID string) string {
+	return requestidempotency.Identity{ID: requestID}.ResourceID("channel_lead_chat", channelID)
+}
 
 // operationKey 标识同步调用链已经持有的团队保护，不能跨 goroutine 传递持锁 Context。
 type operationKey struct{}

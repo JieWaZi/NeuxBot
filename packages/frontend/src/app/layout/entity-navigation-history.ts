@@ -1,62 +1,14 @@
-import type { ConversationDestination } from "@/shared/lib/main-conversation-navigation";
 import { mainConversationOwner } from "../scenes/main-conversation-route";
 import type {
   AppSceneTab,
   ChatSceneOwner,
 } from "@/shared/workspace/app-scene-model";
+import {
+  sameChatOwner,
+  type ChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
 
-export type EntityHistory = {
-  entries: ConversationDestination[];
-  index: number;
-};
-export function sameChatOwner(
-  left: ChatSceneOwner | undefined,
-  right: ChatSceneOwner | undefined,
-) {
-  return left?.kind === right?.kind && left?.id === right?.id;
-}
-
-/** 记录聊天主体与明确打开的来源或公开工作记录。普通页签、文件和资料页沿用主体历史。 */
-export function recordEntityHistory(
-  history: EntityHistory,
-  visit: ConversationDestination | undefined,
-  target?: number,
-): EntityHistory {
-  if (!visit) return history;
-  const sameVisit = (entry: ConversationDestination | undefined) =>
-    sameChatOwner(entry, visit) &&
-    entry?.workChatId === visit.workChatId &&
-    entry?.messageId === visit.messageId &&
-    entry?.recordMessageId === visit.recordMessageId;
-  if (target !== undefined && sameVisit(history.entries[target]))
-    return target === history.index ? history : { ...history, index: target };
-  const current = history.entries[history.index];
-  if (sameVisit(current)) return history;
-  const entries = history.entries.slice(0, history.index + 1);
-  if (
-    (visit.workChatId || visit.recordMessageId) &&
-    !sameChatOwner(current, visit)
-  )
-    entries.push({ kind: visit.kind, id: visit.id });
-  entries.push(visit);
-  return { entries, index: entries.length - 1 };
-}
-
-export function nearestEntityHistory(
-  history: EntityHistory,
-  offset: -1 | 1,
-  available: (owner: ConversationDestination) => boolean,
-): number | undefined {
-  for (
-    let index = history.index + offset;
-    index >= 0 && index < history.entries.length;
-    index += offset
-  ) {
-    const entry = history.entries[index];
-    if (entry && available(entry)) return index;
-  }
-  return undefined;
-}
+export { sameChatOwner };
 
 /** Query 贡献优先于 URL 提示；尚未解析的裸 Chat 深链不猜测身份。 */
 export function chatOwnerForScene(
@@ -66,6 +18,8 @@ export function chatOwnerForScene(
   const [pathname = "", search = ""] = tab.href.split("?");
   const main = mainConversationOwner(pathname);
   if (main) return main;
+  if (tab.id.startsWith("waker:") && tab.id.endsWith(":overview"))
+    return tab.chatOwner;
   const team = /^\/teams\/([^/]+)(?:\/threads\/[^/]+)?$/.exec(pathname);
   if (team?.[1]) return { kind: "team", id: team[1] };
   if (
@@ -75,7 +29,10 @@ export function chatOwnerForScene(
   )
     return undefined;
   if (tab.chatOwner) return tab.chatOwner;
-  const id = new URLSearchParams(search).get("wakerId")?.trim();
+  const params = new URLSearchParams(search);
+  const teamId = params.get("teamId")?.trim();
+  if (teamId) return { kind: "team", id: teamId };
+  const id = params.get("wakerId")?.trim();
   return id ? { kind: "waker", id } : undefined;
 }
 
@@ -92,16 +49,25 @@ export function chatScenesForOwner(
     : [];
 }
 
+export function chatScenesForPanel(
+  tabs: readonly AppSceneTab[],
+  panel: ChatPanelOwner,
+) {
+  return tabs.filter(
+    (tab) =>
+      tab.kind === "route" &&
+      !tab.id.startsWith("chat-entry:") &&
+      ((panel !== null && sameChatOwner(chatOwnerForScene(tab), panel)) ||
+        tab.chatPanels?.some((entry) => sameChatOwner(entry, panel))),
+  );
+}
+
 /** 未提交会话复用已有 Scene，保留输入与工作区；已落库会话不按标题判断。 */
 export function unsentChatSceneForOwner(
   tabs: readonly AppSceneTab[],
   owner: ChatSceneOwner | undefined,
 ): AppSceneTab | undefined {
   return chatScenesForOwner(tabs, owner)
-    .filter(
-      (tab) =>
-        !tab.notFound &&
-        (tab.id.startsWith("chat-draft:") || tab.id.startsWith("team-draft:")),
-    )
+    .filter((tab) => !tab.notFound && tab.id.startsWith("chat-draft:"))
     .sort((left, right) => right.lastUsed - left.lastUsed)[0];
 }

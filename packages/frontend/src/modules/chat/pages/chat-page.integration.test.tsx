@@ -5,6 +5,7 @@ import type * as ChatQueries from "../api/chat-queries";
 import type {
   GetWorkflowRunResponse,
   ListChatWorkflowRunsResponse,
+  RetryChatWorkflowDeliveryData,
 } from "@/shared/api/generated/types.gen";
 import type {
   GlobalEventObserver,
@@ -52,11 +53,10 @@ import {
 } from "vitest";
 
 import "@/shared/i18n";
+// 工作台仍经由懒加载入口打开画布，测试收集时完成该模块的首次编译。
+import "@/modules/workflow/components/run-view";
 import { ApiError } from "@/shared/api/errors";
-import {
-  getWorkflowRunQueryKey,
-  listWorkTicketsQueryKey,
-} from "@/shared/api/generated/@tanstack/react-query.gen";
+import { listWorkTicketsQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
 import type { TeamChatContext } from "@/modules/team";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import {
@@ -80,7 +80,6 @@ import {
 } from "./chat-page";
 import type { GithubComJieWaZiNeuxBotServerServicesExecutionAcceptedExecution as AcceptedExecution } from "@/shared/api/generated/types.gen";
 import { TeamChatPageContent as SceneTeamChatPageContent } from "./team-chat-page";
-import { ChatTaskListPage } from "./chat-task-list-page";
 import { observeRenderedState } from "@/test/observe-rendered-state";
 
 const automaticWorkChatId = "c".repeat(32);
@@ -97,7 +96,8 @@ const workspaceWorkflow = vi.hoisted(() => ({
   readGates: new Map<string, Promise<void>>(),
   reads: vi.fn(),
   cancel: vi.fn(async () => undefined),
-  retryDelivery: vi.fn(async () => undefined),
+  retryDelivery:
+    vi.fn<(request: RetryChatWorkflowDeliveryData) => Promise<void>>(),
   pendingElicitations: [] as Record<string, unknown>[],
 }));
 
@@ -642,7 +642,8 @@ vi.mock(
         query?: { offset?: number };
       }) => ({
         queryKey: original.getWorkflowRunQueryKey({ path, query }),
-        queryFn: async () => workspaceWorkflow.details.get(path.runId) ?? {},
+        queryFn: async () =>
+          workspaceWorkflow.details.get(`${path.id}/${path.runId}`) ?? {},
       }),
       cancelChatExecutionMutation: () => ({
         mutationFn: workspaceWorkflow.cancel,
@@ -709,10 +710,11 @@ vi.mock("@/modules/waker", () => ({
   ),
 }));
 
-vi.mock("@/modules/project", () => ({
-  listProjectsOptions: () => ({
-    queryKey: ["projects", "waker-1"],
-    queryFn: async () => ({ resources: projectResources.current }),
+vi.mock("@/modules/project", async (original) => ({
+  ...(await original<typeof import("@/modules/project")>()),
+  useWorkspaceProjects: () => ({
+    projects: projectResources.current,
+    isFetching: false,
   }),
 }));
 
@@ -856,23 +858,6 @@ vi.mock("../api/chat-queries", async (importOriginal) => ({
       return wakerSkills.current;
     },
   }),
-  listWakerChatsOptions: () => ({
-    queryKey: ["waker-chats", "waker-1"],
-    queryFn: async () => ({
-      resources: [
-        {
-          id: "chat-1",
-          wakerId: "waker-1",
-          title: "直接进入的对话",
-          workspaceDirectory: "/tmp/bot",
-          updatedAt: 1,
-        },
-      ],
-      pageNum: 1,
-      pageSize: 10,
-      totalSize: 1,
-    }),
-  }),
   sendMessageMutation: () => ({ mutationFn: sendMessage }),
 }));
 
@@ -908,7 +893,7 @@ beforeEach(() => {
   workspaceWorkflow.readGates.clear();
   workspaceWorkflow.reads.mockClear();
   workspaceWorkflow.cancel.mockClear();
-  workspaceWorkflow.retryDelivery.mockClear();
+  workspaceWorkflow.retryDelivery.mockReset().mockResolvedValue(undefined);
   workspaceWorkflow.pendingElicitations = [];
   historyMessageContent.current = "直接进入也应显示的历史消息";
   historyMessages.current = undefined;
@@ -1126,7 +1111,7 @@ describe("ChatPage", () => {
     await user.click(screen.getByRole("button", { name: "发送消息" }));
     await waitFor(() => expect(createChat).toHaveBeenCalledOnce());
     expect(createChat.mock.calls[0]?.[0]).toMatchObject({
-      body: { workflowId: "review", text: "" },
+      body: { workflowId: "review", text: "", permissionLevel: "full-access" },
     });
     expect(createChat.mock.calls[0]?.[0]).not.toMatchObject({
       body: { workflowRevisionId: expect.anything() },
@@ -1230,7 +1215,7 @@ describe("ChatPage", () => {
       {
         id: "run-11",
         definitionId: "review",
-        revisionId: "revision-1",
+        revisionId: "revision-2",
         name: "代码评审",
         status: "running",
         executionId: "exec-11",
@@ -1238,22 +1223,23 @@ describe("ChatPage", () => {
         createdAt: 20,
       },
     ];
-    for (const [id, label] of [
-      ["run-10", "第十次冻结执行路径"],
-      ["run-11", "第十一次冻结执行路径"],
+    for (const [id, revisionId, status, label] of [
+      ["run-10", "revision-1", "failed", "第十次冻结执行路径"],
+      ["run-11", "revision-2", "running", "第十一次冻结执行路径"],
     ] as const) {
-      workspaceWorkflow.details.set(id, {
-        run: { id, revisionId: "revision-1", status: "succeeded" },
+      workspaceWorkflow.details.set(`review/${id}`, {
+        run: { id, revisionId, status },
         manifest: {
           sdk: "bot.workflow",
           title: label,
           description: "",
           controls: [],
-          phases: [],
+          phases: [{ id: "review", title: "评审", detail: "" }],
           scripts: [],
           nodes: [
             {
               id: "confirm",
+              phaseId: "review",
               kind: "worker",
               label,
               inputs: [],
@@ -1282,10 +1268,11 @@ describe("ChatPage", () => {
         </ChatQueueProvider>
       </QueryClientProvider>,
     );
-    const user = userEvent.setup();
-    const first = await screen.findByRole("button", {
-      name: "代码评审 · 失败",
-    });
+    const first = await screen.findByRole(
+      "button",
+      { name: "代码评审 · 失败" },
+      { timeout: 5000 },
+    );
     const second = screen.getByRole("button", { name: "代码评审 · 执行中" });
     expect(first).toHaveTextContent(/^代码评审\s*失败$/);
     expect(second).toHaveTextContent(/^代码评审\s*执行中$/);
@@ -1301,29 +1288,26 @@ describe("ChatPage", () => {
       first.compareDocumentPosition(screen.getByText("第十次结果")) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    await user.click(first);
-    await waitFor(() =>
-      expect(
-        client.getQueryData(
-          getWorkflowRunQueryKey({
-            path: { id: "review", runId: "run-10" },
-            query: { offset: 0 },
-          }),
-        ),
-      ).toBeDefined(),
-    );
-    await user.click(second);
-    await waitFor(() =>
-      expect(
-        client.getQueryData(
-          getWorkflowRunQueryKey({
-            path: { id: "review", runId: "run-11" },
-            query: { offset: 0 },
-          }),
-        ),
-      ).toBeDefined(),
-    );
-    await user.click(first);
+    fireEvent.click(screen.getByRole("button", { name: "代码评审 · 失败" }));
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "选择 第十次冻结执行路径" },
+        { timeout: 10_000 },
+      ),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "代码评审 · 执行中" }));
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "选择 第十一次冻结执行路径" },
+        { timeout: 10_000 },
+      ),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "代码评审 · 失败" }));
+    expect(
+      await screen.findByRole("button", { name: "选择 第十次冻结执行路径" }),
+    ).toBeVisible();
     const tabs = screen.getAllByRole("tab", { name: "代码评审" });
     expect(tabs).toHaveLength(2);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
@@ -1366,19 +1350,27 @@ describe("ChatPage", () => {
     expect(completed).toHaveTextContent(/^代码评审\s*已完成$/);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     const readsBeforeRetry = workspaceWorkflow.reads.mock.calls.length;
-    workspaceWorkflow.retryDelivery
-      .mockImplementationOnce(async () => {
-        workspaceWorkflow.summaries = workspaceWorkflow.summaries.map((run) =>
-          run.id === "run-10" ? { ...run, deliveryError: undefined } : run,
-        );
-        publishWorkflowChange(2, "retried-attachments-run-10");
-      })
-      .mockImplementationOnce(async () => {
-        workspaceWorkflow.summaries = workspaceWorkflow.summaries.map((run) =>
-          run.id === "run-11" ? { ...run, summaryFinishedAt: 23 } : run,
-        );
-        publishWorkflowChange(3, "retried-summary-run-11");
-      });
+    let retrySequence = 1;
+    workspaceWorkflow.retryDelivery.mockImplementation(
+      async ({ path, body }) => {
+        if (path.runId === "run-10" && !body.summary) {
+          workspaceWorkflow.summaries = workspaceWorkflow.summaries.map(
+            (run) =>
+              run.id === path.runId
+                ? { ...run, deliveryError: undefined }
+                : run,
+          );
+          publishWorkflowChange(++retrySequence, "retried-attachments-run-10");
+        }
+        if (path.runId === "run-11" && body.summary) {
+          workspaceWorkflow.summaries = workspaceWorkflow.summaries.map(
+            (run) =>
+              run.id === path.runId ? { ...run, summaryFinishedAt: 23 } : run,
+          );
+          publishWorkflowChange(++retrySequence, "retried-summary-run-11");
+        }
+      },
+    );
     const [firstAttachmentRetry] = screen.getAllByRole("button", {
       name: "补交附件",
     });
@@ -1387,10 +1379,14 @@ describe("ChatPage", () => {
       fireEvent.click(firstAttachmentRetry);
       fireEvent.click(screen.getByRole("button", { name: "补写总结" }));
     });
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "补写总结" }),
-      ).not.toBeInTheDocument(),
+    await waitFor(
+      () => {
+        expect(workspaceWorkflow.retryDelivery).toHaveBeenCalledTimes(2);
+        expect(
+          screen.queryByRole("button", { name: "补写总结" }),
+        ).not.toBeInTheDocument();
+      },
+      { timeout: 5000 },
     );
     expect(workspaceWorkflow.retryDelivery).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1414,7 +1410,7 @@ describe("ChatPage", () => {
     ).toBeVisible();
     view.unmount();
     client.clear();
-  });
+  }, 30_000);
 
   it.each(["读取成功", "读取中", "读取失败", "确认已启动"])(
     "运行记录%s时，提问旁按实际状态提供停止操作",
@@ -1648,7 +1644,11 @@ describe("ChatPage", () => {
         </QueryClientProvider>,
       );
       const user = userEvent.setup();
-      const question = await screen.findByPlaceholderText("填写你的回答…");
+      const question = await screen.findByPlaceholderText(
+        "填写你的回答…",
+        {},
+        { timeout: 5000 },
+      );
       await user.type(question, "请留存第 2 版");
       if (earlier) {
         await user.click(screen.getByRole("button", { name: "加载更早消息" }));
@@ -1803,7 +1803,7 @@ describe("ChatPage", () => {
     await waitFor(() => expect(editor).toHaveValue("持续核对本周发布"));
     await user.click(sendButton);
     await waitFor(() => expect(createChat).toHaveBeenCalledTimes(2));
-    expect(createChat.mock.calls[1]?.[0]).toEqual(original);
+    expect(createChat.mock.calls[1]?.[0]?.body).toEqual(original?.body);
     view.unmount();
     client.clear();
   });
@@ -2065,7 +2065,7 @@ describe("ChatPage", () => {
     expect(original).toMatchObject({ body: { optimizeProfile: true } });
     await user.click(retry);
     await waitFor(() => expect(createChat).toHaveBeenCalledTimes(2));
-    expect(createChat.mock.calls[1]?.[0]).toEqual(original);
+    expect(createChat.mock.calls[1]?.[0]?.body).toEqual(original?.body);
     await waitFor(() =>
       expect(screen.getByLabelText("对话路由")).toHaveTextContent(
         /^\/chats\/chat-1\?wakerId=waker-1$/,
@@ -6992,9 +6992,10 @@ describe("ChatPage", () => {
         expectNextDraft();
         await user.click(retry);
         await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
-        expect(sendMessage.mock.calls[1]?.[0]).toEqual(
-          sendMessage.mock.calls[0]?.[0],
-        );
+        const first = sendMessage.mock.calls[0]?.[0];
+        const retried = sendMessage.mock.calls[1]?.[0];
+        expect(retried?.path).toEqual(first?.path);
+        expect(retried?.body).toEqual(first?.body);
         expectNextDraft();
         expect(document.querySelector("[data-chat-queued-message]")).toBeNull();
       } else {
@@ -7537,7 +7538,7 @@ describe("ChatPage", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("从对话任务页直接进入会话即可显示历史", async () => {
+  it("直接进入会话即可显示历史", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -7813,56 +7814,6 @@ describe("ChatPage", () => {
       "max-w-full",
       "overflow-x-auto",
     );
-  });
-
-  it("从伙伴对话任务页导航后即可显示异步历史", async () => {
-    const user = userEvent.setup();
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    render(
-      <StrictMode>
-        <QueryClientProvider client={queryClient}>
-          <ChatQueueProvider>
-            <TooltipProvider delayDuration={0}>
-              <MemoryRouter initialEntries={["/wakers/waker-1/chats"]}>
-                <Routes>
-                  <Route element={<ChatLayout />}>
-                    <Route
-                      path="/wakers/:wakerId/chats"
-                      element={<ChatTaskListPage />}
-                    />
-                    <Route path="/chats/:chatId" element={<ChatPage />} />
-                  </Route>
-                </Routes>
-              </MemoryRouter>
-            </TooltipProvider>
-          </ChatQueueProvider>
-        </QueryClientProvider>
-      </StrictMode>,
-    );
-
-    await user.click(
-      await screen.findByRole("link", { name: "直接进入的对话" }),
-    );
-
-    await waitFor(() =>
-      expect(
-        queryClient.getQueryData(["chats", "messages", "chat-1"]),
-      ).toMatchObject({
-        pages: [
-          {
-            resources: [
-              { content: "直接进入也应显示的历史消息", id: "message-1" },
-            ],
-          },
-        ],
-      }),
-    );
-    expect(
-      await screen.findByText("直接进入也应显示的历史消息"),
-    ).toBeInTheDocument();
   });
 
   it("同一伙伴切换会话时立即加载目标消息并建立独立输入区", async () => {

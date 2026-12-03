@@ -21,6 +21,7 @@ type DateRangePickerLabels = {
 };
 
 type DateRangePickerProps = {
+  appearance?: "field" | "icon";
   className?: string;
   from: string;
   labels: DateRangePickerLabels;
@@ -37,18 +38,19 @@ const fullDateFormatter = localizedDateTimeFormat({
   month: "long",
   day: "numeric",
 });
-
 function rangeLabel(from: Date | undefined, to: Date | undefined) {
   if (!from) return undefined;
   if (!to)
     return i18n.t("common:fromDate", { date: fullDateFormatter.format(from) });
-  if (from.getFullYear() === to.getFullYear()) {
-    return `${monthDayFormatter.format(from)} – ${monthDayFormatter.format(to)}`;
-  }
-  return `${fullDateFormatter.format(from)} – ${fullDateFormatter.format(to)}`;
+  const formatter =
+    from.getFullYear() === to.getFullYear()
+      ? monthDayFormatter
+      : fullDateFormatter;
+  return [formatter.format(from), formatter.format(to)].join(" – ");
 }
 
 export function DateRangePicker({
+  appearance = "field",
   className,
   from,
   labels,
@@ -78,21 +80,36 @@ export function DateRangePicker({
       }}
     >
       <PopoverTrigger asChild>
-        <FieldControlTrigger
-          type="button"
-          size="sm"
-          width="dateRange"
-          showChevron={false}
-          aria-label={labels.trigger}
-          className={className}
-        >
-          <span className="truncate">{label}</span>
-          <CalendarDays
-            className="text-muted-foreground size-icon-sm shrink-0"
-            strokeWidth={1.5}
-            aria-hidden
-          />
-        </FieldControlTrigger>
+        {appearance === "icon" ? (
+          <Button
+            type="button"
+            size="icon"
+            variant={selected ? "secondary" : "ghost"}
+            aria-label={labels.trigger}
+            aria-description={selected ? label : undefined}
+            title={selected ? label : labels.trigger}
+            className={className}
+          >
+            <CalendarDays aria-hidden />
+          </Button>
+        ) : (
+          <FieldControlTrigger
+            type="button"
+            size="sm"
+            width="dateRange"
+            showChevron={false}
+            aria-label={labels.trigger}
+            title={label}
+            className={className}
+          >
+            <span className="truncate">{label}</span>
+            <CalendarDays
+              className="text-muted-foreground size-icon-sm shrink-0"
+              strokeWidth={1.5}
+              aria-hidden
+            />
+          </FieldControlTrigger>
+        )}
       </PopoverTrigger>
       <PopoverContent align="end">
         <div className="mb-2">

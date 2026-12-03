@@ -1,7 +1,10 @@
 import type { HostService } from "@neuxbot/platform-contracts/services";
 import { uploadFileBytesLimit } from "@neuxbot/platform-contracts/upload-byte-limits";
 import { platform } from "@neuxbot/frontend/platform";
-import { createCoreUploads } from "@neuxbot/frontend/core-uploads";
+import {
+  createCoreUploads,
+  stageAttachment,
+} from "@neuxbot/frontend/core-uploads";
 import { selectCoreDirectory } from "../shell/directory-picker";
 import { webText } from "../i18n";
 
@@ -40,12 +43,7 @@ export const webHost: HostService = {
       for (const file of files) {
         if (file.size > uploadFileBytesLimit)
           throw new Error(webText("uploadTooLarge"));
-        refs.push(
-          await uploads.stage_attachment({
-            name: file.name,
-            bytes: new Uint8Array(await file.arrayBuffer()),
-          }),
-        );
+        refs.push(await stageAttachment(file));
       }
       return refs;
     } catch (error) {

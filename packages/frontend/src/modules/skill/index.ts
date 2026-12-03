@@ -1,6 +1,10 @@
-export { SkillAddPage } from "./pages/skill-add-page";
+export { SkillAddPage, SkillAddPane } from "./pages/skill-add-page";
 
-export { SkillResourceCollection } from "./pages/skill-resource-collection";
+export {
+  InstalledSkillSection,
+  SkillResourceCollection,
+  usePartnerSkillResources,
+} from "./pages/skill-resource-collection";
 
 export { SkillIcon } from "./components/skill-icon";
 export { SkillDetailHeader } from "./components/skill-detail-header";

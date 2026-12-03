@@ -9,6 +9,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
 	"gorm.io/gorm"
 )
 
@@ -33,7 +34,7 @@ func TestDetachWakerRemovesMemberAndReassignsLead(t *testing.T) {
 		t.Fatalf("Create(channel) error = %v", err)
 	}
 
-	if err := fixture.service.DetachWaker(ctx, leadID, fixture.service.chats.DeleteChatsAtomically); err != nil {
+	if err := fixture.service.DetachWaker(ctx, leadID, fixture.applyDetachment); err != nil {
 		t.Fatalf("DetachWaker() error = %v", err)
 	}
 	channel, err := fixture.channels.Get(ctx, channelID)
@@ -71,7 +72,7 @@ func TestDetachWakerDeletesTeamWhenOnlyOneMemberRemains(t *testing.T) {
 		t.Fatalf("Create(channel) error = %v", err)
 	}
 
-	if err := fixture.service.DetachWaker(ctx, memberID, fixture.service.chats.DeleteChatsAtomically); err != nil {
+	if err := fixture.service.DetachWaker(ctx, memberID, fixture.applyDetachment); err != nil {
 		t.Fatalf("DetachWaker() error = %v", err)
 	}
 	if _, err := fixture.channels.Get(ctx, channelID); !hasStatusErrorCode(
@@ -119,7 +120,7 @@ func TestDetachWakerKeepsMembershipWhenActiveWorkBlocksTeamDeletion(t *testing.T
 		t.Fatalf("Create(task) error = %v", err)
 	}
 
-	if err := fixture.service.DetachWaker(ctx, memberID, fixture.service.chats.DeleteChatsAtomically); !errors.Is(
+	if err := fixture.service.DetachWaker(ctx, memberID, fixture.applyDetachment); !errors.Is(
 		err,
 		status_error.ChannelHasActiveWork,
 	) {
@@ -220,6 +221,10 @@ type wakerDetachFixture struct {
 	wakers controllers.WakerController
 	// service 是待验证的团队成员解绑服务。
 	service *service
+}
+
+func (fixture wakerDetachFixture) applyDetachment(ctx context.Context, chatIDs []string, options chatservice.DeletionOptions, finalize func(context.Context) error) error {
+	return fixture.service.chats.DeleteChatsAtomicallyChecked(ctx, chatIDs, options, finalize)
 }
 
 func newWakerDetachFixture(t *testing.T) wakerDetachFixture {

@@ -75,3 +75,31 @@ func TestCORSAllowsRuntimeLanguagePreflight(t *testing.T) {
 		})
 	}
 }
+
+func TestCORSAllowsPartnerPreferencesPatchPreflight(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(CORS())
+	const path = "/api/v1/wakers/partner/execution-preferences"
+	engine.PATCH(path, func(*gin.Context) {
+		t.Error("预检请求不应写入伙伴设置")
+	})
+
+	request := httptest.NewRequest(http.MethodOptions, path, nil)
+	request.Header.Set("Origin", "bot://app")
+	request.Header.Set("Access-Control-Request-Method", http.MethodPatch)
+	request.Header.Set("Access-Control-Request-Headers", "authorization,content-type,ginx-lang-header")
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("预检状态码 = %d，期望 %d", recorder.Code, http.StatusNoContent)
+	}
+	allowedMethods := recorder.Header().Get("Access-Control-Allow-Methods")
+	for _, method := range strings.Split(allowedMethods, ",") {
+		if strings.TrimSpace(method) == http.MethodPatch {
+			return
+		}
+	}
+	t.Fatalf("允许方法 = %q，必须包含 PATCH", allowedMethods)
+}

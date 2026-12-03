@@ -31,27 +31,19 @@ describe("共享动效合同", () => {
     expect(styles).not.toMatch(/scale(?:3d)?\(\s*0(?:\s*[,)]|\.0+\s*[,)]?)/);
   });
 
-  it("等待文字的流光裁剪到字形，系统需要静态高对比文字时退出", () => {
+  it("减少动态效果时隐藏运行扫光", () => {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(styles);
-    const support = [...sheet.cssRules].find(
-      (rule): rule is CSSSupportsRule =>
-        rule instanceof CSSSupportsRule &&
-        rule.conditionText.includes("background-clip: text"),
-    );
-    const media = [...(support?.cssRules ?? [])].find(
+    const media = [...sheet.cssRules].find(
       (rule): rule is CSSMediaRule =>
         rule instanceof CSSMediaRule &&
-        rule.conditionText.includes("prefers-reduced-motion: no-preference") &&
-        rule.conditionText.includes("prefers-contrast: no-preference") &&
-        rule.conditionText.includes("forced-colors: none"),
+        rule.conditionText === "(prefers-reduced-motion: reduce)",
     );
-    const clip = [...(media?.cssRules ?? [])].find(
+    const shimmer = [...(media?.cssRules ?? [])].find(
       (rule): rule is CSSStyleRule =>
         rule instanceof CSSStyleRule &&
-        rule.selectorText ===
-          '[data-text-shimmer="true"][data-shimmer-visible]',
+        rule.selectorText.includes('[data-running-shimmer="true"]::after'),
     );
-    expect(clip?.style.getPropertyValue("background-clip")).toBe("text");
+    expect(shimmer?.style.getPropertyValue("display")).toBe("none");
   });
 });

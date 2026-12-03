@@ -110,13 +110,28 @@ func TestMainInputRepositoryPublishesAndDeletesByOriginalScope(t *testing.T) {
 	expectChange()
 	sibling := insertTestMainInput(t, store, "other-pending", other)
 	expectChange()
-	active, err := store.List(ctx, owner.ID, "", 0, 1, false)
+	private, err := store.Insert(ctx, models.MainConversationInput{ConversationID: owner.ID, WorkChatID: work.WorkChatID,
+		PublicMessageID: "private-failure", ExecutionID: "private-failure", RequestHash: strings.Repeat("b", 64),
+		Input: workinput.Input{SubmissionID: "private-failure"}, DefaultConversation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectChange()
+	if ok, err := store.Settle(ctx, private, constants.MainConversationInputFailed, "private-reject"); err != nil || !ok {
+		t.Fatalf("settle private = %v, %v", ok, err)
+	}
+	expectChange()
+	active, err := store.List(ctx, owner.ID, "", 0, 1, false, false)
 	if err != nil || len(active) != 1 || active[0].Sequence != queued.Sequence {
 		t.Fatalf("old closed failure hid the active queue: %+v, %v", active, err)
 	}
-	history, err := store.List(ctx, owner.ID, "", 0, 1, true)
+	history, err := store.List(ctx, owner.ID, "", 0, 1, true, false)
 	if err != nil || len(history) != 1 || history[0].Sequence != failed.Sequence {
 		t.Fatalf("failed receipt history = %+v, %v", history, err)
+	}
+	privateHistory, err := store.List(ctx, owner.ID, "", 0, 1, true, true)
+	if err != nil || len(privateHistory) != 1 || privateHistory[0].Sequence != private.Sequence {
+		t.Fatalf("private failure history = %+v, %v", privateHistory, err)
 	}
 	if err := releaseMainWorkChat(db, work.WorkChatID); err != nil {
 		t.Fatal(err)

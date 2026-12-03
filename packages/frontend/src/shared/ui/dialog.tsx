@@ -46,7 +46,7 @@ type DialogContentProps = Omit<
   visual?: ReactNode;
   headingLayout?: "default" | "centered";
   container?: HTMLElement;
-  layout?: "content" | "form" | "stage";
+  layout?: "content" | "form" | "search" | "stage";
   size?: "sm" | "md" | "lg" | "xl";
 };
 
@@ -60,6 +60,7 @@ const dialogSizeClass = {
 const dialogLayoutClass = {
   content: "",
   form: "h-[min(800px,calc(100dvh-48px))]",
+  search: "max-h-[min(28rem,calc(85dvh-1rem))]",
 } as const;
 
 export function DialogContent({
@@ -84,13 +85,16 @@ export function DialogContent({
         className={cn(
           "bg-overlay inset-0 z-50",
           container ? "absolute" : "fixed",
-          layout !== "stage" && "backdrop-blur-sm",
+          (layout === "content" || layout === "form") && "backdrop-blur-sm",
         )}
       />
       <DialogPrimitive.Content
         data-motion={layout === "stage" ? "none" : "popup"}
         className={cn(
-          "top-1/2 left-1/2 z-50 flex -translate-x-1/2 -translate-y-1/2 flex-col outline-none",
+          "left-1/2 z-50 flex -translate-x-1/2 flex-col outline-none",
+          layout === "search"
+            ? "top-[min(15dvh,8rem)]"
+            : "top-1/2 -translate-y-1/2",
           container ? "absolute" : "fixed",
           layout === "stage"
             ? "w-auto max-w-[calc(100vw-40px)] overflow-visible bg-transparent"
@@ -120,6 +124,18 @@ export function DialogContent({
             </DialogPrimitive.Close>
             {children}
           </div>
+        ) : layout === "search" ? (
+          <>
+            <DialogPrimitive.Title className="sr-only">
+              {title}
+            </DialogPrimitive.Title>
+            {description && (
+              <DialogPrimitive.Description className="sr-only">
+                {description}
+              </DialogPrimitive.Description>
+            )}
+            {children}
+          </>
         ) : (
           <>
             <header

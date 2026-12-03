@@ -10,6 +10,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/apis/workspace_attention"
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -234,4 +235,51 @@ func TestMainConversationBoardFindsTeamReportsThroughReadableIndex(t *testing.T)
 	if rangeQueries != 1 {
 		t.Fatalf("read %d boundary queries for one displayed row", rangeQueries)
 	}
+}
+
+func TestExecutorAttentionPreviewsLatestVisibleMainMessage(t *testing.T) {
+	db := boardDatabase(t)
+	actor := models.Waker{ID: util.New(), Name: "侧栏伙伴"}
+	if err := db.Create(&actor).Error; err != nil {
+		t.Fatal(err)
+	}
+	store := controllers.NewMainConversationController(db)
+	main, err := store.Ensure(t.Context(), "waker", actor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := []models.MainConversationMessage{
+		{ID: "older", ConversationID: main.ID, Sequence: 1, Role: "assistant", Content: "上一条"},
+		{ID: "latest", ConversationID: main.ID, Sequence: 2, Role: "user", Content: "用户\n新的交办", CreatedAt: 123},
+		{ID: "private", ConversationID: main.ID, Sequence: 3, Role: "user", DefaultConversation: true, Content: "仅在默认会话可见"},
+		{ID: "pending", ConversationID: main.ID, Sequence: 4, Role: "user", AdmissionPending: true, Content: "等待接纳"},
+		{ID: "removed", ConversationID: main.ID, Sequence: 5, Role: "assistant", RemovedAt: 125, Content: "已删除"},
+	}
+	if err := db.Create(&messages).Error; err != nil {
+		t.Fatal(err)
+	}
+	read := func(want models.MainConversationPreview) {
+		t.Helper()
+		value, err := callBoard(t, &workspace_attention.GetExecutorAttention{}, "?executorIds="+actor.ID, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview := value.(workspace_attention.ExecutorAttentionResponse).Resources[0].MainConversationPreview
+		if preview == nil || *preview != want {
+			t.Fatalf("preview = %+v, want %+v", preview, want)
+		}
+	}
+	read(models.MainConversationPreview{Text: "用户 新的交办", CreatedAt: 123})
+	if err := store.RemoveMessage(t.Context(), main, "latest"); err != nil {
+		t.Fatal(err)
+	}
+	read(models.MainConversationPreview{Text: "上一条", CreatedAt: messages[0].CreatedAt})
+	receipt := models.MainConversationMessage{
+		ID: "receipt", ConversationID: main.ID, Sequence: 6, Role: "assistant", CreatedAt: 130,
+		AutomaticTaskReceipts: []eventlog.AutomaticTaskReceipt{{Name: "检查待审核的 PR"}},
+	}
+	if err := db.Create(&receipt).Error; err != nil {
+		t.Fatal(err)
+	}
+	read(models.MainConversationPreview{Text: "检查待审核的 PR", CreatedAt: 130})
 }

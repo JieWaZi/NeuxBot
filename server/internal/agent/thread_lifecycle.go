@@ -426,9 +426,6 @@ func (l *ThreadLifecycle) openTurn(t *Turn, request ThreadRequest, closeFiles fu
 	if err != nil {
 		return err
 	}
-	l.mu.Lock()
-	conn, hot, effective, reader := state.connection, state.binding, state.effective, state.reader
-	l.mu.Unlock()
 	compatible := !request.ForceNew && request.Fork == nil && candidateBinding(stored, request.Connection.Account, cfg)
 	var action, reason string
 	defer func() {
@@ -450,12 +447,19 @@ func (l *ThreadLifecycle) openTurn(t *Turn, request ThreadRequest, closeFiles fu
 	processConfiguration := threadProcessConfiguration(request)
 	sharesHistoryScope := stored != nil && (stored.coreMemoryOwner() == "" || stored.coreMemoryOwner() == request.CoreMemoryOwner)
 	var replacementHandoff *NativeHandoff
-	if state.chatID != "" && sharesHistoryScope && request.Fork == nil && request.Connection.Account.Provider != stored.Session.Provider {
-		replacementHandoff, err = l.failedHandoffForReplacement(ctx, state.chatID, *stored)
+	if state.chatID != "" && sharesHistoryScope && request.Fork == nil {
+		replacementHandoff, err = l.settledHandoffForReplacement(ctx, state, *stored)
 		if err != nil {
 			return err
 		}
+		if replacementHandoff != nil && compatible {
+			compatible = false
+			newReason = "previous_handoff_settled"
+		}
 	}
+	l.mu.Lock()
+	conn, hot, effective, reader := state.connection, state.binding, state.effective, state.reader
+	l.mu.Unlock()
 	sameOwner := conn != nil && hot != nil && stored != nil && hot.Session == stored.Session && string(hot.Configuration) == string(stored.Configuration)
 	hotUsable := false
 	if sameOwner {
@@ -607,12 +611,21 @@ func (l *ThreadLifecycle) openTurn(t *Turn, request ThreadRequest, closeFiles fu
 		if missing && requiresResume {
 			return err
 		}
+		// A confirmed pre-open refusal leaves the current provider connection available.
+		replaceRejected := request.ReplaceRejectedSession && session.restoreRejected &&
+			errors.Is(err, status_error.RuntimeSessionRestoreFailed) && !requiresResume && ctx.Err() == nil
+		if (missing || replaceRejected) && handoffClaimed(stored.Handoff) {
+			checked, handoffErr := l.reconcileHandoff(ctx, state.chatID, *stored, nil)
+			if handoffErr == nil {
+				stored = &checked
+			} else if !errors.Is(handoffErr, status_error.ChatLogNativeOutcomePending) {
+				return handoffErr
+			}
+		}
 		if missing && handoffClaimed(stored.Handoff) {
 			return status_error.ChatLogNativeOutcomePending
 		}
-		// A confirmed pre-open refusal leaves the current provider connection available.
-		replaceRejected := request.ReplaceRejectedSession && session.restoreRejected &&
-			errors.Is(err, status_error.RuntimeSessionRestoreFailed) && stored.Handoff == nil && !requiresResume && ctx.Err() == nil
+		replaceRejected = replaceRejected && stored.Handoff == nil
 		if missing || replaceRejected {
 			action = "start"
 			fresh = true
@@ -635,7 +648,7 @@ func (l *ThreadLifecycle) openTurn(t *Turn, request ThreadRequest, closeFiles fu
 		Session:       NativeSessionKey{Provider: request.Connection.Account.Provider, Subject: request.Connection.Account.Subject, SessionID: session.ID},
 		Configuration: cfg,
 	}
-	if stored != nil && !sharesHistoryScope && binding.Session == stored.Session {
+	if stored != nil && (!sharesHistoryScope || replacementHandoff != nil) && binding.Session == stored.Session {
 		return status_error.RuntimeProtocolIncompatible
 	}
 	if compatible && !fresh {

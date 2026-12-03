@@ -3,6 +3,7 @@ package schedule
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -74,7 +75,7 @@ func (s *Service) saveConfiguration(ctx context.Context, wakerID, id string, rev
 		if config.ReportDestination == "" {
 			config.ReportDestination = constants.AutomaticReportDestinationMainConversation
 		}
-		if event.TrackDiscussion && (kind != constants.AutomaticTaskTargetKindWaker || config.ReportDestination != constants.AutomaticReportDestinationMainConversation) {
+		if event.TrackDiscussion && config.ReportDestination != constants.AutomaticReportDestinationMainConversation {
 			return SavedTask{}, status_error.BadRequest
 		}
 	} else if config.Event != nil {
@@ -96,7 +97,7 @@ func (s *Service) saveConfiguration(ctx context.Context, wakerID, id string, rev
 		member.Reasoning = strings.TrimSpace(member.Reasoning)
 	}
 	if config.ChannelID != "" && validate {
-		if config.ExecutorWakerID != "" || s.config.Channels == nil || s.config.Teams == nil {
+		if config.ExecutorWakerID != "" || s.config.Channels == nil {
 			return SavedTask{}, status_error.BadRequest
 		}
 		team, err := s.config.Channels.Get(ctx, config.ChannelID)
@@ -161,6 +162,11 @@ func (s *Service) saveConfiguration(ctx context.Context, wakerID, id string, rev
 		if config.ReportPolicy == "" {
 			config.ReportPolicy = task.ReportPolicy
 		}
+	}
+	if scopeWakerID == "" && task.WorkflowReportRecipient != nil && config.WorkflowReportRecipient == nil &&
+		config.ReportDestination == "" && config.ReportPolicy == task.ReportPolicy {
+		// 全局关闭回报时一并清除旧策略，已接纳运行继续使用其自己的快照。
+		config.ReportPolicy = ""
 	}
 	if err := s.validateWorkflowReportRecipient(ctx, scopeWakerID, task, config, validate); err != nil {
 		return SavedTask{}, err
@@ -287,16 +293,12 @@ func (s *Service) validateConfiguration(ctx context.Context, wakerID string, con
 	if config.WorkflowID != "" {
 		return s.validateWorkflowConfiguration(ctx, wakerID, config)
 	}
-	if config.ChannelID != "" {
-		if s.config.Channels == nil {
-			return status_error.AutomaticTaskServiceInvalid
-		}
-		team, err := s.config.Channels.Get(ctx, config.ChannelID)
+	if config.ChannelID != "" && !resolved {
+		worker, err := s.resolveTeamWorker(ctx, *config, true)
 		if err != nil {
 			return err
 		}
-		// 团队任务按当前负责人校验工作范围，不把创建时的负责人当作固定执行者。
-		wakerID = team.LeadWakerID
+		wakerID = worker.WakerID
 	}
 	if _, err := s.config.Wakers.Get(ctx, wakerID); err != nil {
 		return err
@@ -308,9 +310,6 @@ func (s *Service) validateConfiguration(ctx context.Context, wakerID string, con
 		project, err := s.config.Projects.Get(ctx, config.ProjectID)
 		if err != nil {
 			return err
-		}
-		if project.WakerID != wakerID {
-			return status_error.AutomaticTaskWorkspaceInvalid
 		}
 		directories, err := s.config.Projects.ListDirectories(ctx, project.ID)
 		if err != nil {
@@ -334,9 +333,8 @@ func (s *Service) validateConfiguration(ctx context.Context, wakerID string, con
 			return status_error.AutomaticTaskWorkspaceInvalid
 		}
 	}
-	if config.ChannelID != "" {
-		_, err := s.resolveTeamConfiguration(ctx, *config, resolved)
-		return err
+	if config.ChannelID != "" && !resolved {
+		return nil
 	}
 	return s.config.Executions.ValidateConfiguration(ctx, execution.ExecutionConfiguration{
 		Resolved: resolved, AccountID: config.AccountID, RuntimeID: config.RuntimeID, Model: config.Model, Reasoning: config.Reasoning, Fast: config.Fast, PermissionLevel: config.PermissionLevel,
@@ -405,61 +403,51 @@ func (s *Service) resolveWorkflowConfiguration(ctx context.Context, wakerID stri
 	return revision, err
 }
 
-// resolveTeamConfiguration 解析本次覆盖并保留已保存成员，返回可用于机会持久化的完整配置。
-func (s *Service) resolveTeamConfiguration(ctx context.Context, config models.AutomaticTaskConfiguration, resolved bool) ([]models.AutomaticTaskMemberConfiguration, error) {
-	if s.config.Channels == nil || s.config.Teams == nil || s.config.Threads == nil || s.config.TeamTasks == nil {
-		return nil, status_error.AutomaticTaskServiceInvalid
+// resolveTeamWorker 只解析负责人配置。保存规则时仍校验全部显式覆盖的成员身份。
+func (s *Service) resolveTeamWorker(ctx context.Context, config models.AutomaticTaskConfiguration, validateOverrides bool) (models.ChannelMember, error) {
+	var worker models.ChannelMember
+	if s.config.Channels == nil {
+		return worker, status_error.AutomaticTaskServiceInvalid
 	}
 	team, err := s.config.Channels.Get(ctx, config.ChannelID)
 	if err != nil {
-		return nil, err
+		return worker, err
 	}
 	members, err := s.config.Channels.ListMembers(ctx, team.ID)
 	if err != nil {
-		return nil, err
+		return worker, err
 	}
-	if len(members) < constants.ChannelMinimumMemberCount || len(members) > constants.ChannelMaximumMemberCount {
-		return nil, status_error.ChannelMemberCountInvalid
+	overrides := teamMemberOverrides(config)
+	if !validateOverrides {
+		overrides = slices.DeleteFunc(overrides, func(override channelservice.MemberExecutionConfigInput) bool {
+			return override.WakerID != team.LeadWakerID
+		})
 	}
-	members, err = channelservice.ApplyMemberConfigOverrides(members, teamMemberOverrides(config))
+	members, err = channelservice.ApplyMemberConfigOverrides(members, overrides)
 	if err != nil {
-		return nil, err
+		return worker, err
 	}
-	if resolved && len(config.MemberConfigs) != len(members) {
-		return nil, status_error.ChannelMemberCountInvalid
+	index := slices.IndexFunc(members, func(member models.ChannelMember) bool { return member.WakerID == team.LeadWakerID })
+	if index < 0 {
+		return worker, status_error.ChannelLeadInvalid
 	}
-	result := make([]models.AutomaticTaskMemberConfiguration, 0, len(members))
-	lead := false
-	for _, member := range members {
-		if _, err := s.config.Wakers.Get(ctx, member.WakerID); err != nil {
-			return nil, err
-		}
-		transport := constants.RuntimeConnectorTransportUnspecified
-		if member.WakerID == team.LeadWakerID {
-			lead = true
-			transport = constants.RuntimeConnectorTransportStreamableHTTP
-		}
-		memberResolved := true
-		for _, override := range config.MemberConfigs {
-			if override.WakerID == member.WakerID {
-				memberResolved = resolved
-				break
-			}
-		}
-		selection, err := s.config.Executions.ResolveConfiguration(ctx, execution.ExecutionConfiguration{Resolved: memberResolved, RuntimeID: member.RuntimeID, AccountID: member.AccountID, Model: member.Model, Reasoning: member.Reasoning, Fast: member.Fast, PermissionLevel: member.PermissionLevel, RequiredConnectorTransport: transport})
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, models.AutomaticTaskMemberConfiguration{WakerID: member.WakerID, RuntimeID: selection.RuntimeID,
-			AccountID: selection.AccountID, Model: selection.Model, Reasoning: selection.Reasoning, Fast: selection.Fast, PermissionLevel: selection.PermissionLevel})
+	worker = members[index]
+	resolved := !slices.ContainsFunc(overrides, func(override channelservice.MemberExecutionConfigInput) bool {
+		return override.WakerID == worker.WakerID
+	})
+	selection, err := s.config.Executions.ResolveConfiguration(ctx, execution.ExecutionConfiguration{
+		Resolved: resolved, RuntimeID: worker.RuntimeID, AccountID: worker.AccountID,
+		Model: worker.Model, Reasoning: worker.Reasoning, Fast: worker.Fast, PermissionLevel: worker.PermissionLevel,
+	})
+	if err != nil {
+		return worker, err
 	}
-	if !lead {
-		return nil, status_error.ChannelLeadInvalid
-	}
-	return result, nil
+	worker.RuntimeID, worker.AccountID, worker.Model = selection.RuntimeID, selection.AccountID, selection.Model
+	worker.Reasoning, worker.Fast, worker.PermissionLevel = selection.Reasoning, selection.Fast, selection.PermissionLevel
+	return worker, nil
 }
 
-// teamMemberOverrides 转换任务计划覆盖或已接纳的完整成员配置。
+// teamMemberOverrides 转换尚未接纳的规则覆盖。
 func teamMemberOverrides(config models.AutomaticTaskConfiguration) []channelservice.MemberExecutionConfigInput {
 	result := make([]channelservice.MemberExecutionConfigInput, 0, len(config.MemberConfigs))
 	for _, member := range config.MemberConfigs {

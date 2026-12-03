@@ -619,6 +619,8 @@ func (s *Service) executeBuiltin(ctx context.Context, run models.WorkflowRun, ef
 		if !allowed {
 			return nil, status_error.WorkflowCapabilityUnsupported
 		}
+		mainOutput := connectorID == constants.WorkflowMainOutputConnectorID && tool == constants.WorkflowMainOutputToolName
+		hostCall := connectorID == constants.IMBuiltinConnectorID || mainOutput
 		if connectorID == constants.IMBuiltinConnectorID && tool == constants.IMBuiltinToolName {
 			imInput, _ := input["input"].(map[string]any)
 			if imInput["action"] == constants.IMActionCreateDelivery {
@@ -652,7 +654,8 @@ func (s *Service) executeBuiltin(ctx context.Context, run models.WorkflowRun, ef
 				}
 				call = *item
 				existing = true
-				if (item.Status == constants.WorkflowStepStatusRunning || item.Status == constants.WorkflowStepStatusUnknown) && connectorID == constants.IMBuiltinConnectorID && s.imCall != nil {
+				if (item.Status == constants.WorkflowStepStatusRunning || item.Status == constants.WorkflowStepStatusUnknown) &&
+					(mainOutput || connectorID == constants.IMBuiltinConnectorID && s.imCall != nil) {
 					existing = false
 					return nil
 				}
@@ -676,9 +679,9 @@ func (s *Service) executeBuiltin(ctx context.Context, run models.WorkflowRun, ef
 		}
 		result := call.Result
 		failure := call.Failure
-		if !existing {
+		if !existing && !mainOutput {
 			var connector *models.MCPConnector
-			if connectorID != constants.IMBuiltinConnectorID {
+			if !hostCall {
 				if s.connectors == nil {
 					return nil, status_error.WorkflowCapabilityUnsupported
 				}
@@ -701,12 +704,13 @@ func (s *Service) executeBuiltin(ctx context.Context, run models.WorkflowRun, ef
 				}
 			}
 			var data any
-			if connectorID == constants.IMBuiltinConnectorID {
+			switch connectorID {
+			case constants.IMBuiltinConnectorID:
 				if s.imCall == nil {
 					return nil, status_error.WorkflowCapabilityUnsupported
 				}
 				data, err = s.imCall(ctx, run, call)
-			} else {
+			default:
 				data, err = mcpclient.Call(ctx, *connector, tool, input["input"])
 			}
 			if ctx.Err() != nil {
@@ -739,22 +743,36 @@ func (s *Service) executeBuiltin(ctx context.Context, run models.WorkflowRun, ef
 		}
 		var nextFrame *workflowdsl.MachineState
 		err = s.state.MutateEffect(ctx, run.ID, effect.ID, func(ctx context.Context, state *controllers.WorkflowRunState, current *models.WorkflowEffect) error {
+			callResult, callFailure := result, failure
+			if mainOutput && !existing {
+				// 主会话与工作流共用 SQLite。发言、步骤回执和帧推进一起提交。
+				data, err := s.mainOutputCall(ctx, state.Run, *current, call)
+				switch {
+				case err == nil:
+					value := workflowdsl.JSONValue(data)
+					callResult = &value
+				case util.HasStatusCode(err, status_error.WorkflowEffectFailed):
+					callFailure = failureFromError(err, boundary, data)
+				default:
+					return err
+				}
+			}
 			for index := range state.ActionCalls {
 				item := &state.ActionCalls[index]
 				if item.ID != call.ID {
 					continue
 				}
-				item.Result, item.Failure = result, failure
+				item.Result, item.Failure = callResult, callFailure
 				item.Status = constants.WorkflowStepStatusSucceeded
-				if failure != nil {
+				if callFailure != nil {
 					item.Status = constants.WorkflowStepStatusFailed
 				}
 			}
 			value := workflowdsl.JSONValue(nil)
-			if result != nil {
-				value = *result
+			if callResult != nil {
+				value = *callResult
 			}
-			candidate, err := applyBuiltinEffectToCopy(revision.Bundle, frame, *boundary, value, failure)
+			candidate, err := applyBuiltinEffectToCopy(revision.Bundle, frame, *boundary, value, callFailure)
 			if err != nil {
 				return err
 			}

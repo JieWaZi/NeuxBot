@@ -1,8 +1,12 @@
 import { useMutationState } from "@tanstack/react-query";
-import { useLayoutEffect } from "react";
-import type { GithubComJieWaZiNeuxBotServerApisChatsMessageRequest as ChatMessageRequest } from "@/shared/api/generated/types.gen";
+import { useLayoutEffect, useMemo } from "react";
+import type {
+  GithubComJieWaZiNeuxBotServerApisChatsMessageRequest as ChatMessageRequest,
+  SendMainConversationMessageData,
+} from "@/shared/api/generated/types.gen";
 import {
   conversationSubmissionKey,
+  type captureConversationCommand,
   type ConversationSubject,
   type PendingMainConversationInput,
   type PublicMessage,
@@ -13,12 +17,20 @@ type MainConversationSubmissionRequest = {
   message: ChatMessageRequest;
   submissionId: string;
   replyId?: string;
+  memberWakerId?: string;
   historySourceChatId?: string;
+  workspace?: Pick<
+    SendMainConversationMessageData["body"],
+    "projectId" | "workingDirectory" | "useManagedWorkspace"
+  >;
 };
 
 export type MainConversationSubmission = {
   request: MainConversationSubmissionRequest;
   preview?: PublicMessage;
+  signal?: AbortSignal;
+  publicCommand: ReturnType<typeof captureConversationCommand>;
+  sourceCommand?: ReturnType<typeof captureConversationCommand>;
 };
 
 // 预览由权威历史接管后，原请求的待确认状态与重试都不能再次补出该行。
@@ -39,6 +51,7 @@ export function pendingMainConversationMessage(
     role: "user",
     content: input.content,
     sourceChatId: input.workChatId,
+    memberWakerId: input.memberWakerId,
     replyToMessageId: input.replyToMessageId,
     createdAt: input.createdAt,
     failureCode: input.failureCode,
@@ -71,6 +84,7 @@ export async function mainConversationUserPreview(
   message: BotChatMessage,
   workChatId: string | undefined,
   replyId: string | undefined,
+  memberWakerId?: string,
 ): Promise<PublicMessage> {
   return {
     id: await mainConversationInputId(conversationId, submissionId),
@@ -79,6 +93,7 @@ export async function mainConversationUserPreview(
     content: message.content,
     createdAt: message.updatedAt,
     sourceChatId: workChatId,
+    memberWakerId,
     replyToMessageId: workChatId ? undefined : replyId,
     attachments: message.attachments?.map(({ name, mediaType }) => ({
       name,
@@ -90,6 +105,49 @@ export async function mainConversationUserPreview(
   };
 }
 
+function placeInputsBySendTime(rows: PublicMessage[], hasEarlier: boolean) {
+  const firstLoadedTime = rows.find((row) => row.sequence)?.createdAt;
+  const timeline: PublicMessage[] = [];
+  const inputs: PublicMessage[] = [];
+  let latestTime = 0;
+  for (const row of rows) {
+    const time = row.createdAt ?? 0;
+    const publishedAfterLaterMessages =
+      row.role === "user" && time > 0 && time < latestTime;
+    if (row.role !== "user" || (row.sequence && !publishedAfterLaterMessages)) {
+      timeline.push(row);
+      latestTime = Math.max(latestTime, time);
+    } else if (
+      row.sequence ||
+      !row.failureCode ||
+      !hasEarlier ||
+      firstLoadedTime === undefined ||
+      (row.createdAt ?? Infinity) >= firstLoadedTime
+    ) {
+      inputs.push(row);
+    }
+  }
+  if (timeline.length === rows.length) return rows;
+  // 排队中的输入和延迟公开的输入都沿用发送时间。其他消息沿用公开序号。
+  inputs.sort(
+    (left, right) =>
+      (left.createdAt ?? Infinity) - (right.createdAt ?? Infinity),
+  );
+  const ordered: PublicMessage[] = [];
+  let next = 0;
+  for (const row of timeline) {
+    while (next < inputs.length) {
+      const input = inputs[next];
+      if (!input || (input.createdAt ?? Infinity) >= (row.createdAt ?? 0))
+        break;
+      ordered.push(input);
+      next++;
+    }
+    ordered.push(row);
+  }
+  return [...ordered, ...inputs.slice(next)];
+}
+
 /** 同一提交的预览及回执只补足权威历史还未覆盖的内容。 */
 export function useMainConversationSubmissions(
   subject: ConversationSubject,
@@ -97,9 +155,14 @@ export function useMainConversationSubmissions(
   committed: PublicMessage[],
   hasEarlier: boolean,
   historyUpdates: number,
+  revokedAt: number,
+  defaultConversation = false,
 ) {
   const submissions = useMutationState({
-    filters: { mutationKey: conversationSubmissionKey(subject), exact: true },
+    filters: {
+      mutationKey: conversationSubmissionKey(subject, defaultConversation),
+      exact: true,
+    },
     select: (mutation) => {
       const { state } = mutation;
       const result =
@@ -126,7 +189,13 @@ export function useMainConversationSubmissions(
     const input = submission.mutation.state.variables as
       MainConversationSubmission | undefined;
     const row = input?.preview;
-    if (!input || !row?.id || row.conversationId !== conversationId) continue;
+    if (
+      !input ||
+      input.publicCommand.revokedAt !== revokedAt ||
+      !row?.id ||
+      row.conversationId !== conversationId
+    )
+      continue;
     const { request } = input;
     const receipt = submission.result?.receipt;
     const id = receipt?.id ?? row.id;
@@ -178,14 +247,16 @@ export function useMainConversationSubmissions(
   useLayoutEffect(() => {
     for (const request of confirmed) coveredByHistory.add(request);
   });
-  return {
-    messages:
-      changed && messages
-        ? [...messages.values()].sort(
-            (left, right) =>
-              (left.sequence ?? Infinity) - (right.sequence ?? Infinity),
-          )
-        : committed,
-    pendingMainInputs,
-  };
+  const rows =
+    changed && messages
+      ? [...messages.values()].sort(
+          (left, right) =>
+            (left.sequence ?? Infinity) - (right.sequence ?? Infinity),
+        )
+      : committed;
+  const timeline = useMemo(
+    () => placeInputsBySendTime(rows, hasEarlier),
+    [rows, hasEarlier],
+  );
+  return { messages: timeline, pendingMainInputs };
 }

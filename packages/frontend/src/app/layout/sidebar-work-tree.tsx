@@ -1,159 +1,224 @@
 import { ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { useId, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useLocation } from "react-router-dom";
-import { useWorkTicketActivity } from "@/modules/chat/api/work-ticket-activity";
+import { useLocation } from "react-router-dom";
+import { ChatHistoryNavigationRow } from "@/modules/chat";
+import {
+  useWorkTicketActivity,
+  type WorkTicketActivity,
+} from "@/modules/chat/api/work-ticket-activity";
 import { cn } from "@/shared/lib/cn";
 import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
-import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
+import { Button } from "@/shared/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
+import { SidebarWorkLayout } from "./sidebar-work-motion";
+
+const visibleWorkStates = new Set([
+  "running",
+  "waiting_approval",
+  "waiting_input",
+]);
+
+export function sidebarOwnsWork(
+  row: WorkTicketActivity,
+  kind: "waker" | "team",
+  id: string,
+) {
+  if (!row.parentTicketId) return true;
+  if (row.workSubjectId)
+    return row.workSubjectType === kind && row.workSubjectId === id;
+  return kind === "waker" && row.received && row.executorWakerId === id;
+}
+
+export function sidebarWorkHref(row: WorkTicketActivity) {
+  const owner = row.workSubjectType;
+  if (
+    row.workChatId &&
+    row.workSubjectId &&
+    (owner === "waker" || owner === "team")
+  ) {
+    return mainConversationHref({
+      kind: owner,
+      id: row.workSubjectId,
+      conversationId: row.workConversationId,
+      workChatId: row.workChatId,
+    });
+  }
+  const source = row.sourceSubjectType;
+  if (
+    !row.parentTicketId &&
+    row.sourceMessageId &&
+    row.sourceSubjectId &&
+    (source === "waker" || source === "team")
+  ) {
+    return mainConversationHref({
+      kind: source,
+      id: row.sourceSubjectId,
+      conversationId: row.sourceConversationId,
+      messageId: row.sourceMessageId,
+    });
+  }
+}
 
 export function SidebarWorkTree({
   kind,
   id,
+  active = true,
+  captureLayout,
+  renderOwner,
   search = "",
-  searchScopeKeys,
   sourceName,
 }: {
   kind: "waker" | "team";
   id: string;
+  active?: boolean;
+  captureLayout?: () => (() => void) | undefined;
+  renderOwner?: (disclosure: ReactElement | null) => ReactElement;
   search?: string;
-  searchScopeKeys?: ReadonlySet<string>;
   sourceName?: (key: string) => string | undefined;
 }) {
   const { t } = useTranslation("common");
   const { pathname, search: routeSearch } = useLocation();
-  const { data = [] } = useWorkTicketActivity(kind, id);
-  const [opened, setOpened] = useState(false);
-  const needle = search.trim().toLocaleLowerCase();
-  const rows = data.filter((row) => {
-    if (!needle) return true;
-    const sourceKey = `${row.sourceSubjectType}:${row.sourceSubjectId}`;
-    return (
-      (!row.received || !searchScopeKeys?.has(sourceKey)) &&
-      Boolean(
-        row.title?.toLocaleLowerCase().includes(needle) ||
-        sourceName?.(sourceKey)?.toLocaleLowerCase().includes(needle),
-      )
-    );
+  const { data = [] } = useWorkTicketActivity(kind, id, active, {
+    sidebar: true,
   });
-  if (!rows.length) return null;
-  const present = new Map(rows.map((row) => [row.ticketId, row]));
-  const rootRows = rows.filter(
-    (row) => !row.parentTicketId || !present.has(row.parentTicketId),
+  const [collapsedTickets, setCollapsedTickets] =
+    useState<ReadonlySet<string>>();
+  const treeId = useId();
+  const needle = search.trim().toLocaleLowerCase();
+  const includesSearch = (value?: string) =>
+    Boolean(value?.toLocaleLowerCase().includes(needle));
+  const requesterName = (row: WorkTicketActivity) =>
+    sourceName?.(
+      row.parentTicketId && row.senderWakerId
+        ? `waker:${row.senderWakerId}`
+        : `${row.sourceSubjectType}:${row.sourceSubjectId}`,
+    );
+  const rows = data
+    .filter((row) => {
+      if (!row.ticketId || !row.state || !visibleWorkStates.has(row.state))
+        return false;
+      // 发出的委派由原交办时间线展示，左栏只在实际接收主体下挂一条工作记录。
+      if (!sidebarOwnsWork(row, kind, id)) return false;
+      return (
+        !needle ||
+        includesSearch(row.title) ||
+        includesSearch(requesterName(row))
+      );
+    })
+    .toSorted(
+      (first, second) => (second.createdAt ?? 0) - (first.createdAt ?? 0),
+    );
+  const ticketIds = rows.flatMap(({ ticketId }) =>
+    ticketId ? [ticketId] : [],
   );
-  const ordered: { row: (typeof rows)[number]; level: number }[] = [];
-  const visited = new Set<string>();
-  const append = (row: (typeof rows)[number], level: number) => {
-    if (!row.ticketId || visited.has(row.ticketId)) return;
-    visited.add(row.ticketId);
-    ordered.push({ row, level });
-    for (const child of rows) {
-      if (child.parentTicketId === row.ticketId) append(child, level + 1);
-    }
-  };
-  for (const row of rootRows) append(row, 0);
-  for (const row of rows) append(row, 0);
+  const opened =
+    !collapsedTickets || ticketIds.some((id) => !collapsedTickets.has(id));
+  if (collapsedTickets && opened) setCollapsedTickets(undefined);
+  if (!rows.length && !renderOwner) return null;
+  const showRows = !renderOwner || (opened && rows.length > 0);
+  const animateEntry = renderOwner && active && showRows;
+  const disclosureLabel = t(
+    opened
+      ? "partnerNavigation.collapseSidebarWork"
+      : "partnerNavigation.expandSidebarWork",
+  );
+  const disclosure =
+    renderOwner && rows.length ? (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={disclosureLabel}
+            aria-expanded={opened}
+            aria-controls={treeId}
+            onClick={() =>
+              setCollapsedTickets(opened ? new Set(ticketIds) : undefined)
+            }
+          >
+            <ChevronDown
+              aria-hidden="true"
+              strokeWidth={1.5}
+              className={cn(
+                "duration-quick ease-ui transition-transform motion-reduce:transition-none",
+                !opened && "-rotate-90",
+              )}
+            />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{disclosureLabel}</TooltipContent>
+      </Tooltip>
+    ) : null;
   return (
-    <div className="min-w-0 pr-1 pl-4">
-      {!needle ? (
-        <button
-          type="button"
-          aria-expanded={opened}
-          onClick={() => setOpened(!opened)}
-          className="focus-visible:ring-ring text-content-muted type-caption hover:bg-surface-subtle flex w-full items-center gap-1 rounded-sm px-2 py-1 text-left focus-visible:ring-2"
-        >
-          <ChevronDown
-            aria-hidden="true"
-            strokeWidth={1.5}
-            className={cn(
-              "size-icon-sm duration-quick ease-ui transition-transform motion-reduce:transition-none",
-              !opened && "-rotate-90",
-            )}
-          />
-          {t("partnerNavigation.sidebarWork")}
-        </button>
-      ) : null}
-      {opened || needle ? (
-        <ul className="space-y-0.5">
-          {ordered.map(({ row, level }) => {
-            const owner = row.workSubjectType;
-            const source = row.sourceSubjectType;
-            const href =
-              row.workChatId &&
-              row.workSubjectId &&
-              (owner === "waker" || owner === "team")
-                ? mainConversationHref({
-                    kind: owner,
-                    id: row.workSubjectId,
-                    workChatId: row.workChatId,
-                  })
-                : !row.received &&
-                    row.sourceMessageId &&
-                    row.sourceSubjectId &&
-                    (source === "waker" || source === "team")
-                  ? mainConversationHref({
-                      kind: source,
-                      id: row.sourceSubjectId,
-                      messageId: row.sourceMessageId,
-                    })
-                  : undefined;
-            const rowClass =
-              "type-caption focus-visible:ring-ring min-h-row-compact grid min-w-0 grid-cols-[var(--spacing-icon-sm)_minmax(0,1fr)_auto] items-center gap-1.5 rounded-sm px-2 focus-visible:ring-2";
-            const label = row.title || t("chatNavigation.unnamedChat");
-            const state = row.state ?? "pending";
-            const content = (
-              <>
-                <RuntimeCliIcon
-                  runtimeId={row.runtimeId}
-                  size={14}
-                  className="size-icon-sm"
-                />
-                <span className="truncate" title={label}>
-                  {label}
-                  {row.received ? (
-                    <span className="text-content-muted ml-1">
-                      {t("partnerNavigation.sidebarReceived", {
-                        name:
-                          sourceName?.(`${source}:${row.sourceSubjectId}`) ||
-                          t("partnerNavigation.sidebarUnknownSource"),
-                      })}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="text-content-muted whitespace-nowrap">
-                  {t(`partnerNavigation.sidebarWorkStates.${state}`, {
-                    defaultValue: state,
-                  })}
-                </span>
-              </>
-            );
-            return (
-              <li
-                key={row.ticketId}
-                style={{ paddingInlineStart: Math.min(level, 4) * 8 }}
-              >
-                {href ? (
-                  <Link
-                    to={href}
-                    aria-current={
-                      href === pathname + routeSearch ? "page" : undefined
-                    }
+    <SidebarWorkLayout
+      capture={captureLayout}
+      visible={active && opened}
+      ticketIds={ticketIds}
+    >
+      {renderOwner && (
+        <div data-sidebar-work-motion-row>{renderOwner(disclosure)}</div>
+      )}
+      <div
+        id={treeId}
+        data-state={showRows ? "open" : "closed"}
+        aria-hidden={!showRows}
+        inert={!showRows}
+        className={cn(
+          "group/work-list duration-standard ease-ui grid min-w-0 transition-[grid-template-rows,opacity] motion-reduce:transition-none [&[inert]_[data-history-status]]:[animation-play-state:paused]",
+          showRows
+            ? "grid-rows-[1fr] opacity-100"
+            : "grid-rows-[0fr] opacity-0",
+        )}
+      >
+        {/* 展开后允许已有行从列表当前边界外的旧位置滑入。 */}
+        <div className="min-h-0 overflow-hidden group-data-[state=open]/work-list:overflow-visible motion-safe:transition-[overflow] motion-safe:transition-discrete motion-safe:duration-0 motion-safe:group-data-[state=open]/work-list:delay-(--duration-standard)">
+          <ul className={cn("space-y-0.5", renderOwner && "pt-1 pr-1 pl-4")}>
+            {rows.map((row) => {
+              const href = sidebarWorkHref(row);
+              const label = row.title || t("chatNavigation.unnamedChat");
+              const requester = row.parentTicketId
+                ? requesterName(row)
+                : undefined;
+              return (
+                <li
+                  key={row.ticketId}
+                  data-sidebar-work-motion-row
+                  className={cn(
+                    "grid grid-rows-[1fr]",
+                    animateEntry &&
+                      "duration-standard ease-ui motion-safe:transition-[grid-template-rows] motion-safe:starting:grid-rows-[0fr]",
+                  )}
+                >
+                  <div
                     className={cn(
-                      rowClass,
-                      "hover:bg-surface-subtle",
-                      href === pathname + routeSearch && "bg-surface-panel",
+                      "min-h-0 overflow-hidden",
+                      animateEntry &&
+                        "duration-standard ease-ui origin-bottom-left motion-safe:transition-[opacity,translate,scale] motion-safe:starting:-translate-x-1 motion-safe:starting:translate-y-1 motion-safe:starting:scale-95 motion-safe:starting:opacity-0",
                     )}
                   >
-                    {content}
-                  </Link>
-                ) : (
-                  <span className={rowClass}>{content}</span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-    </div>
+                    <ChatHistoryNavigationRow
+                      active={href === pathname + routeSearch}
+                      title={label}
+                      href={href}
+                      runtimeId={row.runtimeId}
+                      status={row.state ?? "pending"}
+                      description={
+                        requester
+                          ? t("partnerNavigation.sidebarReceived", {
+                              name: requester,
+                            })
+                          : undefined
+                      }
+                    />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </div>
+    </SidebarWorkLayout>
   );
 }

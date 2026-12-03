@@ -475,6 +475,9 @@ func (s *Service) boundedResourceItems(ctx context.Context, definitionID, kind s
 		return []map[string]any{{
 			"id": constants.IMBuiltinConnectorID, "name": "IM delivery", "toolName": constants.IMBuiltinToolName,
 			"description": "The workflow runner delivers messages and files through this built-in action. No MCP connector is required.",
+		}, {
+			"id": constants.WorkflowMainOutputConnectorID, "name": "Main conversation output", "toolName": constants.WorkflowMainOutputToolName,
+			"description": "Publish a workflow step to its frozen main conversation, or stage its text for the final workflow conclusion.",
 		}}, nil
 	case "functionLanguages", "scriptLanguages":
 		pythonPath, pythonErr := resolvePython()
@@ -632,15 +635,31 @@ func (s *Service) resourceItemsPage(ctx context.Context, definitionID, kind, cur
 		}
 		return map[string]any{"kind": kind, "items": items, "nextCursor": next}, nil
 	}
-	if kind == "projects" {
-		definition, err := s.store.GetDefinition(ctx, definitionID)
+	if kind == "teams" {
+		if s.channels == nil {
+			return map[string]any{"kind": kind, "items": items, "nextCursor": next}, nil
+		}
+		values, err := s.channels.List(ctx, "", limit+1, offset)
 		if err != nil {
+			return nil, err
+		}
+		if len(values) > limit {
+			next = strconv.Itoa(offset + limit)
+			values = values[:limit]
+		}
+		for _, value := range values {
+			items = append(items, map[string]any{"id": value.ID, "name": value.Name, "description": value.Description})
+		}
+		return map[string]any{"kind": kind, "items": items, "nextCursor": next}, nil
+	}
+	if kind == "projects" {
+		if _, err := s.store.GetDefinition(ctx, definitionID); err != nil {
 			return nil, err
 		}
 		if s.projects == nil {
 			return map[string]any{"kind": kind, "items": items, "nextCursor": next}, nil
 		}
-		values, err := s.projects.ListByWaker(ctx, definition.CreationWakerID, "", limit+1, offset)
+		values, err := s.projects.List(ctx, "", nil, limit+1, offset)
 		if err != nil {
 			return nil, err
 		}

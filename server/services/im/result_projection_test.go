@@ -52,12 +52,12 @@ func TestResultProjectionBoundsLongReplyAndContinues(t *testing.T) {
 	chats.origins["long"] = link.ID
 	chats.origins["follow-up"] = link.ID
 	chats.events[link.ChatID] = []chat.PublicEvent{
-		{Sequence: 1, Type: constants.ChatEventTypeExecutionFailed, ExecutionID: "long", ErrorCode: "RuntimeUnavailable"},
+		{Sequence: 1, Type: constants.ChatEventTypeExecutionFailed, ExecutionID: "long", ExecutionStatus: constants.ExecutionStatusFailed, ErrorCode: "RuntimeUnavailable"},
 		{Sequence: 2, Type: constants.ChatEventTypeExecutionCompleted, ExecutionID: "follow-up"},
 	}
 	chats.messages[link.ChatID] = []messageview.Message{
-		{ExecutionID: "long", Role: constants.MessageRoleAssistant, Content: longBody},
-		{ExecutionID: "follow-up", Role: constants.MessageRoleAssistant, Content: "next answer"},
+		{ID: "long", ExecutionID: "long", Role: constants.MessageRoleAssistant, Content: longBody},
+		{ID: "follow-up", ExecutionID: "follow-up", Role: constants.MessageRoleAssistant, Content: "next answer"},
 	}
 	service.projectResults(projection)
 	assertProjectionPreview(t, service, "result:"+link.ID+":long", longBody, "RuntimeUnavailable")
@@ -78,6 +78,36 @@ func TestResultProjectionBoundsLongReplyAndContinues(t *testing.T) {
 	}
 	if _, err := service.CreateDelivery(ctx, DeliveryRequest{RequestID: "explicit-too-long", TargetID: link.BindingID, Content: longBody}); !hasCode(err, status_error.IMConfigurationInvalid) {
 		t.Fatalf("explicit delivery accepted a body above the limit: %v", err)
+	}
+}
+
+func TestResultProjectionRetriesMissingExactReply(t *testing.T) {
+	service, _, _ := newIMFixture(t)
+	ctx := t.Context()
+	link := models.IMConversationLink{ID: "missing-exact-result", BindingID: "b", ChatID: "reply-chat"}
+	if err := service.config.Store.SaveLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	chats, projection := prepareScheduledProjection(t, service)
+	chats.complete(link, 1)
+	reply := chats.messages[link.ChatID][0]
+	chats.messages[link.ChatID] = []messageview.Message{{ID: "other-execution", Role: constants.MessageRoleAssistant, Content: "unrelated answer"}}
+	service.projectResults(projection)
+	current, err := service.config.Store.ProjectionLink(ctx, link.ID)
+	if err != nil || current.EventCursor != 0 {
+		t.Fatalf("missing exact reply advanced the checkpoint: %+v, %v", current, err)
+	}
+	if _, found, err := service.config.Store.FindDelivery(ctx, "result:"+link.ID+":"+reply.ID); err != nil || found {
+		t.Fatalf("missing exact reply created a delivery: found=%t, %v", found, err)
+	}
+
+	chats.messages[link.ChatID] = append(chats.messages[link.ChatID], reply)
+	service.projectResults(projection)
+	service.projectResults(projection)
+	assertProjectedExecution(t, service, link)
+	deliveries, total, err := service.config.Store.Deliveries(ctx, constants.IMDeliveryStateUnspecified, 20, 0)
+	if err != nil || total != 1 || len(deliveries) != 1 || deliveries[0].Content != reply.Content {
+		t.Fatalf("replayed result did not preserve the exact reply: %+v, total=%d, %v", deliveries, total, err)
 	}
 }
 
@@ -156,6 +186,41 @@ func TestResultProjectionCatchesBeforeStartAndAfterLinkCommit(t *testing.T) {
 	}
 	service.projectResults(projection)
 	assertProjectedExecution(t, service, attached)
+}
+
+func TestResultProjectionIsolatesUnreadableReportCheckpoint(t *testing.T) {
+	service, db, _ := newIMFixture(t)
+	ctx := t.Context()
+	team := models.IMConversationLink{ID: "a-team", BindingID: "b", ChatID: "team-chat", ThreadID: "team-thread"}
+	standard := models.IMConversationLink{ID: "z-standard", BindingID: "b", ChatID: "standard-chat"}
+	for _, link := range []models.IMConversationLink{team, standard} {
+		if err := service.config.Store.SaveLink(ctx, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&models.IMConversationLink{}).Where("id = ?", link.ID).Update("pending_report_ids", "broken").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	chats, projection := prepareScheduledProjection(t, service)
+	service.config.Teams = scheduledProjectionTeam{}
+	chats.complete(team, 1)
+	chats.complete(standard, 1)
+	service.projectResults(projection)
+	assertProjectedExecution(t, service, standard)
+	for _, link := range []models.IMConversationLink{team, standard} {
+		var raw string
+		if err := db.Model(&models.IMConversationLink{}).Where("id = ?", link.ID).Pluck("pending_report_ids", &raw).Error; err != nil || raw != "broken" {
+			t.Fatalf("unreadable original checkpoint was overwritten: link=%s raw=%q error=%v", link.ID, raw, err)
+		}
+	}
+	if _, found, err := service.config.Store.FindDelivery(ctx, "result:"+team.ID+":"+team.ID+"-execution"); err != nil || found {
+		t.Fatalf("team projection processed an unreadable checkpoint: found=%v err=%v", found, err)
+	}
+	if err := db.Model(&models.IMConversationLink{}).Where("id = ?", team.ID).Update("pending_report_ids", "[]").Error; err != nil {
+		t.Fatal(err)
+	}
+	service.projectResults(projection)
+	assertProjectedExecution(t, service, team)
 }
 
 func TestResultProjectionSweepAdvancesDuringRepeatedRecoveryHints(t *testing.T) {
@@ -305,7 +370,7 @@ func TestResultProjectionPublishesMemberInteractionAndSettlesPendingReport(t *te
 	emitProjectionChange(t, service, events.Resource{Kind: "chat", ID: member.ChatID})
 	service.projectResults(projection)
 	assertProjectionDelivery(t, service, "approval:"+link.ID+":"+member.ChatID+":member-approval", link.ID)
-	pending, err := service.config.Store.Link(ctx, link.ID)
+	pending, err := service.config.Store.ProjectionLink(ctx, link.ID)
 	if err != nil || !reflect.DeepEqual(pending.PendingReportIDs, []string{notice.ID}) {
 		t.Fatalf("undecided report was not checkpointed: %+v, %v", pending, err)
 	}
@@ -313,10 +378,17 @@ func TestResultProjectionPublishesMemberInteractionAndSettlesPendingReport(t *te
 	if consumed, err := service.config.TeamTasks.ConsumePendingNotification(ctx, notice.ID, 1); err != nil || !consumed {
 		t.Fatalf("set direct delivery decision: %v, %v", consumed, err)
 	}
+	chats.messages[link.ChatID] = nil
+	service.projectResults(projection)
+	pending, err = service.config.Store.ProjectionLink(ctx, link.ID)
+	if err != nil || !reflect.DeepEqual(pending.PendingReportIDs, []string{notice.ID}) {
+		t.Fatalf("report without its original message was discarded: %+v, %v", pending, err)
+	}
+	chats.messages[link.ChatID] = []messageview.Message{report}
 	service.projectResults(projection)
 	assertProjectionDelivery(t, service, "member-result:"+link.ID+":"+notice.ID, link.ID)
 	assertProjectionPreview(t, service, "member-result:"+link.ID+":"+notice.ID, report.Content, "")
-	pending, err = service.config.Store.Link(ctx, link.ID)
+	pending, err = service.config.Store.ProjectionLink(ctx, link.ID)
 	if err != nil || len(pending.PendingReportIDs) != 0 || pending.EventCursor != 1 {
 		t.Fatalf("processed report remained pending or advanced the event cursor: %+v, %v", pending, err)
 	}
@@ -362,7 +434,7 @@ func TestResultProjectionSettlesAbandonedReportsAndKeepsLateNotification(t *test
 		t.Fatal(err)
 	}
 	service.projectResults(projection)
-	updated, err := service.config.Store.Link(ctx, link.ID)
+	updated, err := service.config.Store.ProjectionLink(ctx, link.ID)
 	if err != nil || updated.EventCursor != 4 || !reflect.DeepEqual(updated.PendingReportIDs, []string{"awaiting", "notified"}) {
 		t.Fatalf("projection kept abandoned reports or dropped a live attempt: %+v %v", updated, err)
 	}
@@ -379,7 +451,7 @@ func TestResultProjectionSettlesAbandonedReportsAndKeepsLateNotification(t *test
 	recovered.setActive(true)
 	defer recovered.close()
 	service.projectResults(recovered)
-	updated, err = service.config.Store.Link(ctx, link.ID)
+	updated, err = service.config.Store.ProjectionLink(ctx, link.ID)
 	if err != nil || !reflect.DeepEqual(updated.PendingReportIDs, []string{"awaiting", "notified"}) {
 		t.Fatalf("pending notification was discarded after restarting projection: %+v %v", updated, err)
 	}
@@ -457,7 +529,7 @@ func (c *scheduledProjectionChats) complete(link models.IMConversationLink, sequ
 	c.events[link.ChatID] = append(c.events[link.ChatID], chat.PublicEvent{
 		Sequence: sequence, Type: constants.ChatEventTypeExecutionCompleted, ExecutionID: executionID,
 	})
-	c.messages[link.ChatID] = []messageview.Message{{ExecutionID: executionID, Role: constants.MessageRoleAssistant, Content: "answer"}}
+	c.messages[link.ChatID] = []messageview.Message{{ID: executionID, ExecutionID: executionID, Role: constants.MessageRoleAssistant, Content: "answer"}}
 	c.origins[executionID] = link.ID
 }
 
@@ -493,8 +565,13 @@ func (c *scheduledProjectionChats) ReadExecution(_ context.Context, chatID, exec
 	return models.Execution{ID: executionID, ChatID: chatID, IMReplyLinkID: c.origins[executionID]}, nil
 }
 
-func (c *scheduledProjectionChats) ReadMessageHistory(_ context.Context, chatID string, _ int64, _ int) (chat.MessageHistoryPage, error) {
-	return chat.MessageHistoryPage{Resources: c.messages[chatID]}, nil
+func (c *scheduledProjectionChats) PublicReadingMessage(_ context.Context, chatID, messageID string) (*messageview.Message, error) {
+	for _, message := range c.messages[chatID] {
+		if message.ID == messageID {
+			return &message, nil
+		}
+	}
+	return nil, nil
 }
 
 func (c *scheduledProjectionChats) GetChatSummary(_ context.Context, chatID string) (chat.ChatSummary, error) {
@@ -596,8 +673,11 @@ func (c replyProjectionChats) ReadExecution(_ context.Context, chatID, id string
 	return models.Execution{ID: id, ChatID: chatID, IMReplyLinkID: c.replyLinkID}, nil
 }
 
-func (replyProjectionChats) ReadMessageHistory(context.Context, string, int64, int) (chat.MessageHistoryPage, error) {
-	return chat.MessageHistoryPage{Resources: []messageview.Message{{ExecutionID: "completed", Role: constants.MessageRoleAssistant, Content: "answer"}}}, nil
+func (replyProjectionChats) PublicReadingMessage(_ context.Context, _, messageID string) (*messageview.Message, error) {
+	if messageID != "completed" {
+		return nil, nil
+	}
+	return &messageview.Message{ID: "completed", ExecutionID: "completed", Role: constants.MessageRoleAssistant, Content: "answer"}, nil
 }
 
 func (replyProjectionChats) GetChatSummary(context.Context, string) (chat.ChatSummary, error) {
@@ -653,7 +733,8 @@ func TestResultProjectionSkipsDeletedChatWithoutChangingDeliveryHistory(t *testi
 			t.Errorf("第 %d 轮结果同步仍将已删除对话作为可重试错误: %v", tick+1, err)
 		}
 	}
-	retained, err := service.config.Store.Link(ctx, link.ID)
+	var retained models.IMConversationLink
+	err = db.Where("id = ?", link.ID).First(&retained).Error
 	if err != nil || retained.ChatID != link.ChatID || retained.EventCursor != link.EventCursor || !reflect.DeepEqual(retained.PendingReportIDs, link.PendingReportIDs) {
 		t.Fatalf("已删除会话的关联或投递游标被改写: %+v %v", retained, err)
 	}

@@ -3,12 +3,13 @@ import type {
   GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeOption as Runtime,
 } from "@/shared/api/generated/types.gen";
 import {
+  defaultNewChatPermission,
   permissionLevels,
   supportedPermissionLevels,
   type PermissionLevel,
 } from "@/shared/lib/runtime-permissions";
 
-/** 看板的默认意图与模型能力分开；缺少目录时仍允许用户收紧权限。 */
+/** 新会话的权限默认值与模型能力提示分开。 */
 export function resolveNewChatExecution({
   runtime,
   accountId,
@@ -17,7 +18,6 @@ export function resolveNewChatExecution({
   reasoning,
   partnerDefault,
   permission,
-  configuredPermission,
 }: {
   runtime?: Runtime;
   accountId: string;
@@ -26,7 +26,6 @@ export function resolveNewChatExecution({
   reasoning?: string;
   partnerDefault?: { model?: string; reasoning?: string };
   permission?: PermissionLevel;
-  configuredPermission: PermissionLevel;
 }) {
   const usesRuntimeAccount =
     accountId === (runtime?.defaultAccountId || "system");
@@ -47,18 +46,10 @@ export function resolveNewChatExecution({
       ? knownPermissions
       : new Set<PermissionLevel>([
           "default",
-          "full-access",
-          configuredPermission,
+          defaultNewChatPermission,
           ...(permission ? [permission] : []),
         ]);
-  const selectedPermission =
-    permission ??
-    (!knownPermissions.size || knownPermissions.has("full-access")
-      ? "full-access"
-      : knownPermissions.has(configuredPermission)
-        ? configuredPermission
-        : (permissionLevels.find((level) => knownPermissions.has(level)) ??
-          configuredPermission));
+  const selectedPermission = permission ?? defaultNewChatPermission;
 
   return {
     model: selectedModel,
@@ -72,7 +63,6 @@ export function resolveNewChatExecution({
     reasoningOptions: option?.reasoningOptions ?? [],
     permission: selectedPermission,
     permissionOptions,
-    permissionKnown: knownPermissions.size > 0,
     permissionUnsupported:
       knownPermissions.size > 0 && !knownPermissions.has(selectedPermission),
   };

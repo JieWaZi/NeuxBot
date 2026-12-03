@@ -12,12 +12,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agent "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/messageview"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/acp-go/pkg/acpmeta"
 	"gorm.io/gorm"
 )
@@ -262,7 +264,7 @@ func TestNativeOutcomeReconcilesEitherArrivalOrder(t *testing.T) {
 	}
 }
 
-func TestNativeTerminalRecoveryRebuildsLegacyAdapterLocator(t *testing.T) {
+func TestNativeTerminalRecoveryRebuildsRemovedAdapterLocators(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t, t.TempDir())
 	session := agent.NativeSessionKey{Provider: "codex", Subject: "account", SessionID: "native"}
@@ -277,12 +279,12 @@ func TestNativeTerminalRecoveryRebuildsLegacyAdapterLocator(t *testing.T) {
 	if err := s.CommitNativeResult(ctx, result); err != nil {
 		t.Fatal(err)
 	}
-	// Earlier derived indexes did not record terminal-to-adapter lookups. Keep authority unchanged.
+	// Rebuild the derived adapter lookups without changing the authority.
 	if err := s.indexes.with(ctx, func(db *gorm.DB) error {
-		if err := db.Exec("UPDATE conversation_positions SET consumed_adapter = NULL WHERE kind = ?", indexNativeTerminal).Error; err != nil {
+		if err := db.Where("stream > 0").Delete(&nativeConsumptionLocator{}).Error; err != nil {
 			return err
 		}
-		return db.Exec("UPDATE conversation_streams SET native_consumption_indexed = false").Error
+		return db.Exec("UPDATE conversation_streams SET native_inputs_indexed = false").Error
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -301,6 +303,67 @@ func TestNativeTerminalRecoveryRebuildsLegacyAdapterLocator(t *testing.T) {
 	}
 	if _, err := s.ReadNativeResultForInput(ctx, input); !errors.Is(err, status_error.ChatLogCorrupted) {
 		t.Fatalf("accepted ambiguous native consumption: %v", err)
+	}
+}
+
+func TestNativeTerminalRecoveryRestoresEveryConsumedInput(t *testing.T) {
+	for _, recoverSteeringFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("steering_first_%t", recoverSteeringFirst), func(t *testing.T) {
+			ctx := t.Context()
+			root := t.TempDir()
+			s := openTestStore(t, root)
+			session := agent.NativeSessionKey{Provider: "codex", Subject: "account", SessionID: "native"}
+			key := agent.NativeResultKey{Session: session, InvocationID: "turn"}
+			first := agent.HostInput{HostInvocationID: "execution", AdapterInputID: "original", Session: session,
+				ExecutionID: "execution", AssistantMessageID: "execution"}
+			extra := agent.HostInput{HostInvocationID: "steering", AdapterInputID: "addition", Session: session, ExecutionID: "execution",
+				SteeredMessage: &agent.ChatFact{Type: constants.ChatEventTypeUserMessageCreated, MessageID: "added-message", ExecutionID: "execution",
+					Data: json.RawMessage(`{"role":"user","content":"also include this"}`)}}
+			writeBatch(t, s, "admit", 0, fact(constants.ChatEventTypeCreated, "", ""),
+				agent.ConversationChange{Binding: &agent.NativeBinding{Session: session}},
+				agent.ConversationChange{Input: &first}, agent.ConversationChange{Input: &extra})
+			terminal := agent.NativeResult{Key: key, Turn: acpmeta.NativeTurn{InvocationID: key.InvocationID, Origin: acpmeta.NativeTurnOriginHost,
+				Status: acpmeta.NativeTurnCompleted, ConsumedInputIDs: []string{first.AdapterInputID, extra.AdapterInputID}},
+				FinalMessage: &agent.NativeFinalMessage{ID: "answer", Text: "answer to both"}}
+			if err := s.CommitNativeResult(ctx, terminal); err != nil {
+				t.Fatal(err)
+			}
+			s.Close()
+			s = openTestStore(t, root)
+			threads := agent.NewThreadLifecycle(nil, s)
+			if recoverSteeringFirst {
+				if _, state, err := threads.ReadSteeredInput(ctx, chatID, extra.HostInvocationID); err != nil || state != agent.SteeringAccepted {
+					t.Fatalf("canonical steering acceptance = %v, %v", state, err)
+				}
+			}
+			for range 2 {
+				done, answer, err := threads.RecoverCompletedAnswer(ctx, chatID, first.ExecutionID)
+				if err != nil || !done || answer != terminal.FinalMessage.Text {
+					t.Fatalf("canonical answer recovery = %t, %q, %v", done, answer, err)
+				}
+			}
+			for _, input := range []agent.HostInput{first, extra} {
+				ref := agent.HostInputRef{ChatID: chatID, HostInvocationID: input.HostInvocationID}
+				got, consumption, err := s.ReadHostInputConsumption(ctx, ref)
+				if err != nil || consumption == nil || consumption.Result != key ||
+					(input.SteeredMessage != nil && (got.SteeringDecision == nil || !*got.SteeringDecision)) {
+					t.Fatalf("missing consumption for %s: %+v, %+v, %v", ref.HostInvocationID, got, consumption, err)
+				}
+			}
+			page, err := s.ReadMessages(ctx, agent.MessageQuery{ChatID: chatID, Limit: 20})
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, message := range page.Messages {
+				if message.ID == extra.SteeredMessage.MessageID {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("steering publication count = %d, want 1", count)
+			}
+		})
 	}
 }
 
@@ -421,6 +484,39 @@ func TestReadingMissingChatDoesNotRetainCatalogEntry(t *testing.T) {
 	ids, err := store.ListChatIDs()
 	if err != nil || len(ids) != 1 || ids[0] != chatID {
 		t.Fatalf("read of a missing chat changed the catalog: %v, %v", ids, err)
+	}
+}
+
+func TestCatalogKeepsAnUnreadableChatAddress(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	store := openTestStore(t, root)
+	writeBatch(t, store, "create", 0, fact(constants.ChatEventTypeCreated, "", ""))
+	path, err := store.LogPath(chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	if err := os.Chmod(filepath.Dir(path), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0700) })
+	if _, err := os.Stat(path); err == nil {
+		t.Skip("当前用户可读取权限为零的目录")
+	}
+	store = openTestStore(t, root)
+	if chatIDs, err := store.ListChatIDs(); err != nil || len(chatIDs) != 1 || chatIDs[0] != chatID {
+		t.Fatalf("未保留故障 Chat 的地址：%v / %v", chatIDs, err)
+	}
+	var failure *chatstorage.LogReadError
+	if _, err := store.ReadVersion(ctx, chatID); !errors.As(err, &failure) || failure.ChatID != chatID || !errors.Is(err, status_error.ChatLogError) {
+		t.Fatalf("目录读失败没有保留 Chat 归属：%v", err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if version, err := store.ReadVersion(ctx, chatID); err != nil || version != 1 {
+		t.Fatalf("恢复权限后无法读取原 Chat：%d / %v", version, err)
 	}
 }
 
@@ -691,6 +787,229 @@ func TestNativeInputReverseLookupAfterIndexLoss(t *testing.T) {
 	}
 }
 
+func TestNativeInputReverseCoverageIsolatesPublicLogAndRestoresExactReceipts(t *testing.T) {
+	for _, rebuildIndex := range []bool{false, true} {
+		t.Run(fmt.Sprint(rebuildIndex), func(t *testing.T) {
+			ctx := t.Context()
+			root := t.TempDir()
+			store := openTestStore(t, root)
+			session := agent.NativeSessionKey{Provider: "codex", Subject: "account", SessionID: "original"}
+			original := agent.HostInput{Session: session, HostInvocationID: "original-host", AdapterInputID: "original-adapter", ExecutionID: "original-turn"}
+			writeBatch(t, store, "original", 0, fact(constants.ChatEventTypeCreated, "", ""),
+				agent.ConversationChange{Binding: &agent.NativeBinding{Session: session}}, agent.ConversationChange{Input: &original})
+			path, err := store.LogPath(chatID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.Close()
+			if rebuildIndex {
+				if err := os.Remove(filepath.Join(root, indexFilename)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path, []byte("damaged journal\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store = openTestStore(t, root)
+			other := agent.HostInput{Session: agent.NativeSessionKey{Provider: "codex", Subject: "account", SessionID: "independent"},
+				HostInvocationID: "new-host", AdapterInputID: "new-adapter", ExecutionID: "new-turn"}
+			if _, err := store.Commit(ctx, agent.ConversationBatch{ChatID: "independent-chat", Key: "new", Changes: []agent.ConversationChange{
+				fact(constants.ChatEventTypeCreated, "", ""), {Binding: &agent.NativeBinding{Session: other.Session}}, {Input: &other},
+			}}); err != nil {
+				t.Fatalf("损坏日志阻塞无关接纳：%v", err)
+			}
+			if got, err := store.ReadNativeInputs(ctx, other.Session, []string{other.AdapterInputID}); err != nil || len(got) != 1 || got[0].Input != other {
+				t.Fatalf("无关 Chat 的回执不可读：%+v / %v", got, err)
+			}
+			if _, err := store.ReadNativeInputs(ctx, session, []string{original.AdapterInputID}); err == nil {
+				t.Fatal("旧索引不能证明损坏日志中的输入已接纳")
+			}
+			conflict := agent.HostInput{Session: session, HostInvocationID: "other-host", AdapterInputID: original.AdapterInputID}
+			if !rebuildIndex {
+				if err := store.CommitDetachedInput(ctx, conflict); !errors.Is(err, status_error.ChatLogIdempotencyConflict) {
+					t.Fatalf("隔离日志时丢失已知接纳占用：%v", err)
+				}
+			}
+			if err := os.WriteFile(path, journal, 0600); err != nil {
+				t.Fatal(err)
+			}
+			store.reverseDeferred[chatID] = time.Time{}
+			if got, err := store.ReadNativeInputs(ctx, session, []string{original.AdapterInputID}); err != nil || len(got) != 1 || got[0].Input != original {
+				t.Fatalf("日志恢复后无法读取原回执：%+v / %v", got, err)
+			}
+			if err := store.CommitDetachedInput(ctx, conflict); !errors.Is(err, status_error.ChatLogIdempotencyConflict) {
+				t.Fatalf("日志恢复后允许重复接纳：%v", err)
+			}
+		})
+	}
+}
+
+func TestNativeInputReverseCoverageFailsOnSharedNativeLog(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	store := openTestStore(t, root)
+	session := agent.NativeSessionKey{Provider: "codex", Subject: "account", SessionID: "shared"}
+	if err := store.CommitDetachedInput(ctx, agent.HostInput{Session: session, HostInvocationID: "original", AdapterInputID: "original"}); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	if err := os.WriteFile(filepath.Join(root, nativeBucketPath(nativeShard(session))), []byte("damaged native journal\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store = openTestStore(t, root)
+	err := store.CommitDetachedInput(ctx, agent.HostInput{Session: session, HostInvocationID: "different", AdapterInputID: "different"})
+	var failure *chatstorage.LogReadError
+	if !errors.As(err, &failure) || failure.ChatID != "" || !errors.Is(err, status_error.ChatLogCorrupted) {
+		t.Fatalf("共享原生日志故障被当作独立 Chat 隔离：%v", err)
+	}
+}
+
+func TestNativeInputReverseCoverageRebuildsWithoutUnrelatedShard(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	store := openTestStore(t, root)
+	bad := agent.NativeSessionKey{Provider: "codex", Subject: "account", SessionID: "unreadable-shard"}
+	good := bad
+	for suffix := 0; nativeShard(good) == nativeShard(bad); suffix++ {
+		good.SessionID = "healthy-shard-" + strconv.Itoa(suffix)
+	}
+	const badChat = "unreadable-native-chat"
+	create := func(chat string, session agent.NativeSessionKey) agent.HostInput {
+		t.Helper()
+		input := agent.HostInput{Session: session, HostInvocationID: "original-host", AdapterInputID: "original-adapter", ExecutionID: "original-turn"}
+		key := agent.NativeResultKey{Session: session, InvocationID: "reply"}
+		if err := store.CommitNativeResult(ctx, agent.NativeResult{Key: key,
+			Turn:         acpmeta.NativeTurn{InvocationID: key.InvocationID, Origin: acpmeta.NativeTurnOriginProvider, Status: acpmeta.NativeTurnCompleted},
+			FinalMessage: &agent.NativeFinalMessage{ID: "assistant-reply", Text: "saved reply"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Commit(ctx, agent.ConversationBatch{ChatID: chat, Key: "create", Changes: []agent.ConversationChange{
+			fact(constants.ChatEventTypeCreated, "", ""), {Binding: &agent.NativeBinding{Session: session}}, {Input: &input},
+			{Message: &agent.MessageChange{MessageID: "assistant", Kind: agent.MessageNativeFinal, Result: &key}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		return input
+	}
+	oldBad := create(badChat, bad)
+	oldGood := create(chatID, good)
+	path := filepath.Join(root, nativeBucketPath(nativeShard(bad)))
+	damagedShard, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	if err := os.Remove(filepath.Join(root, indexFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("damaged native journal\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store = openTestStore(t, root)
+
+	message, err := store.ReadMessage(ctx, chatID, "assistant")
+	if err != nil || message.Text != "saved reply" {
+		t.Fatalf("重建健康 Chat 的历史依赖了无关分片：%+v / %v", message, err)
+	}
+	if _, err := store.ReadMessage(ctx, badChat, "assistant"); !errors.Is(err, status_error.ChatLogCorrupted) {
+		t.Fatalf("损坏分片的已知展示依赖没有返回原错误：%v", err)
+	}
+	if version, err := store.ReadVersion(ctx, badChat); err != nil || version != 4 {
+		t.Fatalf("展示故障阻塞受影响 Chat 的公开游标：%d / %v", version, err)
+	}
+	if binding, err := store.ReadBinding(ctx, badChat); err != nil || binding == nil || binding.Session != bad {
+		t.Fatalf("展示故障阻塞权威绑定：%+v / %v", binding, err)
+	}
+	if got, err := store.ReadNativeInputs(ctx, good, []string{oldGood.AdapterInputID}); err != nil || len(got) != 1 || got[0].Input != oldGood {
+		t.Fatalf("健康分片无法重建精确接纳定位：%+v / %v", got, err)
+	}
+	if _, err := store.ReadNativeInputs(ctx, bad, []string{oldBad.AdapterInputID}); !errors.Is(err, status_error.ChatLogCorrupted) {
+		t.Fatalf("受损分片无法证明接纳结果：%v", err)
+	}
+	independent := agent.HostInput{Session: good, HostInvocationID: "another-host", AdapterInputID: "another-adapter", ExecutionID: "another-turn"}
+	if _, err := store.Commit(ctx, agent.ConversationBatch{ChatID: chatID, Key: "continue", ExpectedVersion: 4,
+		Changes: []agent.ConversationChange{{Input: &independent}},
+	}); err != nil {
+		t.Fatalf("健康分片无法继续接纳：%v", err)
+	}
+	if err := os.WriteFile(path, damagedShard, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ReadNativeInputs(ctx, bad, []string{oldBad.AdapterInputID}); err != nil || len(got) != 1 || got[0].Input != oldBad {
+		t.Fatalf("分片恢复后无法重新定位原接纳：%+v / %v", got, err)
+	}
+	if message, err := store.ReadMessage(ctx, badChat, "assistant"); err != nil || message.Text != "saved reply" {
+		t.Fatalf("分片恢复后原 Chat 无法重建展示：%+v / %v", message, err)
+	}
+}
+
+func TestColdDisplayReadsOnlySelectedMessageShards(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	store := openTestStore(t, root)
+	old := agent.NativeSessionKey{Provider: "codex", Subject: "account", SessionID: "old-display"}
+	current := old
+	for suffix := 0; nativeShard(current) == nativeShard(old); suffix++ {
+		current.SessionID = "current-display-" + strconv.Itoa(suffix)
+	}
+	version := writeBatch(t, store, "create", 0, fact(constants.ChatEventTypeCreated, "", "")).Version
+	for _, reply := range []struct {
+		// session owns the native terminal.
+		session agent.NativeSessionKey
+		// id identifies the public answer.
+		id string
+	}{
+		{old, "old-reply"},
+		{current, "current-reply"},
+	} {
+		key := agent.NativeResultKey{Session: reply.session, InvocationID: reply.id}
+		if err := store.CommitNativeResult(ctx, agent.NativeResult{
+			Key: key, Turn: acpmeta.NativeTurn{InvocationID: key.InvocationID, Origin: acpmeta.NativeTurnOriginProvider, Status: acpmeta.NativeTurnCompleted},
+			FinalMessage: &agent.NativeFinalMessage{ID: "native-answer", Text: reply.id},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		version = writeBatch(t, store, reply.id, version, agent.ConversationChange{
+			Message: &agent.MessageChange{MessageID: reply.id, Kind: agent.MessageNativeFinal, Result: &key},
+		}).Version
+	}
+	path := filepath.Join(root, nativeBucketPath(nativeShard(old)))
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	if err := os.Remove(filepath.Join(root, indexFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("damaged native journal\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store = openTestStore(t, root)
+
+	page, err := store.ReadMessages(ctx, agent.MessageQuery{ChatID: chatID, Limit: 1})
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != "current-reply" || page.Before == 0 {
+		t.Fatalf("latest page depended on old history: %+v / %v", page, err)
+	}
+	if _, err := store.ReadMessages(ctx, agent.MessageQuery{ChatID: chatID, Limit: 1, Before: page.Before}); !errors.Is(err, status_error.ChatLogCorrupted) {
+		t.Fatalf("page selecting damaged history did not return its fault: %v", err)
+	}
+	if message, err := store.ReadMessage(ctx, chatID, "current-reply"); err != nil || message.Text != "current-reply" {
+		t.Fatalf("failed older page contaminated a selected message: %+v / %v", message, err)
+	}
+	if err := os.WriteFile(path, saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if message, err := store.ReadMessage(ctx, chatID, "old-reply"); err != nil || message.Text != "old-reply" {
+		t.Fatalf("repaired history did not rejoin the projection: %+v / %v", message, err)
+	}
+}
+
 func TestPageUsesFinalCorrectionWithoutReadingSupersededBody(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -754,9 +1073,10 @@ func TestLocatorQueriesSeekByMessageCursorAndAdapter(t *testing.T) {
 		{"SELECT * FROM conversation_messages WHERE stream=1 AND cursor<100 ORDER BY cursor DESC LIMIT 21", "conversation_anchors_cursor"},
 		{"SELECT * FROM conversation_messages WHERE stream=1 AND cursor<100 AND history=1 ORDER BY cursor DESC LIMIT 21", "conversation_anchors_history"},
 		{"SELECT * FROM conversation_positions INDEXED BY conversation_row_message WHERE stream=1 AND message_ref<>0 AND NOT display_link AND message_ref=2 ORDER BY cursor", "conversation_row_message"},
+		{"SELECT * FROM conversation_positions INDEXED BY conversation_row_display_link WHERE stream=1 AND display_link AND message_ref=2 AND cursor>12 ORDER BY cursor", "stream=? AND message_ref=? AND cursor>?"},
 		{"SELECT * FROM conversation_positions INDEXED BY conversation_row_execution WHERE stream=1 AND execution_ref<>0 AND execution_ref=5 ORDER BY cursor", "conversation_row_execution"},
 		{"SELECT * FROM conversation_positions WHERE adapter IS NOT NULL AND adapter IN (x'01',x'02')", "conversation_row_adapter"},
-		{"SELECT * FROM conversation_positions INDEXED BY conversation_row_consumed_adapter WHERE stream=1 AND consumed_adapter IS NOT NULL AND consumed_adapter=x'01'", "conversation_row_consumed_adapter"},
+		{"SELECT cursor FROM conversation_native_consumptions WHERE stream=1 AND adapter=x'01' LIMIT 2", "USING PRIMARY KEY (stream=? AND adapter=?)"},
 		{"SELECT * FROM conversation_positions INDEXED BY conversation_row_native WHERE stream=1 AND native_ref<>0 AND native_ref=1 AND kind=9 AND lane_ref=2", "conversation_row_native"},
 	}
 	err := s.indexes.with(ctx, func(db *gorm.DB) error {
@@ -944,10 +1264,9 @@ func TestRevisionNativeMessageScopedReplace(t *testing.T) {
 		receipt = writeBatch(t, s, "ref"+id, receipt.Version, agent.ConversationChange{Message: &agent.MessageChange{MessageID: "assistant", Kind: agent.MessageNativeFragment, Fragments: &rng}})
 	}
 	page, err := s.ReadMessages(ctx, agent.MessageQuery{ChatID: chatID, Limit: 1})
-	if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != "keptnew" {
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != "kept\n\nnew" {
 		t.Fatal(page, err)
 	}
-
 }
 
 func TestRevisionSuffixCorrectionReusesPrefix(t *testing.T) {
@@ -1271,8 +1590,11 @@ func TestRevisionCommentaryReplacementPreservesFinalText(t *testing.T) {
 	link("other", "another-lane", agent.MessageChange{Kind: agent.MessageAppend, Text: " independent"})
 	link("correct", "lane", agent.MessageChange{Kind: agent.MessageReplace, ContentType: constants.RuntimeEventTypeCommentaryDelta, Text: "corrected commentary"})
 	page, err := s.ReadMessages(ctx, agent.MessageQuery{ChatID: chatID, Limit: 1})
-	if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != "final-already-here independent" ||
-		len(page.Messages[0].Parts) != 4 || page.Messages[0].Parts[1].Text != "corrected commentary" || page.Messages[0].Parts[2].Text != "retained reasoning" {
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != "final-already-here\n\n independent" ||
+		len(page.Messages[0].Parts) != 4 ||
+		page.Messages[0].Parts[0].NativeMessageID != "answer-lane" ||
+		page.Messages[0].Parts[3].NativeMessageID != "another-lane" ||
+		page.Messages[0].Parts[1].Text != "corrected commentary" || page.Messages[0].Parts[2].Text != "retained reasoning" {
 		t.Fatalf("commentary replacement %+v %v", page, err)
 	}
 	link("empty", "lane", agent.MessageChange{Kind: agent.MessageReplace, ContentType: constants.RuntimeEventTypeCommentaryDelta})
@@ -1296,7 +1618,7 @@ func TestRevisionCommentaryReplacementPreservesFinalText(t *testing.T) {
 		t.Fatal(err)
 	}
 	page, err = s.ReadMessages(ctx, agent.MessageQuery{ChatID: chatID, Limit: 1})
-	if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != "final-already-here independent" ||
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != "final-already-here\n\n independent" ||
 		len(page.Messages[0].Parts) != 4 || page.Messages[0].Parts[1].Type != constants.RuntimeEventTypeCommentaryDelta ||
 		page.Messages[0].Parts[1].Text != "" || page.Messages[0].Parts[2].Text != "retained reasoning" {
 		t.Fatalf("explicit empty commentary or exact terminal %+v %v", page, err)

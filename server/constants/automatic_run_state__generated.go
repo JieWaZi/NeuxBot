@@ -49,7 +49,7 @@ func (v AutomaticRunState) Label() string {
 	case AutomaticRunStateFailed:
 		return "AutomaticRunStateFailed 表示接纳或首次执行失败。"
 	case AutomaticRunStateInterrupted:
-		return "AutomaticRunStateInterrupted 表示未形成 Chat 的接纳在重启时中断。"
+		return "AutomaticRunStateInterrupted 表示原接纳中断或关联会话已无法读取。"
 	case AutomaticRunStatePending:
 		return "AutomaticRunStatePending 表示等待持久接纳或运行时启动。"
 	case AutomaticRunStateRunning:

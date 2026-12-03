@@ -72,7 +72,7 @@ func (s *Service) wikiBindings(ctx context.Context, chat models.Chat, refs []bri
 			continue
 		}
 		lib, err := provider.Library(ctx, ref)
-		if err == nil && s.validateTarget(ctx, chat.WakerID, chat.ProjectID, lib) == nil {
+		if err == nil && s.validateTarget(ctx, chat.ProjectID, lib) == nil {
 			policies[ref] = lib.PolicyVersion
 		}
 	}
@@ -104,7 +104,7 @@ func (s *Service) wikiBindings(ctx context.Context, chat models.Chat, refs []bri
 		if lib.PolicyVersion != version {
 			return nil, nil, status_error.KnowledgeForbidden
 		}
-		if err = s.validateTarget(ctx, chat.WakerID, chat.ProjectID, lib); err != nil {
+		if err = s.validateTarget(ctx, chat.ProjectID, lib); err != nil {
 			return nil, nil, err
 		}
 		if ref.Backend == "local" {

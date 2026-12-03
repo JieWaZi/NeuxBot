@@ -219,6 +219,7 @@ export function ExecutionPermissionControl({
   disabled = false,
   iconOnly = false,
   triggerClassName,
+  note,
 }: {
   selectedPermissionLevel?: PermissionLevel;
   placeholder?: string;
@@ -227,6 +228,7 @@ export function ExecutionPermissionControl({
   disabled?: boolean;
   iconOnly?: boolean;
   triggerClassName?: string;
+  note?: string;
 }) {
   const { t } = useTranslation("common");
   const permissionTone = selectedPermissionLevel
@@ -252,7 +254,8 @@ export function ExecutionPermissionControl({
           data-testid="composer-permission-control"
           data-overflow-trigger
           aria-label={pickerLabel}
-          title={iconOnly ? pickerLabel : undefined}
+          aria-description={note}
+          title={note || (iconOnly ? pickerLabel : undefined)}
           variant="ghost"
           size={iconOnly ? "icon-sm" : "sm"}
           className={cn(
@@ -268,6 +271,11 @@ export function ExecutionPermissionControl({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-80">
+        {note ? (
+          <DropdownMenuLabel className="type-caption text-content-muted font-normal whitespace-normal">
+            {note}
+          </DropdownMenuLabel>
+        ) : null}
         <DropdownMenuRadioGroup
           value={selectedPermissionLevel ?? ""}
           onValueChange={(permissionLevel) => {

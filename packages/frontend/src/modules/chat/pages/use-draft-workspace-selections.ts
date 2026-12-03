@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-type WorkspaceSelection =
+export type WorkspaceSelection =
   | { type: "managed" }
   | { type: "folder"; path: string }
   | { type: "project"; projectId: string };
@@ -45,9 +45,15 @@ function readSelections(): WorkspaceSelections {
   }
 }
 
-export function useDraftWorkspaceSelections() {
-  const [selections, setSelections] = useState(readSelections);
+export function useDraftWorkspaceSelections(persist = true) {
+  const [selections, setSelections] = useState<WorkspaceSelections>(() =>
+    persist ? readSelections() : {},
+  );
   const selectWorkspace = (scopeId: string, selection: WorkspaceSelection) => {
+    if (!persist) {
+      setSelections((current) => ({ ...current, [scopeId]: selection }));
+      return;
+    }
     const next = { ...selections, ...readSelections(), [scopeId]: selection };
     setSelections(next);
     try {

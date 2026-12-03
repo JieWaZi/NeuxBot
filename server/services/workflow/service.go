@@ -54,6 +54,8 @@ type Service struct {
 	resolveMainOrigin func(context.Context, string, string) (string, string, error)
 	// publishMainConclusion 向冻结的主会话幂等发表整图结论。
 	publishMainConclusion func(context.Context, models.WorkflowRun, string) error
+	// publishMainStep 向同一冻结地址幂等发出经工作流明确声明的步骤结果。
+	publishMainStep func(context.Context, models.WorkflowRun, string, string) error
 	// channelThreads 确认隐藏 Chat 是否是公开团队线程中的成员对话。
 	channelThreads controllers.ChannelThreadController
 	// executions 为真实创作派发中立工作。
@@ -62,6 +64,8 @@ type Service struct {
 	chats chat.Module
 	// wakers 校验真实创作与节点伙伴。
 	wakers controllers.WakerController
+	// channels 为创作提供分页团队目录。
+	channels controllers.ChannelController
 	// resources 按类别返回设备上的公开资源项目。
 	resources func(context.Context, string) ([]map[string]any, error)
 	// pythonExecutable 是用户配置的解释器路径。
@@ -106,6 +110,8 @@ type Config struct {
 	ResolveMainOrigin func(context.Context, string, string) (string, string, error)
 	// PublishMainConclusion 向已核验的公开地址提交一条运行回件。
 	PublishMainConclusion func(context.Context, models.WorkflowRun, string) error
+	// PublishMainStep 向已核验的公开地址提交一条步骤回件。
+	PublishMainStep func(context.Context, models.WorkflowRun, string, string) error
 	// ChannelThreads 按真实 Chat 读取团队线程来源。
 	ChannelThreads controllers.ChannelThreadController
 	// Executions 是中立执行入口。
@@ -114,6 +120,8 @@ type Config struct {
 	Chats chat.Module
 	// Wakers 是伙伴目录。
 	Wakers controllers.WakerController
+	// Channels 是工作流创作使用的团队目录。
+	Channels controllers.ChannelController
 	// Resources 加载指定类别的设备公开资源目录。
 	Resources func(context.Context, string) ([]map[string]any, error)
 	// PythonExecutable 是用户配置的 CPython 3.11+ 路径。
@@ -141,7 +149,8 @@ func New(config Config) *Service {
 		worker: config.Worker, creationSessions: config.CreationSessions, consumers: config.Consumers,
 		channelThreads: config.ChannelThreads, authorizeMainWork: config.AuthorizeMainWork,
 		resolveMainOrigin: config.ResolveMainOrigin, publishMainConclusion: config.PublishMainConclusion,
-		executions: config.Executions, chats: config.Chats, wakers: config.Wakers,
+		publishMainStep: config.PublishMainStep,
+		executions:      config.Executions, chats: config.Chats, wakers: config.Wakers, channels: config.Channels,
 		resources: config.Resources, pythonExecutable: config.PythonExecutable, connectors: config.Connectors,
 		dataDirectory: config.DataDirectory, projects: config.Projects, imCall: config.IMCall, imValidate: config.IMValidate,
 	}

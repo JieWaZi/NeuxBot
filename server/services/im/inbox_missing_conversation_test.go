@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -13,14 +14,14 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/workspace"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
-	"github.com/JieWaZi/NeuxBot/server/services/channel"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"gorm.io/gorm"
 )
 
 func TestActiveConversationChangesKeepBindingSettingsAndLastSaveWins(t *testing.T) {
-	service, _, _ := newIMFixture(t)
+	service, db, _ := newIMFixture(t)
+	attachConversationReaders(t, service, db)
 	ctx := t.Context()
 	store := service.config.Store
 	opened, err := store.Binding(ctx, "b")
@@ -44,7 +45,7 @@ func TestActiveConversationChangesKeepBindingSettingsAndLastSaveWins(t *testing.
 		if err := store.SaveInbox(ctx, input); err != nil {
 			t.Fatal(err)
 		}
-		if err := service.route(ctx, input); err != nil {
+		if _, err := service.route(ctx, input); err != nil {
 			t.Fatal(err)
 		}
 		current, err := store.Binding(ctx, "b")
@@ -55,6 +56,9 @@ func TestActiveConversationChangesKeepBindingSettingsAndLastSaveWins(t *testing.
 			t.Errorf("路由 %s 后对话或配置不正确: link=%q waker=%q", step.id, current.ActiveLinkID, current.WakerID)
 		}
 		if step.id == "first" {
+			if _, err := createAdmissionChat(ctx, service.config.Chats, service.config.DataDirectory, "first-chat", opened.WakerID); err != nil {
+				t.Fatal(err)
+			}
 			if err := store.UpdateLink(ctx, models.IMConversationLink{ID: firstLink, ChatID: "first-chat"}); err != nil {
 				t.Fatal(err)
 			}
@@ -83,6 +87,42 @@ func TestActiveConversationChangesKeepBindingSettingsAndLastSaveWins(t *testing.
 	}
 }
 
+func TestIMUseLeavesCurrentLinkWhenStandardChatIsMissing(t *testing.T) {
+	service, db, _ := newIMFixture(t)
+	attachConversationReaders(t, service, db)
+	ctx := t.Context()
+	store := service.config.Store
+	for _, link := range []models.IMConversationLink{
+		{ID: "current-link", BindingID: "b", ChatID: "current-chat", Configuration: models.IMConversationConfiguration{WakerID: "waker"}},
+		{ID: "deleted-link", BindingID: "b", ChatID: "deleted-chat", Configuration: models.IMConversationConfiguration{WakerID: "waker"}},
+	} {
+		if err := store.SaveLink(ctx, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := createAdmissionChat(ctx, service.config.Chats, service.config.DataDirectory, "current-chat", "waker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SelectConversation(ctx, "b", "current-link"); err != nil {
+		t.Fatal(err)
+	}
+	command := models.IMInbox{ID: "select-deleted", ConnectionID: "c", BindingID: "b", Content: "/use deleted-link", State: constants.IMInboxStatePending}
+	if err := store.SaveInbox(ctx, command); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.route(ctx, command); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.Binding(ctx, "b")
+	if err != nil || current.ActiveLinkID != "current-link" {
+		t.Fatalf("失效 Chat 替换了活动会话: %+v %v", current, err)
+	}
+	delivery, found, err := store.FindDelivery(ctx, "input:"+command.ID)
+	if err != nil || !found || !strings.Contains(delivery.Content, "已停止接收消息") {
+		t.Fatalf("切换未准确提示失效会话: %+v %v", delivery, err)
+	}
+}
+
 func TestRoutingRechecksConversationSelectionAfterInspectingLink(t *testing.T) {
 	service, db, _ := newIMFixture(t)
 	ctx := t.Context()
@@ -91,7 +131,7 @@ func TestRoutingRechecksConversationSelectionAfterInspectingLink(t *testing.T) {
 	if err := store.SaveInbox(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, first); err != nil {
+	if _, err := service.route(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	inspected, err := store.Binding(ctx, "b")
@@ -107,13 +147,13 @@ func TestRoutingRechecksConversationSelectionAfterInspectingLink(t *testing.T) {
 	if err := store.SaveInbox(ctx, next); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, next); err != nil {
+	if _, err := service.route(ctx, next); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.First(&next, "id = ?", next.ID).Error; err != nil || next.State != constants.IMInboxStatePending {
 		t.Fatalf("检查会话期间的切换应保留待路由收件: %+v %v", next, err)
 	}
-	if err := service.route(ctx, next); err != nil {
+	if _, err := service.route(ctx, next); err != nil {
 		t.Fatal(err)
 	}
 	current, err := store.Binding(ctx, "b")
@@ -160,7 +200,7 @@ func TestQueuedConversationKeepsAdmittedExecutionSelectionAndChecksCurrentAuthor
 			if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 				t.Fatal(err)
 			}
-			if err := service.route(ctx, input); err != nil {
+			if _, err := service.route(ctx, input); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.First(&input, "id = ?", input.ID).Error; err != nil {
@@ -197,14 +237,14 @@ func TestQueuedConversationKeepsAdmittedExecutionSelectionAndChecksCurrentAuthor
 			if err := service.config.Store.SaveInbox(ctx, selectInput); err != nil {
 				t.Fatal(err)
 			}
-			if err := service.route(ctx, selectInput); err != nil {
+			if _, err := service.route(ctx, selectInput); err != nil {
 				t.Fatal(err)
 			}
 			next := models.IMInbox{ID: "continue-original", BindingID: "b", ConnectionID: "c", Content: "继续原对话", State: constants.IMInboxStatePending}
 			if err := service.config.Store.SaveInbox(ctx, next); err != nil {
 				t.Fatal(err)
 			}
-			if err := service.route(ctx, next); err != nil {
+			if _, err := service.route(ctx, next); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.First(&next, "id = ?", next.ID).Error; err != nil {
@@ -267,24 +307,16 @@ func createAdmissionChat(ctx context.Context, module chat.Module, root, id, wake
 	return created[0], nil
 }
 
-// missingConversationTeams 隔离团队派发，并使用真实 Repository 验证续发对话。
-type missingConversationTeams struct {
-	// Service 提供当前回归未调用的团队端口。
-	channel.Service
-	// threads 从真实临时数据库读取团队对话。
-	threads controllers.ChannelThreadController
-	// inputs 记录实际交给团队接纳的首发或续发。
-	inputs []channel.SubmitMessageInput
-}
-
-func (e *missingConversationTeams) SubmitMessage(ctx context.Context, input channel.SubmitMessageInput) (channel.SubmitMessageResult, error) {
-	e.inputs = append(e.inputs, input)
-	if input.Continue != nil {
-		if _, err := e.threads.Get(ctx, input.Continue.ThreadID); err != nil {
-			return channel.SubmitMessageResult{}, err
-		}
+func configureIMTeam(t *testing.T, service *Service, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	service.config.Channels = controllers.NewChannelController(db)
+	team := models.Channel{ID: "team", Name: "Team", LeadWakerID: "waker"}
+	if err := service.config.Channels.Create(ctx, team, []models.ChannelMember{
+		{ChannelID: team.ID, WakerID: team.LeadWakerID, RuntimeID: constants.RuntimeIDCodex, Model: "lead-model", PermissionLevel: constants.PermissionLevelDefault},
+	}); err != nil {
+		t.Fatal(err)
 	}
-	return channel.SubmitMessageResult{Thread: &channel.ThreadResult{Thread: models.ChannelThread{ID: "replacement-thread", LeadChatID: "replacement-chat"}}}, nil
 }
 
 func attachConversationReaders(t *testing.T, service *Service, db *gorm.DB) {
@@ -331,7 +363,7 @@ func TestIncomingMessageCreatesConversationWhenCurrentPartnerChatWasDeleted(t *t
 	if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, input); err != nil {
+	if _, err := service.route(ctx, input); err != nil {
 		t.Fatalf("当前会话删除后新消息路由失败: %v", err)
 	}
 	if err := db.First(&input, "id = ?", input.ID).Error; err != nil {
@@ -354,7 +386,7 @@ func TestIncomingMessageCreatesConversationWhenCurrentPartnerChatWasDeleted(t *t
 	if err := service.config.Store.SaveInbox(ctx, followup); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, followup); err != nil {
+	if _, err := service.route(ctx, followup); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.First(&followup, "id = ?", followup.ID).Error; err != nil {
@@ -368,30 +400,51 @@ func TestIncomingMessageCreatesConversationWhenCurrentPartnerChatWasDeleted(t *t
 	}
 }
 
-func TestIncomingMessageCreatesConversationWhenCurrentTeamThreadWasDeleted(t *testing.T) {
+func TestObsoleteTeamThreadCannotBeSelectedAndDoesNotBlockNewMessages(t *testing.T) {
 	service, db, _ := newIMFixture(t)
 	attachConversationReaders(t, service, db)
 	ctx := context.Background()
-	teams := &missingConversationTeams{threads: service.config.Threads}
-	service.config.Teams = teams
+	configureIMTeam(t, service, db)
+	executions := &missingConversationExecutions{chats: service.config.Chats, directory: service.config.DataDirectory}
+	service.config.Executions = executions
 	binding, err := service.config.Store.Binding(ctx, "b")
 	if err != nil {
 		t.Fatal(err)
 	}
 	binding.WakerID = ""
 	binding.ChannelID = "team"
-	binding.ActiveLinkID = "deleted-link"
 	if err := service.config.Store.SaveBinding(ctx, binding); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.config.Store.SaveLink(ctx, models.IMConversationLink{ID: "deleted-link", BindingID: "b", ChatID: "deleted-chat", ThreadID: "deleted-thread", Title: "已删除团队对话", Configuration: models.IMConversationConfiguration{WakerID: binding.WakerID, ChannelID: binding.ChannelID, ProjectID: binding.ProjectID, WorkingDirectory: binding.WorkingDirectory, Options: binding.Options}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := service.SelectConversation(ctx, binding.ID, "deleted-link"); !errors.Is(err, status_error.IMConfigurationInvalid) {
+		t.Fatalf("桌面仍可选中旧团队线程: %v", err)
+	}
+	command := models.IMInbox{ID: "select-old-team", ConnectionID: "c", BindingID: "b", Content: "/use deleted-link", State: constants.IMInboxStatePending}
+	if err := service.config.Store.SaveInbox(ctx, command); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.route(ctx, command); err != nil {
+		t.Fatal(err)
+	}
+	delivery, found, err := service.config.Store.FindDelivery(ctx, "input:"+command.ID)
+	if err != nil || !found || !strings.Contains(delivery.Content, "该对话已停止接收消息") {
+		t.Fatalf("切换到旧线程未返回明确说明: %+v %v", delivery, err)
+	}
+	current, err := service.config.Store.Binding(ctx, binding.ID)
+	if err != nil || current.ActiveLinkID != "" {
+		t.Fatalf("拒绝的切换修改了活动会话: %+v %v", current, err)
+	}
+	if err := service.config.Store.SetBindingActiveLink(ctx, binding.ID, "deleted-link"); err != nil {
+		t.Fatal(err)
+	}
 	input := models.IMInbox{ID: "new-team-work", ConnectionID: "c", BindingID: "b", Content: "开始新的团队工作", State: constants.IMInboxStatePending}
 	if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, input); err != nil {
+	if _, err := service.route(ctx, input); err != nil {
 		t.Fatalf("当前团队对话删除后新消息路由失败: %v", err)
 	}
 	if err := db.First(&input, "id = ?", input.ID).Error; err != nil {
@@ -400,8 +453,172 @@ func TestIncomingMessageCreatesConversationWhenCurrentTeamThreadWasDeleted(t *te
 	if err := service.accept(ctx, &input); err != nil {
 		t.Fatalf("当前团队对话删除后新消息应新建对话，而非续发失效线程: %v", err)
 	}
-	if len(teams.inputs) != 1 || teams.inputs[0].Create == nil || teams.inputs[0].Continue != nil || input.LinkID == "deleted-link" {
-		t.Fatalf("新消息未进入独立团队首发: %+v", teams.inputs)
+	if len(executions.inputs) != 1 || executions.inputs[0].Chat.Create == nil || executions.inputs[0].Chat.Create.TeamID != "team" || input.LinkID == "deleted-link" {
+		t.Fatalf("新消息未进入标准团队会话: %+v", executions.inputs)
+	}
+	link, err := service.config.Store.Link(ctx, input.LinkID)
+	if err != nil || link.ThreadID != "" || link.ChatID == "" {
+		t.Fatalf("新会话没有写入标准 Chat 关联: %+v %v", link, err)
+	}
+}
+
+func TestIMMessagesSwitchToCurrentLeadWhenFrozenActorLosesTeamAccess(t *testing.T) {
+	for _, stage := range []string{"before_routing", "after_routing"} {
+		t.Run(stage, func(t *testing.T) {
+			service, db, _ := newIMFixture(t)
+			attachConversationReaders(t, service, db)
+			configureIMTeam(t, service, db)
+			ctx := t.Context()
+			executions := &missingConversationExecutions{chats: service.config.Chats, directory: service.config.DataDirectory}
+			service.config.Executions = executions
+			binding, err := service.config.Store.Binding(ctx, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding.ChannelID, binding.WakerID, binding.ActiveLinkID = "team", "", "original-link"
+			if err := service.config.Store.SaveBinding(ctx, binding); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := createAdmissionChat(ctx, service.config.Chats, service.config.DataDirectory, "original-chat", "waker"); err != nil {
+				t.Fatal(err)
+			}
+			oldLink := models.IMConversationLink{ID: binding.ActiveLinkID, BindingID: binding.ID, ChatID: "original-chat",
+				Configuration: models.IMConversationConfiguration{ChannelID: binding.ChannelID, WakerID: "waker"}}
+			if err := service.config.Store.SaveLink(ctx, oldLink); err != nil {
+				t.Fatal(err)
+			}
+			changeLead := func() {
+				t.Helper()
+				if err := service.config.Channels.Update(ctx, models.Channel{ID: binding.ChannelID, LeadWakerID: "new-lead", Name: "Team"}, []models.ChannelMember{
+					{ChannelID: binding.ChannelID, WakerID: "new-lead", RuntimeID: constants.RuntimeIDCodex, Model: "new-lead-model", PermissionLevel: constants.PermissionLevelDefault},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := service.SelectConversation(ctx, binding.ID, oldLink.ID); !errors.Is(err, status_error.IMConfigurationInvalid) {
+					t.Fatalf("冻结伙伴退出后仍可选择其对话: %v", err)
+				}
+			}
+			if stage == "before_routing" {
+				changeLead()
+			}
+			input := models.IMInbox{ID: "work-after-removal", BindingID: binding.ID, ConnectionID: "c", Content: "继续团队沟通", State: constants.IMInboxStatePending}
+			if err := service.config.Store.SaveInbox(ctx, input); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.route(ctx, input); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&input, "id = ?", input.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if stage == "after_routing" {
+				if input.LinkID != oldLink.ID {
+					t.Fatalf("权限正常时应走原关联: %+v", input)
+				}
+				changeLead()
+			}
+			if err := service.accept(ctx, &input); err != nil {
+				t.Fatal(err)
+			}
+			if len(executions.inputs) != 1 {
+				t.Fatalf("预期本次输入只接纳一次: %+v", executions.inputs)
+			}
+			intent := executions.inputs[0]
+			if intent.Chat.Create == nil || intent.Chat.Create.WakerID != "new-lead" || intent.Chat.Create.TeamID != binding.ChannelID ||
+				intent.Options.Model != "new-lead-model" || intent.Input.SubmissionID != input.ID {
+				t.Fatalf("新输入未交给当前负责人: %+v", intent)
+			}
+			current, err := service.config.Store.Binding(ctx, binding.ID)
+			if err != nil || current.ActiveLinkID == oldLink.ID || current.ActiveLinkID != input.LinkID {
+				t.Fatalf("活动关联未切到新对话: %+v %v", current, err)
+			}
+		})
+	}
+}
+
+func TestIMTeamWorkspaceProjectFollowsAnAuthorizedLeaderChange(t *testing.T) {
+	for _, afterRouting := range []bool{false, true} {
+		name := "before_routing"
+		if afterRouting {
+			name = "after_routing"
+		}
+		t.Run(name, func(t *testing.T) {
+			service, db, _ := newIMFixture(t)
+			attachConversationReaders(t, service, db)
+			configureIMTeam(t, service, db)
+			ctx := t.Context()
+			store := service.config.Store
+			executions := &missingConversationExecutions{chats: service.config.Chats, directory: service.config.DataDirectory}
+			service.config.Executions = executions
+			if err := service.config.Projects.Create(ctx, models.Project{ID: "old-project", Name: "旧项目"}); err != nil {
+				t.Fatal(err)
+			}
+			binding, err := store.Binding(ctx, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding.ChannelID, binding.WakerID, binding.ProjectID, binding.ActiveLinkID = "team", "", "old-project", "old-link"
+			if err := store.SaveBinding(ctx, binding); err != nil {
+				t.Fatal(err)
+			}
+			old := models.IMConversationLink{ID: binding.ActiveLinkID, BindingID: binding.ID, ChatID: "old-chat",
+				Configuration: models.IMConversationConfiguration{ChannelID: binding.ChannelID, WakerID: "waker", ProjectID: binding.ProjectID}}
+			if err := store.SaveLink(ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := createAdmissionChat(ctx, service.config.Chats, service.config.DataDirectory, old.ChatID, "waker"); err != nil {
+				t.Fatal(err)
+			}
+			changeLead := func() {
+				t.Helper()
+				if err := service.config.Channels.Update(ctx, models.Channel{ID: "team", Name: "Team", LeadWakerID: "new-lead"}, []models.ChannelMember{
+					{ChannelID: "team", WakerID: "new-lead", RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.PermissionLevelDefault},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			route := func(id, message string) models.IMInbox {
+				t.Helper()
+				input := models.IMInbox{ID: id, BindingID: binding.ID, ConnectionID: "c", Content: message, State: constants.IMInboxStatePending}
+				if err := store.SaveInbox(ctx, input); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := service.route(ctx, input); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.First(&input, "id = ?", input.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				return input
+			}
+			if !afterRouting {
+				changeLead()
+			}
+			input := route("project-work", "继续项目工作")
+			if input.State != constants.IMInboxStateRouted {
+				t.Fatalf("工作区项目未进入路由: %+v", input)
+			}
+			if afterRouting {
+				if input.LinkID != old.ID {
+					t.Fatalf("原执行伙伴仍有权时未保留原会话: %+v", input)
+				}
+				changeLead()
+			}
+			if err := service.accept(ctx, &input); err != nil {
+				t.Fatal(err)
+			}
+			if len(executions.inputs) != 1 {
+				t.Fatalf("项目输入接纳次数 = %d", len(executions.inputs))
+			}
+			work := executions.inputs[0].Chat.Create
+			if work == nil || work.WakerID != "new-lead" || work.TeamID != "team" || work.ProjectID != binding.ProjectID || work.WorkingDirectory != "" {
+				t.Fatalf("新负责人未使用同一个工作区项目开启独立会话: %+v", work)
+			}
+			current, err := store.Binding(ctx, binding.ID)
+			if err != nil || current.ActiveLinkID == old.ID || current.ProjectID != binding.ProjectID {
+				t.Fatalf("新会话未保留项目配置或仍使用旧关联: %+v %v", current, err)
+			}
+		})
 	}
 }
 
@@ -430,7 +647,7 @@ func TestQueuedMessageKeepsFrozenConfigurationAfterConversationDeletionAndNewSel
 	if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, input); err != nil {
+	if _, err := service.route(ctx, input); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.First(&input, "id = ?", input.ID).Error; err != nil {
@@ -462,7 +679,8 @@ func TestQueuedMessageKeepsFrozenConfigurationAfterConversationDeletionAndNewSel
 	if err != nil || actual.ActiveLinkID != "" {
 		t.Fatalf("原排队输入覆盖了用户准备的新对话: %+v %v", actual, err)
 	}
-	retained, err := service.config.Store.Link(ctx, previous.ID)
+	var retained models.IMConversationLink
+	err = db.Where("id = ?", previous.ID).First(&retained).Error
 	if err != nil || retained.ChatID != chatID || retained.EventCursor != previous.EventCursor || len(retained.PendingReportIDs) != 1 {
 		t.Fatalf("失效原关联的历史或投递游标被覆盖: %+v %v", retained, err)
 	}
@@ -496,7 +714,7 @@ func TestConversationDatabaseFailureDoesNotCreateReplacement(t *testing.T) {
 	if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, input); !hasCode(err, status_error.DatabaseError) {
+	if _, err := service.route(ctx, input); !hasCode(err, status_error.DatabaseError) {
 		t.Fatalf("数据库故障被当作会话删除或被忽略: %v", err)
 	}
 	failQueries = false
@@ -536,7 +754,7 @@ func TestExistingConversationWithMissingQueryIndexIsNotReplaced(t *testing.T) {
 	if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, input); err != nil {
+	if _, err := service.route(ctx, input); err != nil {
 		t.Fatalf("可重建查询索引缺失阻止了正常路由: %v", err)
 	}
 	if err := db.First(&input, "id = ?", input.ID).Error; err != nil || input.LinkID != binding.ActiveLinkID {
@@ -567,7 +785,7 @@ func TestQuotingDeletedConversationStartsOnlyTheNewInput(t *testing.T) {
 	if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.route(ctx, input); err != nil {
+	if _, err := service.route(ctx, input); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.First(&input, "id = ?", input.ID).Error; err != nil {
@@ -613,7 +831,7 @@ func TestDuplicateReceivedMessageDoesNotReplayAcceptedWorkAfterDeletion(t *testi
 	if err != nil || len(inputs) != 1 {
 		t.Fatalf("首次消息未正常进入待路由状态: %+v %v", inputs, err)
 	}
-	if err := service.route(ctx, inputs[0]); err != nil {
+	if _, err := service.route(ctx, inputs[0]); err != nil {
 		t.Fatal(err)
 	}
 	inputs, err = service.config.Store.Inbox(ctx, constants.IMInboxStateRouted, 20)

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "@/shared/i18n";
 import type { Waker } from "../model/types";
-import { WakerFormDialog } from "./waker-form-dialog";
+import { WakerFormDialog, WakerIdentityForm } from "./waker-form-dialog";
 
 const { save } = vi.hoisted(() => ({
   save: vi.fn<(request: unknown) => Promise<unknown>>(async () => ({})),
@@ -49,6 +49,41 @@ function openForm(
 }
 
 beforeEach(() => save.mockClear());
+
+it("侧栏资料沿用基础字段的整组保存，保存后仍留在侧栏", async () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WakerIdentityForm
+        waker={{
+          id: "alice",
+          name: "Alice",
+          roleName: "设计师",
+          avatar: savedAvatar,
+        }}
+      />
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  const bio = screen.getByRole("textbox", { name: "简介" });
+  expect(screen.queryByRole("button", { name: "保存修改" })).toBeNull();
+  await user.type(bio, "说明当前职责。");
+  await user.click(screen.getByRole("button", { name: "保存修改" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "保存修改" })).toBeNull(),
+  );
+  expect(screen.getByRole("textbox", { name: "简介" })).toBe(bio);
+  expect(bio).toHaveValue("说明当前职责。");
+  expect(save.mock.calls[0]?.[0]).toMatchObject({
+    path: { wakerId: "alice" },
+    body: {
+      name: "Alice",
+      roleName: "设计师",
+      avatar: savedAvatar,
+      bio: "说明当前职责。",
+    },
+  });
+});
 
 it("角色名称为空时也能补填角色和简介", async () => {
   openForm(savedAvatar, "");

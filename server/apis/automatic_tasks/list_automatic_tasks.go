@@ -35,6 +35,8 @@ type ListAutomaticTasks struct {
 	Trigger constants.AutomaticTaskTrigger `in:"query" name:"trigger" validate:"omitempty,oneof=schedule api event"`
 	// 启停状态
 	Enabled *bool `in:"query" name:"enabled"`
+	// 仅显示由伙伴直接执行的任务
+	DirectExecutor bool `in:"query" name:"directExecutor"`
 	// 页码
 	PageNum int `in:"query" name:"pageNum"`
 	// 每页数量
@@ -51,7 +53,11 @@ func (o *ListAutomaticTasks) Validate(*gin.Context) error {
 
 // Output 完成校验后的任务管理请求。
 func (o *ListAutomaticTasks) Output(ctx *gin.Context) (interface{}, error) {
-	resources, total, counts, err := global.ScheduleService.List(ctx, controllers.AutomaticTaskFilter{WakerID: o.WakerID, Query: o.Query, Trigger: o.Trigger, Enabled: o.Enabled, Limit: o.PageSize, Offset: (o.PageNum - 1) * o.PageSize})
+	filter := controllers.AutomaticTaskFilter{WakerID: o.WakerID, Query: o.Query, Trigger: o.Trigger, Enabled: o.Enabled, Limit: o.PageSize, Offset: (o.PageNum - 1) * o.PageSize}
+	if o.DirectExecutor {
+		filter.ExecutorKind = "waker"
+	}
+	resources, total, counts, err := global.ScheduleService.List(ctx, filter)
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}

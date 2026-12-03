@@ -227,6 +227,11 @@ func TestExecutorAttentionSkipsUnrelatedPendingChats(t *testing.T) {
 	if err := db.DB.Create(&models.ChannelTask{ID: "team-review", ThreadID: thread.ID, AssigneeWakerID: teamChat.WakerID, Status: constants.ChannelTaskStatusInReview, CurrentFence: 2}).Error; err != nil {
 		t.Fatal(err)
 	}
+	current := models.Chat{ID: "current-team-chat", WakerID: selected.WakerID, TeamID: thread.ChannelID, ActiveExecutionID: "team-active",
+		WaitingApproval: true, PendingApprovals: []models.PendingApproval{{ApprovalID: "current-team-approval", RequestedAt: 2}}}
+	if err := db.DB.Create(&current).Error; err != nil {
+		t.Fatal(err)
+	}
 	automatic := []models.AutomaticRun{
 		{ID: "automatic", TaskID: "personal-task", ChatID: selected.ID, WakerID: selected.WakerID, ExecutionID: selected.ActiveExecutionID, Admission: constants.AutomaticRunAdmissionAccepted},
 		{ID: "team-automatic", TaskID: "team-task", ThreadID: thread.ID, Admission: constants.AutomaticRunAdmissionAccepted},
@@ -234,7 +239,7 @@ func TestExecutorAttentionSkipsUnrelatedPendingChats(t *testing.T) {
 	if err := db.DB.Create(&automatic).Error; err != nil {
 		t.Fatal(err)
 	}
-	cursors := []models.ChatReadCursor{{ReaderID: constants.LocalReaderID, ChatID: selected.ID}, {ReaderID: constants.LocalReaderID, ChatID: teamChat.ID}}
+	cursors := []models.ChatReadCursor{{ReaderID: constants.LocalReaderID, ChatID: selected.ID}, {ReaderID: constants.LocalReaderID, ChatID: current.ID}}
 	if err := db.DB.Create(&cursors).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -277,12 +282,12 @@ func TestExecutorAttentionSkipsUnrelatedPendingChats(t *testing.T) {
 	}
 	trace.PendingChats = 0
 	values, complete, err = q.ExecutorSummaries(ctx, constants.LocalReaderID, []string{thread.ChannelID})
-	if err != nil || !complete.Complete || len(values) != 1 || values[0].PendingRequestCount != 2 || trace.PendingChats != 1 {
+	if err != nil || !complete.Complete || len(values) != 1 || values[0].Kind != "team" || values[0].PendingRequestCount != 1 || trace.PendingChats != 1 {
 		t.Fatalf("team summary = %+v, complete = %+v, candidates = %d, err = %v", values, complete, trace.PendingChats, err)
 	}
 	for _, request := range values[0].Requests {
-		if request.OwnerKind != constants.WorkOwnerKindTeamThread || request.OwnerID != thread.ID || request.ExecutorID != thread.ChannelID || request.ChatID != teamChat.ID || request.Source != "automatic" {
-			t.Fatalf("team member or review lost original owner: %+v", request)
+		if request.OwnerKind != constants.WorkOwnerKindChat || request.OwnerID != current.ID || request.ExecutorID != thread.ChannelID || request.ChatID != current.ID || request.Source != "team" {
+			t.Fatalf("current team Chat lost original owner: %+v", request)
 		}
 	}
 }

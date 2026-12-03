@@ -71,6 +71,7 @@ func TransferredMainConversationAdmission(origin models.MainConversation, ticket
 		_, err := MainConversationService.AdmitTransferredUser(ctx, origin, ticket, models.MainConversationMessage{
 			AdmissionSubmissionID: item.Input.SubmissionID, Content: item.PublicContent, ReplyToMessageID: item.PublicReplyID, InputDigest: item.RequestHash,
 			SourceChatID: item.WorkChatID, SourceExecutionID: item.ExecutionID, SourceMessageID: item.SourceMessageID, SourceReadOnly: true,
+			DefaultConversation: item.DefaultConversation,
 		}, commit)
 		return err
 	}

@@ -414,18 +414,13 @@ func (s *Service) validateLibrary(lib *core.Library) error {
 	return nil
 }
 
-func (s *Service) validateTarget(ctx context.Context, waker, project string, lib *core.Library) error {
+func (s *Service) validateTarget(ctx context.Context, project string, lib *core.Library) error {
 	if lib.Archived || lib.Kind != "general" {
 		return status_error.KnowledgeForbidden
 	}
 	if project != "" {
-		p, err := s.config.Projects.Get(ctx, project)
-		if err != nil {
-			return err
-		}
-		if p.WakerID != waker {
-			return status_error.KnowledgeForbidden
-		}
+		_, err := s.config.Projects.Get(ctx, project)
+		return err
 	}
 	return nil
 }

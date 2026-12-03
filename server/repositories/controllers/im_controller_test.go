@@ -118,10 +118,13 @@ func TestIMControllerEncryptsSecretsDeduplicatesAndKeepsProjection(t *testing.T)
 		t.Fatal("duplicate overwrite or unencrypted media")
 	}
 	inputs, err := store.Inbox(ctx, constants.IMInboxStatePending, 10)
-	if err != nil || len(inputs) != 1 || inputs[0].Files[0].AESKey != "private-aes" {
+	if err != nil || len(inputs) != 1 {
+		t.Fatalf("inbox metadata recovery: %+v %v", inputs, err)
+	}
+	if err := store.ReadInboxFiles(ctx, &inputs[0]); err != nil || len(inputs[0].Files) != 1 || inputs[0].Files[0].AESKey != "private-aes" {
 		t.Fatalf("media recovery: %+v %v", inputs, err)
 	}
-	link := models.IMConversationLink{ID: "l", BindingID: "b"}
+	link := models.IMConversationLink{ID: "l", BindingID: "b", ThreadID: "thread"}
 	if err := store.SaveLink(ctx, link); err != nil {
 		t.Fatal(err)
 	}
@@ -136,16 +139,25 @@ func TestIMControllerEncryptsSecretsDeduplicatesAndKeepsProjection(t *testing.T)
 	if err := store.UpdateLink(ctx, link); err != nil {
 		t.Fatal(err)
 	}
-	actual, err := store.Link(ctx, "l")
+	actual, err := store.ProjectionLink(ctx, "l")
 	if err != nil || actual.ChatID != "chat" || actual.EventCursor != 10 || len(actual.PendingReportIDs) != 1 {
 		t.Fatalf("relation overwrote projection: %+v %v", actual, err)
 	}
 	if err := store.CheckpointLink(ctx, link); err != nil {
 		t.Fatal(err)
 	}
-	actual, _ = store.Link(ctx, "l")
+	actual, _ = store.ProjectionLink(ctx, "l")
 	if actual.EventCursor != 10 {
 		t.Fatal("checkpoint regressed")
+	}
+	link.ChatID = "previous-chat"
+	link.EventCursor = 11
+	if err := store.CheckpointLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	actual, err = store.ProjectionLink(ctx, "l")
+	if err != nil || actual.EventCursor != 10 || len(actual.PendingReportIDs) != 1 {
+		t.Fatalf("stale source rewrote the current checkpoint: %+v %v", actual, err)
 	}
 }
 
@@ -156,11 +168,11 @@ func TestIMDeliveryRecoveryAndQuoteStayWithinChat(t *testing.T) {
 	if err := store.CreateDelivery(ctx, delivery); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := store.ClaimDelivery(ctx, "d")
+	claimed, err := store.ClaimDelivery(ctx, "d", 0)
 	if err != nil || !claimed {
 		t.Fatal(err)
 	}
-	claimed, _ = store.ClaimDelivery(ctx, "d")
+	claimed, _ = store.ClaimDelivery(ctx, "d", 0)
 	if claimed {
 		t.Fatal("duplicate claim")
 	}
@@ -182,6 +194,44 @@ func TestIMDeliveryRecoveryAndQuoteStayWithinChat(t *testing.T) {
 	link, err = store.QuoteLink(ctx, "another-chat", "platform-message")
 	if err != nil || link != "" {
 		t.Fatal("quote escaped chat scope")
+	}
+}
+
+func TestIMDeliveryProgressBelongsToTheExactAttempt(t *testing.T) {
+	store := NewIMController(newTestDB(t))
+	ctx := t.Context()
+	delivery := models.IMDelivery{ID: "delivery", RequestID: "request", State: constants.IMDeliveryStatePending}
+	if err := store.CreateDelivery(ctx, delivery); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := store.ClaimDelivery(ctx, delivery.ID, 0); err != nil || !claimed {
+		t.Fatalf("failed to claim first attempt: claimed=%t err=%v", claimed, err)
+	}
+	delivery.Attempts = 1
+	delivery.NextPart = 1
+	delivery.Receipts = []string{"previous fragment"}
+	if saved, err := store.SaveDeliveryProgress(ctx, delivery); err != nil || !saved {
+		t.Fatalf("could not save the safe next fragment: saved=%t err=%v", saved, err)
+	}
+	if claimed, err := store.ClaimDelivery(ctx, delivery.ID, 0); err != nil || claimed {
+		t.Fatalf("a stale queue read claimed the next attempt: claimed=%t err=%v", claimed, err)
+	}
+	if claimed, err := store.ClaimDelivery(ctx, delivery.ID, 1); err != nil || !claimed {
+		t.Fatalf("failed to claim the next attempt: claimed=%t err=%v", claimed, err)
+	}
+	if saved, err := store.SaveDeliveryProgress(ctx, delivery); err != nil || saved {
+		t.Fatalf("a late receipt rewrote the next attempt: saved=%t err=%v", saved, err)
+	}
+	delivery.Attempts++
+	delivery.Receipts = append(delivery.Receipts, "final fragment")
+	delivery.NextPart++
+	delivery.State = constants.IMDeliveryStateSent
+	if saved, err := store.SaveDeliveryProgress(ctx, delivery); err != nil || !saved {
+		t.Fatalf("last receipt did not settle: saved=%t err=%v", saved, err)
+	}
+	stored, err := store.Delivery(ctx, delivery.ID)
+	if err != nil || stored.State != delivery.State || stored.NextPart != delivery.NextPart || len(stored.Receipts) != 2 {
+		t.Fatalf("stored receipt has a wrong owner or boundary: %+v %v", stored, err)
 	}
 }
 

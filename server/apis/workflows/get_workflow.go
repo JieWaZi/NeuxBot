@@ -1,9 +1,13 @@
 package workflows
 
 import (
+	"context"
+
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	workflowdsl "github.com/JieWaZi/NeuxBot/server/internal/workflow/dsl"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -71,6 +75,9 @@ func (o *GetWorkflow) Output(ctx *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
+	if global.ChatService != nil {
+		projectCreationLinks(ctx.Request.Context(), global.ChatService, creationSessions)
+	}
 	annotations, err := global.WorkflowCreationControllerManager.ListAnnotations(ctx, o.ID)
 	if err != nil {
 		return nil, ginx.WithStack(err)
@@ -88,4 +95,20 @@ func (o *GetWorkflow) Output(ctx *gin.Context) (interface{}, error) {
 		response.Revision = publicRevision(revision)
 	}
 	return response, nil
+}
+
+// projectCreationLinks 以原执行补齐详情中的首发关联，用户可立即打开仍在等待交互的 Chat。
+func projectCreationLinks(ctx context.Context, chats chat.Module, sessions []models.WorkflowCreationSession) {
+	for i := range sessions {
+		session := &sessions[i]
+		if session.ChatID != "" || session.ActiveExecutionID == "" || session.RequestID == "" {
+			continue
+		}
+		chatID := (requestidempotency.Identity{ID: session.ID}).ResourceID("chat", session.WakerID)
+		run, err := chats.ReadExecution(ctx, chatID, session.ActiveExecutionID)
+		if err != nil || run.ID != session.ActiveExecutionID || run.SubmissionID != session.RequestID {
+			continue
+		}
+		session.ChatID, session.AcceptedExecutionID = chatID, run.ID
+	}
 }

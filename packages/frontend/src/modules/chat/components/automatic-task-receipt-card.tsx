@@ -1,4 +1,4 @@
-import { ArrowUpRight, Clock3 } from "lucide-react";
+import { ArrowUpRight, CalendarDays, Clock3 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
@@ -17,11 +17,13 @@ type TaskReceipt = NonNullable<BotChatMessage["automaticTaskReceipts"]>[number];
 export function AutomaticTaskReceiptCard({
   task,
   className,
+  messageAuthorName,
   readingMessageId,
   readingSequence,
 }: {
   task: TaskReceipt;
   className: string;
+  messageAuthorName?: string;
   readingMessageId?: string;
   readingSequence?: number;
 }) {
@@ -31,14 +33,16 @@ export function AutomaticTaskReceiptCard({
   if (!task.taskId || !schedule || !timezone) return null;
   const nextRun = task.nextRunAt ? new Date(task.nextRunAt) : undefined;
   const once = schedule.kind === "once" && nextRun;
-  const executorName = task.workflowName || task.wakerName;
+  const executorName =
+    task.workflowName ||
+    (task.wakerName !== messageAuthorName ? task.wakerName : undefined);
 
   return (
     <Card
       asChild
       variant="section"
       className={cn(
-        "bg-message-card-background w-full max-w-xl space-y-3 data-[chat-message-located]:bg-[color-mix(in_srgb,var(--message-card-background),var(--accent-default)_12%)]",
+        "bg-message-card-background from-accent-surface-subtle grid w-full max-w-xl gap-3 bg-linear-to-br to-transparent to-65% data-[chat-message-located]:bg-[color-mix(in_srgb,var(--message-card-background),var(--accent-default)_12%)]",
         className,
       )}
     >
@@ -50,42 +54,59 @@ export function AutomaticTaskReceiptCard({
         data-chat-reading-message-id={readingMessageId}
         data-chat-readable-sequence={readingSequence}
       >
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex min-w-0 items-start gap-2">
-            <Clock3
-              aria-hidden
-              className="size-icon-md text-content-secondary mt-1 shrink-0"
-            />
-            <CardTitle className="break-words">{task.name}</CardTitle>
+        <header className="flex items-start gap-3">
+          <span className="size-control-md bg-accent text-accent-foreground grid shrink-0 place-items-center rounded-lg">
+            <Clock3 aria-hidden className="size-icon-lg" />
+          </span>
+          <div className="min-w-0">
+            <CardTitle className="wrap-anywhere">{task.name}</CardTitle>
+            <div className="type-ui text-content-secondary mt-0.5 flex flex-wrap gap-x-2 gap-y-1 wrap-anywhere">
+              <span className="text-accent-content font-medium">
+                {once ? t("kinds.once") : scheduleSummary(schedule, t)}
+              </span>
+              <span>{timezone}</span>
+              {executorName && executorName !== task.name && (
+                <span>{executorName}</span>
+              )}
+              {task.enabled === false && <span>{t("disabled")}</span>}
+            </div>
           </div>
-          <Button asChild variant="ghost" size="sm" className="shrink-0">
+        </header>
+        {task.instructionPreview && (
+          <p className="type-body wrap-anywhere whitespace-pre-wrap">
+            {task.instructionPreview}
+          </p>
+        )}
+        <footer className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {nextRun && Number.isFinite(nextRun.getTime()) && (
+            <div className="type-ui text-content-secondary flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere">
+              <span className="inline-flex items-center gap-1.5">
+                <CalendarDays
+                  aria-hidden
+                  className="size-icon-sm text-accent-content shrink-0"
+                />
+                {t(task.updated ? "nextRun" : "firstRun")}
+              </span>
+              <time
+                className="text-foreground font-medium tabular-nums"
+                dateTime={nextRun.toISOString()}
+              >
+                {formatTime(task.nextRunAt, timezone, i18n.language)}
+              </time>
+            </div>
+          )}
+          <Button
+            asChild
+            variant="accent"
+            size="md"
+            className="active:text-foreground ms-auto shrink-0"
+          >
             <Link to={`/automatic-tasks/${encodeURIComponent(task.taskId)}`}>
               {t("viewTask")}
               <ArrowUpRight aria-hidden />
             </Link>
           </Button>
-        </div>
-        <div className="type-ui text-content-secondary flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          {executorName && executorName !== task.name && (
-            <span>{executorName}</span>
-          )}
-          <span>{once ? t("kinds.once") : scheduleSummary(schedule, t)}</span>
-          <span>{timezone}</span>
-          {task.enabled === false && <span>{t("disabled")}</span>}
-          {nextRun && Number.isFinite(nextRun.getTime()) && (
-            <span className="ms-auto flex max-w-full flex-wrap items-baseline justify-end gap-x-2 gap-y-1">
-              <span>{t(task.updated ? "nextRun" : "firstRun")}</span>
-              <time dateTime={nextRun.toISOString()}>
-                {formatTime(task.nextRunAt, timezone, i18n.language)}
-              </time>
-            </span>
-          )}
-        </div>
-        {task.instructionPreview && (
-          <p className="type-body break-words whitespace-pre-wrap">
-            {task.instructionPreview}
-          </p>
-        )}
+        </footer>
       </article>
     </Card>
   );

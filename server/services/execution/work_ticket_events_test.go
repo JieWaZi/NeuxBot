@@ -14,12 +14,31 @@ import (
 )
 
 func TestTrackedEventRunsInOriginalNativeWorkAndReportsOnce(t *testing.T) {
+	for _, ownerKind := range []string{"waker", "team"} {
+		t.Run(ownerKind, func(t *testing.T) { verifyTrackedNativeEventWork(t, ownerKind) })
+	}
+}
+
+func verifyTrackedNativeEventWork(t *testing.T, ownerKind string) {
+	t.Helper()
 	ctx := t.Context()
 	manager := newTicketExecutionFixture(t)
 	core := manager.execution.(*service)
+	const actor = "waker-1"
+	owner := actor
+	channels := controllers.NewChannelController(manager.db)
+	reportConfig := models.AutomaticTaskConfiguration{}
+	if ownerKind == "team" {
+		owner = "event-team"
+		reportConfig.ChannelID = owner
+		if err := channels.Create(ctx, models.Channel{ID: owner, Name: "Event team", LeadWakerID: actor},
+			[]models.ChannelMember{{ChannelID: owner, WakerID: actor}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	publisher := mainconversation.New(controllers.NewMainConversationController(manager.db),
-		controllers.NewTransactionController(dbhelper.NewGormTransactionManager(manager.db)), manager.wakers, controllers.NewChannelController(manager.db))
-	source, err := publisher.ReserveExactWork(ctx, "waker", "waker-1", "waker-1", "tracked-event", "00000000000000000000000000000141")
+		controllers.NewTransactionController(dbhelper.NewGormTransactionManager(manager.db)), manager.wakers, channels)
+	source, err := publisher.ReserveExactWork(ctx, ownerKind, owner, actor, "tracked-event", "00000000000000000000000000000141")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,10 +48,10 @@ func TestTrackedEventRunsInOriginalNativeWorkAndReportsOnce(t *testing.T) {
 	runID := "00000000000000000000000000000142"
 	first, err := core.Start(ctx, WorkIntent{
 		AutomaticRunID: runID, ExecutionID: "00000000000000000000000000000143", Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
-		Chat:    ChatTarget{ChatID: source.WorkChatID, MainConversationSource: &CreateChatSpec{WakerID: "waker-1"}},
+		Chat:    ChatTarget{ChatID: source.WorkChatID, MainConversationSource: &CreateChatSpec{WakerID: actor}},
 		Input:   WorkInput{Actor: constants.AutomaticTaskActor, SubmissionID: runID, Content: "Review PR 42."},
 		Options: WorkOptions{EntryPoint: MainConversationSourceEntryPoint, RuntimeID: "codex", PermissionLevel: constants.PermissionLevelAuto},
-		Ticket: WorkTicketInput{Start: true, Address: address, OwnerKind: "waker", OwnerID: "waker-1", PublicMessageID: mainconversation.AutomaticReportMessageID(runID),
+		Ticket: WorkTicketInput{Start: true, Address: address, OwnerKind: ownerKind, OwnerID: owner, PublicMessageID: mainconversation.AutomaticReportMessageID(runID),
 			MainConversation: publisher, EventSubscription: &models.WorkTicketEventSubscription{
 				RuleID: "rule", Topic: opened.Topic, InitialEventID: opened.ID, Primary: true, ChecksAllowed: true}},
 	})
@@ -44,12 +63,15 @@ func TestTrackedEventRunsInOriginalNativeWorkAndReportsOnce(t *testing.T) {
 	if err != nil || len(beforeReport) != 0 {
 		t.Fatalf("first work bypassed the routine publisher: %+v %v", beforeReport, err)
 	}
-	published, err := publisher.PublishTrackedEventReport(ctx, models.AutomaticRun{ID: runID, WakerID: "waker-1", ChatID: source.WorkChatID, ExecutionID: first.Execution.ID}, "Initial PR report.")
+	published, err := publisher.PublishTrackedEventReport(ctx, models.AutomaticRun{
+		ID: runID, WakerID: actor, ChatID: source.WorkChatID, ExecutionID: first.Execution.ID, Configuration: reportConfig,
+	}, "Initial PR report.")
 	if err != nil || published.SourceChatID != source.WorkChatID || published.SourceExecutionID != first.Execution.ID {
 		t.Fatalf("routine result lost source work: %+v %v", published, err)
 	}
 	ticket, found, err := core.workTickets.ForMessage(ctx, address, published.ID)
-	if err != nil || !found || ticket.ID != mainconversation.AutomaticReportMessageID(runID) {
+	if err != nil || !found || ticket.ID != mainconversation.AutomaticReportMessageID(runID) || ticket.OwnerKind != ownerKind ||
+		ticket.OwnerID != owner || ticket.OwnerWakerID != actor {
 		t.Fatalf("the initial report does not reference the work ticket: %+v %v", ticket, err)
 	}
 	if replay, owner, err := core.workTickets.ReceiveTopicEvent(ctx, "rule", opened, true); err != nil || !owner || len(replay) != 0 {
@@ -57,9 +79,9 @@ func TestTrackedEventRunsInOriginalNativeWorkAndReportsOnce(t *testing.T) {
 	}
 	review := opened
 	review.ID, review.Kind, review.Title = "reviewed:111", eventsource.PullReviewed, "Review returned"
-	deliveries, owner, err := core.workTickets.ReceiveTopicEvent(ctx, "rule", review, true)
-	if err != nil || !owner || len(deliveries) != 1 {
-		t.Fatalf("review receipt: %+v %v %v", deliveries, owner, err)
+	deliveries, hasOwner, err := core.workTickets.ReceiveTopicEvent(ctx, "rule", review, true)
+	if err != nil || !hasOwner || len(deliveries) != 1 {
+		t.Fatalf("review receipt: %+v %v %v", deliveries, hasOwner, err)
 	}
 	previous, err := core.journal.ReadExecution(ctx, source.WorkChatID, first.Execution.ID)
 	if err != nil {

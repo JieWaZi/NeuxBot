@@ -14,6 +14,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
+	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	workflowtool "github.com/JieWaZi/NeuxBot/server/internal/workflow/capability"
 	workflowdsl "github.com/JieWaZi/NeuxBot/server/internal/workflow/dsl"
@@ -34,11 +35,13 @@ type WorkerDispatch struct {
 	Effect models.WorkflowEffect
 	// ResultBindings 是本次效果与 fence 绑定的结果能力。
 	ResultBindings []capability.Binding
+	// AdmissionBoundary 在原生准备完成后核对运行的派发资格和尝试身份。
+	AdmissionBoundary execution.AdmissionBoundary
 }
 
 // WorkerReceipt 是从既有 Core 与权威 Chat 读取的最小执行事实。
 type WorkerReceipt struct {
-	// FinalMessageID 是首次执行最终正文的权威消息身份。
+	// FinalMessageID 是本次尝试的最终正文权威消息身份。
 	FinalMessageID string
 	// FinalPresent 表示权威消息中确有最终正文，合法空正文与缺失结果分别处理。
 	FinalPresent bool
@@ -48,7 +51,7 @@ type WorkerReceipt struct {
 	ExecutionID string
 	// Status 是权威执行状态。
 	Status constants.ExecutionStatus
-	// Text 是非结构化节点的首次执行最终文本。
+	// Text 是节点核验的最终正文，旧团队步骤取负责人最后一次汇总。
 	Text string
 	// ErrorMessage 是执行返回的公开原生原因。
 	ErrorMessage string
@@ -68,7 +71,7 @@ type WorkerPort interface {
 	ResolveAdmission(context.Context, map[string]any, models.WorkflowExecutionDefaults, bool) (models.WorkflowExecutionDefaults, error)
 	// Dispatch 使用效果身份幂等建立独立 Chat。
 	Dispatch(context.Context, WorkerDispatch) (WorkerReceipt, error)
-	// Inspect 只读取首次执行，续聊不会覆盖节点结果。
+	// Inspect 只读取节点自己的真实执行，普通续聊不会覆盖节点结果。
 	Inspect(context.Context, models.WorkflowEffect) (WorkerReceipt, error)
 	// Cancel 等待对应执行真实停止。
 	Cancel(context.Context, models.WorkflowEffect) error
@@ -80,6 +83,14 @@ type CoreWorkerAdapter struct {
 	Executions execution.Service
 	// Chats 是首次执行与公开消息的权威查询。
 	Chats chat.Module
+	// Teams 恢复及停止升级前已接纳的团队步骤。
+	Teams TeamWorkerPort
+	// Channels 读取本次接纳的团队配置。
+	Channels controllers.ChannelController
+	// TeamThreads 核验团队首发和整体运行。
+	TeamThreads controllers.ChannelThreadController
+	// TeamTasks 核验成员任务和负责人汇总的原事实。
+	TeamTasks controllers.ChannelTaskController
 }
 
 func (a CoreWorkerAdapter) Dispatch(ctx context.Context, input WorkerDispatch) (WorkerReceipt, error) {
@@ -95,11 +106,6 @@ func (a CoreWorkerAdapter) Dispatch(ctx context.Context, input WorkerDispatch) (
 	if !ok {
 		return WorkerReceipt{}, status_error.WorkflowStateInvalid
 	}
-	resolve, _ := options["resolve"].(map[string]any)
-	wakerID, _ := resolve["wakerId"].(string)
-	if wakerID == "" {
-		return WorkerReceipt{}, status_error.WorkflowResourceInvalid
-	}
 	if _, err := validateWorkerToolPolicy(options); err != nil {
 		return WorkerReceipt{}, err
 	}
@@ -108,6 +114,27 @@ func (a CoreWorkerAdapter) Dispatch(ctx context.Context, input WorkerDispatch) (
 		return WorkerReceipt{}, status_error.WorkflowStateInvalid
 	}
 	schema, _ := options["schema"].(map[string]any)
+	resolve, _ := options["resolve"].(map[string]any)
+	wakerID, _ := resolve["wakerId"].(string)
+	teamID := workflowdsl.WorkerTeamID(options)
+	admission := input.AdmissionBoundary
+	if teamID != "" {
+		if input.Effect.ChatID == teamwork.InitialLeadChatID(teamID, input.Effect.ID) {
+			return a.inspectTeam(ctx, input.Effect, teamID)
+		}
+		if a.Channels == nil || defaults.TeamWorker == nil || defaults.TeamWorker.TeamID != teamID || defaults.TeamWorker.LeadWakerID == "" ||
+			input.Effect.ChatID != workerChatID(input.Effect.ID, input.Effect.Boundary, defaults) {
+			return WorkerReceipt{}, status_error.WorkflowStateInvalid
+		}
+		wakerID = defaults.TeamWorker.LeadWakerID
+		if err := a.validateTeamWorker(ctx, teamID, wakerID); err != nil {
+			return WorkerReceipt{}, err
+		}
+		admission = a.teamWorkerAdmission(teamID, wakerID, admission)
+	}
+	if wakerID == "" && teamID == "" {
+		return WorkerReceipt{}, status_error.WorkflowResourceInvalid
+	}
 	resultInstruction := ""
 	if len(schema) > 0 {
 		encoded, _ := json.Marshal(schema)
@@ -119,7 +146,7 @@ func (a CoreWorkerAdapter) Dispatch(ctx context.Context, input WorkerDispatch) (
 	}
 	domains := []string{"memory", "interaction"}
 	scope := input.Run.ScopeBinding
-	create := &execution.CreateChatSpec{HiddenFromWakerHistory: true, WakerID: wakerID, WorkingDirectory: scope.WorkingDirectory}
+	create := &execution.CreateChatSpec{HiddenFromWakerHistory: true, WakerID: wakerID, TeamID: teamID, WorkingDirectory: scope.WorkingDirectory}
 	internalWorkspace, err := runWorkspace(input.Run)
 	if err != nil {
 		return WorkerReceipt{}, err
@@ -138,7 +165,7 @@ func (a CoreWorkerAdapter) Dispatch(ctx context.Context, input WorkerDispatch) (
 	if resultInstruction != "" {
 		contextInstructions = append(contextInstructions, workinput.Instruction{Name: constants.WorkflowResultsInstructionFileName, Content: resultInstruction})
 	}
-	accepted, err := a.Executions.Start(ctx, execution.WorkIntent{AutomaticRunID: input.Run.AutomaticRunID, ExecutionID: input.Effect.ExecutionID, ClientRequestID: input.Effect.ID, Chat: execution.ChatTarget{Create: create}, Input: execution.WorkInput{Actor: "workflow", Content: prompt, ContextInstructions: contextInstructions}, Options: execution.WorkOptions{ConfigurationResolved: true, RuntimeID: defaults.RuntimeID, AccountID: defaults.AccountID, Model: defaults.Model, Reasoning: defaults.Reasoning, Fast: defaults.Fast, PermissionLevel: defaults.PermissionLevel, WorkspaceReadOnly: defaults.WorkspaceReadOnly, SessionPolicy: constants.RuntimeSessionPolicyNew, ToolCapabilities: tools, AllowedAgentDomains: &domains}, Admission: constants.ExecutionAdmissionCommitBeforeDispatch})
+	accepted, err := a.Executions.Start(ctx, execution.WorkIntent{AutomaticRunID: input.Run.AutomaticRunID, ExecutionID: input.Effect.ExecutionID, ClientRequestID: input.Effect.ID, Chat: execution.ChatTarget{Create: create}, Input: execution.WorkInput{Actor: constants.WorkflowWorkerActor, Content: prompt, ContextInstructions: contextInstructions}, Options: execution.WorkOptions{ConfigurationResolved: true, RuntimeID: defaults.RuntimeID, AccountID: defaults.AccountID, Model: defaults.Model, Reasoning: defaults.Reasoning, Fast: defaults.Fast, PermissionLevel: defaults.PermissionLevel, WorkspaceReadOnly: defaults.WorkspaceReadOnly, SessionPolicy: constants.RuntimeSessionPolicyNew, ToolCapabilities: tools, AllowedAgentDomains: &domains}, Admission: constants.ExecutionAdmissionCommitBeforeDispatch, AdmissionBoundary: admission})
 	if err != nil {
 		return WorkerReceipt{}, err
 	}
@@ -152,6 +179,9 @@ func (a CoreWorkerAdapter) Dispatch(ctx context.Context, input WorkerDispatch) (
 }
 
 func (a CoreWorkerAdapter) Inspect(ctx context.Context, effect models.WorkflowEffect) (WorkerReceipt, error) {
+	if teamID := workflowdsl.WorkerTeamID(workflowstate.BoundaryOptions(effect.Boundary)); teamID != "" && effect.ChatID == teamwork.InitialLeadChatID(teamID, effect.ID) {
+		return a.inspectTeam(ctx, effect, teamID)
+	}
 	chatID := effect.ChatID
 	state, err := a.Chats.ReadInitialExecution(ctx, chatID)
 	if err != nil {
@@ -160,9 +190,13 @@ func (a CoreWorkerAdapter) Inspect(ctx context.Context, effect models.WorkflowEf
 	if state.CreateRequestID != effect.ID || state.InitialExecution == nil || state.InitialExecution.ID != effect.ExecutionID {
 		return WorkerReceipt{}, status_error.WorkflowStateConflict
 	}
-	receipt := WorkerReceipt{ChatID: chatID, ExecutionID: state.InitialExecution.ID, Status: state.InitialExecution.Status, ErrorCode: state.InitialExecution.ErrorCode, ErrorMessage: state.InitialExecution.ErrorMessage, ErrorParams: state.InitialExecution.ErrorParams, ErrorMessageSource: state.InitialExecution.ErrorMessageSource}
+	return a.inspectWorkerExecution(ctx, chatID, effect.ExecutionID, *state.InitialExecution)
+}
+
+func (a CoreWorkerAdapter) inspectWorkerExecution(ctx context.Context, chatID, initialExecutionID string, execution models.Execution) (WorkerReceipt, error) {
+	receipt := WorkerReceipt{ChatID: chatID, ExecutionID: initialExecutionID, Status: execution.Status, ErrorCode: execution.ErrorCode, ErrorMessage: execution.ErrorMessage, ErrorParams: execution.ErrorParams, ErrorMessageSource: execution.ErrorMessageSource}
 	if receipt.Status == constants.ExecutionStatusCompleted {
-		outcome, err := a.Chats.ReadExecutionOutcome(ctx, chatID, effect.ExecutionID)
+		outcome, err := a.Chats.ReadExecutionOutcome(ctx, chatID, execution.ID)
 		if err != nil {
 			return receipt, err
 		}
@@ -180,14 +214,14 @@ func (a CoreWorkerAdapter) Inspect(ctx context.Context, effect models.WorkflowEf
 			receipt.OutputFailure = &failure
 			return receipt, nil
 		}
-		messages, err := a.Chats.ReadExecutionMessages(ctx, chatID, effect.ExecutionID)
+		messages, err := a.Chats.ReadExecutionMessages(ctx, chatID, execution.ID)
 		if err != nil {
 			return receipt, err
 		}
-		// 固定首次执行的结果范围；后续普通续聊不参与节点产出，也不倒翻聊天历史。
+		// 只用已核验执行的真实产物，不倒翻聊天历史。
 		for index := len(messages) - 1; index >= 0; index-- {
 			message := messages[index]
-			if message.ExecutionID != effect.ExecutionID || message.Role != "assistant" {
+			if message.ExecutionID != execution.ID || message.Role != "assistant" {
 				continue
 			}
 			texts := []string{}
@@ -207,12 +241,25 @@ func (a CoreWorkerAdapter) Inspect(ctx context.Context, effect models.WorkflowEf
 	return receipt, nil
 }
 func (a CoreWorkerAdapter) Cancel(ctx context.Context, effect models.WorkflowEffect) error {
+	if teamID := workflowdsl.WorkerTeamID(workflowstate.BoundaryOptions(effect.Boundary)); teamID != "" && effect.ChatID == teamwork.InitialLeadChatID(teamID, effect.ID) {
+		return a.cancelTeam(ctx, effect, teamID)
+	}
 	return a.Executions.CancelExecutionAndWait(ctx, effect.ChatID, effect.ExecutionID)
 }
 
-// workerChatID 由效果身份和冻结伙伴定位同一个首次接纳会话。
-func workerChatID(effectID string, boundary workflowdsl.EffectBoundary) string {
-	resolve, _ := workflowstate.BoundaryOptions(boundary)["resolve"].(map[string]any)
+// requiresTeamResultReceipt 区分已获结果工具的团队执行与旧团队线程的恢复。
+func requiresTeamResultReceipt(effect models.WorkflowEffect) bool {
+	teamID := workflowdsl.WorkerTeamID(workflowstate.BoundaryOptions(effect.Boundary))
+	return teamID != "" && effect.ChatID != teamwork.InitialLeadChatID(teamID, effect.ID)
+}
+
+// workerChatID 由效果身份定位伙伴或团队负责人首发会话。
+func workerChatID(effectID string, boundary workflowdsl.EffectBoundary, configuration models.WorkflowExecutionDefaults) string {
+	options := workflowstate.BoundaryOptions(boundary)
+	if workflowdsl.WorkerTeamID(options) != "" && configuration.TeamWorker != nil {
+		return requestidempotency.Identity{ID: effectID}.ResourceID("chat", configuration.TeamWorker.LeadWakerID)
+	}
+	resolve, _ := options["resolve"].(map[string]any)
 	wakerID, _ := resolve["wakerId"].(string)
 	return requestidempotency.Identity{ID: effectID}.ResourceID("chat", wakerID)
 }
@@ -225,9 +272,12 @@ func (a CoreWorkerAdapter) ValidateAdmission(ctx context.Context, options map[st
 }
 
 // ResolveAdmission 通过 Execution 共用解析边界冻结节点选择，已冻结的选择仅校验。
-func (a CoreWorkerAdapter) ResolveAdmission(ctx context.Context, _ map[string]any, defaults models.WorkflowExecutionDefaults, resolved bool) (models.WorkflowExecutionDefaults, error) {
+func (a CoreWorkerAdapter) ResolveAdmission(ctx context.Context, options map[string]any, defaults models.WorkflowExecutionDefaults, resolved bool) (models.WorkflowExecutionDefaults, error) {
 	if !constants.SelectablePermissionLevel(defaults.PermissionLevel) {
 		return defaults, status_error.BadRequest
+	}
+	if teamID := workflowdsl.WorkerTeamID(options); teamID != "" {
+		return a.resolveTeamAdmission(ctx, teamID, defaults)
 	}
 	config := execution.ExecutionConfiguration{Resolved: resolved, RuntimeID: defaults.RuntimeID, AccountID: defaults.AccountID, Model: defaults.Model, Reasoning: defaults.Reasoning, Fast: defaults.Fast, PermissionLevel: defaults.PermissionLevel}
 
@@ -369,7 +419,7 @@ func prepareWorkerRetry(state *controllers.WorkflowRunState, fiberIndex int, pre
 	}
 	token := util.New() + util.New()
 	next := models.WorkflowEffect{ID: util.New(), RunID: previous.RunID, FiberID: previous.FiberID, InstanceID: previous.InstanceID, Boundary: previous.Boundary, Status: constants.WorkflowStepStatusPrepared, AttemptGeneration: previous.AttemptGeneration + 1, ExecutionID: util.New(), AuthToken: token, TokenDigest: workflowdsl.Digest([]byte(token))}
-	next.ChatID = workerChatID(next.ID, next.Boundary)
+	next.ChatID = workerChatID(next.ID, next.Boundary, configuration)
 	state.Effects = append(state.Effects, next)
 	state.Fibers[fiberIndex].WaitingID = next.ID
 	for index := range state.Instances {
@@ -420,7 +470,10 @@ func (s *Service) dispatchEffect(ctx context.Context, run models.WorkflowRun, ef
 	}
 	var receipt WorkerReceipt
 	if effect.Status == constants.WorkflowStepStatusPrepared {
-		receipt, err = s.worker.Dispatch(ctx, WorkerDispatch{Run: run, Effect: effect, ResultBindings: s.AgentBindings(workflowtool.Scope{Key: effect.ID, Token: effect.AuthToken, Kind: constants.WorkflowCapabilityScopeResult})})
+		receipt, err = s.worker.Dispatch(ctx, WorkerDispatch{Run: run, Effect: effect,
+			ResultBindings:    s.AgentBindings(workflowtool.Scope{Key: effect.ID, Token: effect.AuthToken, Kind: constants.WorkflowCapabilityScopeResult}),
+			AdmissionBoundary: s.workerDispatchAdmission(run, effect),
+		})
 	} else {
 		receipt, err = s.worker.Inspect(ctx, effect)
 	}
@@ -443,6 +496,9 @@ func (s *Service) dispatchEffect(ctx context.Context, run models.WorkflowRun, ef
 			s.finishEffect(ctx, effect, actual, nil)
 			return
 		}
+		if util.HasStatusCode(inspectErr, status_error.CreateRequestInProgress) {
+			return
+		}
 		missingExecution := workflowstate.ErrorKey(inspectErr) == status_error.ChatNotFound.Key() ||
 			workflowstate.ErrorKey(inspectErr) == status_error.ExecutionNotFound.Key()
 		if !missingExecution {
@@ -454,11 +510,52 @@ func (s *Service) dispatchEffect(ctx context.Context, run models.WorkflowRun, ef
 			s.stopUncertainWorker(ctx, effect, inspectErr)
 			return
 		}
+		// 准备期间撤销的未接纳尝试交回 Runner，沿原取消或接管路径收敛。
+		if s.validateWorkerDispatch(ctx, run, effect) != nil {
+			return
+		}
 	}
 	if err == nil {
 		receipt, err = s.repairWorkerOutput(ctx, run, effect, receipt)
 	}
 	s.finishEffect(ctx, effect, receipt, err)
+}
+
+// workerDispatchAdmission 验证准备期间运行未取消、租约仍有效且本次尝试仍可接纳。
+func (s *Service) workerDispatchAdmission(run models.WorkflowRun, effect models.WorkflowEffect) execution.AdmissionBoundary {
+	return func(ctx context.Context, commit func(context.Context) error) error {
+		if err := s.validateWorkerDispatch(ctx, run, effect); err != nil {
+			return err
+		}
+		return commit(ctx)
+	}
+}
+
+func (s *Service) validateWorkerDispatch(ctx context.Context, run models.WorkflowRun, effect models.WorkflowEffect) error {
+	if ctx.Err() != nil {
+		return status_error.OperationCanceled
+	}
+	current, err := s.runs.GetRun(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	if current.LeaseOwner != s.state.Owner || current.Fence != run.Fence || current.LeaseUntil <= time.Now().UnixMilli() ||
+		current.Status == constants.WorkflowRunStatusCancelling || workflowstate.TerminalRun(current.Status) {
+		return status_error.WorkflowStateConflict
+	}
+	attempt, err := s.runs.GetEffect(ctx, effect.ID)
+	if err != nil {
+		return err
+	}
+	if attempt.RunID != run.ID || attempt.ChatID != effect.ChatID || attempt.ExecutionID != effect.ExecutionID ||
+		attempt.AttemptGeneration != effect.AttemptGeneration || attempt.Status != constants.WorkflowStepStatusPrepared ||
+		attempt.Failure != nil || attempt.SkipRequested {
+		return status_error.WorkflowStateConflict
+	}
+	if ctx.Err() != nil {
+		return status_error.OperationCanceled
+	}
+	return nil
 }
 
 func (s *Service) stopUncertainWorker(ctx context.Context, effect models.WorkflowEffect, cause error) {
@@ -537,7 +634,7 @@ func (s *Service) finishEffect(ctx context.Context, effect models.WorkflowEffect
 			options := workflowstate.BoundaryOptions(current.Boundary)
 			schema, _ := options["schema"].(map[string]any)
 			if len(schema) > 0 {
-				if current.Candidate == nil && receipt.FinalPresent {
+				if current.Candidate == nil && receipt.FinalPresent && !requiresTeamResultReceipt(*current) {
 					var data any
 					if json.Unmarshal([]byte(receipt.Text), &data) == nil && workflowdsl.ValidateJSON(schema, data) == nil {
 						candidate := workflowdsl.JSONValue(data)

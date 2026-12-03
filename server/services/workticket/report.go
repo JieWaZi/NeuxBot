@@ -77,8 +77,7 @@ func (s *Service) Report(ctx context.Context, binding Binding, in ReportInput, d
 	return s.report(ctx, binding, in, nil, publish)
 }
 
-// ReportNativeFinal 向原主会话补交当前回合尚未发布的可验证原生正文。
-// 开放工单转为等待，已提交的结案结果继续保留。
+// ReportNativeFinal 补交给用户的可验证原生正文。子单通过报告能力向父单回件。
 func (s *Service) ReportNativeFinal(ctx context.Context, binding Binding, answer func(context.Context) (string, error),
 	deliver func(context.Context, models.WorkTicket, string, string) (string, error),
 ) error {
@@ -95,6 +94,19 @@ func (s *Service) ReportNativeFinal(ctx context.Context, binding Binding, answer
 
 func canPublishNativeFinal(status constants.WorkTicketStatus) bool {
 	return status == constants.WorkTicketStatusActive || status == constants.WorkTicketStatusCompleted
+}
+
+const delegationWakeFailureKey = "\x00delegation-wake-failed"
+
+// ReportFailedDelegationWake 交回已接纳的父续跑失败，不发布子单正文或技术输入。
+func (s *Service) ReportFailedDelegationWake(ctx context.Context, binding Binding, content string,
+	deliver func(context.Context, models.WorkTicket, models.WorkTicketReport) (string, error)) error {
+	_, err := s.report(ctx, binding, ReportInput{RequestID: delegationWakeFailureKey,
+		Kind: string(constants.WorkTicketStatusBlocked), Content: content}, nil, deliver)
+	if errors.Is(err, status_error.WorkTicketAttemptUnavailable) || errors.Is(err, status_error.AgentOperationForbidden) {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, answer func(context.Context) (string, error),
@@ -116,7 +128,7 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 	defer s.lockSettlement(binding.Ticket.ID)()
 	if answer != nil {
 		current, err := s.store.Ticket(ctx, binding.Ticket.ID)
-		if err != nil || current.CurrentExecutionID != binding.ExecutionID || current.Generation != binding.Generation ||
+		if err != nil || current.CurrentExecutionID != binding.ExecutionID || current.Generation != binding.Generation || current.ParentTicketID != "" ||
 			(current.Transferred && current.Status == constants.WorkTicketStatusCompleted) ||
 			!canPublishNativeFinal(current.Status) {
 			return receipt, err
@@ -143,6 +155,9 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 		if !matchesBinding(input, binding) {
 			return status_error.WorkTicketAttemptUnavailable
 		}
+		if in.RequestID == delegationWakeFailureKey && (!input.ConsumesDelegationReturns && input.DelegationQuestionID == "") {
+			return nil
+		}
 		if answer != nil {
 			ticket, err = s.reportTarget(tx, binding, input, true)
 			if errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
@@ -152,9 +167,13 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 				// 声明等待或受阻的显式回件保留为本轮结论。
 				return err
 			}
-			hasChildren, blocked, err := s.dependencyState(tx, ticket)
-			if err != nil || blocked || (ticket.Status == constants.WorkTicketStatusCompleted && (hasChildren || ticket.ParentTicketID != "")) {
+			hasChildren, unsettled, failedRequired, err := s.dependencyState(tx, ticket)
+			if err != nil || unsettled || (failedRequired && !input.ConsumesDelegationReturns) ||
+				(ticket.Status == constants.WorkTicketStatusCompleted && hasChildren) {
 				return err
+			}
+			if failedRequired {
+				report.Status = constants.WorkTicketStatusBlocked
 			}
 			plain := strings.TrimSpace(report.Content)
 			if ticket.Status == constants.WorkTicketStatusCompleted {
@@ -168,13 +187,13 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 				return err
 			}
 			if plain == "" {
-				if ticket.OriginKind == constants.WorkTicketOriginMain && ticket.ParentTicketID == "" {
+				if ticket.OriginKind == constants.WorkTicketOriginMain {
 					published, err := s.store.HasPublishedMainMessage(tx, ticket.OriginID, ticket.WorkChatID, binding.ExecutionID)
 					if err != nil || published {
 						return err
 					}
 				}
-				return status_error.RuntimeExecutionFailed
+				return status_error.ConversationReplyDeliveryFailed
 			}
 		}
 		saved, err := s.store.Report(tx, report.ID)
@@ -182,6 +201,9 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 			return err
 		}
 		if saved.ID != "" {
+			if in.RequestID == delegationWakeFailureKey {
+				report.Content = saved.Content // 宿主回件的重试沿用首次保存的语言与正文。
+			}
 			if saved.TicketID != report.TicketID || saved.ExecutionID != report.ExecutionID ||
 				saved.Status != report.Status || saved.Content != report.Content {
 				return status_error.CreateRequestConflict
@@ -191,7 +213,7 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 				return nil
 			}
 		}
-		if saved.ID == "" && input.OriginKind == constants.WorkTicketOriginChat {
+		if saved.ID == "" && input.OriginKind == constants.WorkTicketOriginChat && in.RequestID != delegationWakeFailureKey {
 			pending, err := s.store.HasPendingReport(tx, input.TicketID, binding.ExecutionID)
 			if err != nil {
 				return err
@@ -210,12 +232,16 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 				return err
 			}
 		}
+		if in.RequestID == delegationWakeFailureKey &&
+			(ticket.ParentTicketID != "" || ticket.Status != constants.WorkTicketStatusActive || ticket.AwaitingDelegationReturns) {
+			return nil
+		}
 		if status == constants.WorkTicketStatusCompleted {
-			_, blocked, err := s.dependencyState(tx, ticket)
+			_, unsettled, failedRequired, err := s.dependencyState(tx, ticket)
 			if err != nil {
 				return err
 			}
-			if blocked {
+			if unsettled || failedRequired {
 				return status_error.WorkTicketCannotContinue
 			}
 		}
@@ -454,6 +480,11 @@ func terminalExecution(status constants.ExecutionStatus) bool {
 
 // FinishTurn 保存原生回合的结束，仅在该轮仍具有推进资格时更新开放工单。
 func (s *Service) FinishTurn(ctx context.Context, binding Binding, status constants.ExecutionStatus) error {
+	return s.FinishTurnWithFailure(ctx, binding, status, "")
+}
+
+// FinishTurnWithFailure 同时保存执行端已分类的对外失败原因，不读取原生敏感错误。
+func (s *Service) FinishTurnWithFailure(ctx context.Context, binding Binding, status constants.ExecutionStatus, failure string) error {
 	if !terminalExecution(status) {
 		return status_error.BadRequest
 	}
@@ -479,27 +510,47 @@ func (s *Service) FinishTurn(ctx context.Context, binding Binding, status consta
 			return err
 		}
 		if ticket.CurrentExecutionID != binding.ExecutionID || ticket.Generation != binding.Generation ||
-			ticket.Status == constants.WorkTicketStatusCompleted || ticket.Status == constants.WorkTicketStatusStopped {
+			ticket.Status == constants.WorkTicketStatusCompleted || ticket.Status == constants.WorkTicketStatusStopped || settledDelegationFailure(ticket) {
 			return nil
 		}
+		if ticket.AwaitingDelegationReturns && (ticket.Status != constants.WorkTicketStatusWaiting || status != constants.ExecutionStatusCompleted) {
+			if err := s.blockUnansweredDelegationQuestion(tx, ticket, input.DelegationQuestionID); err != nil {
+				return err
+			}
+		}
+		if status == constants.ExecutionStatusCompleted && ticket.ParentTicketID != "" && !ticket.AwaitingDelegationReturns {
+			_, err := s.reconcileDelegationOutcome(tx, ticket)
+			return err
+		}
 		next := ticket
-		if status == constants.ExecutionStatusFailed && ticket.AwaitingDelegationReturns {
-			// 原生失败已落盘。保持这批直接依赖的代次，待有可行动回件再续办。
+		if status != constants.ExecutionStatusCanceled && ticket.AwaitingDelegationReturns {
+			// 保持直接依赖的代次，让已结束的父轮次能在回件后继续，包含本轮曾报告受阻的情况。
 			next.Status = constants.WorkTicketStatusWaiting
 		} else if status != constants.ExecutionStatusCompleted {
 			if err := s.endAttempt(tx, ticket.ID, binding.Generation); err != nil {
 				return err
 			}
 			next.Status = constants.WorkTicketStatusBlocked
-			if ticket.ParentTicketID != "" && status == constants.ExecutionStatusFailed {
-				if err := s.recordDelegationFailure(tx, ticket); err != nil {
+			if ticket.AwaitingDelegationReturns {
+				next.AwaitingDelegationReturns, next.DelegationFailed = false, true
+			}
+			if ticket.ParentTicketID != "" {
+				outcome := constants.WorkTicketStatusBlocked
+				if status == constants.ExecutionStatusCanceled {
+					outcome = constants.WorkTicketStatusStopped
+					failure = "The delegated work was canceled before delivering a result."
+				} else if failure == "" {
+					failure = "The delegated execution failed before delivering a result."
+				}
+				if err := s.writeDelegationOutcome(tx, ticket, outcome, failure); err != nil {
 					return err
 				}
+				next.Status, next.Summary, next.DelegationFailed, next.AwaitingDelegationReturns = outcome, failure, true, false
 			}
 		} else if ticket.Status == constants.WorkTicketStatusActive {
 			next.Status = constants.WorkTicketStatusWaiting
 		}
-		if next.Status == ticket.Status {
+		if next.Status == ticket.Status && next.DelegationFailed == ticket.DelegationFailed {
 			return nil
 		}
 		next.UpdatedAt = now

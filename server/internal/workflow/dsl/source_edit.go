@@ -144,7 +144,7 @@ func EditSource(source string, edit SourceEdit) (string, error) {
 		}
 		if workerResolve != nil {
 			switch key {
-			case "resolve.wakerId", "resolve.runtimeId", "resolve.accountId", "resolve.model", "resolve.reasoning", "resolve.permissionLevel":
+			case "resolve.wakerId", "resolve.teamId", "resolve.runtimeId", "resolve.accountId", "resolve.model", "resolve.reasoning", "resolve.permissionLevel":
 				resolveFields[strings.TrimPrefix(key, "resolve.")] = value
 				continue
 			}

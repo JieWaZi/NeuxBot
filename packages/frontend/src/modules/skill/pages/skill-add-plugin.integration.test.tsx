@@ -25,9 +25,11 @@ import "@/shared/i18n";
 import { client } from "@/shared/api/generated/client.gen";
 import { toApiError } from "@/shared/api/errors";
 import type { PluginDetail } from "@/modules/plugin";
+import type * as WakerModule from "@/modules/waker";
 import { SkillAddPage } from "./skill-add-page";
 
-vi.mock("@/modules/waker", () => ({
+vi.mock("@/modules/waker", async (importOriginal) => ({
+  ...(await importOriginal<typeof WakerModule>()),
   WakerDetailLayout: ({ children }: { children: ReactNode }) => (
     <main>{children}</main>
   ),

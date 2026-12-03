@@ -1,3 +1,4 @@
+import { conversationRequest } from "@/shared/lib/main-conversation-navigation";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { deleteMainConversationMessage } from "@/shared/api/generated/sdk.gen";
@@ -23,11 +24,13 @@ export function MainConversationDeleteMessage({
   onDeleted: (messageId: string) => Promise<void>;
 }) {
   const { t } = useTranslation("chat");
+  const request = conversationRequest(subject);
   const remove = useMutation({
     mutationFn: async () => {
       await deleteMainConversationMessage(
         withLocalErrorSurface({
-          path: { ...subject, messageId },
+          ...request,
+          path: { ...request.path, messageId },
           throwOnError: true,
         }),
       );

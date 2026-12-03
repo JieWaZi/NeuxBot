@@ -56,6 +56,9 @@ func (u *UpdateChannelThreadMemberConfigs) Output(ctx *gin.Context) (interface{}
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
+	if thread.WorkflowWorker != nil {
+		return nil, ginx.WithStack(status_error.ChannelTaskStateConflict)
+	}
 	now := time.Now().UnixMilli()
 	updated := make([]models.ChannelThreadMember, 0, len(u.Body.Members))
 	for _, config := range u.Body.Members {

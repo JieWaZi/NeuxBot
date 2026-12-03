@@ -19,7 +19,7 @@ type TransferWorkTicketRequest struct {
 	// 接手主体标识
 	TargetID string `json:"targetId" validate:"required,max=32"`
 	// 当前责任代次
-	ExpectedGeneration int64 `json:"expectedGeneration" validate:"required,min=1"`
+	ExpectedGeneration *int64 `json:"expectedGeneration" validate:"required,min=0"`
 	// 稳定请求标识
 	RequestID string `json:"requestId" validate:"required,max=64"`
 	// 显式交接内容
@@ -57,7 +57,7 @@ func (o *TransferWorkTicket) Output(ctx *gin.Context) (interface{}, error) {
 	body := o.Body
 	receipt, err := global.TransferWorkTicket(ctx.Request.Context(), workticket.TransferInput{
 		Address:  workticket.Address{Kind: constants.WorkTicketOrigin(body.OriginKind), ID: body.OriginID},
-		TicketID: o.TicketID, ExpectedGeneration: body.ExpectedGeneration, RequestID: body.RequestID,
+		TicketID: o.TicketID, ExpectedGeneration: *body.ExpectedGeneration, RequestID: body.RequestID,
 		OwnerKind: body.TargetKind, OwnerID: body.TargetID, Content: body.Content,
 	})
 	if err != nil {

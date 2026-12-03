@@ -1,24 +1,52 @@
 import { resourceListBack } from "@/shared/lib/resource-navigation";
 import { useQuery } from "@tanstack/react-query";
-import { Folder, Pencil, Trash2, TriangleAlert } from "lucide-react";
+import { Pencil, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { getProjectOptions } from "../api/project-queries";
-import { ProjectFormDialog } from "../components/project-form-dialog";
+import {
+  ProjectFormDialog,
+  ProjectFormPane,
+} from "../components/project-form-dialog";
 import { WakerDetailLayout } from "@/modules/waker";
+import {
+  SettingsCard,
+  SettingsDangerZone,
+  SettingsGroup,
+  SettingsRow,
+} from "@/modules/settings";
 import { PageHeader } from "@/shared/ui/page-header";
 import { PageAction } from "@/shared/ui/resource-page";
 import { Badge } from "@/shared/ui/badge";
+import { Button } from "@/shared/ui/button";
+import {
+  SettingsPaneBody,
+  SettingsPaneHeader,
+} from "@/shared/ui/settings-pane";
 import { QueryState } from "@/shared/ui/query-state";
 import { ResourcePageSurface } from "@/shared/ui/resource-page";
 import { ProjectDeleteDialog } from "../components/project-delete-dialog";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 
 export function ProjectDetailPage() {
-  const { t } = useTranslation("project");
   const { projectId = "", wakerId = "" } = useParams();
+  return <ProjectDetail wakerId={wakerId} projectId={projectId} />;
+}
+
+export function ProjectDetail({
+  wakerId,
+  projectId,
+  onBack,
+  editable = true,
+}: {
+  wakerId?: string;
+  projectId: string;
+  onBack?: () => void;
+  editable?: boolean;
+}) {
+  const { t } = useTranslation("project");
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const navigate = useNavigate();
@@ -28,100 +56,80 @@ export function ProjectDetailPage() {
     `/wakers/${wakerId}/projects`,
   );
   const query = useQuery(
-    getProjectOptions(withLocalErrorSurface({ path: { projectId, wakerId } })),
+    getProjectOptions(withLocalErrorSurface({ path: { projectId } })),
   );
   const project = query.data;
 
-  return (
-    <WakerDetailLayout
-      active="projects"
-      breadcrumbItems={[
-        { label: t("title"), href: projectBack },
-        { label: project?.name || t("title") },
-      ]}
-    >
-      <ResourcePageSurface>
-        <PageHeader
-          layout="detail"
-          backAction={{
-            label: t("backToList"),
-            onClick: () => navigate(`/wakers/${wakerId}/projects`),
-          }}
-          title={
-            <span className="[overflow-wrap:anywhere]">
-              {project?.name ?? t("title")}
-            </span>
-          }
-          description={project ? project.brief || t("noBrief") : undefined}
-          actions={
-            <>
-              <PageAction
-                disabled={!project}
-                intent="edit"
-                label={t("editProject")}
-                onClick={() => setEditing(true)}
-              >
-                <Pencil />
-              </PageAction>
-              <PageAction
-                intent="delete"
-                disabled={!project}
-                label={t("deleteProject")}
-                onClick={() => setDeleting(true)}
-              >
-                <Trash2 />
-              </PageAction>
-            </>
-          }
-        />
+  const back = onBack ?? (() => navigate(`/wakers/${wakerId}/projects`));
+  if (onBack && editable && editing && project) {
+    return (
+      <ProjectFormPane project={project} onClose={() => setEditing(false)} />
+    );
+  }
 
-        <div className="mt-6 grid gap-6">
-          {!project ? (
+  const actions = editable && (
+    <>
+      <PageAction
+        disabled={!project}
+        intent="edit"
+        label={t("editProject")}
+        onClick={() => setEditing(true)}
+      >
+        <Pencil />
+      </PageAction>
+      <PageAction
+        intent="delete"
+        disabled={!project}
+        label={t("deleteProject")}
+        onClick={() => setDeleting(true)}
+      >
+        <Trash2 />
+      </PageAction>
+    </>
+  );
+  const details = (
+    <div className="grid min-w-0 gap-4">
+      {!project ? (
+        <QueryState
+          pending={query.isPending}
+          error={query.error}
+          emptyLabel={t("notFound")}
+          onRetry={() => void query.refetch()}
+        />
+      ) : (
+        <>
+          {query.isError ? (
             <QueryState
-              pending={query.isPending}
               error={query.error}
-              emptyLabel={t("notFound")}
               onRetry={() => void query.refetch()}
             />
-          ) : (
-            <>
-              {query.isError ? (
-                <QueryState
-                  error={query.error}
-                  onRetry={() => void query.refetch()}
-                />
-              ) : null}
-              {!project.available ? (
-                <div className="bg-destructive/8 text-destructive type-body flex gap-2 rounded-md p-3">
-                  <TriangleAlert className="size-icon-md mt-0.5 shrink-0" />
-                  <p>{t("unavailableWarning")}</p>
-                </div>
-              ) : null}
+          ) : null}
+          {!project.available ? (
+            <div className="bg-destructive/8 text-destructive type-body flex gap-2 rounded-md p-3">
+              <TriangleAlert className="size-icon-md mt-0.5 shrink-0" />
+              <p>{t("unavailableWarning")}</p>
+            </div>
+          ) : null}
 
-              <section className="min-w-0">
-                <h2 className="type-title font-semibold">
-                  {t("directoriesTitle")}
-                </h2>
-                <ul className="mt-4 grid min-w-0 gap-2">
-                  {(project.sources ?? []).map((source) => (
-                    <li
-                      key={source.id}
-                      className="bg-muted/60 min-h-row-rich grid min-w-0 grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-3 rounded-md px-3 py-2"
-                    >
-                      <Folder
-                        className="text-muted-foreground size-icon-md"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0">
-                        <p className="type-body font-medium [overflow-wrap:anywhere]">
-                          {source.name}
-                        </p>
-                        <p className="text-muted-foreground type-caption [overflow-wrap:anywhere]">
-                          {source.path}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
+          {project.sources?.length ? (
+            <SettingsGroup title={t("directoriesTitle")}>
+              <SettingsCard>
+                {(project.sources ?? []).map((source) => (
+                  <SettingsRow
+                    key={source.id}
+                    grouped
+                    title={
+                      <span className="[overflow-wrap:anywhere]">
+                        {source.name}
+                      </span>
+                    }
+                    description={
+                      <span className="[overflow-wrap:anywhere]">
+                        {source.path}
+                      </span>
+                    }
+                    content={
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
                         {source.isDefault ? (
                           <Badge>{t("defaultDirectory")}</Badge>
                         ) : null}
@@ -136,32 +144,107 @@ export function ProjectDetailPage() {
                           </span>
                         ) : null}
                       </div>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            </>
-          )}
-        </div>
-      </ResourcePageSurface>
+                    }
+                  />
+                ))}
+              </SettingsCard>
+            </SettingsGroup>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+  const content = (
+    <>
+      {onBack ? (
+        <>
+          <SettingsPaneHeader
+            title={project?.name ?? t("title")}
+            onBack={back}
+            action={
+              editable && project
+                ? {
+                    label: t("editProject"),
+                    icon: Pencil,
+                    onClick: () => setEditing(true),
+                  }
+                : undefined
+            }
+          />
+          <SettingsPaneBody className="grid content-start gap-4">
+            {project?.brief?.trim() ? (
+              <p className="type-resource-body text-content-secondary min-w-0 [overflow-wrap:anywhere]">
+                {project.brief}
+              </p>
+            ) : null}
+            {details}
+            {editable && project ? (
+              <SettingsDangerZone
+                title={t("delete.sectionTitle")}
+                actionTitle={t("deleteProject")}
+                description={t("delete.sectionDescription")}
+                action={
+                  <Button
+                    variant="catalog-danger"
+                    size="settings"
+                    onClick={() => setDeleting(true)}
+                  >
+                    {t("common:delete")}
+                  </Button>
+                }
+              />
+            ) : null}
+          </SettingsPaneBody>
+        </>
+      ) : (
+        <ResourcePageSurface>
+          <PageHeader
+            layout="detail"
+            backAction={{
+              label: t("backToList"),
+              onClick: back,
+            }}
+            title={
+              <span className="[overflow-wrap:anywhere]">
+                {project?.name ?? t("title")}
+              </span>
+            }
+            description={project ? project.brief || t("noBrief") : undefined}
+            actions={actions}
+          />
 
-      {project ? (
+          <div className="mt-6">{details}</div>
+        </ResourcePageSurface>
+      )}
+
+      {editable && project ? (
         <ProjectDeleteDialog
           open={deleting}
           onOpenChange={setDeleting}
           project={project}
-          wakerId={wakerId}
-          onDeleted={() => navigate(`/wakers/${wakerId}/projects`)}
+          onDeleted={back}
         />
       ) : null}
-      {project ? (
+      {!onBack && editable && project ? (
         <ProjectFormDialog
           open={editing}
           onOpenChange={setEditing}
           project={project}
-          wakerId={wakerId}
         />
       ) : null}
+    </>
+  );
+  return onBack ? (
+    content
+  ) : (
+    <WakerDetailLayout
+      active="projects"
+      breadcrumbItems={[
+        { label: t("title"), href: projectBack },
+        { label: project?.name || t("title") },
+      ]}
+    >
+      {content}
     </WakerDetailLayout>
   );
 }

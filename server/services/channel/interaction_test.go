@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
@@ -21,6 +23,8 @@ type interactionChatFake struct {
 	summaries map[string]chatservice.ChatSummary
 	// events 按 Chat 标识保存有序公开事件。
 	events map[string][]chatservice.PublicEvent
+	// faults 保存读取指定来源时返回的存储故障。
+	faults map[string]error
 }
 
 // GetChatSummary 返回固定 Chat 摘要。
@@ -28,7 +32,7 @@ func (f *interactionChatFake) GetChatSummary(
 	_ context.Context,
 	chatID string,
 ) (chatservice.ChatSummary, error) {
-	return f.summaries[chatID], nil
+	return f.summaries[chatID], f.faults[chatID]
 }
 
 // ListEvents 返回 after 序号之后的一页事件。
@@ -38,6 +42,9 @@ func (f *interactionChatFake) ListEvents(
 	after int64,
 	limit int,
 ) ([]chatservice.PublicEvent, error) {
+	if err := f.faults[chatID]; err != nil {
+		return nil, err
+	}
 	result := make([]chatservice.PublicEvent, 0, limit)
 	for _, event := range f.events[chatID] {
 		if event.Sequence <= after {
@@ -72,7 +79,8 @@ func TestTeamInteractionsAggregateAllMembersAndMirrorIdempotently(t *testing.T) 
 	}
 	if err := threads.Create(context.Background(), thread, []models.ChannelThreadMember{
 		{ThreadID: thread.ID, WakerID: "lead", ChatID: "lead-chat", IsLead: true, RuntimeID: "codex", PermissionLevel: constants.PermissionLevelDefault},
-		{ThreadID: thread.ID, WakerID: "member", ChatID: "member-chat", RuntimeID: "claude", PermissionLevel: constants.PermissionLevelDefault, Position: 1},
+		{ThreadID: thread.ID, WakerID: "idle", ChatID: "idle-chat", RuntimeID: "codex", PermissionLevel: constants.PermissionLevelDefault, Position: 1},
+		{ThreadID: thread.ID, WakerID: "member", ChatID: "member-chat", RuntimeID: "claude", PermissionLevel: constants.PermissionLevelDefault, Position: 2},
 	}); err != nil {
 		t.Fatalf("create thread: %v", err)
 	}
@@ -116,8 +124,13 @@ func TestTeamInteractionsAggregateAllMembersAndMirrorIdempotently(t *testing.T) 
 		interactions[0].CreatedSequence != 3 || interactions[0].ExecutionID != "execution" {
 		t.Fatalf("pending interactions = %+v", interactions)
 	}
-	if len(activities) != 2 || activities[1].State != "requires_action" {
+	if len(activities) != 3 || activities[2].State != "requires_action" {
 		t.Fatalf("member activities = %+v", activities)
+	}
+	chatFake.faults = map[string]error{"idle-chat": &chatstorage.LogReadError{ChatID: "idle-chat", Cause: status_error.ChatLogCorrupted}}
+	interactions, activities, err = service.ListPendingInteractions(context.Background(), thread.ID)
+	if err != nil || len(interactions) != 1 || interactions[0].ChatID != "member-chat" || len(activities) != 2 {
+		t.Fatalf("member-local fault hid a healthy approval or invented activity: interactions=%+v activities=%+v error=%v", interactions, activities, err)
 	}
 	if err := service.SyncInteractionEvents(context.Background(), thread.ID); err != nil {
 		t.Fatalf("SyncInteractionEvents() error = %v", err)
@@ -130,5 +143,12 @@ func TestTeamInteractionsAggregateAllMembersAndMirrorIdempotently(t *testing.T) 
 	if err != nil || len(mirrored) != 2 || mirrored[0].Type != constants.ChannelEventApprovalRequested ||
 		mirrored[1].Type != constants.ChannelEventApprovalResolved {
 		t.Fatalf("mirrored events = %+v, error = %v", mirrored, err)
+	}
+	chatFake.faults["idle-chat"] = &chatstorage.LogReadError{Cause: status_error.ChatLogCorrupted}
+	if _, _, err := service.ListPendingInteractions(context.Background(), thread.ID); !hasStatusErrorCode(err, status_error.ChatLogCorrupted.Code()) {
+		t.Fatalf("shared storage fault was hidden: %v", err)
+	}
+	if err := service.SyncInteractionEvents(context.Background(), thread.ID); !hasStatusErrorCode(err, status_error.ChatLogCorrupted.Code()) {
+		t.Fatalf("shared projection fault was hidden: %v", err)
 	}
 }

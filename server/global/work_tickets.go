@@ -18,7 +18,15 @@ func loadWorkTickets() {
 	WorkTicketService = workticket.New(controllers.NewWorkTicketController(DB), TransactionControllerManager, func(_ context.Context, address workticket.Address) {
 		resource := events.Resource{Kind: string(address.Kind), ID: address.ID}
 		_ = events.Emit(hub, constants.WorkTicketEventTopic, constants.WorkTicketChangedEvent, resource, struct{}{})
+		WakeWorkTicketCollaboration()
 	}, MainConversationService.PublishDeletedOriginReport)
+}
+
+// WakeWorkTicketCollaboration 让协作工作者重读刚提交的工单与团队权限。
+func WakeWorkTicketCollaboration() {
+	if wakeWorkTicketTransfers != nil {
+		wakeWorkTicketTransfers()
+	}
 }
 
 // ValidateWorkTicketOrigin 核验 HTTP 与事件订阅引用的原会话仍可访问。

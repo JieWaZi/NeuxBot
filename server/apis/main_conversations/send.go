@@ -1,6 +1,7 @@
 package main_conversations
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"sync"
@@ -28,6 +29,8 @@ type SendMainConversationMessage struct {
 	SubjectType string `in:"path" name:"subjectType" validate:"required,oneof=waker team"`
 	// 主体标识
 	SubjectID string `in:"path" name:"subjectId" validate:"required,max=32"`
+	// 独立团队会话
+	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 	// 消息内容
 	Body MainConversationInput `in:"body"`
 }
@@ -42,6 +45,10 @@ type MainConversationInput struct {
 	Message *chats.MessageRequest `json:"message,omitempty"`
 	// 引用消息
 	ReplyToMessageID string `json:"replyToMessageId,omitempty" validate:"max=32"`
+	// 点名成员
+	MemberWakerID string `json:"memberWakerId,omitempty" validate:"max=32"`
+	// 默认会话
+	DefaultConversation bool `json:"defaultConversation,omitempty"`
 	// 接力来源
 	HistorySourceChatID string `json:"historySourceChatId,omitempty" validate:"max=32"`
 	// 创建工单
@@ -50,6 +57,8 @@ type MainConversationInput struct {
 	ProjectID string `json:"projectId,omitempty" validate:"max=32"`
 	// 临时目录
 	WorkingDirectory string `json:"workingDirectory,omitempty"`
+	// 默认工作区
+	UseManagedWorkspace bool `json:"useManagedWorkspace,omitempty"`
 }
 
 // 主会话接纳回执
@@ -76,6 +85,8 @@ type MainConversationQueuedInput struct {
 	SourceMessageID string `json:"sourceMessageId"`
 	// 公开引用
 	ReplyToMessageID string `json:"replyToMessageId,omitempty"`
+	// 点名成员
+	MemberWakerID string `json:"memberWakerId,omitempty"`
 	// 输入正文
 	Content string `json:"content"`
 	// 接纳时间
@@ -84,10 +95,10 @@ type MainConversationQueuedInput struct {
 	FailureCode string `json:"failureCode,omitempty"`
 }
 
-// Path 返回指定主体唯一的公开输入入口。
+// Path 返回指定主体的主会话及默认会话输入入口。
 func (*SendMainConversationMessage) Path() string { return "/:subjectType/:subjectId/messages" }
 
-// Output 从主会话答复用户或接纳交办，并为所选工作来源签发发言能力。
+// Output 接纳主会话或默认会话的输入，并为所选工作来源签发发言能力。
 // @err[BadRequest][40000000001][输入或工作范围无效]
 // @err[MainConversationProjectRequired][40000007201][指定可用项目或绝对工作目录后重新发送]
 // @err[ChatReplyTargetUnavailable][40400007202][引用的消息不可用]
@@ -115,11 +126,15 @@ func (op *SendMainConversationMessage) Output(ctx *gin.Context) (interface{}, er
 }
 
 func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Context, router func(string, string, execution.WorkOptions, bool) mainconversation.ProjectRoutingModel) (MainConversationAcceptance, error) {
+	ctx = selectConversation(ctx, op.SubjectType, op.SubjectID, op.ConversationID)
 	var result MainConversationAcceptance
 	body := op.Body
 	body.SubmissionID = strings.TrimSpace(body.SubmissionID)
 	body.ReplyToMessageID = strings.TrimSpace(body.ReplyToMessageID)
+	body.MemberWakerID = strings.TrimSpace(body.MemberWakerID)
+	directed := body.MemberWakerID != ""
 	if body.SubmissionID == "" || (body.StartWork && body.ReplyToMessageID != "") ||
+		(directed && (op.SubjectType != "team" || body.DefaultConversation)) ||
 		(body.HistorySourceChatID != "" && (body.Message == nil || !body.Message.StartNewSession || op.SubjectType != "waker")) {
 		return result, status_error.BadRequest
 	}
@@ -130,6 +145,16 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 	scope, err := body.scope()
 	if err != nil {
 		return result, err
+	}
+	independentTeam := op.SubjectType == "team" && op.ConversationID != ""
+	hasExplicitScope := body.ProjectID != "" || body.WorkingDirectory != "" || body.UseManagedWorkspace
+	if body.UseManagedWorkspace && (!independentTeam || body.DefaultConversation || body.ReplyToMessageID != "" ||
+		body.ProjectID != "" || body.WorkingDirectory != "") {
+		return result, status_error.BadRequest
+	}
+	defaultInput := (body.DefaultConversation || directed) && !body.StartWork && body.ProjectID == "" && body.WorkingDirectory == "" && input.Workflow == nil
+	if defaultInput {
+		scope = mainconversation.DefaultWorkScope
 	}
 	releaseSubmission, err := acquireMainSubmission(ctx, mainSubmissionKey{kind: op.SubjectType, subject: op.SubjectID, submission: body.SubmissionID})
 	if err != nil {
@@ -150,7 +175,8 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 	}
 	publicID := mainconversation.UserMessageID(conv.ID, body.SubmissionID)
 	sourceMessageID := richSourceMessageID(publicID, input)
-	canRoute := router != nil && body.ProjectID == "" && body.WorkingDirectory == "" && input.Workflow == nil
+	canRoute := router != nil && !directed && !defaultInput && !hasExplicitScope && input.Workflow == nil
+	allowContinuation := body.Message == nil || !body.Message.StartNewSession
 	routedDigest := mainconversation.RoutedInputDigest(publicID, digest, body.ReplyToMessageID, false)
 	continuedDigest := mainconversation.RoutedInputDigest(publicID, digest, body.ReplyToMessageID, true)
 	queueIdentity, err := requestidempotency.NewSubmission(body.SubmissionID,
@@ -163,17 +189,21 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		return MainConversationAcceptance{QueuedInput: queued}, err
 	}
 	routed := false
-	shared := false
+	shared := defaultInput
 	continued := false
 	var work models.MainConversationWork
+	var resumeTicketID string
 	receipt, err := service.Message(ctx, conv.ID, publicID)
+	if err == nil && receipt.DefaultConversation != body.DefaultConversation {
+		return result, status_error.CreateRequestConflict
+	}
 	if body.ReplyToMessageID != "" && global.WorkTicketService != nil && (err == nil || util.HasStatusCode(err, status_error.ChatMessageNotFound)) {
 		address := workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conv.ID}
 		ticket, found, lookupErr := global.WorkTicketService.ForMessage(ctx, address, body.ReplyToMessageID)
 		if lookupErr != nil {
 			return result, lookupErr
 		}
-		if receipt.SourceReadOnly || (receipt.ID == "" && found && ticket.Transferred) {
+		if !directed && !defaultInput && (receipt.SourceReadOnly || (receipt.ID == "" && found && ticket.Transferred)) {
 			releaseTeam()
 			return op.continueTransferredWork(executionContext, httpCtx, conv, receipt, ticket, body, input, content, queueIdentity.Hash)
 		}
@@ -192,9 +222,17 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		if err != nil {
 			return result, err
 		}
-		shared = work.ScopeKey == mainconversation.DefaultWorkScope
+		shared = work.IsDefaultSource()
+		if routed && allowContinuation && !body.StartWork {
+			if original := mainconversation.RoutedWorkTicketID(work.ScopeKey); original != "" && original != publicID {
+				resumeTicketID = original
+			}
+		}
 		if !routed && body.ReplyToMessageID == "" && body.WorkingDirectory == "" {
 			originalScope := work.ScopeKey
+			if shared {
+				originalScope = mainconversation.DefaultWorkScope
+			}
 			if i := strings.LastIndexByte(originalScope, '@'); body.ProjectID != "" && i >= 0 {
 				originalScope = originalScope[:i]
 			}
@@ -233,19 +271,68 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		if err != nil {
 			return result, err
 		}
-		if quotedWork.WorkChatID != "" {
-			if work.WorkChatID != "" && work.WorkChatID != quotedWork.WorkChatID {
-				return result, status_error.CreateRequestConflict
+		if quotedWork.WorkChatID != "" && (!directed || quotedWork.WakerID == body.MemberWakerID) {
+			quotedDefault := quotedWork.IsDefaultSource()
+			if body.DefaultConversation && defaultInput && !quotedDefault {
+				return result, status_error.ChatReplyTargetUnavailable
 			}
-			work = quotedWork
+			useCurrentDefault := !hasExplicitScope && quotedWork.IsRetiredDefaultSource() && work.WorkChatID != quotedWork.WorkChatID
+			if quotedDefault && !hasExplicitScope && receipt.ID == "" && !useCurrentDefault {
+				useCurrentDefault, err = op.damagedCurrentDefaultQuote(ctx, conv, quotedWork, directed)
+				if err != nil {
+					return result, err
+				}
+			}
+			if useCurrentDefault {
+				// 旧发言仅提供公开引用，执行和工单沿新输入自己的来源接纳。
+				ticketReplyID = ""
+				shared = true
+				canRoute = false
+			} else {
+				if work.WorkChatID != "" && work.WorkChatID != quotedWork.WorkChatID {
+					return result, status_error.CreateRequestConflict
+				}
+				work = quotedWork
+			}
 		} else {
 			ticketReplyID = ""
 		}
 		input.ContextInstructions = []workinput.Instruction{quote}
 	}
-	actor, options, err := op.actorOptions(ctx, work.WakerID, selected)
+	requestedActor := work.WakerID
+	if directed {
+		requestedActor = body.MemberWakerID
+	}
+	actor, options, err := op.actorOptions(ctx, requestedActor, selected)
 	if err != nil {
 		return result, err
+	}
+	// 独立会话显式指定工作范围时只覆盖本轮权限，智能体与模型仍由成员配置提供。
+	if independentTeam && hasExplicitScope && selected != nil && selected.PermissionLevel != constants.PermissionLevelUnspecified && !body.DefaultConversation {
+		options.PermissionLevel = selected.PermissionLevel
+	}
+	if op.SubjectType == "waker" && global.MainConversationInputQueue != nil && receipt.ID == "" &&
+		!body.StartWork && body.ProjectID == "" && body.WorkingDirectory == "" &&
+		(work.WorkChatID == "" || work.ScopeKey == mainconversation.DefaultWorkScope) {
+		setup, err := global.PrepareWakerOnboardingSource(ctx, conv)
+		if err != nil {
+			return result, err
+		}
+		if setup.WorkChatID != "" {
+			language := constants.WakerOnboardingChineseLanguage
+			if httpCtx != nil && strings.HasPrefix(strings.ToLower(ginx.GetLang(httpCtx)), "en") {
+				language = constants.WakerOnboardingEnglishLanguage
+			}
+			queued, err := enqueueMainConversationInput(ctx, httpCtx, options, models.MainConversationInput{
+				ConversationID: conv.ID, WorkChatID: setup.WorkChatID, PublicMessageID: publicID,
+				ExecutionID: publicID, SourceMessageID: sourceMessageID, PublicReplyID: body.ReplyToMessageID,
+				DefaultConversation: body.DefaultConversation, EntryPoint: execution.MainConversationEntryPoint,
+				PublicContent: content, RequestHash: queueIdentity.Hash, InputDigest: digest, Input: input,
+				Options:      models.MainConversationInputOptions{OnboardingLanguage: language},
+				RoutedSource: &models.MainConversationRoutedSource{Shared: true, ScopeKey: "managed"},
+			})
+			return MainConversationAcceptance{QueuedInput: queued}, err
+		}
 	}
 	newAssignment := work.WorkChatID == ""
 	hasWorkResources := mainconversation.HasWorkResources(input)
@@ -259,7 +346,7 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		}
 		queued, err := global.MainConversationInputQueue.Enqueue(ctx, models.MainConversationInput{
 			ConversationID: conv.ID, RouterWakerID: actor, PublicMessageID: publicID, ExecutionID: publicID,
-			PublicReplyID: body.ReplyToMessageID, StartWork: body.StartWork,
+			PublicReplyID: body.ReplyToMessageID, StartWork: body.StartWork, DefaultConversation: body.DefaultConversation,
 			EntryPoint: execution.MainConversationEntryPoint, PublicContent: content,
 			InputDigest: digest, RequestHash: queueIdentity.Hash, Input: input, Options: frozen,
 		}, nil)
@@ -271,19 +358,21 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 	}
 	acknowledgment := ""
 	resolved := body
-	if canRoute && (newAssignment || routed) {
+	replyID := body.ReplyToMessageID
+	admission := mainconversation.UserAdmissionOptions{DefaultConversation: body.DefaultConversation, MemberWakerID: body.MemberWakerID}
+	if canRoute && (newAssignment || routed) && (resumeTicketID == "" || continued) {
 		var before int64
 		contextQuote := referenced
 		if routed {
 			before = receipt.Sequence
-			if continued && receipt.ReplyToMessageID != referenced.ID {
-				contextQuote, err = service.Message(ctx, conv.ID, receipt.ReplyToMessageID)
+			if questionID := cmp.Or(receipt.ClarificationQuestionID, receipt.ReplyToMessageID); continued && questionID != referenced.ID {
+				contextQuote, err = service.Message(ctx, conv.ID, questionID)
 				if err != nil {
 					return result, err
 				}
 			}
 		}
-		history, previous, questionID, err := service.RouterContext(ctx, conv.ID, before, contextQuote)
+		history, pending, err := service.RouterContext(ctx, conv.ID, before, contextQuote, body.DefaultConversation)
 		if err != nil {
 			return result, err
 		}
@@ -293,40 +382,71 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 			releaseTeam()
 			ctx = executionContext
 			ctx = global.WithMainConversationRuleManagement(ctx, conv, actor, options)
-			route, err := service.PlanInput(ctx, global.ProjectControllerManager, actor, router(conv.ID, actor, options, hasWorkResources), input, body.StartWork, history, referenced, previous)
+			route, err := service.PlanInput(ctx, global.ProjectControllerManager, conv, actor, router(conv.ID, actor, options, hasWorkResources), input, body.StartWork, history, referenced, pending, allowContinuation, body.DefaultConversation)
 			if err != nil {
 				return result, err
 			}
 			continued = route.ContinuePrevious
 			if continued {
-				body.ReplyToMessageID = questionID
 				digest = continuedDigest
+				if !body.DefaultConversation && replyID == "" {
+					admission.ClarificationQuestionID = pending.QuestionID
+				}
 			}
 			route, err = mainconversation.CompleteRuleRoute(ctx, route, body.SubmissionID, content)
 			if err != nil {
 				return result, err
 			}
 			if route.Message != "" || len(route.AutomaticTaskReceipts) != 0 {
-				message, err := service.PublishRoute(ctx, conv, actor, body.SubmissionID, body.ReplyToMessageID, content, digest, input, route)
+				message, err := service.PublishRoute(ctx, conv, actor, body.SubmissionID, replyID, content, digest, input, route, admission)
 				return MainConversationAcceptance{Message: message}, err
 			}
-			acknowledgment = route.Acknowledgment
-			resolved.ProjectID = route.ProjectID
-			resolved.WorkingDirectory = route.WorkingDirectory
-			_, err = resolved.scopeForAssignment()
-			if err != nil {
-				return result, err
+			if route.ResumeTicket.ID != "" {
+				resumeTicketID = route.ResumeTicket.ID
+			} else {
+				shared = route.Default
+				acknowledgment = route.Acknowledgment
+				resolved.ProjectID = route.ProjectID
+				resolved.WorkingDirectory = route.WorkingDirectory
+				_, err = resolved.scopeForAssignment()
+				if err != nil {
+					return result, err
+				}
 			}
 			routed = true
 		}
 		if continued {
-			if previous == "" || questionID == "" {
+			if pending.Request == "" || pending.QuestionID == "" {
 				return result, status_error.ChatReplyTargetUnavailable
 			}
-			body.ReplyToMessageID = questionID
+			if receipt.ID != "" {
+				replyID, admission.ClarificationQuestionID = receipt.ReplyToMessageID, receipt.ClarificationQuestionID
+			}
 			digest = continuedDigest
-			input.ContextInstructions = append(input.ContextInstructions, mainconversation.UnresolvedAssignment(previous))
+			input.ContextInstructions = append(input.ContextInstructions, mainconversation.UnresolvedAssignment(pending.Request))
 		}
+	}
+	if resumeTicketID != "" {
+		if newAssignment {
+			if err := service.ValidateRouterActor(ctx, conv, actor); err != nil {
+				return result, err
+			}
+		}
+		original, ticket, err := service.ResumeRoutedWork(ctx, conv, resumeTicketID, body.DefaultConversation)
+		if err != nil {
+			return result, err
+		}
+		if work.WorkChatID != "" && work.WorkChatID != original.WorkChatID {
+			return result, status_error.CreateRequestConflict
+		}
+		if ticket.CurrentExecutionID == "" || ticket.AwaitingDelegationReturns {
+			return result, status_error.CreateRequestInProgress
+		}
+		options, err = global.MainConversationContinuationOptions(ctx, ticket)
+		if err != nil {
+			return result, err
+		}
+		work, actor, ticketReplyID, newAssignment = original, original.WakerID, ticket.ID, false
 	}
 	if newAssignment {
 		source, frozenScope, err := global.FreezeMainConversationWorkScope(ctx, actor, resolved.ProjectID, resolved.WorkingDirectory)
@@ -336,55 +456,73 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		if err != nil {
 			if routed && (util.HasStatusCode(err, status_error.ProjectNotFound) || util.HasStatusCode(err, status_error.ProjectSourceUnavailable)) {
 				route := mainconversation.ProjectRoute{Message: mainconversation.ProjectRoutingQuestion(input.Content), Clarification: true}
-				message, err := service.PublishRoute(ctx, conv, actor, body.SubmissionID, body.ReplyToMessageID, content, digest, input, route)
+				message, err := service.PublishRoute(ctx, conv, actor, body.SubmissionID, replyID, content, digest, input, route, admission)
 				return MainConversationAcceptance{Message: message}, err
 			}
 			return result, err
 		}
-		if routed || body.StartWork {
+		if shared || routed || body.StartWork {
 			frozenScope = mainconversation.SourceScopeKey(publicID, frozenScope, shared)
 		}
-		work, err = service.ReserveWork(ctx, op.SubjectType, op.SubjectID, actor, frozenScope)
+		if shared && global.ChatService != nil {
+			work, err = service.ReserveUsableDefaultWork(ctx, conv, actor, directed, global.ChatService.LoadExecutionChat)
+		} else {
+			work, err = service.ReserveConversationWork(ctx, conv, actor, frozenScope, directed)
+		}
 		if err != nil {
 			return result, err
 		}
 		target.MainConversationSource = source
+		if routed && !hasExplicitScope && resolved.ProjectID != "" {
+			admission.CheckRoutedProject = func(tx context.Context) error {
+				return mainconversation.ValidateRoutedProjectSelection(tx, global.ProjectControllerManager, actor, resolved.ProjectID)
+			}
+		}
 	}
 	if work.WakerID != actor {
 		return result, status_error.ChatReplyTargetUnavailable
 	}
-	startTicket := body.StartWork || routed && !shared
+	startTicket := resumeTicketID == "" && (body.StartWork || routed && !shared)
 	// 旧版已预留的接纳沿用原摘要；新提交进入来源的同一持久入口。
 	queueSource := global.MainConversationInputQueue != nil && receipt.ID == "" && !(newAssignment && routed)
-	useModelDefault := op.SubjectType == "waker" && (selected == nil || selected.Model == "")
+	useModelDefault := resumeTicketID == "" && op.SubjectType == "waker" && (selected == nil || selected.Model == "")
 	if queueSource || useModelDefault {
-		source, _, err := sourceChat(ctx, op.SubjectType, op.SubjectID, work.WorkChatID)
-		if err != nil {
-			if !util.HasStatusCode(err, status_error.ChatNotFound) || queueSource && target.MainConversationSource == nil {
+		source, _, sourceErr := sourceChat(ctx, op.SubjectType, op.SubjectID, work.WorkChatID)
+		var firstSource *models.MainConversationRoutedSource
+		if sourceErr != nil {
+			if !util.HasStatusCode(sourceErr, status_error.ChatNotFound) || queueSource && target.MainConversationSource == nil {
+				return result, sourceErr
+			}
+			if queueSource && shared {
+				firstSource = &models.MainConversationRoutedSource{Shared: true, ScopeKey: "managed"}
+			}
+		} else if useModelDefault {
+			model, err := sourceModelDefault(ctx, source, options)
+			if err != nil {
 				return result, err
 			}
-		} else {
-			if useModelDefault {
-				model, err := sourceModelDefault(ctx, source, options)
-				if err != nil {
-					return result, err
-				}
-				if model != "" {
-					options.Model = model
-					if selected == nil {
-						options.Reasoning = ""
-					}
+			if model != "" {
+				options.Model = model
+				if selected == nil {
+					options.Reasoning = ""
 				}
 			}
-			if queueSource {
-				queued, err := enqueueMainConversationInput(ctx, httpCtx, options, models.MainConversationInput{
-					ConversationID: conv.ID, WorkChatID: work.WorkChatID, PublicMessageID: publicID,
-					ExecutionID: publicID, SourceMessageID: sourceMessageID, PublicReplyID: body.ReplyToMessageID,
-					TicketReplyID: ticketReplyID, StartWork: startTicket, EntryPoint: execution.MainConversationEntryPoint,
-					PublicContent: content, RequestedDirectory: body.WorkingDirectory, RequestHash: queueIdentity.Hash, Input: input,
-				})
-				return MainConversationAcceptance{QueuedInput: queued}, err
+		}
+		if queueSource && (sourceErr == nil || firstSource != nil) {
+			pending := models.MainConversationInput{
+				ConversationID: conv.ID, WorkChatID: work.WorkChatID, PublicMessageID: publicID,
+				ExecutionID: publicID, SourceMessageID: sourceMessageID, PublicReplyID: replyID, ClarificationQuestionID: admission.ClarificationQuestionID,
+				MemberWakerID: body.MemberWakerID,
+				TicketReplyID: ticketReplyID, StartWork: startTicket, DefaultConversation: body.DefaultConversation, EntryPoint: execution.MainConversationEntryPoint,
+				PublicContent: content, RequestedDirectory: body.WorkingDirectory, RequestHash: queueIdentity.Hash, Input: input,
+				InputDigest: digest, RoutedSource: firstSource,
 			}
+			if sourceErr == nil && defaultInput && options.AutoRenewDefaultConversation && allowContinuation && replyID == "" {
+				pending.WorkChatID, pending.RouterWakerID = "", actor
+				pending.Options.PreviousDefaultChatID = work.WorkChatID
+			}
+			queued, err := enqueueMainConversationInput(ctx, httpCtx, options, pending)
+			return MainConversationAcceptance{QueuedInput: queued}, err
 		}
 	}
 	target.ChatID = work.WorkChatID
@@ -396,15 +534,25 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 	}
 	acceptedInput := false
 	defer func() { release(acceptedInput) }()
+	requiresPlan := options.PlanBeforeLongWork && startTicket
+	if requiresPlan {
+		acknowledgment, err = global.PreparePartnerDispatchPlan(executionContext, work, publicID, options, content)
+		if err != nil {
+			return result, err
+		}
+	}
 	if acknowledgment != "" {
 		input.ContextInstructions = append(input.ContextInstructions, mainconversation.DispatchAcknowledgmentInstruction())
 	}
 	intent := execution.WorkIntent{Chat: target, Options: options, Input: input, ExecutionID: publicID, UserMessageID: sourceMessageID, Admission: constants.ExecutionAdmissionCommitBeforeDispatch}
 	intent.Ticket = execution.WorkTicketInput{Start: startTicket, Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conv.ID},
 		OwnerKind: op.SubjectType, OwnerID: op.SubjectID, PublicMessageID: publicID, PublicReplyID: ticketReplyID, MainConversation: service}
-	intent.AdmissionBoundary = mainConversationAdmission(op.SubjectType, op.SubjectID, work, newAssignment, func(ctx context.Context, commit func(context.Context) error) error {
-		_, err := service.AdmitUser(ctx, op.SubjectType, op.SubjectID, body.SubmissionID, content, body.ReplyToMessageID, work.WorkChatID, publicID, sourceMessageID, body.WorkingDirectory, digest, commit)
+	intent.AdmissionBoundary = mainConversationAdmission(op.SubjectType, op.SubjectID, work, newAssignment && !directed, func(ctx context.Context, commit func(context.Context) error) error {
+		_, err := service.AdmitUser(ctx, op.SubjectType, op.SubjectID, body.SubmissionID, content, replyID, work.WorkChatID, publicID, sourceMessageID, body.WorkingDirectory, digest, commit, admission)
 		if err == nil {
+			if requiresPlan {
+				return service.PublishDispatchPlan(ctx, work.WorkChatID, publicID, publicID, acknowledgment)
+			}
 			service.AcknowledgeDispatch(ctx, work.WorkChatID, publicID, publicID, acknowledgment)
 		}
 		return err
@@ -413,6 +561,11 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 	releaseTeam()
 	accepted, err := global.ExecutionService.Start(executionContext, intent)
 	if err != nil {
+		if admission.CheckRoutedProject != nil && util.HasStatusCode(err, status_error.MainConversationProjectRequired) {
+			route := mainconversation.ProjectRoute{Message: mainconversation.ProjectRoutingQuestion(input.Content), Clarification: true}
+			message, err := service.PublishRoute(ctx, conv, actor, body.SubmissionID, replyID, content, digest, input, route, admission)
+			return MainConversationAcceptance{Message: message}, err
+		}
 		return result, err
 	}
 	acceptedInput = true
@@ -434,6 +587,9 @@ func replayMainConversationInput(ctx context.Context, conversationID string, ide
 	if err := identity.ValidateReplay(receipt.SubmissionID, receipt.RequestHash, true); err != nil {
 		return nil, err
 	}
+	if receipt.HistoryRemoved {
+		return nil, status_error.ChatMessageNotFound
+	}
 	if receipt.Status == constants.MainConversationInputQueued || receipt.Status == constants.MainConversationInputUncertain {
 		global.MainConversationInputQueue.WakeReceipt(receipt)
 	}
@@ -449,10 +605,18 @@ func enqueueMainConversationInput(ctx context.Context, httpCtx *gin.Context, opt
 	if input.EntryPoint == models.MainConversationTransferredReply {
 		options.EntryPoint = execution.MainConversationSourceEntryPoint
 	}
-	frozen, err := global.FreezeMainConversationInputOptions(ctx, input.WorkChatID, options)
+	var frozen models.MainConversationInputOptions
+	var err error
+	if input.RoutedSource != nil {
+		frozen, err = global.FreezeMainConversationRoutingOptions(ctx, options)
+	} else {
+		frozen, err = global.FreezeMainConversationInputOptions(ctx, cmp.Or(input.Options.PreviousDefaultChatID, input.WorkChatID), options)
+	}
 	if err != nil {
 		return nil, err
 	}
+	frozen.OnboardingLanguage = input.Options.OnboardingLanguage
+	frozen.PreviousDefaultChatID = input.Options.PreviousDefaultChatID
 	input.Options = frozen
 	receipt, err := global.MainConversationInputQueue.Enqueue(ctx, input, func(message *workinput.Input) (func(bool), error) {
 		return uploads.ClaimWork(httpCtx, message)
@@ -469,7 +633,7 @@ func publicQueuedInput(receipt models.MainConversationInputReceipt) MainConversa
 		receipt.WorkChatID, receipt.SourceMessageID = "", ""
 	}
 	var failureCode string
-	if receipt.Status == constants.MainConversationInputFailed {
+	if receipt.Status == constants.MainConversationInputFailed || receipt.Status == constants.MainConversationInputQueued {
 		failureCode = receipt.ErrorCode
 	}
 	if receipt.RouterWakerID != "" {
@@ -478,8 +642,9 @@ func publicQueuedInput(receipt models.MainConversationInputReceipt) MainConversa
 	}
 	return MainConversationQueuedInput{
 		ID: receipt.PublicMessageID, WorkChatID: receipt.WorkChatID, SourceMessageID: receipt.SourceMessageID,
+		MemberWakerID:    receipt.MemberWakerID,
 		ReplyToMessageID: receipt.PublicReplyID, Content: receipt.Content, CreatedAt: receipt.CreatedAt, FailureCode: failureCode,
-		PrivateSource: receipt.PrivateSource,
-		FromMain:      receipt.EntryPoint == execution.MainConversationEntryPoint,
+		PrivateSource: receipt.PrivateSource || receipt.DefaultConversation && receipt.EntryPoint == execution.MainConversationSourceEntryPoint,
+		FromMain:      receipt.EntryPoint == execution.MainConversationEntryPoint && !receipt.DefaultConversation,
 	}
 }

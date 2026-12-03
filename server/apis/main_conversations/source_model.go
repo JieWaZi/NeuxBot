@@ -20,6 +20,8 @@ type SetMainConversationSourceModel struct {
 	SubjectType string `in:"path" name:"subjectType" validate:"required,oneof=waker team"`
 	// 主体标识
 	SubjectID string `in:"path" name:"subjectId" validate:"required,max=32"`
+	// 独立团队会话
+	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 	// 来源对话
 	WorkChatID string `in:"path" name:"workChatId" validate:"required,max=32"`
 	// 模型选择
@@ -54,7 +56,7 @@ func (op *SetMainConversationSourceModel) Output(ctx *gin.Context) (interface{},
 		return nil, ginx.WithStack(status_error.BadRequest)
 	}
 	var response MainConversationSourceModelAcceptance
-	err := resolveSourceInteraction(ctx.Request.Context(), op.SubjectType, op.SubjectID, op.WorkChatID, func(ctx context.Context) error {
+	err := resolveSourceInteraction(selectConversation(ctx.Request.Context(), op.SubjectType, op.SubjectID, op.ConversationID), op.SubjectType, op.SubjectID, op.WorkChatID, func(ctx context.Context) error {
 		selected, change, err := global.ChatService.SetMainConversationSourceModel(ctx, op.WorkChatID, op.Body.Model)
 		response = MainConversationSourceModelAcceptance{SelectedModel: selected, Change: change}
 		return err

@@ -6,16 +6,17 @@ import "github.com/shrewx/ginx/pkg/dbhelper"
 func init() {
 	dbhelper.RegisterTable(&Project{})
 	dbhelper.RegisterTable(&ProjectSourceBinding{})
+	dbhelper.RegisterTable(&PartnerProjectSelection{})
 }
 
-// Project 保存一个伙伴独立拥有的项目配置。
+// Project 保存当前工作区的项目配置。
 type Project struct {
 	// ID 是 32 位无连字符 UUID。
 	ID string `gorm:"column:id;type:varchar(32);primaryKey" json:"id"`
-	// WakerID 是拥有该项目的伙伴标识。
-	WakerID string `gorm:"column:waker_id;type:varchar(32);not null;uniqueIndex:idx_projects_waker_name,priority:1;index" json:"wakerId"`
-	// Name 是所属伙伴内唯一的项目展示名称。
-	Name string `gorm:"column:name;type:varchar(80);not null;uniqueIndex:idx_projects_waker_name,priority:2" json:"name"`
+	// Shared 表示项目列在工作区的全局项目中。
+	Shared bool `gorm:"column:shared;not null;default:false;uniqueIndex:idx_workspace_projects_shared_name,priority:1" json:"shared"`
+	// Name 是所属项目列表内唯一的项目展示名称。
+	Name string `gorm:"column:name;type:varchar(80);not null;uniqueIndex:idx_workspace_projects_shared_name,priority:2" json:"name"`
 	// Brief 是只用于界面展示的项目简介。
 	Brief string `gorm:"column:brief;type:text;not null;default:''" json:"brief"`
 	// CreatedAt 是记录创建时的 Unix 毫秒时间。
@@ -26,7 +27,20 @@ type Project struct {
 
 // TableName 返回项目模型使用的表名。
 func (Project) TableName() string {
-	return "projects"
+	return "workspace_projects"
+}
+
+// PartnerProjectSelection 保存伙伴显式选用的工作区项目。
+type PartnerProjectSelection struct {
+	// WakerID 是选用项目的伙伴标识。
+	WakerID string `gorm:"column:waker_id;type:varchar(32);primaryKey"`
+	// ProjectID 是被选用的工作区项目标识。
+	ProjectID string `gorm:"column:project_id;type:varchar(32);primaryKey;index"`
+}
+
+// TableName 返回伙伴选用项目关联表的名称。
+func (PartnerProjectSelection) TableName() string {
+	return "partner_project_selections"
 }
 
 // ProjectSourceBinding 保存项目与可复用本地目录索引的有序关联。
@@ -47,7 +61,7 @@ type ProjectSourceBinding struct {
 
 // TableName 返回项目目录关联模型使用的表名。
 func (ProjectSourceBinding) TableName() string {
-	return "project_source_bindings"
+	return "workspace_project_source_bindings"
 }
 
 // ProjectDirectory 聚合项目与一个本地目录之间的配置。

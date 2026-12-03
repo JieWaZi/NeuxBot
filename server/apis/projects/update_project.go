@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
@@ -13,8 +12,6 @@ import (
 // 更新项目
 type UpdateProject struct {
 	ginx.MethodPut
-	// 伙伴标识
-	WakerID string `in:"path" name:"wakerId" validate:"required"`
 	// 项目标识
 	ProjectID string `in:"path" name:"projectId" validate:"required"`
 	// 请求体
@@ -36,25 +33,21 @@ func (u *UpdateProject) Validate(*gin.Context) error {
 
 // Output 原子替换项目配置。
 func (u *UpdateProject) Output(ctx *gin.Context) (interface{}, error) {
-	project, err := global.ProjectControllerManager.Get(ctx, u.ProjectID)
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	if project.WakerID != u.WakerID {
-		return nil, ginx.WithStack(status_error.ProjectNotFound.WithParams(
-			map[string]interface{}{"ProjectID": u.ProjectID},
-		))
-	}
 	directories, err := resolveProjectDirectories(u.Body)
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
 	now := time.Now().UnixMilli()
-	project.Name = u.Body.Name
-	project.Brief = u.Body.Brief
-	project.UpdatedAt = now
 	run := func() error {
 		return global.TransactionControllerManager.Transaction(ctx, func(transactionContext context.Context) error {
+			project, err := global.ProjectControllerManager.Get(transactionContext, u.ProjectID)
+			if err != nil {
+				return err
+			}
+			project.Shared = u.Body.Shared
+			project.Name = u.Body.Name
+			project.Brief = u.Body.Brief
+			project.UpdatedAt = now
 			for index := range directories {
 				directories[index].Source.UpdatedAt = now
 				if ensureErr := global.ProjectSourceControllerManager.Ensure(

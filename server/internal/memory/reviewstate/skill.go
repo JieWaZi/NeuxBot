@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/skills"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
@@ -198,24 +199,32 @@ func (w *Worker) save(ctx context.Context, v Suggestion) {
 	} else {
 		prompt.Name = v.Name
 	}
+	var original []byte
+	if v.Action == ActionUpdate {
+		original = []byte(current)
+	}
+	validate := func(answer string, tool bool) error {
+		var draft skills.LearnedDraft
+		if parseObject(answer, &draft) == nil {
+			preview, _, err := skills.PrepareLearnedMarkdown(original, draft, v.Name)
+			if err == nil && Redact(string(preview)) == string(preview) {
+				return nil
+			}
+		}
+		if tool {
+			return capability.Reject(status_error.SkillContentInvalid, "Use the exact supplied skill name and valid frontmatter for a new skill. For a revision, supply localized edits whose before text matches the frozen document exactly once. Remove sensitive material.")
+		}
+		return status_error.SkillContentInvalid
+	}
 	input, _ := json.Marshal(prompt)
-	text, err := w.generate(ctx, selection, v.WakerID, v.ChatID, skillUsage, instruction, string(input))
+	text, err := w.generateCandidate(ctx, selection, v.WakerID, v.ChatID, skillUsage, instruction, string(input), capability.ReviewDraftSubmit, validate)
 	if err != nil {
 		w.failedSuggestion(ctx, v, err)
 		return
 	}
 	var draft skills.LearnedDraft
 	if err = parseObject(text, &draft); err != nil {
-		w.failedSuggestion(ctx, v, status_error.SkillContentInvalid)
-		return
-	}
-	var original []byte
-	if v.Action == ActionUpdate {
-		original = []byte(current)
-	}
-	preview, _, err := skills.PrepareLearnedMarkdown(original, draft, v.Name)
-	if err != nil || Redact(string(preview)) != string(preview) {
-		w.failedSuggestion(ctx, v, status_error.SkillContentInvalid)
+		w.failedSuggestion(ctx, v, err)
 		return
 	}
 	published, err = w.ports.Publish(ctx, v, draft, approved, func() (func(), error) {

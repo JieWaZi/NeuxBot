@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 )
@@ -96,6 +98,9 @@ func (s *service) ListPendingInteractions(
 	for _, member := range members {
 		summary, summaryErr := s.chats.GetChatSummary(ctx, member.ChatID)
 		if summaryErr != nil {
+			if unavailableMemberChat(member.ChatID, summaryErr) {
+				continue
+			}
 			return nil, nil, summaryErr
 		}
 		state := constants.TeamMemberActivityStateIdle
@@ -149,6 +154,17 @@ func (s *service) ListPendingInteractions(
 	return interactions, activities, nil
 }
 
+// unavailableMemberChat 只隔离已定位的成员来源，不把共享索引和存储的故障当作成员缺失。
+func unavailableMemberChat(chatID string, err error) bool {
+	var failure *chatstorage.LogReadError
+	if errors.As(err, &failure) {
+		return failure.ChatID == chatID && chatID != "" &&
+			(hasStatusErrorCode(err, status_error.ChatLogError.Code()) || hasStatusErrorCode(err, status_error.ChatLogCorrupted.Code()))
+	}
+	// 权威成员摘要和事件读取也会直接返回指定 Chat 的缺失或无效游标。
+	return hasStatusErrorCode(err, status_error.ChatNotFound.Code()) || hasStatusErrorCode(err, status_error.ChatLogCorrupted.Code())
+}
+
 // SyncInteractionEvents 把成员 Chat 的交互事实幂等投影到团队持久事件流。
 func (s *service) SyncInteractionEvents(ctx context.Context, threadID string) error {
 	threadID = strings.TrimSpace(threadID)
@@ -169,6 +185,9 @@ func (s *service) SyncInteractionEvents(ctx context.Context, threadID string) er
 		for {
 			events, listErr := s.chats.ListEvents(ctx, member.ChatID, after, channelInteractionProjectionBatchSize)
 			if listErr != nil {
+				if unavailableMemberChat(member.ChatID, listErr) {
+					break
+				}
 				unlock()
 				return listErr
 			}

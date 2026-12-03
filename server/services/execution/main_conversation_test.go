@@ -10,6 +10,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agentapi "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
+	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 )
@@ -23,7 +24,7 @@ func TestAutomaticAgentReportUsesThePublicationTransport(t *testing.T) {
 			t.Fatalf("binding was not given the host-owned identities")
 		}
 		return capability.Binding{
-			Operation: constants.ConversationMessagePostOperation,
+			Operation: constants.AutomaticReportSubmitOperation,
 			Call: func(context.Context, capability.Request) (capability.Result, error) {
 				return capability.Result{}, nil
 			},
@@ -40,7 +41,7 @@ func TestAutomaticAgentReportUsesThePublicationTransport(t *testing.T) {
 	}
 	defer conn.finish()
 	guide := agentapi.DeveloperInstructions(work.Instructions)
-	if len(work.Connectors) != 1 || !strings.Contains(guide, "Automatic task delivery") ||
+	if len(work.Connectors) != 1 || !strings.Contains(guide, constants.AutomaticReportSubmitOperation) ||
 		strings.Contains(guide, "post each") || strings.Contains(guide, constants.AutomaticReportNoChanges) {
 		t.Fatalf("automatic report did not use the existing publication transport and its one-report scope: %s", guide)
 	}
@@ -49,19 +50,26 @@ func TestAutomaticAgentReportUsesThePublicationTransport(t *testing.T) {
 // TestConversationWorkerReceivesItsPublicationTransportAndInstructions 核验发言授权、原生工具传输和模型提示同步生效。
 func TestConversationWorkerReceivesItsPublicationTransportAndInstructions(t *testing.T) {
 	for _, tc := range []struct {
+		// name 区分传输方式与签发范围。
+		name string
 		// runtime 是执行选用的运行时。
 		runtime string
 		// grant 表示本轮是否获授主会话发言权。
 		grant bool
 		// stdio 表示本轮是否应使用内部 MCP 传输。
 		stdio bool
+		// interaction 表示本轮是否允许结构化问答。
+		interaction bool
 	}{
-		{"codex", true, true},
-		{"unsupported", true, false},
-		{"codex", false, false},
+		{"mcp", "codex", true, true, true},
+		{"cli", "unsupported", true, false, true},
+		{"no-publication", "codex", false, false, true},
+		{"no-interaction", "codex", true, true, false},
 	} {
-		t.Run(tc.runtime, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			manager := agentPreparationFixture(t)
+			manager.events = events.New()
+			t.Cleanup(manager.events.Close)
 			chat := manager.journal.(*agentTestJournal).chat
 			var grants []ToolCapability
 			if tc.grant {
@@ -69,7 +77,11 @@ func TestConversationWorkerReceivesItsPublicationTransportAndInstructions(t *tes
 				grants = MainConversationTools(chat.ID, "turn", "public-input", &mainconversation.Service{})
 			}
 			work := recordedRun{Runtime: runtimeSelection{RuntimeID: tc.runtime}}
-			_, release, err := work.prepare(manager, chat, "turn", grants, &[]string{}, nil)
+			domains := []string{}
+			if tc.interaction {
+				domains = append(domains, "interaction")
+			}
+			_, release, err := work.prepare(manager, chat, "turn", grants, &domains, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,11 +89,15 @@ func TestConversationWorkerReceivesItsPublicationTransportAndInstructions(t *tes
 			if got := len(work.Connectors) == 1 && work.Connectors[0].RuntimeKey == "bot_capabilities"; got != tc.stdio {
 				t.Fatalf("internal MCP attached = %v, want %v", got, tc.stdio)
 			}
-			if got := strings.Contains(agentapi.DeveloperInstructions(work.Instructions), "Public conversation messages"); got != tc.grant {
+			guide := agentapi.DeveloperInstructions(work.Instructions)
+			if got := strings.Contains(guide, "Public conversation messages"); got != tc.grant {
 				t.Fatalf("publication instructions present = %v, want %v", got, tc.grant)
 			}
-			if got := strings.Contains(agentapi.DeveloperInstructions(work.Instructions), "completed=false"); got != tc.grant {
-				t.Fatalf("pending question instructions present = %v, want %v", got, tc.grant)
+			wantQuestions := tc.grant && tc.interaction
+			for _, instruction := range []string{"interaction.questions.create", "interaction.questions.wait", "completed=false"} {
+				if got := strings.Contains(guide, instruction); got != wantQuestions {
+					t.Fatalf("question instruction %q present = %v, want %v", instruction, got, wantQuestions)
+				}
 			}
 			if !tc.stdio && work.CLIContextFile == "" {
 				t.Fatal("CLI fallback has no host grant")

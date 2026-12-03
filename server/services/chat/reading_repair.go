@@ -8,7 +8,9 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
+	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
@@ -223,6 +225,11 @@ func (r *readingRepair) recordOutcome(m *service, ctx context.Context, id string
 }
 
 func (m *service) catchUpReadingProjection(ctx context.Context, chatID string) error {
+	if attempt, pending := m.recovery.pendingSettlement(chatID); pending {
+		if err := m.repairDeferredSettlement(ctx, chatID, attempt); err != nil {
+			return err
+		}
+	}
 	err := m.catchUpLiveProjection(ctx, chatID)
 	if err == nil && m.queryIndexes.reading != nil {
 		isolated := false
@@ -275,6 +282,42 @@ func (m *service) catchUpReadingProjection(ctx context.Context, chatID string) e
 		return m.catchUpLiveProjection(ctx, chatID)
 	}
 	return err
+}
+
+// repairDeferredSettlement 对账启动时暂不可读写的原执行，与续聊接纳和删除复用 Chat 操作门。
+func (m *service) repairDeferredSettlement(ctx context.Context, chatID string, attempt deferredExecutionSettlement) error {
+	release, err := chatstorage.AcquireOperation(m.storage.Root(), chatID)
+	if err != nil {
+		return err
+	}
+	ctx, publish := events.HoldCommitEvents(ctx)
+	defer publish()
+	defer release()
+	if _, err := m.recovery.reconcileChat(ctx, chatID, attempt.executionID); err != nil {
+		if !isDeferredSettlementError(err) && ctx.Err() == nil {
+			m.recovery.clearPendingSettlement(chatID)
+		}
+		return err
+	}
+	terminal, err := m.readCommittedTerminal(ctx, chatID, attempt.executionID)
+	if err != nil {
+		if !isDeferredSettlementError(err) && ctx.Err() == nil {
+			m.recovery.clearPendingSettlement(chatID)
+		}
+		return err
+	}
+	var records []eventlog.Record
+	if terminal.Sequence > attempt.after {
+		records, err = m.logStore.ReadAfter(chatID, attempt.after, int(terminal.Sequence-attempt.after))
+		if err != nil {
+			return err
+		}
+		records = slices.DeleteFunc(records, func(record eventlog.Record) bool { return record.ExecutionID != attempt.executionID })
+	}
+	m.recovery.clearPendingSettlement(chatID)
+	release()
+	m.PublishTerminal(TerminalCommit{records: records})
+	return nil
 }
 
 // repairExistingReading validates an isolated log and atomically creates any missing baseline.
@@ -390,7 +433,7 @@ func (m *service) InitializeReadingBaseline(ctx context.Context) error {
 		}
 		latest, err := m.logStore.ReadLatestSequence(id)
 		if err == nil {
-			_, err = m.recovery.rebuildProjection(ctx, id, RecoveryDiagnostic{ChatID: id, LogLatestSequence: latest}, false, true)
+			_, err = m.recovery.rebuildProjection(ctx, id, RecoveryDiagnostic{ChatID: id, LogLatestSequence: latest}, "", false, true)
 		}
 		if err != nil {
 			if infrastructureReadingError(err) {

@@ -2,11 +2,8 @@ package schedule
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 
@@ -18,7 +15,6 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/aiaccount"
-	channelservice "github.com/JieWaZi/NeuxBot/server/services/channel"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/shrewx/ginx/pkg/conf"
@@ -27,10 +23,14 @@ import (
 
 // configurationAdmissionExecutions 替代原生派发及可变化的默认选择，持久接纳仍走真实调度服务。
 type configurationAdmissionExecutions struct {
+	// resolver 允许测试使用真实配置解析，同时替代原生派发。
+	resolver Executions
 	// defaults 表示当前智能体设置，不属于已接纳的机会。
 	defaults execution.ExecutionConfiguration
 	// cancel 使第一次派发在接纳结果未知时取消，保留机会供恢复。
 	cancel context.CancelFunc
+	// loseResponse 模拟初始执行写入后派发返回失败。
+	loseResponse bool
 	// intents 保存真正交给执行入口的输入配置。
 	intents []execution.WorkIntent
 	// states 保存已成功派发的首次执行权威收据。
@@ -38,7 +38,10 @@ type configurationAdmissionExecutions struct {
 }
 
 // ResolveConfiguration 在首次接纳时解析默认值，已经解析的空值保持原生默认。
-func (b *configurationAdmissionExecutions) ResolveConfiguration(_ context.Context, value execution.ExecutionConfiguration) (execution.ExecutionConfiguration, error) {
+func (b *configurationAdmissionExecutions) ResolveConfiguration(ctx context.Context, value execution.ExecutionConfiguration) (execution.ExecutionConfiguration, error) {
+	if b.resolver != nil {
+		return b.resolver.ResolveConfiguration(ctx, value)
+	}
 	if !value.Resolved {
 		if value.AccountID == "" {
 			value.AccountID = b.defaults.AccountID
@@ -73,8 +76,15 @@ func (b *configurationAdmissionExecutions) Start(_ context.Context, intent execu
 		return execution.AcceptedExecution{}, status_error.OperationCanceled
 	}
 	id := (requestidempotency.Identity{ID: intent.ClientRequestID}).ResourceID("chat", intent.Chat.Create.WakerID)
-	accepted := execution.AcceptedExecution{Chat: models.Chat{ID: id, WakerID: intent.Chat.Create.WakerID, ActiveExecutionID: intent.ExecutionID}, Execution: models.Execution{ID: intent.ExecutionID, Status: constants.ExecutionStatusRunning}}
+	accepted := execution.AcceptedExecution{
+		Chat:      models.Chat{ID: id, WakerID: intent.Chat.Create.WakerID, TeamID: intent.Chat.Create.TeamID, ActiveExecutionID: intent.ExecutionID},
+		Execution: models.Execution{ID: intent.ExecutionID, ChatID: id, AutomaticRunID: intent.AutomaticRunID, Status: constants.ExecutionStatusRunning},
+	}
 	b.states[id] = chat.InitialExecutionState{Chat: accepted.Chat, CreateRequestID: intent.ClientRequestID, InitialExecution: &accepted.Execution}
+	if b.loseResponse {
+		b.loseResponse = false
+		return execution.AcceptedExecution{}, status_error.CreateRequestInProgress
+	}
 	return accepted, nil
 }
 
@@ -187,76 +197,7 @@ func TestPendingRunKeepsAdmissionConfiguration(t *testing.T) {
 	}
 }
 
-// configurationAdmissionTeams 只替代团队派发，机会配置和团队成员快照仍写入真实仓储。
-type configurationAdmissionTeams struct {
-	// cancel 让第一次派发保留尚未接纳的持久机会。
-	cancel context.CancelFunc
-	// deferPublication 模拟负责人接纳已成功而团队尚未发布。
-	deferPublication bool
-	// inputs 保存每次真正派发的成员配置。
-	inputs []channelservice.CreateThreadInput
-	// threads 保存恢复时能够核对的团队对话收据。
-	threads controllers.ChannelThreadController
-	// states 提供已接纳 Chat 的权威首次执行收据。
-	states map[string]chat.InitialExecutionState
-}
-
-// SubmitMessage 模拟原生派发取消或成功，保留调度服务的真实接纳与恢复流程。
-func (b *configurationAdmissionTeams) SubmitMessage(ctx context.Context, value channelservice.SubmitMessageInput) (channelservice.SubmitMessageResult, error) {
-	input := *value.Create
-	b.inputs = append(b.inputs, input)
-	if b.cancel != nil {
-		b.cancel()
-		b.cancel = nil
-		return channelservice.SubmitMessageResult{}, status_error.OperationCanceled
-	}
-	ready := int64(1)
-	thread := models.ChannelThread{ID: util.New(), ChannelID: input.ChannelID, LeadWakerID: "lead", LeadChatID: util.New(), ReadyAt: &ready, ClientRequestID: &input.ClientRequestID, AutomaticRunID: input.AutomaticRunID}
-	if b.deferPublication {
-		thread.ReadyAt, thread.ProvisioningID = nil, "pending-team-publication"
-	}
-	members := []models.ChannelThreadMember{}
-	for index, config := range input.MemberConfigs {
-		chatID := util.New()
-		if config.WakerID == thread.LeadWakerID {
-			chatID = thread.LeadChatID
-		}
-		members = append(members, models.ChannelThreadMember{ThreadID: thread.ID, WakerID: config.WakerID, ChatID: chatID,
-			RuntimeID: config.RuntimeID, AccountID: config.AccountID, Model: config.Model, Reasoning: config.Reasoning,
-			PermissionLevel: config.PermissionLevel, Position: index, IsLead: config.WakerID == thread.LeadWakerID})
-		b.states[chatID] = chat.InitialExecutionState{Chat: models.Chat{ID: chatID, WakerID: config.WakerID}}
-	}
-	if err := b.threads.Create(ctx, thread, members); err != nil {
-		return channelservice.SubmitMessageResult{}, err
-	}
-	executed := models.Execution{ID: input.ExecutionID, ChatID: thread.LeadChatID, Status: constants.ExecutionStatusRunning, AutomaticRunID: input.AutomaticRunID}
-	b.states[thread.LeadChatID] = chat.InitialExecutionState{Chat: models.Chat{ID: thread.LeadChatID, WakerID: "lead", ActiveExecutionID: input.ExecutionID}, InitialExecution: &executed}
-	if b.deferPublication {
-		return channelservice.SubmitMessageResult{}, status_error.CreateRequestInProgress
-	}
-	return channelservice.SubmitMessageResult{Thread: &channelservice.ThreadResult{Thread: thread, Members: members, LeadExecution: &executed}}, nil
-}
-
-// ReconcileThreadPublication 模拟发布事务恢复，始终只发布原首发执行。
-func (b *configurationAdmissionTeams) ReconcileThreadPublication(ctx context.Context, threadID string) (models.ChannelThread, error) {
-	if b.deferPublication {
-		return models.ChannelThread{}, status_error.CreateRequestInProgress
-	}
-	thread, err := b.threads.Get(ctx, threadID)
-	if err != nil {
-		return thread, err
-	}
-	execution := b.states[thread.LeadChatID].InitialExecution
-	if execution == nil {
-		return models.ChannelThread{}, status_error.CreateRequestInProgress
-	}
-	if err := b.threads.MarkReady(ctx, thread.ID, thread.ProvisioningID, execution.ID, 2); err != nil {
-		return models.ChannelThread{}, err
-	}
-	return b.threads.Get(ctx, thread.ID)
-}
-
-func TestOneShotTeamScheduleRecoversAcceptedTurnOnLiveTick(t *testing.T) {
+func TestOneShotTeamScheduleRecoversAcceptedStandardChat(t *testing.T) {
 	ctx := t.Context()
 	database, err := dbhelper.NewDB(conf.DB{Type: conf.Sqlite, DBName: filepath.Join(t.TempDir(), "team-admission.db"), Migrate: true})
 	if err != nil {
@@ -280,14 +221,11 @@ func TestOneShotTeamScheduleRecoversAcceptedTurnOnLiveTick(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	threads := controllers.NewChannelThreadController(database.DB)
 	tasks := controllers.NewAutomaticTaskController(database.DB)
-	state := &configurationAdmissionExecutions{states: map[string]chat.InitialExecutionState{}}
-	teams := &configurationAdmissionTeams{threads: threads, states: state.states, deferPublication: true}
+	state := &configurationAdmissionExecutions{states: map[string]chat.InitialExecutionState{}, loseResponse: true}
 	now := time.Date(2026, time.November, 19, 10, 0, 0, 0, time.UTC)
 	sut := New(Config{Tasks: tasks, Transactions: controllers.NewTransactionController(dbhelper.NewGormTransactionManager(database.DB)),
-		Wakers: wakers, Executions: state, Chats: configurationAdmissionChats{executions: state}, Teams: teams,
-		Channels: channels, Threads: threads, TeamTasks: controllers.NewChannelTaskController(database.DB),
+		Wakers: wakers, Executions: state, Chats: configurationAdmissionChats{executions: state}, Channels: channels,
 		Now: func() time.Time { return now },
 	})
 	sut.ctx = ctx
@@ -305,39 +243,34 @@ func TestOneShotTeamScheduleRecoversAcceptedTurnOnLiveTick(t *testing.T) {
 	if err != nil || saved.ActiveRunID == "" || saved.NextRunAt != nil {
 		t.Fatalf("第一个扫描应领取一次性机会并耗尽计划：%+v %v", saved, err)
 	}
-	pending, err := tasks.GetRun(ctx, saved.ActiveRunID)
-	if err != nil || pending.Admission != constants.AutomaticRunAdmissionPending || pending.ExecutionID == "" {
-		t.Fatalf("尚未发布的团队首轮被判失败：%+v %v", pending, err)
+	accepted, err := tasks.GetRun(ctx, saved.ActiveRunID)
+	if err != nil || accepted.Admission != constants.AutomaticRunAdmissionAccepted || accepted.ExecutionID == "" ||
+		accepted.ChatID != candidateChatID(accepted) || accepted.ThreadID != "" || len(state.intents) != 1 {
+		t.Fatalf("响应丢失后未恢复同一标准 Chat 的接纳：%+v %v", accepted, err)
 	}
-	thread, exists, err := threads.GetByClientRequestID(ctx, "team", pending.ID)
-	if err != nil || !exists {
-		t.Fatalf("缺少待发布团队：%+v %v", thread, err)
-	}
-	teams.deferPublication = false
-	now = now.Add(time.Second)
-	finished := state.states[thread.LeadChatID]
+	finished := state.states[accepted.ChatID]
 	finished.Chat.ActiveExecutionID = ""
 	finished.InitialExecution.Status = constants.ExecutionStatusCompleted
-	finished.InitialExecution.CompletedAt = timePointer(now)
-	state.states[thread.LeadChatID] = finished
-	if err := sut.Tick(ctx); err != nil {
+	finished.InitialExecution.CompletedAt = timePointer(now.Add(time.Second))
+	state.states[accepted.ChatID] = finished
+	if err := sut.refreshSlot(ctx, saved); err != nil {
 		t.Fatal(err)
-	}
-	accepted, err := tasks.GetRun(ctx, pending.ID)
-	if err != nil || accepted.Admission != constants.AutomaticRunAdmissionAccepted || accepted.ThreadID != thread.ID || accepted.ExecutionID != pending.ExecutionID || len(teams.inputs) != 1 {
-		t.Fatalf("团队发布后未核对原调度机会：%+v %v", accepted, err)
 	}
 	saved, err = tasks.Get(ctx, task.ID)
 	if err != nil || saved.ActiveRunID != "" || saved.NextRunAt != nil {
-		t.Fatalf("线上扫描未释放已完成的一次性机会：%+v %v", saved, err)
+		t.Fatalf("原执行完成后未释放运行槽：%+v %v", saved, err)
 	}
 }
 
-func TestPendingTeamRunFreezesOverridesAndInheritedNativeDefaults(t *testing.T) {
+func TestPendingTeamRunFreezesOnlyItsExecutorAcrossRosterChanges(t *testing.T) {
 	on, off := true, false
-	for _, fast := range []*bool{nil, &on, &off} {
-		t.Run(fmt.Sprintf("fast=%v", fast), func(t *testing.T) {
-
+	for _, scenario := range []struct {
+		// name 标识实际执行者的运行配置来源。
+		name string
+		// fast 是显式覆盖的加速选择。空值表示沿用团队已保存配置。
+		fast *bool
+	}{{"inherited", nil}, {"fast enabled", &on}, {"fast disabled", &off}} {
+		t.Run(scenario.name, func(t *testing.T) {
 			database, err := dbhelper.NewDB(conf.DB{Type: conf.Sqlite, DBName: filepath.Join(t.TempDir(), "team-admission.db"), Migrate: true})
 			if err != nil {
 				t.Fatal(err)
@@ -346,7 +279,7 @@ func TestPendingTeamRunFreezesOverridesAndInheritedNativeDefaults(t *testing.T) 
 			t.Cleanup(func() { _ = sqlDB.Close() })
 			ctx := t.Context()
 			wakers := controllers.NewWakerController(database.DB)
-			for _, id := range []string{"lead", "member"} {
+			for _, id := range []string{"lead", "member", "extra"} {
 				if err := wakers.Create(ctx, models.Waker{ID: id, Name: id}); err != nil {
 					t.Fatal(err)
 				}
@@ -390,20 +323,23 @@ func TestPendingTeamRunFreezesOverridesAndInheritedNativeDefaults(t *testing.T) 
 			team := models.Channel{ID: "team", Name: "已保存成员配置", LeadWakerID: "lead"}
 			members := []models.ChannelMember{
 				{ChannelID: team.ID, WakerID: "lead", RuntimeID: "codex", AccountID: constants.AiAccountSystemID, PermissionLevel: constants.PermissionLevelDefault},
-				{ChannelID: team.ID, WakerID: "member", RuntimeID: "codex", AccountID: constants.AiAccountSystemID, Model: "saved-member", PermissionLevel: constants.PermissionLevelDefault, Position: 1},
+				{ChannelID: team.ID, WakerID: "member", RuntimeID: "unavailable-runtime", PermissionLevel: constants.PermissionLevelDefault, Position: 1},
 			}
 			if err := channels.Create(ctx, team, members); err != nil {
 				t.Fatal(err)
 			}
-			threads := controllers.NewChannelThreadController(database.DB)
-			stateOwner := &configurationAdmissionExecutions{states: map[string]chat.InitialExecutionState{}}
-			teams := &configurationAdmissionTeams{threads: threads, states: stateOwner.states}
+			stateOwner := &configurationAdmissionExecutions{resolver: resolver, states: map[string]chat.InitialExecutionState{}}
 			service := New(Config{Tasks: controllers.NewAutomaticTaskController(database.DB), Transactions: transactions, Wakers: wakers, Projects: projects,
-				Executions: resolver, Chats: configurationAdmissionChats{executions: stateOwner}, Channels: channels, Threads: threads,
-				TeamTasks: controllers.NewChannelTaskController(database.DB), Teams: teams})
+				Executions: stateOwner, Chats: configurationAdmissionChats{executions: stateOwner}, Channels: channels})
 			service.ctx = ctx
+			overrides := []models.AutomaticTaskMemberConfiguration{{WakerID: "member", RuntimeID: "unavailable-runtime", PermissionLevel: constants.PermissionLevelDefault}}
+			account, model, reasoning := constants.AiAccountSystemID, "", ""
+			if scenario.fast != nil {
+				overrides = append(overrides, models.AutomaticTaskMemberConfiguration{WakerID: "lead", RuntimeID: "codex", Fast: scenario.fast, PermissionLevel: constants.PermissionLevelDefault})
+				account, model, reasoning = oldAccountID, "admission-model", "high"
+			}
 			saved, err := service.SaveConfiguration(ctx, "lead", "", 0, models.AutomaticTaskConfiguration{Name: "冻结团队机会", Instruction: "run", Trigger: constants.AutomaticTaskTriggerAPI,
-				ChannelID: team.ID, Enabled: true, MemberConfigs: []models.AutomaticTaskMemberConfiguration{{WakerID: "member", RuntimeID: "codex", PermissionLevel: constants.PermissionLevelDefault}}}, true)
+				ChannelID: team.ID, Enabled: true, MemberConfigs: overrides}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -411,78 +347,52 @@ func TestPendingTeamRunFreezesOverridesAndInheritedNativeDefaults(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(task.MemberConfigs) != 1 || task.MemberConfigs[0].AccountID != "" || task.MemberConfigs[0].Model != "" {
+			if len(task.MemberConfigs) != len(overrides) || task.MemberConfigs[len(overrides)-1].AccountID != "" || task.MemberConfigs[len(overrides)-1].Model != "" {
 				t.Fatalf("任务保存提前解析了未来机会覆盖: %+v", task.MemberConfigs)
 			}
-			environment.DefaultModel, environment.DefaultReasoning, environment.DefaultFast = "admission-model", "high", fast
+			environment.DefaultModel, environment.DefaultReasoning = "admission-model", "high"
 			if err := environments.UpdateConfiguration(ctx, environment); err != nil {
 				t.Fatal(err)
 			}
 			firstContext, cancel := context.WithCancel(ctx)
 			defer cancel()
-			teams.cancel = cancel
+			stateOwner.cancel = cancel
 			command := AdmissionCommand{Task: task, Source: constants.AutomaticRunSourceManual, OccurrenceKey: "team-opportunity", RequestID: "request"}
 			if _, err := service.Admit(firstContext, command); !errors.Is(err, status_error.OperationCanceled) {
 				t.Fatalf("首次派发没有保留可恢复机会: %v", err)
 			}
 			pending, exists, err := service.config.Tasks.FindRun(ctx, task.ID, command.OccurrenceKey)
-			if err != nil || !exists || len(pending.Configuration.MemberConfigs) != 2 {
-				t.Fatalf("机会没有冻结完整成员配置: %+v exists=%v error=%v", pending.Configuration.MemberConfigs, exists, err)
+			if err != nil || !exists || pending.WakerID != "lead" || len(pending.Configuration.MemberConfigs) != 0 {
+				t.Fatalf("机会没有冻结唯一执行者: %+v exists=%v error=%v", pending, exists, err)
 			}
-			for _, member := range pending.Configuration.MemberConfigs {
-				expectedFast := fast
-				if member.WakerID == "lead" {
-					expectedFast = nil
-				}
-				data, _ := json.Marshal(member)
-				var snapshot struct {
-					// Fast 是从真实机会载荷读取的可空加速选择。
-					Fast *bool `json:"fast"`
-				}
-				if err := json.Unmarshal(data, &snapshot); err != nil {
-					t.Fatal(err)
-				}
-				if (snapshot.Fast == nil) != (expectedFast == nil) || expectedFast != nil && *snapshot.Fast != *expectedFast {
-					t.Fatalf("机会未冻结成员 Fast: %s want=%v", data, expectedFast)
-				}
-				if member.WakerID == "lead" && (member.AccountID != constants.AiAccountSystemID || member.Model != "" || member.Reasoning != "") {
-					t.Fatalf("继承的已解析原生空值被默认覆盖: %+v", member)
-				}
-				if member.WakerID == "member" && (member.AccountID != oldAccountID || member.Model != "admission-model" || member.Reasoning != "high") {
-					t.Fatalf("未解析覆盖没有采用接纳时默认值: %+v", member)
-				}
-			}
-			laterFast := fast == nil || !*fast
+			laterFast := scenario.fast == nil || !*scenario.fast
 			environment.DefaultFast = &laterFast
 			environment.DefaultAccountID, environment.DefaultModel, environment.DefaultReasoning = futureAccountID, "future-model", "max"
 			if err := environments.UpdateConfiguration(ctx, environment); err != nil {
 				t.Fatal(err)
 			}
 			members[0].Model, members[0].Reasoning = "future-native", "high"
-			if err := channels.Update(ctx, team, members); err != nil {
+			extra := members[1]
+			extra.WakerID, extra.Position = "extra", 2
+			if err := channels.Update(ctx, team, append(members, extra)); err != nil {
 				t.Fatal(err)
 			}
 			recovered := New(service.config)
 			recovered.ctx = ctx
 			view, err := recovered.Admit(ctx, command)
-			if err != nil || view.ID != pending.ID || len(teams.inputs) != 2 {
-				t.Fatalf("恢复改变机会身份或失败: %+v calls=%d error=%v", view, len(teams.inputs), err)
+			if err != nil || view.ID != pending.ID || len(stateOwner.intents) != 2 {
+				t.Fatalf("恢复改变机会身份或失败: %+v calls=%d error=%v", view, len(stateOwner.intents), err)
 			}
-			for _, input := range teams.inputs {
-				for _, member := range input.MemberConfigs {
-					expectedFast := fast
-					if member.WakerID == "lead" {
-						expectedFast = nil
-					}
-					if (member.Fast == nil) != (expectedFast == nil) || expectedFast != nil && *member.Fast != *expectedFast {
-						t.Fatalf("恢复派发改变 Fast: %+v want=%v", member, expectedFast)
-					}
+			for _, intent := range stateOwner.intents {
+				if intent.Chat.Create == nil || intent.Chat.Create.WakerID != "lead" || intent.Chat.Create.TeamID != team.ID ||
+					intent.ClientRequestID != pending.ID || intent.ExecutionID != pending.ExecutionID {
+					t.Fatalf("派发改写了实际执行者或原机会身份: %+v", intent)
 				}
-				if !input.ConfigurationResolved {
-					t.Fatal("已接纳的团队成员配置未标记为明确选择")
-				}
-				if !reflect.DeepEqual(input.MemberConfigs, teamMemberOverrides(pending.Configuration)) {
-					t.Fatalf("恢复派发改写了已接纳成员选择: %+v", input.MemberConfigs)
+				fast := intent.Options.Fast
+				if !intent.Options.ConfigurationResolved || intent.Options.RuntimeID != "codex" || intent.Options.AccountID != account ||
+					intent.Options.Model != model || intent.Options.Reasoning != reasoning || (fast == nil) != (scenario.fast == nil) ||
+					(fast != nil && *fast != *scenario.fast) {
+					t.Fatalf("恢复派发改写了冻结的原生选项: %+v", intent.Options)
 				}
 			}
 		})

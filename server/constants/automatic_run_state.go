@@ -22,7 +22,7 @@ const (
 	AutomaticRunStateFailed AutomaticRunState = "failed"
 	// AutomaticRunStateCanceled 表示首次执行被取消。
 	AutomaticRunStateCanceled AutomaticRunState = "canceled"
-	// AutomaticRunStateInterrupted 表示未形成 Chat 的接纳在重启时中断。
+	// AutomaticRunStateInterrupted 表示原接纳中断或关联会话已无法读取。
 	AutomaticRunStateInterrupted AutomaticRunState = "interrupted"
 	// AutomaticRunStateSkipped 表示计划机会因任务忙碌跳过。
 	AutomaticRunStateSkipped AutomaticRunState = "skipped"

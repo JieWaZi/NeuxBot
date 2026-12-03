@@ -20,8 +20,10 @@ import (
 type Coordinator struct {
 	// Commands 串行协调 API、源码提交和 Runner 的状态写入。
 	Commands sync.Mutex
-	// CreationCommands 串行接纳创作新回合，工具保存仍可独立提交。
-	CreationCommands sync.Mutex
+	// creationMutex 只保护当前创作接纳集合。
+	creationMutex sync.Mutex
+	// creations 按创作会话保存接纳完成信号。
+	creations map[string]chan struct{}
 	// Owner 标识本应用生命周期持有运行租约的主体。
 	Owner string
 	// jobs 记录真实在途外部效果及其取消函数。
@@ -38,7 +40,35 @@ type Coordinator struct {
 
 // New 创建同一应用内所有入口共用的协调边界，不启动后台任务。
 func New(store controllers.WorkflowController, runs controllers.WorkflowRunController, transactions controllers.TransactionController) *Coordinator {
-	return &Coordinator{Owner: util.New(), jobs: map[string]context.CancelFunc{}, store: store, runs: runs, transactions: transactions}
+	return &Coordinator{Owner: util.New(), creations: make(map[string]chan struct{}), jobs: map[string]context.CancelFunc{}, store: store, runs: runs, transactions: transactions}
+}
+
+// AcquireCreation 串行接纳同一创作会话的请求，等待跟随发起请求的取消。
+func (s *Coordinator) AcquireCreation(ctx context.Context, sessionID string) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.creationMutex.Lock()
+		pending := s.creations[sessionID]
+		if pending == nil {
+			pending = make(chan struct{})
+			s.creations[sessionID] = pending
+			s.creationMutex.Unlock()
+			return func() {
+				s.creationMutex.Lock()
+				defer s.creationMutex.Unlock()
+				delete(s.creations, sessionID)
+				close(pending)
+			}, nil
+		}
+		s.creationMutex.Unlock()
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // EffectActive 读取实际在途派发，人工命令不能覆盖仍在执行的副作用。

@@ -154,8 +154,8 @@ func (m *service) DeleteChatIfExpired(ctx context.Context, candidate controllers
 		return false, status_error.BadRequest
 	}
 	retention := retentionDeletion{candidate: candidate, cutoff: cutoff, allow: allow}
-	err := m.deleteChatsAtomically(ctx, []string{candidate.ChatID}, nil, nil, &retention)
-	if !retention.committed && (hasStatusErrorCode(err, status_error.ChatLogVersionConflict.Code()) || hasStatusErrorCode(err, status_error.ChatHasActiveExecution.Code()) || hasStatusErrorCode(err, status_error.ChatNotFound.Code()) || hasStatusErrorCode(err, status_error.ChatLogCorrupted.Code()) || hasStatusErrorCode(err, status_error.ChatDirectoryOwnershipInvalid.Code())) {
+	err := m.deleteChatsAtomically(ctx, []string{candidate.ChatID}, nil, nil, &retention, DeletionOptions{})
+	if !retention.committed && (hasStatusErrorCode(err, status_error.ChatLogVersionConflict.Code()) || hasStatusErrorCode(err, status_error.ChatHasActiveExecution.Code()) || hasStatusErrorCode(err, status_error.TeamConversationLinkedWorkActive.Code()) || hasStatusErrorCode(err, status_error.ChatNotFound.Code()) || hasStatusErrorCode(err, status_error.ChatLogCorrupted.Code()) || hasStatusErrorCode(err, status_error.ChatDirectoryOwnershipInvalid.Code())) {
 		return false, nil
 	}
 	return retention.committed, err
@@ -163,7 +163,7 @@ func (m *service) DeleteChatIfExpired(ctx context.Context, candidate controllers
 
 func (m *service) checkRetention(ctx context.Context, candidate controllers.ChatRetentionCandidate, cutoff int64, state chatState) error {
 	chat := state.chat
-	if chat.LatestSequence != candidate.Sequence || chat.LastActivityAt != candidate.LastActivityAt || chat.LastActivityAt <= 0 || chat.LastActivityAt >= cutoff || chat.RetentionProtected || chat.HiddenFromWakerHistory || chat.WakerID == "" || state.threadWorkspaceID != "" || chat.ActiveExecutionID != "" || chat.WaitingApproval || chat.WaitingElicitation || m.ReadingIncompleteReason([]string{chat.ID}) != "" {
+	if chat.LatestSequence != candidate.Sequence || chat.LastActivityAt != candidate.LastActivityAt || chat.LastActivityAt <= 0 || chat.LastActivityAt >= cutoff || chat.RetentionProtected || chat.WakerID == "" || state.threadWorkspaceID != "" || chat.ActiveExecutionID != "" || chat.WaitingApproval || chat.WaitingElicitation || m.ReadingIncompleteReason([]string{chat.ID}) != "" {
 		return status_error.ChatLogVersionConflict
 	}
 	for _, execution := range state.executions {

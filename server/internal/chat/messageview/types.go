@@ -140,6 +140,8 @@ type MessageDisplayPart struct {
 	ToolSafeSummary *ToolSafeSummary `json:"toolSafeSummary,omitempty"`
 	// 工具审批结果
 	ToolApprovalResult *ToolApprovalResult `json:"toolApprovalResult,omitempty"`
+	// nativeMessageID 标识此文本部件的原生来源，用于实时增量与历史重放的合并。
+	nativeMessageID string
 }
 
 // MessageFork 是消息操作可使用的安全分叉能力。

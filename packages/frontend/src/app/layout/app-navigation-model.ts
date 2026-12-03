@@ -1,3 +1,4 @@
+import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 import { mainConversationOwner } from "../scenes/main-conversation-route";
 import {
   legacyIMSettingsHref,
@@ -71,11 +72,13 @@ export function resolveAppNavigation({
         : root;
     return route("partners", "partners", parentHref);
   }
-  const team = /^\/teams\/([^/]+)(?:\/threads\/([^/]+)|\/chats)?$/.exec(
-    pathname,
-  );
+  const team = /^\/teams\/([^/]+)(?:\/threads\/([^/]+))?$/.exec(pathname);
   if (team?.[1])
-    return route("partners", "partners", `/teams/${team[1]}/chats`);
+    return route(
+      "partners",
+      "partners",
+      mainConversationHref({ kind: "team", id: team[1] }),
+    );
   if (
     pathname === "/" ||
     pathname === "/chat" ||
@@ -125,8 +128,6 @@ export function resolveAppNavigation({
 }
 
 export type AppModuleTargets = {
-  /** 已验证的最近聊天，或交由原聊天入口查询的当前伙伴。 */
-  readonly partnerHref?: string;
   /** 由唯一设置 Scene 或原有设置偏好提供的最近位置。 */
   readonly settingsHref?: string;
 };
@@ -147,18 +148,6 @@ export function resolveAppModuleHref(
   moduleId: AppModuleId,
   targets: AppModuleTargets = {},
 ): string {
-  if (moduleId === "partners") {
-    const location = localLocation(targets.partnerHref);
-    if (
-      location &&
-      (/^\/chats\/[^/]+$/.test(location.pathname) ||
-        (location.pathname === "/chat" &&
-          !new URLSearchParams(location.search).has("draftId")) ||
-        /^\/teams\/[^/]+\/threads\/[^/]+$/.test(location.pathname))
-    ) {
-      return `${location.pathname}${location.search}`;
-    }
-  }
   if (moduleId === "settings") {
     const location = localLocation(targets.settingsHref);
     if (location) {

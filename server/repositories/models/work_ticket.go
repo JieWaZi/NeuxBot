@@ -57,10 +57,22 @@ type WorkTicket struct {
 	ParentTicketID string `gorm:"size:32;not null;default:'';index:idx_work_ticket_direct_children,priority:1" json:"-"`
 	// ParentGeneration 是当前有权接收该子单回件的直接父单代次。
 	ParentGeneration int64 `gorm:"not null;default:0;index:idx_work_ticket_direct_children,priority:2" json:"-"`
+	// ParentExecutionID 是实际发出委派的父执行，续办或移交不改变该身份。
+	ParentExecutionID string `gorm:"size:32;not null;default:''" json:"-"`
+	// DelegatorWakerID 是发出委派时的实际执行伙伴，工单移交不改变该身份。
+	DelegatorWakerID string `gorm:"size:32;not null;default:''" json:"-"`
 	// DelegationContent 是交给目标的已接纳任务说明。
 	DelegationContent string `gorm:"type:text;not null;default:''" json:"-"`
 	// DelegationContext 保存为这次委派明确提供的文本背景。
 	DelegationContext string `gorm:"type:text;not null;default:''" json:"-"`
+	// DelegationRequestDigest 核对原始委派参数，负责人变更或工单移交均不改变该摘要。
+	DelegationRequestDigest string `gorm:"size:64;not null;default:''" json:"-"`
+	// DelegationDifficulty 保存发起者显式选择的委派难度，空值沿用既有委派选择规则。
+	DelegationDifficulty string `gorm:"size:8;not null;default:''" json:"-"`
+	// DelegationModel 是显式选择难度时冻结的受托伙伴档位或伙伴默认配置。
+	DelegationModel *WakerDefaultModel `gorm:"type:text;serializer:json" json:"-"`
+	// DelegationPermissionExplicit 标记同一子单采用了伙伴配置的默认权限。
+	DelegationPermissionExplicit bool `gorm:"not null;default:false" json:"-"`
 	// QuestionOnly 允许父单继续消化已失败的问答子单，普通子单仍须成功。
 	QuestionOnly bool `gorm:"not null;default:false" json:"-"`
 	// DelegationFailed 指示这轮子单已有确定失败终态并已回传失败。
@@ -132,7 +144,7 @@ type WorkTicketInput struct {
 	// ExecutionID 是已经预留的执行，也是输入接纳主键。
 	ExecutionID string `gorm:"size:32;primaryKey;index:idx_work_ticket_unfinished,where:confirmed_at IS NOT NULL AND finished_at IS NULL;index:idx_work_ticket_origin_replies,where:origin_reply IS NOT NULL"`
 	// TicketID 是显式接收这条输入的唯一工单。
-	TicketID string `gorm:"size:32;not null;index:idx_work_ticket_inputs,priority:1"`
+	TicketID string `gorm:"size:32;not null;index:idx_work_ticket_inputs,priority:1;index:idx_work_ticket_consumed_returns,priority:1,where:consumes_delegation_returns = 1 AND confirmed_at IS NOT NULL"`
 	// Generation 是接纳输入时绑定的尝试代次。
 	Generation int64 `gorm:"not null"`
 	// OriginKind 与原会话构成提交键的命名空间。
@@ -145,12 +157,14 @@ type WorkTicketInput struct {
 	SubmissionHash string `gorm:"size:64;not null"`
 	// MessageID 是原会话中该次输入的公开消息身份。
 	MessageID string `gorm:"size:32;not null;uniqueIndex:ux_work_ticket_public_input,priority:3"`
+	// MainReplyMessageID 是本轮回件对应的真实主会话输入，宿主续跑沿用前轮绑定。
+	MainReplyMessageID string `gorm:"size:32;not null;default:''"`
 	// WorkChatID 是保存实际提供给 Worker 的来源记录。
 	WorkChatID string `gorm:"size:32;not null;index:idx_work_ticket_source_input,priority:1"`
 	// SourceMessageID 是工作记录中该次输入的身份。
 	SourceMessageID string `gorm:"size:32;not null;index:idx_work_ticket_source_input,priority:2"`
 	// ConfirmedAt 表示宿主已确认权威聊天日志接纳。
-	ConfirmedAt *int64
+	ConfirmedAt *int64 `gorm:"index:idx_work_ticket_consumed_returns,priority:2,sort:desc,where:consumes_delegation_returns = 1 AND confirmed_at IS NOT NULL"`
 	// FinishedAt 表示这一轮的原生执行已结束。
 	FinishedAt *int64
 	// ConsumesDelegationReturns 只标记宿主以已核验回件启动的续办执行。

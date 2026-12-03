@@ -134,7 +134,10 @@ func sdkSections() []sdkSection {
 		{
 			id:     "results",
 			topics: []string{"worker"},
-			content: "A structured worker must invoke workflow.results.submit through the host-provided " +
+			content: "Use resolve:{kind:'waker',wakerId} or resolve:{kind:'team',teamId}. Discover a team's ID " +
+				"through workflow.resources.list with kind:teams. A team worker uses " +
+				"the selected team's own roles and configuration. The coordinator delivers the result after member work settles. " +
+				"A structured worker, including the team coordinator, must invoke workflow.results.submit through the host-provided " +
 				"capability transport with a stable requestId and a data value matching its schema. " +
 				"When bot_capabilities MCP is injected, use workflow_results_schema and " +
 				"workflow_results_submit with their advertised schemas. A submission is " +
@@ -158,6 +161,17 @@ func sdkSections() []sdkSection {
 				"connector IDs. Resource IDs come from workflow.resources.list; never invent or" +
 				" silently replace them. Do not send messages or publish outside an explicitly " +
 				"authorized action.",
+		},
+		{
+			id:     "main-conversation-output",
+			topics: []string{"im"},
+			content: "For explicit workflow step reports to the main conversation, discover main_conversation_output " +
+				"from workflow.resources.list with kind:builtinActions. Declare its connector ID in a builtin " +
+				"action and use ctx.callTool with a stable callId, the returned toolName and input " +
+				"{mode:'step'|'conclusion',content:string}. The run uses the requester or scheduled recipient " +
+				"frozen at admission. Mode step sends an independent result; mode conclusion stages the content " +
+				"for the one successful run conclusion. Without a frozen main recipient the receipt is no_destination. " +
+				"For a scheduled run with a verified no-change result, return {automaticReport:{outcome:'no_changes'}} from the workflow. A worker providing the underlying structured evidence uses workflow.results.submit.",
 		},
 		{
 			id:     "evidence",
@@ -282,6 +296,11 @@ func sdkDeclarations() []sdkDeclaration {
 				"'default'|'auto'|'full-access' }",
 		},
 		{
+			name:    "TeamResolve",
+			topics:  []string{"worker"},
+			content: "interface TeamResolve { kind: 'team'; teamId: string }",
+		},
+		{
 			name:    "ToolPolicy",
 			topics:  []string{"worker"},
 			content: "interface ToolPolicy { connectors?: {mode:'inherit'}; nativeTools?: {mode:'inherit'} }",
@@ -289,7 +308,7 @@ func sdkDeclarations() []sdkDeclaration {
 		{
 			name:   "WorkerOptions",
 			topics: []string{"worker"},
-			content: "interface WorkerOptions { resolve: WakerResolve; schema?: Schema; toolPolicy?: " +
+			content: "interface WorkerOptions { resolve: WakerResolve | TeamResolve; schema?: Schema; toolPolicy?: " +
 				"ToolPolicy; retry?: " +
 				"{maxAttempts:number;safety:'pure'|'idempotent';idempotencyKey?:string} }",
 		},

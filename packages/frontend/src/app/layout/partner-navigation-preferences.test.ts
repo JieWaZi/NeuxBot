@@ -17,7 +17,6 @@ const preferences: PartnerNavigationPreferences = {
   contextSidebarWidth: 240,
   currentPartnerId: "",
   currentRailKey: "",
-  entityMode: "waker",
   globalSidebarCollapsed: false,
   lastTeamThreads: {},
   railExpanded: false,
@@ -100,7 +99,7 @@ describe("partner navigation preferences", () => {
     });
   });
 
-  it("恢复双栏偏好时约束上下文宽度并兼容旧折叠字段", () => {
+  it("旧的身份切换偏好默认显示全部聊天，仍保留侧栏宽度", () => {
     window.localStorage.setItem(
       "bot.partner-navigation",
       JSON.stringify({
@@ -112,9 +111,14 @@ describe("partner navigation preferences", () => {
 
     expect(readPartnerNavigationPreferences()).toMatchObject({
       contextSidebarWidth: 400,
-      entityMode: "team",
+      conversationFilter: undefined,
       globalSidebarCollapsed: false,
     });
+    writePartnerNavigationPreferences({
+      ...preferences,
+      conversationFilter: "team",
+    });
+    expect(readPartnerNavigationPreferences().conversationFilter).toBe("team");
   });
 });
 

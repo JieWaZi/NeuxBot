@@ -302,6 +302,7 @@ func (m *service) prepareFork(ctx context.Context, input ForkInput) (chatstorage
 	payload := forkPayload{
 		Created: eventlog.ChatCreatedData{
 			WakerID:                      state.chat.WakerID,
+			TeamID:                       state.chat.TeamID,
 			ProjectID:                    state.chat.ProjectID,
 			ProjectName:                  state.chat.ProjectName,
 			WorkspaceDirectory:           target,

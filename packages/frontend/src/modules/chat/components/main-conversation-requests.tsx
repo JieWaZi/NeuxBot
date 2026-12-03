@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { QueryRefreshError } from "@/shared/ui/query-state";
 import {
+  conversationAccessError,
   sourceScopeOptions,
   type ConversationSubject,
   type PublicMessage,
@@ -93,10 +94,12 @@ export function MainConversationRequests({
           question.result && question.elicitationId === pending.elicitationId,
       ),
   );
-  if (snapshot.isError) {
+  const error =
+    conversationAccessError(snapshot.data, snapshot.error) ?? snapshot.error;
+  if (error) {
     return renderRow(
       <QueryRefreshError
-        error={snapshot.error}
+        error={error}
         pending={snapshot.isFetching}
         onRetry={() => void snapshot.refetch()}
       />,

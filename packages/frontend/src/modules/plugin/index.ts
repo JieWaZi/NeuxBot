@@ -1,4 +1,8 @@
-export { PluginResourceCollection } from "./pages/plugin-resource-collection";
+export {
+  InstalledPluginSection,
+  PluginResourceCollection,
+  usePartnerPluginResources,
+} from "./pages/plugin-resource-collection";
 export { resourceCategory } from "./model/plugin-view";
 
 export { PluginDetailPage } from "./pages/plugin-detail-page";

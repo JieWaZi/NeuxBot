@@ -17,7 +17,7 @@ func boardSources(db *gorm.DB, column string, ids []string) (map[string]string, 
 		}
 		for start := 0; start < len(ids); start += repositoryReadBatch {
 			var found []string
-			ownerTable := map[string]string{"chat_id": "chats", "thread_id": "channel_threads", "workflow_run_id": "workflow_runs"}[column]
+			ownerTable := map[string]string{"chat_id": "chats", "workflow_run_id": "workflow_runs"}[column]
 			query := db.Table(ownerTable+" owner").Where("owner.id IN ?", ids[start:min(start+repositoryReadBatch, len(ids))]).Where("EXISTS (SELECT 1 FROM " + table + " source WHERE source." + column + "=owner.id)")
 			if err := query.Pluck("owner.id", &found).Error; err != nil {
 				return nil, databaseError("read_board_sources", table, err)

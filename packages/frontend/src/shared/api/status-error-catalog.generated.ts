@@ -1056,6 +1056,32 @@ export const statusErrorCatalog = {
       },
     ],
   },
+  ConversationInputUnconfirmed: {
+    code: 50000009202,
+    en: [
+      {
+        text: "The agent did not confirm the previous message. Check the work record. You can continue sending new messages.",
+      },
+    ],
+    zh: [
+      {
+        text: "无法确认上一条消息是否被智能体接收。请先查看工作记录。你可以继续发送新消息。",
+      },
+    ],
+  },
+  ConversationReplyDeliveryFailed: {
+    code: 50000009201,
+    en: [
+      {
+        text: "The agent finished this run, but the result could not be delivered. Check the work record before deciding whether to retry.",
+      },
+    ],
+    zh: [
+      {
+        text: "智能体已结束这轮执行，结果未能回传。请先查看工作记录里的已有内容，再决定是否重试。",
+      },
+    ],
+  },
   CoreChannelInitializationFailed: {
     code: 50000000042,
     en: [
@@ -2216,12 +2242,12 @@ export const statusErrorCatalog = {
     code: 40800000002,
     en: [
       {
-        text: "operation timed out",
+        text: "This operation timed out and its result is unconfirmed. Check whether it took effect before trying again.",
       },
     ],
     zh: [
       {
-        text: "操作等待超时",
+        text: "这次操作超时，暂时无法确认结果。请先查看是否已生效，再决定是否重试。",
       },
     ],
   },
@@ -2554,12 +2580,12 @@ export const statusErrorCatalog = {
     code: 40900000007,
     en: [
       {
-        text: "project name already exists for this waker",
+        text: "project name already exists in this list",
       },
     ],
     zh: [
       {
-        text: "当前伙伴下已存在同名项目",
+        text: "此项目列表已有同名项目",
       },
     ],
   },
@@ -2683,12 +2709,12 @@ export const statusErrorCatalog = {
     code: 50000000044,
     en: [
       {
-        text: "the selected agent requires signing in again; open account settings to sign in",
+        text: "Your current account needs to be signed in again. Open the selected agent's account settings, sign in, then resend your message.",
       },
     ],
     zh: [
       {
-        text: "所选智能体需要重新登录，请前往账号设置登录",
+        text: "当前账号需要重新登录。请打开所选智能体的账号设置，重新登录后再发送。",
       },
     ],
   },
@@ -2702,6 +2728,19 @@ export const statusErrorCatalog = {
     zh: [
       {
         text: "当前智能体配置无法使用，请检查设置后重试",
+      },
+    ],
+  },
+  RuntimeContextTooLarge: {
+    code: 42200009401,
+    en: [
+      {
+        text: "The conversation exceeds the selected model's context limit. Shorten the input or start a new chat.",
+      },
+    ],
+    zh: [
+      {
+        text: "当前对话已超过所选模型的上下文上限，请缩短输入或新建对话",
       },
     ],
   },
@@ -2751,12 +2790,12 @@ export const statusErrorCatalog = {
         if: "ModelUnavailable",
         then: [
           {
-            text: "the selected model is unavailable to the current account",
+            text: "Your current account cannot use the selected model. Choose an available model next to the message box and try again.",
           },
         ],
         else: [
           {
-            text: "agent execution failed",
+            text: "The agent could not finish this turn. Check for an existing reply or work result before trying again.",
           },
         ],
       },
@@ -2766,12 +2805,12 @@ export const statusErrorCatalog = {
         if: "ModelUnavailable",
         then: [
           {
-            text: "当前账号无法使用所选模型",
+            text: "当前账号无法使用所选模型。请在输入框旁的模型菜单中选择可用模型，再重试。",
           },
         ],
         else: [
           {
-            text: "智能体执行失败",
+            text: "智能体未完成这轮处理。请先查看这轮是否已有回复或执行结果，确认后再决定是否重试。",
           },
         ],
       },
@@ -2794,12 +2833,12 @@ export const statusErrorCatalog = {
     code: 50000000013,
     en: [
       {
-        text: "the agent has not responded for a long time; try again later",
+        text: "The agent stopped reporting progress. Check this turn's messages and work log before trying again.",
       },
     ],
     zh: [
       {
-        text: "智能体长时间未响应，请稍后重试",
+        text: "智能体长时间没有更新进度。请先查看这轮已有的消息和工作记录，再决定是否重试。",
       },
     ],
   },
@@ -2859,12 +2898,25 @@ export const statusErrorCatalog = {
     code: 50000000053,
     en: [
       {
-        text: "the selected model could not be applied; select a model again and retry",
+        text: "This agent could not use the selected model. Choose an available model next to the message box and try again.",
       },
     ],
     zh: [
       {
-        text: "无法切换到所选模型，请重新选择模型后重试",
+        text: "当前智能体无法使用所选模型。请在输入框旁的模型菜单中换一个可用模型，再重试。",
+      },
+    ],
+  },
+  RuntimeNetworkError: {
+    code: 50200000006,
+    en: [
+      {
+        text: "Could not connect to the model service. Check your internet connection and your proxy if you use one. If delivery is uncertain, check the conversation first.",
+      },
+    ],
+    zh: [
+      {
+        text: "无法连接模型服务。请检查网络，使用代理时也检查代理连接。若不确定消息是否已发出，请先查看对话记录。",
       },
     ],
   },
@@ -2911,12 +2963,12 @@ export const statusErrorCatalog = {
     code: 50000000051,
     en: [
       {
-        text: "current quota is exhausted; switch models or wait for the quota to reset",
+        text: "This account has used up its model quota. Wait for it to reset, or switch to an account with quota remaining in the model menu and try again.",
       },
     ],
     zh: [
       {
-        text: "当前额度已用尽，请切换模型或等待额度恢复后重试",
+        text: "当前账号的模型额度已用尽。请等额度恢复，或在模型菜单中切换到仍有额度的账号再试。",
       },
     ],
   },
@@ -2924,12 +2976,25 @@ export const statusErrorCatalog = {
     code: 50000000052,
     en: [
       {
-        text: "too many requests; try again later",
+        text: "The model service is temporarily limiting requests. Wait a moment, then try again once.",
       },
     ],
     zh: [
       {
-        text: "请求过于频繁，请稍后重试",
+        text: "模型服务暂时限制了请求频率。请等一会儿，再重试一次。",
+      },
+    ],
+  },
+  RuntimeResponseTimeout: {
+    code: 40800000004,
+    en: [
+      {
+        text: "The agent received your message but did not return a complete reply in time. Check this turn's messages and work log before trying again.",
+      },
+    ],
+    zh: [
+      {
+        text: "智能体已收到消息，但在时限内没有返回完整回复。请先查看这轮已有的消息和工作记录，再决定是否重试。",
       },
     ],
   },
@@ -2956,6 +3021,19 @@ export const statusErrorCatalog = {
     zh: [
       {
         text: "智能体会话已失效，请新建对话后继续",
+      },
+    ],
+  },
+  RuntimeSessionPreparationTimeout: {
+    code: 40800000003,
+    en: [
+      {
+        text: "The agent took too long to prepare the conversation. Your message has not reached the agent. Retry once. If it times out again, check that the selected agent can start in Settings → Agents.",
+      },
+    ],
+    zh: [
+      {
+        text: "智能体准备对话超时，这条消息还没交给智能体。请重试一次。如果仍然超时，请在「设置 → 智能体」检查所选智能体是否能正常启动。",
       },
     ],
   },
@@ -3021,6 +3099,19 @@ export const statusErrorCatalog = {
     zh: [
       {
         text: "正在检查此智能体的版本，请稍后重试",
+      },
+    ],
+  },
+  RuntimeUpstreamUnavailable: {
+    code: 50200000007,
+    en: [
+      {
+        text: "The model service is temporarily unavailable. Try again later or choose another available service in the model menu.",
+      },
+    ],
+    zh: [
+      {
+        text: "模型服务暂时不可用。请稍后重试，或在模型菜单中切换到其他可用服务。",
       },
     ],
   },
@@ -3587,6 +3678,19 @@ export const statusErrorCatalog = {
     zh: [
       {
         text: "系统角色预设为只读",
+      },
+    ],
+  },
+  TeamConversationLinkedWorkActive: {
+    code: 40900007213,
+    en: [
+      {
+        text: "finish or stop the delegated or transferred work in its work conversation before deleting this conversation",
+      },
+    ],
+    zh: [
+      {
+        text: "请先在工单的工作会话中结束受托或已移交的工作，再删除此对话",
       },
     ],
   },

@@ -10,6 +10,57 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 )
 
+func TestDelegationContinuationsArePrivateInLiveAndReplay(t *testing.T) {
+	input := func(seq int64, id, actor, content string) eventlog.Record {
+		data, err := json.Marshal(eventlog.MessageCreatedData{Role: constants.MessageRoleUser, Actor: actor, Content: content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return eventlog.Record{Sequence: seq, Type: constants.ChatEventTypeUserMessageCreated, MessageID: id, Data: data}
+	}
+	inherited, err := json.Marshal(InheritedMessage{Message: Message{Role: constants.MessageRoleUser, Actor: constants.WorkTicketHostActor, Content: constants.WorkTicketResultsPrompt}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := []eventlog.Record{
+		input(1, "dispatch", constants.WorkTicketHostActor, "请核对来源。"),
+		input(2, "user", "user", constants.WorkTicketResultsPrompt),
+		input(3, "private", constants.WorkTicketContinuationActor, "Consume the work ticket report."),
+		input(4, "legacy-results", constants.WorkTicketHostActor, constants.WorkTicketResultsPrompt),
+		input(5, "legacy-blocked", constants.WorkTicketHostActor, constants.WorkTicketResultsPrompt+constants.WorkTicketBlockedResultsPrompt),
+		input(6, "legacy-question", constants.WorkTicketHostActor, constants.WorkTicketQuestionPrompt),
+		input(7, "legacy-answer", constants.WorkTicketHostActor, constants.WorkTicketAnswerPrompt),
+		{Sequence: 8, Type: constants.ChatEventTypeMessageInherited, MessageID: "legacy-inherited", Data: inherited},
+		executionCreatedRecord(9, "resume"),
+		ticketReportRecord(10, "resume", "result", "核对完成。"),
+	}
+	builder := NewPublicMessageViewBuilder()
+	for _, record := range records {
+		if _, err := builder.Apply(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"private", "legacy-results", "legacy-blocked", "legacy-question", "legacy-answer", "legacy-inherited"} {
+		if builder.PublicMessage(id) != nil {
+			t.Fatalf("private input %q entered live projection", id)
+		}
+	}
+	messages, err := ReplayPublicMessages(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, message := range messages {
+		ids = append(ids, message.ID)
+	}
+	if want := []string{"dispatch", "user", "resume"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("visible history = %v, want %v", ids, want)
+	}
+	if got := messages[2].AssistantResponseText(true); got != "核对完成。" {
+		t.Fatalf("resume result = %q", got)
+	}
+}
+
 func TestTicketReportsRemainOrderedAndReplyableAfterNativeReplacement(t *testing.T) {
 	builder := NewPublicMessageViewBuilder()
 	for _, row := range []eventlog.Record{

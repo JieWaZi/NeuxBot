@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	eventlog "github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
@@ -64,6 +65,12 @@ func (c *eventCommitter) appendDurable(
 ) ([]eventlog.Record, error) {
 	records, err := c.store.Append(chatID, inputs)
 	if err != nil {
+		switch {
+		case errors.Is(err, status_error.ChatNotFound), errors.Is(err, status_error.ChatLogCorrupted),
+			errors.Is(err, status_error.ChatLogIndexCorrupted), errors.Is(err, status_error.ChatLogIdempotencyConflict),
+			errors.Is(err, status_error.ChatLogRecordInvalid):
+			return nil, err
+		}
 		return nil, c.commitError(chatID, err)
 	}
 	return records, nil
@@ -252,9 +259,13 @@ func (p *queryIndexStore) readChatList(
 	ctx context.Context,
 	input ListChatsInput,
 ) (ChatList, error) {
-	resources, err := p.chatController.ListByWakerBefore(
+	list, ownerID := p.chatController.ListByWakerBefore, input.WakerID
+	if input.TeamID != "" {
+		list, ownerID = p.chatController.ListByTeamBefore, input.TeamID
+	}
+	resources, err := list(
 		ctx,
-		input.WakerID,
+		ownerID,
 		input.BeforeUpdatedAt,
 		input.BeforeID,
 		input.Limit+1,
@@ -343,9 +354,10 @@ func (p *queryIndexStore) indexExecutionStarted(
 
 // indexChatCursor 只推进不改变查询业务字段的权威事件游标。
 func (p *queryIndexStore) indexChatCursor(
+	ctx context.Context,
 	chatID string,
 	records []eventlog.Record,
-) {
+) error {
 	last := records[len(records)-1]
 	fields := map[string]any{"latest_sequence": last.Sequence, "updated_at": last.RecordedAt}
 	var activity int64
@@ -357,7 +369,7 @@ func (p *queryIndexStore) indexChatCursor(
 	if activity > 0 {
 		fields["last_activity_at"] = activity
 	}
-	p.updateChatIndex(context.Background(), chatID, records[0].Sequence-1, fields)
+	return p.advanceChatReading(ctx, chatID, records[0].Sequence-1, fields, nil)
 }
 
 // renameChat 保存标题查询字段和对应权威游标。
@@ -384,6 +396,7 @@ func (p *queryIndexStore) deleteChats(
 	chatIDs []string,
 	preserve func(context.Context) error,
 	finalize func(context.Context) error,
+	retention *retentionDeletion,
 ) error {
 	return p.transactionController.Transaction(ctx, func(transactionContext context.Context) error {
 		if preserve != nil {
@@ -400,7 +413,13 @@ func (p *queryIndexStore) deleteChats(
 					return err
 				}
 			}
-			if err := p.chatController.Delete(transactionContext, chatID); err != nil {
+			var err error
+			if retention != nil {
+				err = p.chatController.DeleteRetentionCandidate(transactionContext, retention.candidate, retention.cutoff)
+			} else {
+				err = p.chatController.Delete(transactionContext, chatID)
+			}
+			if err != nil {
 				return err
 			}
 		}

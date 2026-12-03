@@ -13,6 +13,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/internal/workspace"
+	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -122,9 +123,6 @@ func (d *DeleteWaker) Output(ctx *gin.Context) (interface{}, error) {
 				return err
 			}
 		}
-		if err := global.ProjectControllerManager.DeleteByWaker(transactionContext, d.WakerID); err != nil {
-			return err
-		}
 		if err := global.ProfileDocumentControllerManager.DeleteWakerDocuments(transactionContext, d.WakerID); err != nil {
 			return err
 		}
@@ -147,6 +145,19 @@ func (d *DeleteWaker) Output(ctx *gin.Context) (interface{}, error) {
 			releaseWaker()
 		}
 	}()
+	// 只在数据库提交时持有授权闸门，保持集成先于知识的发布锁序。
+	commitWithPolicy := func(ctx context.Context, commit func(context.Context) error) error {
+		change := func(ctx context.Context) error {
+			if global.KnowledgeService != nil {
+				return global.KnowledgeService.WithPolicyWrite(func() error { return commit(ctx) })
+			}
+			return commit(ctx)
+		}
+		if global.IntegrationService != nil {
+			return global.IntegrationService.WithAuthorizationWrite(ctx, change)
+		}
+		return change(ctx)
+	}
 	deleteOwned := func(ctx context.Context) error {
 		claimed, release, err := chatstorage.AcquireWakerDeletion(ctx, layout.Root(), d.WakerID)
 		if err != nil {
@@ -154,29 +165,22 @@ func (d *DeleteWaker) Output(ctx *gin.Context) (interface{}, error) {
 		}
 		releaseWaker = release
 		if global.ChannelService == nil {
-			return global.ChatService.DeleteWakerChats(claimed, d.WakerID, nil, prepare, run)
+			return global.ChatService.DeleteWakerChats(claimed, d.WakerID, nil, prepare, run, chat.DeletionOptions{Commit: commitWithPolicy})
 		}
-		return global.ChannelService.DetachWaker(claimed, d.WakerID, func(ctx context.Context, relatedChatIDs []string, detach func(context.Context) error) error {
+		return global.ChannelService.DetachWaker(claimed, d.WakerID, func(ctx context.Context, relatedChatIDs []string, options chat.DeletionOptions, detach func(context.Context) error) error {
+			commitWithTeams := options.Commit
+			options.Commit = func(ctx context.Context, commit func(context.Context) error) error {
+				return commitWithTeams(ctx, func(ctx context.Context) error { return commitWithPolicy(ctx, commit) })
+			}
 			return global.ChatService.DeleteWakerChats(ctx, d.WakerID, relatedChatIDs, prepare, func(tx context.Context) error {
 				if err := detach(tx); err != nil {
 					return err
 				}
 				return run(tx)
-			})
+			}, options)
 		})
 	}
-	change := func(policyContext context.Context) error {
-		if global.KnowledgeService != nil {
-			return global.KnowledgeService.WithPolicyWrite(func() error { return deleteOwned(policyContext) })
-		}
-		return deleteOwned(policyContext)
-	}
-	// 发布与聚合删除统一先协调集成授权，再协调知识关系；事务 Context 保留重入身份。
-	if global.IntegrationService != nil {
-		err = global.IntegrationService.WithAuthorizationWrite(ctx, change)
-	} else {
-		err = change(ctx)
-	}
+	err = deleteOwned(ctx)
 	if prepared {
 		err = errors.Join(err, settle())
 	}

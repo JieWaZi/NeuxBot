@@ -64,7 +64,7 @@ type AutomaticTaskController interface {
 	// List 按可选伙伴、执行者类型、名称、触发和启停条件分页枚举任务。
 	List(context.Context, AutomaticTaskFilter) ([]models.AutomaticTask, int64, error)
 	// Counts 获取全部任务或指定伙伴的统计。
-	Counts(context.Context, string) (AutomaticTaskCounts, error)
+	Counts(context.Context, AutomaticTaskFilter) (AutomaticTaskCounts, error)
 	// UpdateConfiguration 按乐观版本替换允许编辑的完整任务配置。
 	UpdateConfiguration(context.Context, models.AutomaticTask, int64) error
 	// Due 枚举指定时间前待处理的启用定时任务。
@@ -199,13 +199,13 @@ func (c *automaticTaskController) List(ctx context.Context, filter AutomaticTask
 }
 
 // Counts 获取全部任务或指定伙伴的统计。
-func (c *automaticTaskController) Counts(ctx context.Context, wakerID string) (AutomaticTaskCounts, error) {
+func (c *automaticTaskController) Counts(ctx context.Context, filter AutomaticTaskFilter) (AutomaticTaskCounts, error) {
 	var counts AutomaticTaskCounts
-	err := automaticTaskQuery(controllerDB(ctx, c.db), AutomaticTaskFilter{WakerID: wakerID}).
+	err := automaticTaskQuery(controllerDB(ctx, c.db), filter).
 		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN enabled THEN 1 ELSE 0 END), 0) AS enabled, COALESCE(SUM(CASE WHEN trigger = ? THEN 1 ELSE 0 END), 0) AS scheduled, COALESCE(SUM(CASE WHEN trigger = ? THEN 1 ELSE 0 END), 0) AS api, COALESCE(SUM(CASE WHEN trigger = ? THEN 1 ELSE 0 END), 0) AS event", constants.AutomaticTaskTriggerSchedule, constants.AutomaticTaskTriggerAPI, constants.AutomaticTaskTriggerEvent).
 		Find(&counts).Error
 	if err != nil {
-		return counts, databaseError("summarize_automatic_tasks", "waker_id="+wakerID, err)
+		return counts, databaseError("summarize_automatic_tasks", "waker_id="+filter.WakerID, err)
 	}
 	return counts, nil
 }

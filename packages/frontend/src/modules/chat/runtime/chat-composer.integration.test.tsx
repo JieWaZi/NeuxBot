@@ -304,8 +304,13 @@ function MemberMentionComposerHarness({
         ariaLabel="message"
         members={[
           {
-            description: "团队成员",
+            id: "lead-1",
+            isLead: true,
+            name: "项目主管",
+          },
+          {
             id: "member-1",
+            isLead: false,
             name: "项目经理",
           },
         ]}
@@ -634,6 +639,7 @@ function ChatThreadLayoutHarness({
   onResolveApproval,
   onLoadEarlier,
   readingChatId,
+  queueSteeringOverride,
   send = vi.fn(),
   sendFailure = { kind: "none" },
 }: {
@@ -658,6 +664,7 @@ function ChatThreadLayoutHarness({
   onResolveApproval?: ComponentProps<typeof ChatThread>["onResolveApproval"];
   onLoadEarlier?: ComponentProps<typeof ChatThread>["onLoadEarlier"];
   readingChatId?: string;
+  queueSteeringOverride?: ComponentProps<typeof ChatThread>["queuedSteering"];
   send?: SendMessage;
   sendFailure?: ComponentProps<typeof ChatThread>["sendFailure"];
 }) {
@@ -669,6 +676,8 @@ function ChatThreadLayoutHarness({
     isRunning,
     runtime,
     messages: timeline,
+    deferredSteeringIds,
+    queuedSteering,
   } = useChatRuntime({
     conversationKey: conversationKeyOf("scope:chat-layout", "chat-layout"),
     queueKey: "chat-layout",
@@ -680,6 +689,7 @@ function ChatThreadLayoutHarness({
     isHistoryReady: true,
     isLoading: false,
     isSendDisabled,
+    supportsNativeSteering: true,
     attachmentOnlyText: "请查看附件。",
     incompleteErrorText: "执行未完成",
     selection: {
@@ -699,6 +709,8 @@ function ChatThreadLayoutHarness({
     <ChatThread
       active={active}
       runtime={runtime}
+      deferredSteeringIds={deferredSteeringIds}
+      queuedSteering={queueSteeringOverride ?? queuedSteering}
       messages={timeline}
       wakerName="测试伙伴"
       emptyState={<div>空对话</div>}
@@ -1255,9 +1267,16 @@ describe("chat composer", () => {
       await screen.findByRole("textbox", { name: "message" }),
       "@项目",
     );
-    await user.click(
-      await screen.findByRole("option", { name: /项目经理.*团队成员/ }),
-    );
+    const lead = await screen.findByRole("option", { name: "项目主管" });
+    const member = screen.getByRole("option", { name: "项目经理" });
+    expect(lead).toHaveAccessibleDescription("团队负责人");
+    expect(lead.textContent).toBe("项目主管");
+    expect(member.textContent).toBe("项目经理");
+    expect(lead.querySelector("[data-companion-avatar]")).toBeInTheDocument();
+    expect(member.querySelector("[data-companion-avatar]")).toBeInTheDocument();
+    expect(lead.querySelector(".lucide-crown")).toBeInTheDocument();
+    expect(member.querySelector(".lucide-crown")).not.toBeInTheDocument();
+    await user.keyboard("{ArrowDown}{Enter}");
 
     expect(
       document.querySelector('[data-chat-composer-member="member-1"]'),
@@ -1838,10 +1857,13 @@ describe("chat composer", () => {
   it("待发送消息向上扩展，团队状态替换目录权限顶栏", async () => {
     const user = userEvent.setup();
     const cancel = vi.fn(async () => undefined);
-    const send = vi.fn<SendMessage>().mockResolvedValue({
-      chat: { id: "chat-layout" },
-      execution: { id: "execution-2" },
-    } as Awaited<ReturnType<SendMessage>>);
+    let acceptSteering!: (result: Awaited<ReturnType<SendMessage>>) => void;
+    const send = vi.fn<SendMessage>().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          acceptSteering = resolve;
+        }),
+    );
     const { container } = render(
       <ChatQueueProvider>
         <ChatThreadLayoutHarness
@@ -1950,29 +1972,102 @@ describe("chat composer", () => {
     expect(send).not.toHaveBeenCalled();
 
     await user.click(
-      within(firstQueuedMessage).getByRole("button", { name: "立即发送" }),
+      within(firstQueuedMessage).getByRole("button", { name: "引导" }),
     );
-    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
-    act(() => {
-      chatSubscription.onEvent?.({
-        sequence: 1,
-        type: "execution.canceled",
-        executionStatus: "canceled",
-        message: {
-          id: "execution-1",
-          executionId: "execution-1",
-          role: "assistant",
-          status: "canceled",
-          revision: 1,
-        },
-      });
-    });
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-    expect(send.mock.calls[0]?.[0]).toBe("排入下一项任务");
+    expect(cancel).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      "排入下一项任务",
+      "chat-layout",
+      [],
+      expect.objectContaining({
+        nativeSteer: true,
+        steerExecutionId: "execution-1",
+      }),
+    );
+    expect(
+      within(firstQueuedMessage).getByRole("button", { name: "正在引导" }),
+    ).toBeDisabled();
+    expect(
+      within(firstQueuedMessage).getByRole("button", { name: "移出队列" }),
+    ).toBeDisabled();
+    await act(async () =>
+      acceptSteering({
+        chat: { id: "chat-layout" },
+        execution: { id: "execution-1" },
+      }),
+    );
     await waitFor(() =>
       expect(container.querySelector("[data-chat-queue-list]")).toBeNull(),
     );
     expect(input).toHaveTextContent("正在编辑的草稿");
+  });
+
+  it("引导不可用时在原队列项显示下一轮发送", async () => {
+    const user = userEvent.setup();
+    const cancel = vi.fn(async () => undefined);
+    const send = vi
+      .fn<SendMessage>()
+      .mockRejectedValue(
+        new ApiError("引导不可用", "RuntimePolicyUnsupported", 400),
+      );
+    const { container } = render(
+      <ChatQueueProvider>
+        <ChatThreadLayoutHarness
+          activeExecutionId="execution-1"
+          cancel={cancel}
+          send={send}
+        />
+      </ChatQueueProvider>,
+    );
+    await user.type(screen.getByRole("textbox"), "待引导的输入");
+    await user.click(screen.getByRole("button", { name: "加入发送队列" }));
+    const row = container.querySelector<HTMLElement>(
+      "[data-chat-queued-message]",
+    );
+    if (!row) throw new Error("待发送消息未渲染");
+    expect(within(row).queryByText("下一轮发送")).toBeNull();
+    await user.click(within(row).getByRole("button", { name: "引导" }));
+    expect(await within(row).findByRole("status")).toHaveTextContent(
+      "下一轮发送",
+    );
+    expect(within(row).getByRole("button", { name: "移出队列" })).toBeEnabled();
+    expect(row).toHaveTextContent("待引导的输入");
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("引导回执更新消息列表后不再显示滞后的队列项", async () => {
+    const user = userEvent.setup();
+    const input = "已接纳的引导输入";
+    const { container, rerender } = render(
+      <ChatQueueProvider>
+        <ChatThreadLayoutHarness activeExecutionId="execution-1" />
+      </ChatQueueProvider>,
+    );
+    await user.type(screen.getByRole("textbox"), input);
+    await user.click(screen.getByRole("button", { name: "加入发送队列" }));
+    expect(
+      container.querySelector("[data-chat-queued-message]"),
+    ).not.toBeNull();
+
+    rerender(
+      <ChatQueueProvider>
+        <ChatThreadLayoutHarness
+          activeExecutionId="execution-1"
+          queueSteeringOverride={new Map()}
+          messages={[
+            {
+              id: "steered-input",
+              role: "user",
+              content: input,
+              executionId: "execution-1",
+            },
+          ]}
+        />
+      </ChatQueueProvider>,
+    );
+    expect(screen.getAllByText(input)).toHaveLength(1);
+    expect(container.querySelector("[data-chat-queue-list]")).toBeNull();
   });
 
   it("超过三条待发送消息自动收拢，展开与内滚动不影响草稿，减少后重新收拢", async () => {

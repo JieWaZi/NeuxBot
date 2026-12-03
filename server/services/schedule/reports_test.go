@@ -90,13 +90,43 @@ func TestConversationReportsFreezeAndDeliverOneReceiptPerOpportunity(t *testing.
 		if sent.Content != "整理业务动态" && sent.Content != "整理新的动态" {
 			t.Fatalf("displayed task input contains host instructions: %q", sent.Content)
 		}
-		if len(sent.ContextInstructions) != 1 || !strings.Contains(sent.ContextInstructions[0].Content, constants.ConversationMessagePostOperation) || strings.Contains(sent.ContextInstructions[0].Content, ReportNoChanges) {
+		if len(sent.ContextInstructions) != 1 || !strings.Contains(sent.ContextInstructions[0].Content, constants.AutomaticReportSubmitOperation) || strings.Contains(sent.ContextInstructions[0].Content, ReportNoChanges) {
 			t.Fatalf("automatic reporting guidance did not reach the model separately: %+v", sent.ContextInstructions)
 		}
 	}
 	if _, err := service.UpdateConversationRule(t.Context(), owner, weekly.TaskID, ConversationRulePatch{ReportDestination: ptr(constants.AutomaticReportDestinationTopic)}); err != nil {
 		t.Fatal(err)
 	}
+	submitNoChanges := func(svc *Service, run RunView) {
+		t.Helper()
+		grant, err := svc.AgentReportBinding(t.Context(), boundary.states[run.ChatID].Chat, run.ExecutionID, run.ID)
+		if err != nil || grant.Operation != constants.AutomaticReportSubmitOperation {
+			t.Fatalf("missing report grant: %+v %v", grant, err)
+		}
+		input := capability.Request{RequestID: "checked", Params: map[string]any{"outcome": constants.AutomaticReportOutcomeNoChanges, "content": "invalid"}}
+		if _, err := grant.Call(t.Context(), input); !errors.Is(err, status_error.AgentInputInvalid) {
+			t.Fatalf("unexpected no_changes validation error: %v", err)
+		}
+		delete(input.Params, "content")
+		receipt, err := grant.Call(t.Context(), input)
+		replay, readErr := grant.Receipt(t.Context(), input.RequestID)
+		if err != nil || readErr != nil || receipt.CommandID == "" || replay.CommandID != receipt.CommandID || !replay.Replayed {
+			t.Fatalf("no_changes receipt: %+v %v, replay %+v %v", receipt, err, replay, readErr)
+		}
+		stored, err := conf.Tasks.GetRun(t.Context(), run.ID)
+		if err != nil || stored.ReportState != constants.AutomaticReportStatePending || stored.AgentReportKey != input.RequestID {
+			t.Fatalf("the outcome settled before execution: %+v %v", stored, err)
+		}
+	}
+	runningDaily, err := service.GetConversationRule(t.Context(), owner, daily.TaskID)
+	if err != nil || len(runningDaily.Runs) != 1 {
+		t.Fatalf("expected one daily opportunity: %+v %v", runningDaily.Runs, err)
+	}
+	dailyRun, err := conf.Tasks.GetRun(t.Context(), runningDaily.Runs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submitNoChanges(service, RunView{AutomaticRun: dailyRun})
 	for id, state := range boundary.states {
 		state.InitialExecution.Status = constants.ExecutionStatusCompleted
 		state.Chat.ActiveExecutionID = ""
@@ -110,11 +140,16 @@ func TestConversationReportsFreezeAndDeliverOneReceiptPerOpportunity(t *testing.
 		}
 	}
 	first, err := restarted.GetConversationRule(t.Context(), owner, weekly.TaskID)
-	if err != nil || len(first.Runs) != 1 || first.Runs[0].ReportState != constants.AutomaticReportStateUnavailable || first.Runs[0].ReportHref != "" || len(published) != 0 {
+	if err != nil || len(first.Runs) != 1 || first.Runs[0].ReportState != constants.AutomaticReportStateDelivered ||
+		first.Runs[0].ReportHref == "" || len(published) != 1 {
 		t.Fatalf("frozen weekly receipt = %+v, published = %+v, %v", first, published, err)
 	}
+	if values := published[first.Runs[0].ID]; len(values) != 2 || values[0] != string(constants.AutomaticReportDestinationMainConversation) ||
+		!strings.Contains(values[1], "未生成报告正文") {
+		t.Fatalf("scheduled receipt should use the original main conversation and confirmed outcome: %v", values)
+	}
 	second, err := restarted.GetConversationRule(t.Context(), owner, daily.TaskID)
-	if err != nil || len(second.Runs) != 1 || second.Runs[0].ReportState != "quiet" || len(published) != 0 {
+	if err != nil || len(second.Runs) != 1 || second.Runs[0].ReportState != "quiet" || len(published) != 1 {
 		t.Fatalf("quiet daily receipt = %+v, published = %+v, %v", second, published, err)
 	}
 	manual := func(key string) RunView {
@@ -152,7 +187,7 @@ func TestConversationReportsFreezeAndDeliverOneReceiptPerOpportunity(t *testing.
 		if err != nil || binding.Call == nil {
 			t.Fatalf("report grant = %+v, %v", binding, err)
 		}
-		req := capability.Request{RequestID: "one-report", Params: map[string]any{"content": "真实报告"}}
+		req := capability.Request{RequestID: "one-report", Params: map[string]any{"outcome": constants.AutomaticReportOutcomeReport, "content": "真实报告"}}
 		first, err := binding.Call(t.Context(), req)
 		if stalled {
 			if !errors.Is(err, status_error.DatabaseBusy) {
@@ -206,6 +241,7 @@ func TestConversationReportsFreezeAndDeliverOneReceiptPerOpportunity(t *testing.
 		t.Fatalf("explicit report fell back to reading chat prose %d times", finalReads)
 	}
 	failed := manual("failure")
+	submitNoChanges(restarted, failed)
 	state := boundary.states[failed.ChatID]
 	state.InitialExecution.Status = constants.ExecutionStatusFailed
 	state.Chat.ActiveExecutionID = ""
@@ -215,6 +251,21 @@ func TestConversationReportsFreezeAndDeliverOneReceiptPerOpportunity(t *testing.
 	}
 	if values := published[failed.ID]; len(values) != 2 || !strings.Contains(values[1], "执行失败") || finalReads != 0 {
 		t.Fatalf("failed run did not report its actual terminal state: %+v", values)
+	}
+	taskWithoutResult, err := conf.Tasks.Get(t.Context(), daily.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := restarted.Admit(t.Context(), AdmissionCommand{Task: taskWithoutResult, Source: constants.AutomaticRunSourceManual, OccurrenceKey: "manual:missing", RequestID: "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setCompleted(missing.ChatID)
+	if err := restarted.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := conf.Tasks.GetRun(t.Context(), missing.ID); err != nil || stored.ReportState != constants.AutomaticReportStateUnavailable || len(published[missing.ID]) != 0 {
+		t.Fatalf("missing outcome appeared as confirmed no changes: %+v %v", stored, err)
 	}
 	bindings := restarted.ConversationRuleBindings(controllers.NewAgentCommandController(db.DB), "chat:execution", func(context.Context) (RuleScope, error) { return owner, nil })
 	operations := map[string]capability.Binding{}

@@ -1,11 +1,12 @@
 import {
   BookOpen,
-  Bot,
   ChartNoAxesCombined,
   Clock3,
   Ellipsis,
   LayoutGrid,
+  MessagesSquare,
   Settings,
+  type LucideIcon,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -71,7 +72,7 @@ export function AppModuleRail({
   }: {
     id: AppModuleId;
     label: string;
-    icon: typeof Bot;
+    icon: LucideIcon;
   }) => (
     <Tooltip key={id}>
       <TooltipTrigger asChild>
@@ -108,8 +109,8 @@ export function AppModuleRail({
         >
           {moduleButton({
             id: "partners",
-            label: t("partnerNavigation.partner"),
-            icon: Bot,
+            label: t("appNavigation.chat"),
+            icon: MessagesSquare,
           })}
           {pages
             .filter(({ id }) => pinnedModules.includes(id))

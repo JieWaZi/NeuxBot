@@ -2,7 +2,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   localApiErrorMessage,
   withLocalErrorMutation,
+  withLocalErrorSurface,
 } from "@/shared/api/local-error-surface";
+import {
+  deleteTeamConversation,
+  renameTeamConversation,
+} from "@/shared/api/generated/sdk.gen";
 import { LoaderCircle, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,6 +17,7 @@ import {
   evictDeletedChatsFromCache,
   updateChatMutation,
 } from "../api/chat-queries";
+import { mainConversationOptions } from "../api/main-conversation";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/input";
@@ -19,6 +25,7 @@ import { useDialogFocusRestore } from "@/shared/ui/use-dialog-focus-restore";
 
 type ChatTaskDialogProps = {
   chatId: string;
+  publicTeamId?: string;
   mode: "rename" | "delete";
   open: boolean;
   title: string;
@@ -31,6 +38,7 @@ type ChatTaskDialogProps = {
 
 export function ChatTaskDialog({
   chatId,
+  publicTeamId,
   mode,
   onChanged,
   onDeleted,
@@ -45,16 +53,45 @@ export function ChatTaskDialog({
   const [nextTitle, setNextTitle] = useState(title);
   const rename = useMutation(withLocalErrorMutation(updateChatMutation()));
   const remove = useMutation(withLocalErrorMutation(deleteChatMutation()));
+  const changeTeam = useMutation({
+    mutationFn: async (teamId: string) => {
+      const path = { teamId, conversationId: chatId };
+      if (mode === "rename") {
+        await renameTeamConversation(
+          withLocalErrorSurface({
+            path,
+            body: { title: nextTitle.trim() },
+            throwOnError: true,
+          }),
+        );
+        return;
+      }
+      await deleteTeamConversation(
+        withLocalErrorSurface({ path, throwOnError: true }),
+      );
+    },
+  });
   const focus = useDialogFocusRestore(returnFocusTo);
 
   const close = () => {
     rename.reset();
     remove.reset();
+    changeTeam.reset();
     onOpenChange(false);
   };
   const confirm = async () => {
     try {
-      if (mode === "rename") {
+      if (publicTeamId) {
+        await changeTeam.mutateAsync(publicTeamId);
+        if (mode === "delete") onDeleted(chatId);
+        await queryClient.invalidateQueries({
+          queryKey: mainConversationOptions({
+            subjectType: "team",
+            subjectId: publicTeamId,
+            conversationId: chatId,
+          }).queryKey,
+        });
+      } else if (mode === "rename") {
         await rename.mutateAsync({
           path: { chatId },
           body: { title: nextTitle.trim() },
@@ -73,8 +110,8 @@ export function ChatTaskDialog({
       // React Query 保存错误，弹窗就近展示。
     }
   };
-  const pending = rename.isPending || remove.isPending;
-  const error = rename.error || remove.error;
+  const pending = rename.isPending || remove.isPending || changeTeam.isPending;
+  const error = rename.error || remove.error || changeTeam.error;
 
   return (
     <Dialog

@@ -131,6 +131,53 @@ describe("application failure contract", () => {
   afterEach(async () => {
     await i18n.changeLanguage("zh-CN");
   });
+
+  it.each([
+    [
+      "RuntimeNetworkError",
+      "无法连接模型服务。请检查网络，使用代理时也检查代理连接。若不确定消息是否已发出，请先查看对话记录。",
+      "Could not connect to the model service. Check your internet connection and your proxy if you use one. If delivery is uncertain, check the conversation first.",
+    ],
+    [
+      "OperationTimeout",
+      "这次操作超时，暂时无法确认结果。请先查看是否已生效，再决定是否重试。",
+      "This operation timed out and its result is unconfirmed. Check whether it took effect before trying again.",
+    ],
+    [
+      "RuntimeSessionPreparationTimeout",
+      "智能体准备对话超时，这条消息还没交给智能体。请重试一次。如果仍然超时，请在「设置 → 智能体」检查所选智能体是否能正常启动。",
+      "The agent took too long to prepare the conversation. Your message has not reached the agent. Retry once. If it times out again, check that the selected agent can start in Settings → Agents.",
+    ],
+    [
+      "RuntimeResponseTimeout",
+      "智能体已收到消息，但在时限内没有返回完整回复。请先查看这轮已有的消息和工作记录，再决定是否重试。",
+      "The agent received your message but did not return a complete reply in time. Check this turn's messages and work log before trying again.",
+    ],
+    [
+      "RuntimeQuotaExhausted",
+      "当前账号的模型额度已用尽。请等额度恢复，或在模型菜单中切换到仍有额度的账号再试。",
+      "This account has used up its model quota. Wait for it to reset, or switch to an account with quota remaining in the model menu and try again.",
+    ],
+    [
+      "RuntimeRateLimited",
+      "模型服务暂时限制了请求频率。请等一会儿，再重试一次。",
+      "The model service is temporarily limiting requests. Wait a moment, then try again once.",
+    ],
+    [
+      "ConversationReplyDeliveryFailed",
+      "智能体已结束这轮执行，结果未能回传。请先查看工作记录里的已有内容，再决定是否重试。",
+      "The agent finished this run, but the result could not be delivered. Check the work record before deciding whether to retry.",
+    ],
+  ])("聊天按稳定身份区分 %s", async (code, chinese, english) => {
+    expect(runtimeFailurePresentation(code, "private CLI detail").message).toBe(
+      chinese,
+    );
+    await i18n.changeLanguage("en-US");
+    expect(runtimeFailurePresentation(code, "private CLI detail").message).toBe(
+      english,
+    );
+  });
+
   it("应用身份按当前语言呈现，包装身份不会成为正文", async () => {
     expect(
       runtimeFailurePresentation("RuntimeEventQueueOverflow").message,

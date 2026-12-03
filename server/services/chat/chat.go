@@ -20,6 +20,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/projectsource"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/internal/workspace"
+	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
@@ -67,6 +68,8 @@ type MessageHistoryPage struct {
 type ListChatsInput struct {
 	// WakerID 是需要筛选的伙伴标识。
 	WakerID string
+	// TeamID 筛选团队所属的普通会话，必须与伙伴标识互斥。
+	TeamID string
 	// Query 是可选的对话标题搜索词。
 	Query string
 	// BeforeUpdatedAt 是上一页末项的最近活动时间。
@@ -140,9 +143,10 @@ func (m *service) ListChats(
 	input ListChatsInput,
 ) (ChatList, error) {
 	input.WakerID = strings.TrimSpace(input.WakerID)
+	input.TeamID = strings.TrimSpace(input.TeamID)
 	input.BeforeID = strings.TrimSpace(input.BeforeID)
 	input.Query = strings.TrimSpace(input.Query)
-	if len([]rune(input.Query)) > 120 || input.WakerID == "" || input.BeforeUpdatedAt < 0 ||
+	if len([]rune(input.Query)) > 120 || (input.WakerID == "") == (input.TeamID == "") || input.BeforeUpdatedAt < 0 ||
 		(input.BeforeUpdatedAt == 0) != (input.BeforeID == "") ||
 		input.Limit < 1 || input.Limit > 100 {
 		return ChatList{}, status_error.BadRequest
@@ -206,8 +210,8 @@ func (m *service) RecentAvailableProject(ctx context.Context, wakerID string) (s
 			return "", status_error.ProjectServiceUnavailable
 		}
 		for _, row := range rows {
-			project, getErr := m.projectController.Get(ctx, row.ProjectID)
-			if getErr != nil || project.WakerID != wakerID {
+			_, getErr := m.projectController.Get(ctx, row.ProjectID)
+			if getErr != nil {
 				continue
 			}
 			directories, sourceErr := m.projectController.ListDirectories(ctx, row.ProjectID)
@@ -374,6 +378,7 @@ func replayChatState(records []eventlog.Record) (chatState, error) {
 			ForkSourceChatID:      data.ForkSourceChatID,
 			ForkSourceExecutionID: data.ForkSourceExecutionID,
 			WakerID:               data.WakerID,
+			TeamID:                data.TeamID,
 			ProjectID:             data.ProjectID,
 			ProjectName:           data.ProjectName,
 			WorkspaceDirectory:    data.WorkspaceDirectory,
@@ -706,26 +711,213 @@ func (m *service) DeleteChatsAtomically(
 	chatIDs []string,
 	finalize func(context.Context) error,
 ) error {
-	return m.deleteChatsAtomically(ctx, chatIDs, nil, finalize, nil)
+	return m.DeleteChatsAtomicallyChecked(ctx, chatIDs, DeletionOptions{}, finalize)
+}
+
+// DeleteChatsAtomicallyChecked 在移除任何 Chat 索引或关联事实之前核对事务内的聚合依赖。
+func (m *service) DeleteChatsAtomicallyChecked(ctx context.Context, chatIDs []string, options DeletionOptions, finalize func(context.Context) error) error {
+	return m.deleteChatsAtomically(ctx, chatIDs, nil, finalize, nil, options)
+}
+
+func deletionOptions(options []DeletionOptions) DeletionOptions {
+	if len(options) == 0 {
+		return DeletionOptions{}
+	}
+	return options[0]
+}
+
+func (options DeletionOptions) commit(ctx context.Context, write func(context.Context) error) error {
+	if options.Commit != nil {
+		return options.Commit(ctx, write)
+	}
+	return write(ctx)
+}
+
+// readDeletionDependencies 只在短事务外读取原执行日志。已确认的终态可以用于同一执行的提交复核。
+func (m *service) readDeletionDependencies(ctx context.Context, chatIDs []string, scope controllers.ChatDeletionScope, check func(context.Context) error) (map[[2]string]bool, error) {
+	var executions []controllers.WorkDeletionExecution
+	if err := m.queryIndexes.transactionController.Transaction(ctx, func(tx context.Context) error {
+		if check != nil {
+			if err := check(tx); err != nil {
+				return err
+			}
+		}
+		var err error
+		executions, err = m.queryIndexes.chatController.LinkedWorkDeletionExecutions(tx, chatIDs, scope)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	finished := make(map[[2]string]bool, len(executions))
+	for _, ref := range executions {
+		key := [2]string{ref.ChatID, ref.ExecutionID}
+		if _, found := finished[key]; found {
+			continue
+		}
+		execution, err := m.ReadExecution(ctx, ref.ChatID, ref.ExecutionID)
+		if hasStatusErrorCode(err, status_error.ChatNotFound.Code()) || hasStatusErrorCode(err, status_error.ExecutionNotFound.Code()) {
+			// 原日志可能已按保留策略清除；只有同一工作输入的终态结算能够证明它已经结束。
+			if !ref.Settled {
+				return nil, status_error.TeamConversationLinkedWorkActive
+			}
+			finished[key] = true
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch execution.Status {
+		case constants.ExecutionStatusCompleted, constants.ExecutionStatusFailed, constants.ExecutionStatusCanceled:
+			finished[key] = false
+		default:
+			return nil, status_error.TeamConversationLinkedWorkActive
+		}
+	}
+	return finished, nil
+}
+
+// verifyDeletionDependencies 重新读取数据库依赖，只允许预检已证实终态的外部执行。
+func (m *service) verifyDeletionDependencies(tx context.Context, chatIDs []string, scope controllers.ChatDeletionScope, check func(context.Context) error, finished map[[2]string]bool) error {
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
+	}
+	executions, err := m.queryIndexes.chatController.LinkedWorkDeletionExecutions(tx, chatIDs, scope)
+	if err != nil {
+		return err
+	}
+	for _, ref := range executions {
+		requiresSettlement, found := finished[[2]string{ref.ChatID, ref.ExecutionID}]
+		if !found || (requiresSettlement && !ref.Settled) {
+			return status_error.TeamConversationLinkedWorkActive
+		}
+	}
+	return nil
+}
+
+// teamDeletionScope 固定现有日志清单，最终提交只核验准备后新登记的 Chat。
+type teamDeletionScope struct {
+	// teams 是本次实际被删除的团队标识。
+	teams map[string]bool
+	// observed 记录已读到归属或已列为删除目标的 Chat。
+	observed map[string]bool
+}
+
+func (m *service) teamChatOwner(ctx context.Context, chatID string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, chatContextStatus(err)
+	}
+	records, err := m.logStore.ReadAfter(chatID, 0, 1)
+	if hasStatusErrorCode(err, status_error.ChatNotFound.Code()) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var created eventlog.ChatCreatedData
+	if len(records) != 1 || records[0].Type != constants.ChatEventTypeCreated || json.Unmarshal(records[0].Data, &created) != nil {
+		return "", false, status_error.ChatLogCorrupted
+	}
+	return created.TeamID, true, nil
+}
+
+// planTeamChatDeletion 依据不可变的首个业务事件定位团队 Chat，包括查询投影尚未写入的首发。
+func (m *service) planTeamChatDeletion(ctx context.Context, teams, chatIDs []string) ([]string, teamDeletionScope, error) {
+	scope := teamDeletionScope{}
+	if len(teams) == 0 {
+		return chatIDs, scope, nil
+	}
+	ids, err := m.logStore.ListChatIDs()
+	if err != nil {
+		return nil, scope, err
+	}
+	scope.teams = make(map[string]bool, len(teams))
+	for _, teamID := range teams {
+		scope.teams[teamID] = true
+	}
+	scope.observed = make(map[string]bool, len(ids))
+	for _, chatID := range chatIDs {
+		scope.observed[chatID] = true
+	}
+	chatIDs = slices.Clone(chatIDs)
+	for _, chatID := range ids {
+		if scope.observed[chatID] {
+			continue
+		}
+		owner, found, err := m.teamChatOwner(ctx, chatID)
+		if err != nil {
+			return nil, scope, err
+		}
+		scope.observed[chatID] = found
+		if scope.teams[owner] {
+			chatIDs = append(chatIDs, chatID)
+		}
+	}
+	return chatIDs, scope, nil
+}
+
+func (m *service) verifyTeamChatDeletion(ctx context.Context, scope teamDeletionScope) error {
+	for _, chatID := range m.logStore.KnownChatIDs() {
+		if scope.observed[chatID] {
+			continue
+		}
+		owner, _, err := m.teamChatOwner(ctx, chatID)
+		if err != nil {
+			return err
+		}
+		if scope.teams[owner] {
+			return status_error.Conflict
+		}
+	}
+	return nil
+}
+
+// IMDeletionResult 标识清理前仍可读取的一项 IM 终态结果。
+type IMDeletionResult struct {
+	// Execution 是权威回合终态及接纳时冻结的原 IM 关系。
+	Execution models.Execution
+	// TerminalSequence 是该终态事件在原 Chat 日志中的投递游标。
+	TerminalSequence int64
 }
 
 // deleteChatsAtomically 在同一组 Chat 排他边界内先执行一次文件准备，再进入可重试的数据库事务。
-func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, prepare func() error, finalize func(context.Context) error, retention *retentionDeletion) error {
+func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, prepare func() error, finalize func(context.Context) error, retention *retentionDeletion, options DeletionOptions) error {
+	chatIDs, teamScope, err := m.planTeamChatDeletion(ctx, options.Scope.TeamIDs, chatIDs)
+	if err != nil {
+		return err
+	}
+	if len(teamScope.teams) != 0 {
+		boundary := options
+		options.Commit = func(ctx context.Context, commit func(context.Context) error) error {
+			return boundary.commit(ctx, func(ctx context.Context) error {
+				if err := m.verifyTeamChatDeletion(ctx, teamScope); err != nil {
+					return err
+				}
+				return commit(ctx)
+			})
+		}
+	}
 	releaseOperation, operationErr := chatstorage.AcquireOperation(m.storage.Root(), chatIDs...)
 	if operationErr != nil {
 		return operationErr
 	}
 	defer releaseOperation()
+	canonicalChatIDs := uniqueChatIDs(chatIDs)
+	linked, err := m.readDeletionDependencies(ctx, canonicalChatIDs, options.Scope, options.Check)
+	if err != nil {
+		return err
+	}
 	if retention == nil {
-		if m.prepareDelete != nil {
+		if m.prepareDelete != nil && options.Commit == nil {
 			if err := m.queryIndexes.transactionController.Transaction(ctx, func(tx context.Context) error {
-				return m.prepareDelete(tx, uniqueChatIDs(chatIDs))
+				return m.prepareDelete(tx, canonicalChatIDs)
 			}); err != nil {
 				return err
 			}
 		}
-		if m.stopExecution != nil {
-			for _, chatID := range uniqueChatIDs(chatIDs) {
+		if m.stopExecution != nil && options.Scope.WakerID == "" && !options.PreserveActive {
+			for _, chatID := range canonicalChatIDs {
 				if err := m.stopExecution(ctx, chatID); err != nil {
 					return err
 				}
@@ -734,6 +926,7 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 	}
 	targets := make([]chatDeletionTarget, 0, len(chatIDs))
 	var imAdmissions []models.Execution
+	var imResults []IMDeletionResult
 	var ordinaryWorkOrigins []models.Chat
 	seen := make(map[string]struct{}, len(chatIDs))
 	threadTargets := make(map[string]struct{})
@@ -747,7 +940,7 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 		}
 		seen[chatID] = struct{}{}
 		// 删除前从权威日志恢复冻结工作目录，不能信任可能落后的 SQLite。
-		_, state, err := m.loadChatState(chatID)
+		records, state, err := m.loadChatState(chatID)
 		if retention != nil {
 			if err != nil {
 				return err
@@ -779,12 +972,29 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 		chat := state.chat
 		// Execution Core 必须先完成 durable 终态；Chat 不拥有 Runtime 生命周期。
 		if chat.ActiveExecutionID != "" {
+			if options.Scope.WakerID != "" {
+				if chat.WakerID == options.Scope.WakerID {
+					return status_error.WakerHasRunningWork
+				}
+				return status_error.ChannelHasActiveWork
+			}
 			return status_error.ChatHasActiveExecution
 		}
 		if m.preserveIMAdmissions != nil {
 			for _, receipt := range state.executions {
 				if receipt.IMReplyLinkID != "" && receipt.SubmissionID != "" {
 					imAdmissions = append(imAdmissions, *receipt)
+				}
+			}
+		}
+		if m.preserveIMResults != nil {
+			for _, record := range records {
+				switch record.Type {
+				case constants.ChatEventTypeExecutionCompleted, constants.ChatEventTypeExecutionFailed, constants.ChatEventTypeExecutionCanceled:
+					receipt := state.executions[record.ExecutionID]
+					if receipt.IMReplyLinkID != "" {
+						imResults = append(imResults, IMDeletionResult{Execution: *receipt, TerminalSequence: record.Sequence})
+					}
 				}
 			}
 		}
@@ -874,7 +1084,6 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 			}
 		}
 	}
-	canonicalChatIDs := uniqueChatIDs(chatIDs)
 	closeThread := m.closeNativeThread
 	if retention != nil {
 		closeThread = m.closeIdleNativeThread
@@ -890,11 +1099,16 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 			}
 		}
 	}
-	// 文件一旦进入删除暂存，IM 便可能读不到回执。先提交已经接纳的事实。
+	// 日志暂存前先补齐 IM 收件与原 Chat 关系，再保存已结案的回复。
 	if len(imAdmissions) > 0 {
 		if err := m.queryIndexes.transactionController.Transaction(ctx, func(tx context.Context) error {
 			return m.preserveIMAdmissions(tx, imAdmissions)
 		}); err != nil {
+			return err
+		}
+	}
+	if len(imResults) > 0 {
+		if err := m.preserveIMResults(ctx, imResults); err != nil {
 			return err
 		}
 	}
@@ -905,6 +1119,21 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 		if err != nil {
 			return err
 		}
+	}
+	beforeDelete := func(tx context.Context) error {
+		if err := m.verifyDeletionDependencies(tx, canonicalChatIDs, options.Scope, options.Check, linked); err != nil {
+			return err
+		}
+		// 伙伴的团队范围可在原生清理期间变化。只在复核后失败关联的 Workflow。
+		if m.prepareDelete != nil && options.Commit != nil {
+			if err := m.prepareDelete(tx, canonicalChatIDs); err != nil {
+				return err
+			}
+		}
+		if preserveWorkReports != nil {
+			return preserveWorkReports(tx)
+		}
+		return nil
 	}
 	if len(targets) < len(canonicalChatIDs) {
 		if err := m.finishCommittedChatDeletions(ctx, seen); err != nil {
@@ -917,7 +1146,9 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 				return err
 			}
 		}
-		if err := m.queryIndexes.deleteChats(ctx, canonicalChatIDs, nil, finalize); err != nil {
+		if err := options.commit(ctx, func(ctx context.Context) error {
+			return m.queryIndexes.deleteChats(ctx, canonicalChatIDs, beforeDelete, finalize, nil)
+		}); err != nil {
 			return err
 		}
 		m.logStore.Forget(canonicalChatIDs)
@@ -969,7 +1200,7 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 		}
 		aggregates = append(aggregates, chatstorage.DeletionTarget{Kind: chatstorage.AggregateKindChatProjectEntries, AggregateID: target.chatID, WakerID: target.wakerID, WorkspaceDirectory: canonicalWorkspace})
 	}
-	if err := m.deleteAggregatesAtomically(ctx, aggregates, canonicalChatIDs, preserveWorkReports, finalize, retention); err != nil {
+	if err := m.deleteAggregatesAtomically(ctx, aggregates, canonicalChatIDs, beforeDelete, finalize, retention, options); err != nil {
 		return err
 	}
 	if retention != nil {
@@ -1061,13 +1292,13 @@ func (m *service) DeleteProvisionalTeam(
 		return err
 	}
 	if len(targets) == 0 {
-		if err := m.queryIndexes.deleteChats(ctx, expected, nil, nil); err != nil {
+		if err := m.queryIndexes.deleteChats(ctx, expected, nil, nil, nil); err != nil {
 			return err
 		}
 		m.logStore.Forget(expected)
 		return nil
 	}
-	return m.deleteAggregatesAtomically(ctx, targets, expected, nil, nil, nil)
+	return m.deleteAggregatesAtomically(ctx, targets, expected, nil, nil, nil, DeletionOptions{})
 }
 
 // validateProvisionalTeamLogs 拒绝删除计划成员集合以外的任何 Team 日志文件。
@@ -1096,40 +1327,11 @@ func (m *service) deleteAggregatesAtomically(
 	preserve func(context.Context) error,
 	finalize func(context.Context) error,
 	retention *retentionDeletion,
+	options DeletionOptions,
 ) error {
-	m.deletionMu.Lock()
-	defer m.deletionMu.Unlock()
-	if retention != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// 释放空闲连接可能提交最后一批原生结果，暂存前核验日志版本。
-		latest, err := m.logStore.ReadLatestSequence(retention.candidate.ChatID)
-		if err != nil {
-			return err
-		}
-		if latest != retention.candidate.Sequence {
-			return status_error.ChatLogVersionConflict
-		}
-		allowed, err := retention.allow(ctx, retention.candidate.ChatID)
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			return status_error.ChatLogVersionConflict
-		}
-	}
 	intentID := util.New()
-	if err := m.deletionIntents.CreatePrepared(ctx, models.ChatDeletionIntent{
-		ID: intentID, State: "prepared", ChatIDs: canonicalChatIDs,
-	}); err != nil {
-		return err
-	}
-	staged, err := m.deletions.Stage(intentID, aggregates, canonicalChatIDs)
+	staged, err := m.stageChatDeletion(ctx, intentID, aggregates, canonicalChatIDs, retention)
 	if err != nil {
-		if cleanupErr := m.deletionIntents.Delete(ctx, intentID); cleanupErr != nil {
-			logx.Errorf("cleanup unstaged chat deletion intent failed: intent_id=%s error=%v", intentID, cleanupErr)
-		}
 		return err
 	}
 	commitFacts := func(transactionContext context.Context) error {
@@ -1143,13 +1345,15 @@ func (m *service) deleteAggregatesAtomically(
 				return err
 			}
 		}
-		return m.deletionIntents.MarkCommitted(
-			transactionContext,
-			intentID,
-			time.Now().UnixMilli(),
-		)
+		return m.deletionIntents.MarkCommitted(transactionContext, intentID, time.Now().UnixMilli())
 	}
-	if err := m.queryIndexes.deleteChats(ctx, canonicalChatIDs, preserve, commitFacts); err != nil {
+	// 文件暂存和回收各自持有协调器锁，取得团队提交锁时不占用文件协调器。
+	err = options.commit(ctx, func(ctx context.Context) error {
+		return m.queryIndexes.deleteChats(ctx, canonicalChatIDs, preserve, commitFacts, retention)
+	})
+	m.deletionMu.Lock()
+	defer m.deletionMu.Unlock()
+	if err != nil {
 		if rollbackErr := staged.Rollback(); rollbackErr != nil {
 			logx.Errorf("rollback failed chat aggregate deletion failed: error=%v", rollbackErr)
 			return rollbackErr
@@ -1176,6 +1380,43 @@ func (m *service) deleteAggregatesAtomically(
 	return nil
 }
 
+func (m *service) stageChatDeletion(ctx context.Context, intentID string, aggregates []chatstorage.DeletionTarget, chatIDs []string, retention *retentionDeletion) (*chatstorage.StagedDeletion, error) {
+	m.deletionMu.Lock()
+	defer m.deletionMu.Unlock()
+	if retention != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// 释放空闲连接可能提交最后一批原生结果，暂存前核验日志版本。
+		latest, err := m.logStore.ReadLatestSequence(retention.candidate.ChatID)
+		if err != nil {
+			return nil, err
+		}
+		if latest != retention.candidate.Sequence {
+			return nil, status_error.ChatLogVersionConflict
+		}
+		allowed, err := retention.allow(ctx, retention.candidate.ChatID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, status_error.ChatLogVersionConflict
+		}
+	}
+	if err := m.deletionIntents.CreatePrepared(ctx, models.ChatDeletionIntent{
+		ID: intentID, State: "prepared", ChatIDs: chatIDs,
+	}); err != nil {
+		return nil, err
+	}
+	staged, err := m.deletions.Stage(intentID, aggregates, chatIDs)
+	if err != nil {
+		if cleanupErr := m.deletionIntents.Delete(ctx, intentID); cleanupErr != nil {
+			logx.Errorf("cleanup unstaged chat deletion intent failed: intent_id=%s error=%v", intentID, cleanupErr)
+		}
+	}
+	return staged, err
+}
+
 func uniqueChatIDs(values []string) []string {
 	seen := make(map[string]struct{}, len(values))
 	result := make([]string, 0, len(values))
@@ -1195,7 +1436,7 @@ func uniqueChatIDs(values []string) []string {
 }
 
 // DeleteWakerChats 从权威日志枚举伙伴的对话，和级联团队的 Chat 一次取得删除所有权。
-func (m *service) DeleteWakerChats(ctx context.Context, wakerID string, relatedChatIDs []string, prepare func([]string) (func() error, error), finalize func(context.Context) error) error {
+func (m *service) DeleteWakerChats(ctx context.Context, wakerID string, relatedChatIDs []string, prepare func([]string) (func() error, error), finalize func(context.Context) error, options ...DeletionOptions) error {
 	wakerID = strings.TrimSpace(wakerID)
 	if wakerID == "" {
 		return status_error.BadRequest
@@ -1237,11 +1478,13 @@ func (m *service) DeleteWakerChats(ctx context.Context, wakerID string, relatedC
 	}
 	var settle func() error
 	allTargets := append(targetIDs, relatedChatIDs...)
+	boundary := deletionOptions(options)
+	boundary.Scope.WakerID = wakerID
 	deletionErr := m.deleteChatsAtomically(ctx, allTargets, func() error {
 		var err error
 		settle, err = prepare(append([]string(nil), targetIDs...))
 		return err
-	}, finalize, nil)
+	}, finalize, nil, boundary)
 	var settleErr error
 	if settle != nil {
 		settleErr = settle()

@@ -55,3 +55,20 @@ export function ConnectorAddPage() {
     </WakerDetailLayout>
   );
 }
+
+export function ConnectorAddPane({
+  wakerId,
+  onBack,
+}: {
+  wakerId: string;
+  onBack: () => void;
+}) {
+  return (
+    <ConnectorForm
+      appearance="pane"
+      wakerId={wakerId}
+      onCancel={onBack}
+      onSaved={onBack}
+    />
+  );
+}

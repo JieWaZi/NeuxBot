@@ -4,6 +4,7 @@ const partnerNavigationStorageKey = "bot.partner-navigation";
 export const defaultContextSidebarWidth = 248;
 
 export type WakerNavigationGroup = { name: string; wakerIds: string[] };
+export type SidebarConversationFilter = "all" | "team" | "waker";
 
 export type PartnerNavigationPreferences = {
   collapsedGroups: Record<string, string[]>;
@@ -12,13 +13,15 @@ export type PartnerNavigationPreferences = {
   currentRailKey: string;
   /** 左侧导航的伙伴与会话视图。 */
   conversationSidebarView?: "conversations" | "partners";
-  entityMode: "team" | "waker";
+  conversationFilter?: SidebarConversationFilter;
   /** Shell 左侧栏的手动收起状态。 */
   globalSidebarCollapsed: boolean;
   lastTeamThreads: Record<string, string>;
   railExpanded: boolean;
   railOrder: string[];
   railPins?: Record<string, boolean>;
+  /** 任务栏中由用户显示的项目，按工作区项目身份记录。 */
+  sidebarProjectIds?: string[];
   /** 待导入 Core 的旧版分组。服务端确认后从本机偏好移除。 */
   wakerGroups?: WakerNavigationGroup[];
 };
@@ -28,7 +31,6 @@ const defaultPreferences: PartnerNavigationPreferences = {
   contextSidebarWidth: defaultContextSidebarWidth,
   currentPartnerId: "",
   currentRailKey: "",
-  entityMode: "waker",
   globalSidebarCollapsed: false,
   lastTeamThreads: {},
   railExpanded: false,
@@ -156,8 +158,12 @@ export function readPartnerNavigationPreferences(): PartnerNavigationPreferences
         value.conversationSidebarView === "conversations"
           ? "conversations"
           : undefined,
-      entityMode:
-        "entityMode" in value && value.entityMode === "team" ? "team" : "waker",
+      conversationFilter:
+        "conversationFilter" in value &&
+        (value.conversationFilter === "team" ||
+          value.conversationFilter === "waker")
+          ? value.conversationFilter
+          : undefined,
       globalSidebarCollapsed:
         "globalSidebarCollapsed" in value &&
         value.globalSidebarCollapsed === true,
@@ -166,6 +172,9 @@ export function readPartnerNavigationPreferences(): PartnerNavigationPreferences
       railExpanded: "railExpanded" in value && value.railExpanded === true,
       railOrder: "railOrder" in value ? stringArray(value.railOrder) : [],
       railPins: "railPins" in value ? booleanRecord(value.railPins) : {},
+      ...("sidebarProjectIds" in value
+        ? { sidebarProjectIds: stringArray(value.sidebarProjectIds) }
+        : {}),
       wakerGroups:
         "wakerGroups" in value
           ? normalizeWakerGroups(value.wakerGroups)

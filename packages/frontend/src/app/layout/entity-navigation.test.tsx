@@ -11,7 +11,6 @@ import {
   FloatingEntityNavigation,
   type NavigationEntity,
 } from "./entity-navigation";
-import type { PartnerNavigationPreferences } from "./partner-navigation-preferences";
 
 const items: NavigationEntity[] = [
   {
@@ -46,8 +45,7 @@ function NavigationHarness({
   onSelectPartner: (id: string) => void;
   onSelectTeam: (id: string) => void;
 }) {
-  const [mode, setMode] =
-    useState<PartnerNavigationPreferences["entityMode"]>("waker");
+  const [mode, setMode] = useState<NavigationEntity["kind"]>("waker");
   return (
     <EntityNavigation
       collapsed={collapsed}
@@ -93,6 +91,53 @@ function measureDragRows(entries: [HTMLElement, number][]) {
 }
 
 describe("EntityNavigation", () => {
+  it.each([
+    { mode: "waker", id: "waker-1", name: "伙伴一" },
+    { mode: "team", id: "team-1", name: "团队一" },
+  ] as const)(
+    "$name 收到主会话预览后展示最新消息和发送时间",
+    ({ mode, id, name }) => {
+      const createdAt = Date.parse("2026-11-15T09:00:00Z");
+      const entity = items.find((item) => item.id === id);
+      if (!entity) throw new Error(`缺少导航条目 ${id}`);
+      const item =
+        entity.kind === "waker"
+          ? { ...entity, waker: { ...entity.waker, roleName: "项目管理员" } }
+          : entity;
+      const navigation = (withPreview: boolean) => (
+        <EntityNavigation
+          collapsed={false}
+          items={[
+            withPreview
+              ? {
+                  ...item,
+                  attention: {
+                    mainConversationPreview: { text: "周报已整理", createdAt },
+                  },
+                }
+              : item,
+          ]}
+          mode={mode}
+          onManageEntities={() => undefined}
+          onReorder={() => undefined}
+          onSelectPartner={() => undefined}
+          onSelectTeam={() => undefined}
+          selectedKey={item.key}
+        />
+      );
+      const view = render(navigation(false));
+      expect(screen.getByRole("button", { name }).textContent).toBe(name);
+      view.rerender(navigation(true));
+      const entry = screen.getByRole("button", { name });
+      expect(within(entry).getByText("周报已整理")).toBeVisible();
+      expect(entry.querySelector("time")).toHaveAttribute(
+        "datetime",
+        "2026-11-15T09:00:00.000Z",
+      );
+      expect(entry).toHaveAccessibleDescription(/^周报已整理 /);
+    },
+  );
+
   it("悬停伙伴名称和行内操作时保持同一头像表情，离开整行后恢复", async () => {
     const random = vi.spyOn(Math, "random").mockReturnValue(0.6);
     onTestFinished(() => random.mockRestore());
@@ -346,18 +391,18 @@ describe("EntityNavigation", () => {
       "opacity-0",
       "group-hover/launcher:opacity-100",
     );
-    expect(screen.queryByRole("navigation", { name: "伙伴" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Bot" })).toBeNull();
 
     await user.click(trigger);
     await user.click(
-      within(screen.getByRole("navigation", { name: "伙伴" })).getByRole(
+      within(screen.getByRole("navigation", { name: "Bot" })).getByRole(
         "button",
         { name: "伙伴二" },
       ),
     );
 
     expect(onSelectPartner).toHaveBeenCalledWith("waker-2");
-    expect(screen.queryByRole("navigation", { name: "伙伴" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Bot" })).toBeNull();
   });
 
   it("切换伙伴与团队列表时不改变当前选择", async () => {
@@ -401,7 +446,7 @@ describe("EntityNavigation", () => {
     expect(collapsedCapsule).toHaveClass("min-h-0", "flex-1");
     expect(
       screen
-        .getByRole("navigation", { name: "伙伴" })
+        .getByRole("navigation", { name: "Bot" })
         .querySelector(".overflow-y-auto"),
     ).not.toBeNull();
 
@@ -703,21 +748,21 @@ describe("EntityNavigation", () => {
       }),
     );
     await user.click(
-      within(screen.getByRole("navigation", { name: "伙伴" })).getByRole(
+      within(screen.getByRole("navigation", { name: "Bot" })).getByRole(
         "button",
         { name: "伙伴二" },
       ),
     );
 
     expect(screen.getByText("伙伴二历史会话")).toBeVisible();
-    expect(screen.queryByRole("navigation", { name: "伙伴" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Bot" })).toBeNull();
     expect(onSelectPartner).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "返回身份" }));
-    expect(screen.getByRole("navigation", { name: "伙伴" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "Bot" })).toBeVisible();
 
     await user.click(
-      within(screen.getByRole("navigation", { name: "伙伴" })).getByRole(
+      within(screen.getByRole("navigation", { name: "Bot" })).getByRole(
         "button",
         { name: "伙伴一" },
       ),
@@ -730,7 +775,7 @@ describe("EntityNavigation", () => {
         name: "打开身份切换器，当前：伙伴一",
       }),
     );
-    expect(screen.getByRole("navigation", { name: "伙伴" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "Bot" })).toBeVisible();
     expect(screen.queryByText("伙伴一历史会话")).toBeNull();
   });
 
@@ -767,7 +812,7 @@ describe("EntityNavigation", () => {
     );
 
     const switcher = screen.getByLabelText("身份切换器");
-    const rail = within(switcher).getByRole("navigation", { name: "伙伴" });
+    const rail = within(switcher).getByRole("navigation", { name: "Bot" });
     expect(switcher).toHaveClass(
       "max-h-[var(--radix-popover-content-available-height)]",
     );

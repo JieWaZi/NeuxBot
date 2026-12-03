@@ -76,7 +76,13 @@ func newMCPServer(ctx context.Context, path string) (*mcp.Server, error) {
 		if !ok {
 			return nil, status_error.AgentConnectionUnavailable
 		}
-		server.AddTool(&mcp.Tool{Name: strings.ReplaceAll(op.ID, ".", "_"), Description: op.Summary, InputSchema: op.MCPInputSchema(), OutputSchema: op.MCPOutputSchema(), Annotations: &mcp.ToolAnnotations{ReadOnlyHint: op.Effect == constants.AgentCLIEffectRead}}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		tool := &mcp.Tool{Name: strings.ReplaceAll(op.ID, ".", "_"), Description: op.Summary,
+			InputSchema: op.MCPInputSchema(), OutputSchema: op.MCPOutputSchema(), Annotations: &mcp.ToolAnnotations{ReadOnlyHint: op.Effect == constants.AgentCLIEffectRead}}
+		if op.ID == constants.WorkTicketReportOperation {
+			// Older Codex app servers carry the tool's title in approval metadata without its name.
+			tool.Title = tool.Name
+		}
+		server.AddTool(tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			params := map[string]any{}
 			raw := request.Params.Arguments
 			if len(raw) == 0 {

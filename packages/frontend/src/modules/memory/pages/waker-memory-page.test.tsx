@@ -19,7 +19,7 @@ const base = "http://127.0.0.1:8080";
 const path = `${base}/api/v1/memory/wakers/waker-1/memories`;
 const readProjects = vi.fn();
 const server = setupServer(
-  http.get(`${base}/api/v1/wakers/:wakerId/projects`, () => {
+  http.get(`${base}/api/v1/projects`, () => {
     readProjects();
     return HttpResponse.json({ resources: [], totalSize: 0 });
   }),
@@ -140,7 +140,7 @@ it("returns to the last available page when the final item moves to the core gro
   expect(await group("普通记忆").findByText("第一页记忆")).toBeVisible();
 });
 
-it("creates directly for the current partner and offers settings for that partner", async () => {
+it("creates directly for the current partner without a memory settings link", async () => {
   let created: unknown;
   server.use(
     http.get(path, () => HttpResponse.json({ resources: [], totalSize: 0 })),
@@ -157,10 +157,7 @@ it("creates directly for the current partner and offers settings for that partne
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
   expect(created).toEqual({ content: "使用中文" });
   expect(readProjects).not.toHaveBeenCalled();
-  expect(screen.getByRole("link", { name: "设置" })).toHaveAttribute(
-    "href",
-    "/settings/agents?detail=partner-review&tab=memory&wakerId=waker-1",
-  );
+  expect(screen.queryByRole("link", { name: /设置/ })).not.toBeInTheDocument();
 });
 
 it("only shows the core group while it contains a memory and restores move focus", async () => {

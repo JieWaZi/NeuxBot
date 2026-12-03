@@ -25,6 +25,8 @@ func workTicketCollaborationOperations() []Operation {
 		Field{Name: "subjectId", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 32}},
 		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000}},
 		Field{Name: "context", Schema: map[string]any{"type": "string", "maxLength": 16000}},
+		Field{Name: "difficulty", Schema: map[string]any{"type": "string", "enum": []string{"simple", "complex", "extreme"},
+			"description": "Choose the task difficulty to use the recipient's configured model. An unconfigured tier inherits their default model."}},
 		Field{Name: "questionOnly", Schema: map[string]any{"type": "boolean"}})
 	delegate.ScopeKind = constants.WorkTicketCapability
 	delegate.OutputSchema = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ticketId"},

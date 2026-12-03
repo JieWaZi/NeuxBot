@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -19,6 +20,8 @@ type directAnswerStore struct {
 	input HostInput
 	// terminal is the terminal native evidence retained for that input.
 	terminal NativeResult
+	// inputs lists host inputs found for the exact native result.
+	inputs []DurableHostInput
 }
 
 func (s *directAnswerStore) ReadTurn(context.Context, string, string) ([]ConversationRecord, error) {
@@ -37,6 +40,10 @@ func (s *directAnswerStore) ReadNativeResult(context.Context, NativeResultKey) (
 	return s.terminal, nil
 }
 
+func (s *directAnswerStore) ReadNativeInputs(context.Context, NativeSessionKey, []string) ([]DurableHostInput, error) {
+	return s.inputs, nil
+}
+
 func TestDirectAnswerRequiresOneProvenNativeReply(t *testing.T) {
 	for _, test := range []struct {
 		// name identifies the native evidence.
@@ -45,19 +52,23 @@ func TestDirectAnswerRequiresOneProvenNativeReply(t *testing.T) {
 		want string
 	}{
 		{"workbuddy split text", "two chunks"},
+		{"opencode split text", "two chunks"},
 		{"native final", "provider answer"},
 		{"native final after commentary", "provider answer"},
 		{"native final after approval", "provider answer"},
 		{"native final after host command", "provider answer"},
 		{"native empty", ""},
-		{"other provider without final", ""},
 		{"multiple native messages", ""},
 		{"thought after body", ""},
 		{"mixed commentary", ""},
 		{"all reasoning", ""},
 		{"incomplete native turn", ""},
 		{"without end turn", ""},
+		{"provider initiated turn", ""},
+		{"unknown consumed inputs", ""},
+		{"failed stream delivery", ""},
 		{"two inputs", ""},
+		{"steered input on the same execution", "provider answer"},
 		{"other invocation", ""},
 		{"native approval refused without record", ""},
 		{"approval request only", ""},
@@ -67,10 +78,16 @@ func TestDirectAnswerRequiresOneProvenNativeReply(t *testing.T) {
 		{"completed file tool with final", "provider answer"},
 		{"native final without durable reference", ""},
 		{"tool with streamed body", ""},
+		{"native tool after streamed body", ""},
+		{"closing text after native tool", "closing chunks"},
+		{"opencode closing text after native tool", "closing chunks"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			key := NativeResultKey{Session: NativeSessionKey{Provider: constants.RuntimeIDWorkBuddy, Subject: "account", SessionID: "s"}, InvocationID: "n"}
-			outcome := &AgentNativeOutcome{Turn: acpmeta.NativeTurn{Status: acpmeta.NativeTurnCompleted, InvocationID: "n", ConsumedInputIDs: []string{"input"}}, StopReason: "end_turn"}
+			if test.name == "opencode split text" || test.name == "opencode closing text after native tool" {
+				key.Session.Provider = constants.RuntimeIDOpenCode
+			}
+			outcome := &AgentNativeOutcome{Turn: acpmeta.NativeTurn{Origin: acpmeta.NativeTurnOriginHost, Status: acpmeta.NativeTurnCompleted, InvocationID: "n", ConsumedInputIDs: []string{"input"}}, StopReason: "end_turn"}
 			result := TurnResult{BusinessAdmitted: true, Outcome: outcome, Binding: NativeBinding{Session: key.Session}, Input: AgentPromptSubmission{HostInvocationID: "work", InputID: "input"}}
 			store := &directAnswerStore{}
 			add := func(lane string, contentType constants.RuntimeEventType, body string) {
@@ -81,6 +98,11 @@ func TestDirectAnswerRequiresOneProvenNativeReply(t *testing.T) {
 			fact := func(k constants.ChatEventType) {
 				store.rows = append(store.rows, ConversationRecord{Change: ConversationChange{Fact: &ChatFact{Type: k, ExecutionID: "work"}}})
 			}
+			tool := func() {
+				add("search", constants.RuntimeEventTypeToolUpdate, "")
+				snapshot := &store.fragments[len(store.fragments)-1]
+				snapshot.Kind, snapshot.ToolCallID = MessageToolSnapshot, "search"
+			}
 			add("thought", constants.RuntimeEventTypeThinkingDelta, "private thought")
 			if test.name != "all reasoning" {
 				add("message", constants.RuntimeEventTypeTextDelta, "two ")
@@ -89,8 +111,13 @@ func TestDirectAnswerRequiresOneProvenNativeReply(t *testing.T) {
 			case "native final", "native empty", "native final after commentary", "native final after approval", "native final after host command",
 				"completed file tool with final", "native final without durable reference":
 				outcome.FinalMessage = &AgentFinalMessage{ID: "message", Text: "provider answer"}
-			case "other provider without final":
-				result.Binding.Session.Provider = constants.RuntimeIDCodex
+			case "steered input on the same execution":
+				outcome.FinalMessage = &AgentFinalMessage{ID: "message", Text: "provider answer"}
+				outcome.Turn.ConsumedInputIDs = append(outcome.Turn.ConsumedInputIDs, "steered")
+				store.inputs = []DurableHostInput{
+					{Ref: HostInputRef{ChatID: "chat", HostInvocationID: "work"}, Input: HostInput{ExecutionID: "work", AssistantMessageID: "work"}},
+					{Ref: HostInputRef{ChatID: "chat", HostInvocationID: "append"}, Input: HostInput{ExecutionID: "work"}},
+				}
 			case "multiple native messages":
 				add("another", constants.RuntimeEventTypeTextDelta, "second message")
 			case "thought after body":
@@ -99,6 +126,12 @@ func TestDirectAnswerRequiresOneProvenNativeReply(t *testing.T) {
 				outcome.Turn.Status = acpmeta.NativeTurnCancelled
 			case "without end turn":
 				outcome.StopReason = "max_tokens"
+			case "provider initiated turn":
+				outcome.Turn.Origin = acpmeta.NativeTurnOriginProvider
+			case "unknown consumed inputs":
+				outcome.Unavailable = []string{acpmeta.ReceiptConsumedInputsUnavailable}
+			case "failed stream delivery":
+				result.DeliveryError = errors.New("incomplete stream delivery")
 			case "two inputs":
 				outcome.Turn.ConsumedInputIDs = append(outcome.Turn.ConsumedInputIDs, "other")
 			case "other invocation":
@@ -127,9 +160,19 @@ func TestDirectAnswerRequiresOneProvenNativeReply(t *testing.T) {
 				fact(constants.ChatEventTypeApprovalResolved)
 			case "native final after host command":
 				fact(constants.ChatEventTypeAgentCommandCommitted)
+			case "closing text after native tool", "opencode closing text after native tool":
+				if test.name == "opencode closing text after native tool" {
+					add("progress", constants.RuntimeEventTypeCommentaryDelta, "searching the fixture")
+				}
+				tool()
+				add("thought", constants.RuntimeEventTypeThinkingDelta, "private")
+				add("message", constants.RuntimeEventTypeTextDelta, "closing ")
 			}
 			if test.name != "all reasoning" {
 				add("message", constants.RuntimeEventTypeTextDelta, "chunks")
+			}
+			if test.name == "native tool after streamed body" {
+				tool()
 			}
 			if outcome.FinalMessage != nil && test.name != "native final without durable reference" {
 				store.rows = append(store.rows, ConversationRecord{Change: ConversationChange{Message: &MessageChange{Kind: MessageNativeFinal, MessageID: "work", ExecutionID: "work", Result: &key}}})
@@ -140,7 +183,8 @@ func TestDirectAnswerRequiresOneProvenNativeReply(t *testing.T) {
 			if err != nil || got != test.want {
 				t.Fatalf("answer=%q,err=%v", got, err)
 			}
-			if test.name == "workbuddy split text" || test.name == "mixed commentary" {
+			if test.name == "workbuddy split text" || test.name == "opencode split text" || test.name == "mixed commentary" ||
+				test.name == "closing text after native tool" || test.name == "opencode closing text after native tool" {
 				store.input = HostInput{HostInvocationID: "work", AdapterInputID: "input", Session: key.Session, ExecutionID: "work", AssistantMessageID: "work"}
 				store.terminal = NativeResult{Key: key, Turn: outcome.Turn, StopReason: outcome.StopReason, StreamAnswerEligible: true}
 				complete, answer, err := l.RecoverCompletedAnswer(t.Context(), "chat", "work")

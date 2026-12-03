@@ -24,6 +24,7 @@ export function PluginCard({
   onUpdate,
   pending = false,
   headingLevel = 3,
+  showInstalledStatus = true,
 }: {
   entry?: PluginBrowseEntry;
   detail?: PluginDetail;
@@ -31,7 +32,8 @@ export function PluginCard({
   onInstall?: () => void;
   onUpdate?: () => void;
   pending?: boolean;
-  headingLevel?: 2 | 3;
+  headingLevel?: 2 | 3 | 4;
+  showInstalledStatus?: boolean;
 }) {
   const { t } = useTranslation("plugin");
   const pkg = pluginInstalledVersion(detail, wakerId)?.package;
@@ -88,7 +90,7 @@ export function PluginCard({
           >
             {t("updateAvailable")}
           </Button>
-        ) : installed ? (
+        ) : installed && showInstalledStatus ? (
           <ResourceCatalogStatus>
             <Check aria-hidden="true" className="size-icon-md text-success" />
             {t("installed")}

@@ -6,8 +6,52 @@ import (
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
+
+func TestDefaultWorkChangesOnlyForConfirmedCorruption(t *testing.T) {
+	s, wakers, _, _, _ := newTestService(t)
+	ctx := t.Context()
+	const actor = "partner"
+	if err := wakers.Create(ctx, models.Waker{ID: actor, Name: "Partner"}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := s.Ensure(ctx, "waker", actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ReserveConversationWork(ctx, conv, actor, DefaultWorkScope, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, readErr := range []error{
+		status_error.ChatNotFound, status_error.ChatLogError, status_error.DatabaseBusy,
+		&chatstorage.LogReadError{Cause: status_error.ChatLogCorrupted},
+		&chatstorage.LogReadError{ChatID: "another-chat", Cause: status_error.ChatLogCorrupted},
+	} {
+		work, err := s.ReserveUsableDefaultWork(ctx, conv, actor, false, func(context.Context, string) (models.Chat, error) {
+			return models.Chat{}, readErr
+		})
+		want := readErr
+		if errors.Is(readErr, status_error.ChatNotFound) {
+			want = nil
+		}
+		if !errors.Is(err, want) || work != first {
+			t.Fatalf("source change for %v: %+v %v", readErr, work, err)
+		}
+	}
+	replacement, err := s.ReserveUsableDefaultWork(ctx, conv, actor, false, func(context.Context, string) (models.Chat, error) {
+		return models.Chat{}, status_error.ChatLogCorrupted
+	})
+	if err != nil || replacement.WorkChatID == first.WorkChatID {
+		t.Fatalf("confirmed corruption did not allocate a new source: %+v %v", replacement, err)
+	}
+	current, err := s.store.ReplaceDefaultWork(ctx, first)
+	if err != nil || current != replacement {
+		t.Fatalf("a stale retirement replaced the active source: %+v %v", current, err)
+	}
+}
 
 func TestWorkSourceEntryAndDeletion(t *testing.T) {
 	service, wakers, _, chats, _ := newTestService(t)

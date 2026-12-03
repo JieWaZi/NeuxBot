@@ -18,7 +18,6 @@ import (
 	protocol "github.com/JieWaZi/NeuxBot/server/internal/im"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
-	"github.com/JieWaZi/NeuxBot/server/services/execution"
 )
 
 func TestWecomQRConfirmationProtectsIdentityAndPrivateCredentials(t *testing.T) {
@@ -543,6 +542,7 @@ func TestIMGroupExecutionReceivesOnlyBodyWithoutSenderIdentity(t *testing.T) {
 			binding.Kind = constants.IMChatKindGroup
 			binding.ControllerIDs = []string{sender}
 			if team {
+				configureIMTeam(t, service, db)
 				binding.WakerID = ""
 				binding.ChannelID = "team"
 			}
@@ -550,14 +550,12 @@ func TestIMGroupExecutionReceivesOnlyBodyWithoutSenderIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			executions := &missingConversationExecutions{chats: service.config.Chats, directory: service.config.DataDirectory}
-			teams := &capturingTeams{}
 			service.config.Executions = executions
-			service.config.Teams = teams
 			input := models.IMInbox{ID: "body-only", BindingID: binding.ID, ConnectionID: "c", SenderID: sender, Content: "你好", State: constants.IMInboxStatePending}
 			if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 				t.Fatal(err)
 			}
-			if err := service.route(ctx, input); err != nil {
+			if _, err := service.route(ctx, input); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.First(&input, "id = ?", input.ID).Error; err != nil {
@@ -566,18 +564,10 @@ func TestIMGroupExecutionReceivesOnlyBodyWithoutSenderIdentity(t *testing.T) {
 			if err := service.accept(ctx, &input); err != nil {
 				t.Fatal(err)
 			}
-			var actual execution.WorkInput
-			if team {
-				if teams.input.Create == nil {
-					t.Fatal("group input did not reach team execution boundary")
-				}
-				actual = teams.input.Create.Input
-			} else {
-				if len(executions.inputs) != 1 {
-					t.Fatal("group input did not reach execution Start")
-				}
-				actual = executions.inputs[0].Input
+			if len(executions.inputs) != 1 || executions.inputs[0].Chat.Create == nil {
+				t.Fatal("group input did not reach execution Start")
 			}
+			actual := executions.inputs[0].Input
 			if actual.Content != "你好" {
 				t.Fatalf("CLI work body was polluted: %q", actual.Content)
 			}
@@ -634,7 +624,7 @@ func TestIMGroupNewCommandPreservesSenderAuthorizationWithoutRuntimeSubmission(t
 			if err := service.config.Store.SaveInbox(ctx, input); err != nil {
 				t.Fatal(err)
 			}
-			if err := service.route(ctx, input); err != nil {
+			if _, err := service.route(ctx, input); err != nil {
 				t.Fatal(err)
 			}
 			actual, err := service.config.Store.Binding(ctx, binding.ID)

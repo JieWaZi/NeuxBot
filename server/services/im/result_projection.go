@@ -10,10 +10,10 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
-	"github.com/JieWaZi/NeuxBot/server/internal/chat/messageview"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/services/chat"
 )
 
 const projectionEventPage = 100
@@ -163,26 +163,35 @@ func (s *Service) projectResults(projection *resultProjection) {
 		if s.ctx.Err() != nil {
 			return
 		}
-		links, err := s.config.Store.ProjectionLinks(s.ctx, source, sweep.afterID, constants.IMPageSize)
+		ids, err := s.config.Store.ProjectionLinkIDs(s.ctx, source, sweep.afterID, constants.IMPageSize)
 		if err != nil {
 			projection.pending[source] = sweep
 			logx.Errorf("im projection lookup failed: resource=%s id=%s error=%v", source.Kind, source.ID, err)
 			continue
 		}
-		if len(links) == constants.IMPageSize {
-			sweep.afterID = links[len(links)-1].ID
+		if len(ids) == constants.IMPageSize {
+			sweep.afterID = ids[len(ids)-1]
 			projection.pending[source] = sweep
 		} else if sweep.restart {
 			projection.pending[source] = projectionSweep{}
 		}
-		for _, link := range links {
+		for _, id := range ids {
 			if s.ctx.Err() != nil {
 				return
 			}
-			if seen[link.ID] {
+			if seen[id] {
 				continue
 			}
-			seen[link.ID] = true
+			seen[id] = true
+			link, err := s.config.Store.ProjectionLink(s.ctx, id)
+			if hasCode(err, status_error.IMResourceNotFound) {
+				continue
+			}
+			if err != nil {
+				logx.Errorf("im result checkpoint read failed: link_id=%s error=%v", id, err)
+				projection.wake(events.Resource{Kind: "conversation", ID: id})
+				continue
+			}
 			again, err := s.projectLink(s.ctx, link)
 			if err != nil {
 				logx.Errorf("im result projection failed: link_id=%s error=%v", link.ID, err)
@@ -231,24 +240,17 @@ func (s *Service) projectLink(ctx context.Context, link models.IMConversationLin
 			if !matches {
 				break
 			}
-			message, err := s.resultMessage(ctx, link.ChatID, event.ExecutionID, "")
+			request, err := s.executionResultDelivery(ctx, link, event.ExecutionID, event.ExecutionStatus, event.ErrorCode)
 			if err != nil {
 				return false, err
 			}
-			status := ""
-			if event.Type == constants.ChatEventTypeExecutionFailed {
-				status = "\n\n本次执行失败，请在 NeuxBot 查看详情。原因：" + event.ErrorCode
-			}
-			if event.Type == constants.ChatEventTypeExecutionCanceled {
-				status = "\n\n本次工作已停止。"
-			}
-			if content := projectedReplyContent(message.Content, status); content != "" {
-				if _, err := s.CreateDelivery(ctx, DeliveryRequest{RequestID: "result:" + link.ID + ":" + event.ExecutionID, TargetID: link.BindingID, LinkID: link.ID, ChatID: link.ChatID, ExecutionID: event.ExecutionID, Content: content}); err != nil {
+			if request.Content != "" {
+				if _, err := s.CreateDelivery(ctx, request); err != nil {
 					return false, err
 				}
 			}
 		case constants.ChatEventTypeUserMessageCreated:
-			if event.Message != nil && event.Message.Actor == string(constants.ChannelMessageActorMemberReport) {
+			if link.ThreadID != "" && event.Message != nil && event.Message.Actor == string(constants.ChannelMessageActorMemberReport) {
 				link.PendingReportIDs = append(link.PendingReportIDs, event.Message.ID)
 			}
 		}
@@ -273,9 +275,15 @@ func (s *Service) projectLink(ctx context.Context, link models.IMConversationLin
 			if notice.IMReplyLinkID != link.ID {
 				settled[notice.ID] = true
 			} else if notice.DirectDelivered {
-				message, err := s.resultMessage(ctx, link.ChatID, "", notice.ID)
+				message, err := s.config.Chats.PublicReadingMessage(ctx, link.ChatID, notice.ID)
 				if err != nil {
 					return false, err
+				}
+				if message == nil {
+					return false, status_error.ChatMessageNotFound
+				}
+				if message.ID != notice.ID || message.Actor != string(constants.ChannelMessageActorMemberReport) || message.SourceChatID == "" {
+					return false, status_error.ChatLogCorrupted
 				}
 				if _, err := s.CreateDelivery(ctx, DeliveryRequest{RequestID: "member-result:" + link.ID + ":" + notice.ID, TargetID: link.BindingID, LinkID: link.ID, ChatID: message.SourceChatID, Content: projectedReplyContent(message.Content, "")}); err != nil {
 					return false, err
@@ -303,6 +311,64 @@ func (s *Service) projectLink(ctx context.Context, link models.IMConversationLin
 	return len(events) == projectionEventPage || (link.ThreadID != "" && len(link.PendingReportIDs) > 0), s.projectInteractions(ctx, link)
 }
 
+// PreserveChatResults 在调用方持有 Chat 删除门并且源日志可读时，把原始答复固化为独立投递。
+func (s *Service) PreserveChatResults(ctx context.Context, results []chat.IMDeletionResult) error {
+	for _, result := range results {
+		execution := result.Execution
+		link, err := s.config.Store.Link(ctx, execution.IMReplyLinkID)
+		if hasCode(err, status_error.IMResourceNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if link.ChatID != execution.ChatID || link.EventCursor >= result.TerminalSequence {
+			continue
+		}
+		request, err := s.executionResultDelivery(ctx, link, execution.ID, execution.Status, execution.ErrorCode)
+		if err != nil {
+			return err
+		}
+		if request.Content == "" {
+			continue
+		}
+		// 源日志已由删除门保护。这里只串行提交独立投递，与普通投影和连接删除共用保护。
+		s.deliveryGate.Lock()
+		_, err = s.saveDelivery(ctx, request, s.approvedDeliveryBinding, false)
+		s.deliveryGate.Unlock()
+		if err != nil && !hasCode(err, status_error.IMChatNotAuthorized) && !hasCode(err, status_error.IMResourceNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// executionResultDelivery 让常规投影、删除前补投及重试共享同一请求身份与正文。
+func (s *Service) executionResultDelivery(ctx context.Context, link models.IMConversationLink, executionID string, outcome constants.ExecutionStatus, errorCode string) (DeliveryRequest, error) {
+	// 助手答复使用执行标识作为原公开消息标识。
+	message, err := s.config.Chats.PublicReadingMessage(ctx, link.ChatID, executionID)
+	if err != nil {
+		return DeliveryRequest{}, err
+	}
+	if message == nil {
+		return DeliveryRequest{}, status_error.ChatMessageNotFound
+	}
+	if message.ID != executionID || message.ExecutionID != executionID || message.Role != constants.MessageRoleAssistant {
+		return DeliveryRequest{}, status_error.ChatLogCorrupted
+	}
+	status := ""
+	switch outcome {
+	case constants.ExecutionStatusFailed:
+		status = "\n\n本次执行失败，请在 NeuxBot 查看详情。原因：" + errorCode
+	case constants.ExecutionStatusCanceled:
+		status = "\n\n本次工作已停止。"
+	}
+	return DeliveryRequest{
+		RequestID: "result:" + link.ID + ":" + executionID, TargetID: link.BindingID,
+		LinkID: link.ID, ChatID: link.ChatID, ExecutionID: executionID, Content: projectedReplyContent(message.Content, status),
+	}, nil
+}
+
 // projectedReplyContent 为自动回复保留有界预览，稳定生成相同的 Outbox 正文。
 func projectedReplyContent(body, status string) string {
 	content := strings.TrimSpace(body + status)
@@ -315,28 +381,6 @@ func projectedReplyContent(body, status string) string {
 		end--
 	}
 	return strings.TrimSpace(content[:end]) + ending
-}
-
-func (s *Service) resultMessage(ctx context.Context, chatID, executionID, messageID string) (messageview.Message, error) {
-	cursor := int64(0)
-	for {
-		page, err := s.config.Chats.ReadMessageHistory(ctx, chatID, cursor, 100)
-		if err != nil {
-			return messageview.Message{}, err
-		}
-		for _, message := range page.Resources {
-			if messageID != "" && message.ID == messageID {
-				return message, nil
-			}
-			if executionID != "" && message.ExecutionID == executionID && message.Role == constants.MessageRoleAssistant {
-				return message, nil
-			}
-		}
-		if !page.HasMore {
-			return messageview.Message{}, nil
-		}
-		cursor = page.NextBeforeSequence
-	}
 }
 
 func (s *Service) interactionChats(ctx context.Context, link models.IMConversationLink) ([]string, error) {

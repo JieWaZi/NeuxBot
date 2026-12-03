@@ -47,7 +47,7 @@ func TestProjectSaveDoesNotCreateSoftwareKnowledge(t *testing.T) {
 	}
 	mainDirectory, auxiliaryDirectory := t.TempDir(), t.TempDir()
 	ginContext, _ := gin.CreateTestContext(nil)
-	create := CreateProject{WakerID: "waker", Body: ProjectInput{Name: "Project", Directories: []ProjectDirectoryInput{{Path: mainDirectory, IsDefault: true}, {Path: auxiliaryDirectory}}}}
+	create := CreateProject{Body: ProjectInput{Name: "Project", Directories: []ProjectDirectoryInput{{Path: mainDirectory, IsDefault: true}, {Path: auxiliaryDirectory}}}}
 	if err := create.Validate(ginContext); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestProjectSaveDoesNotCreateSoftwareKnowledge(t *testing.T) {
 		t.Fatalf("project creation unexpectedly invoked software knowledge: %v", err)
 	}
 	projectID := value.(CreateProjectResponse).ProjectID
-	update := UpdateProject{WakerID: "waker", ProjectID: projectID, Body: create.Body}
+	update := UpdateProject{ProjectID: projectID, Body: create.Body}
 	if err := update.Validate(ginContext); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestProjectSaveDoesNotCreateSoftwareKnowledge(t *testing.T) {
 	if _, total, err := engine.ListLibraries(ctx, 0, 100); err != nil || total != 0 {
 		t.Fatalf("project save created software knowledge total=%d err=%v", total, err)
 	}
-	if total, err := global.ProjectControllerManager.CountByWaker(ctx, "waker", ""); err != nil || total != 2 {
+	if total, err := global.ProjectControllerManager.Count(ctx, "", nil); err != nil || total != 2 {
 		t.Fatalf("project persistence changed total=%d err=%v", total, err)
 	}
 }

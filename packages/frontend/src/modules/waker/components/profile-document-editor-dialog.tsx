@@ -14,6 +14,11 @@ import {
 } from "../api/waker-queries";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
+import {
+  SettingsPaneBody,
+  SettingsPaneFooter,
+  SettingsPaneHeader,
+} from "@/shared/ui/settings-pane";
 import { Textarea } from "@/shared/ui/textarea";
 
 export function ProfileDocumentEditorDialog({
@@ -23,6 +28,7 @@ export function ProfileDocumentEditorDialog({
   onClose,
   onCloseAutoFocus,
   onOptimize,
+  pane = false,
   wakerId,
 }: {
   content: string;
@@ -31,6 +37,7 @@ export function ProfileDocumentEditorDialog({
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
   onOptimize: () => void;
+  pane?: boolean;
   wakerId: string;
 }) {
   const { t } = useTranslation(["waker", "common"]);
@@ -73,6 +80,121 @@ export function ProfileDocumentEditorDialog({
     }
   };
 
+  const fields = (
+    <>
+      <Textarea
+        aria-label={t("profile.markdown")}
+        placeholder={t("profile.markdownPlaceholder")}
+        autoFocus={pane}
+        className="min-h-0 flex-1 resize-none overflow-y-auto font-mono"
+        value={draft}
+        disabled={update.isPending}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+      {update.error ? (
+        <p role="alert" className="text-destructive type-body shrink-0">
+          {localApiErrorMessage(update.error, t("profile.saveError"))}
+        </p>
+      ) : null}
+    </>
+  );
+  const footer = (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        className="mr-auto"
+        disabled={update.isPending}
+        onClick={optimize}
+      >
+        <Sparkles />
+        {t("profile.optimize")}
+      </Button>
+      {maxTokens ? (
+        <span className="text-muted-foreground type-caption mr-2">
+          {t("profile.tokenLimit", { count: maxTokens })}
+        </span>
+      ) : null}
+      <Button
+        type="button"
+        variant="secondary"
+        disabled={update.isPending}
+        onClick={requestClose}
+      >
+        {t("common:cancel")}
+      </Button>
+      <Button
+        type="button"
+        disabled={!dirty || update.isPending}
+        onClick={() => void save()}
+      >
+        {update.isPending ? <LoaderCircle className="animate-spin" /> : null}
+        {t("common:save")}
+      </Button>
+    </>
+  );
+  const discardFooter = (
+    <DialogFooter>
+      <Button
+        type="button"
+        variant="secondary"
+        onClick={() => setDiscardAction(undefined)}
+      >
+        {t("profile.keepEditing")}
+      </Button>
+      <Button
+        type="button"
+        variant="danger"
+        onClick={discardAction === "optimize" ? onOptimize : onClose}
+      >
+        {t("profile.discard")}
+      </Button>
+    </DialogFooter>
+  );
+
+  if (pane) {
+    return (
+      <div
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
+        onKeyDown={(event) => {
+          if (
+            event.key !== "Escape" ||
+            event.defaultPrevented ||
+            event.nativeEvent.isComposing
+          )
+            return;
+          event.preventDefault();
+          requestClose();
+        }}
+      >
+        <SettingsPaneHeader
+          title={t("profile.edit")}
+          onBack={requestClose}
+          backDisabled={update.isPending}
+        />
+        <SettingsPaneBody className="flex flex-col gap-3">
+          {fields}
+        </SettingsPaneBody>
+        <SettingsPaneFooter>{footer}</SettingsPaneFooter>
+        <Dialog
+          open={Boolean(discardAction)}
+          onOpenChange={(open) => {
+            if (!open) setDiscardAction(undefined);
+          }}
+        >
+          <DialogContent
+            layout="content"
+            size="sm"
+            title={t("profile.discardTitle")}
+            description={t("profile.discardDescription")}
+          >
+            {discardFooter}
+          </DialogContent>
+        </Dialog>
+      </div>
+    );
+  }
+
   return (
     <Dialog
       open
@@ -102,74 +224,13 @@ export function ProfileDocumentEditorDialog({
         }}
       >
         {discardAction ? (
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setDiscardAction(undefined)}
-            >
-              {t("profile.keepEditing")}
-            </Button>
-            <Button
-              type="button"
-              variant="danger"
-              onClick={discardAction === "optimize" ? onOptimize : onClose}
-            >
-              {t("profile.discard")}
-            </Button>
-          </DialogFooter>
+          discardFooter
         ) : (
           <>
             <div className="flex min-h-0 flex-1 flex-col gap-3 px-6 pb-5">
-              <Textarea
-                aria-label={t("profile.markdown")}
-                placeholder={t("profile.markdownPlaceholder")}
-                className="min-h-0 flex-1 resize-none overflow-y-auto font-mono"
-                value={draft}
-                disabled={update.isPending}
-                onChange={(event) => setDraft(event.target.value)}
-              />
-              {update.error ? (
-                <p role="alert" className="text-destructive type-body shrink-0">
-                  {localApiErrorMessage(update.error, t("profile.saveError"))}
-                </p>
-              ) : null}
+              {fields}
             </div>
-            <DialogFooter className="flex-wrap">
-              <Button
-                type="button"
-                variant="ghost"
-                className="mr-auto"
-                disabled={update.isPending}
-                onClick={optimize}
-              >
-                <Sparkles />
-                {t("profile.optimize")}
-              </Button>
-              {maxTokens ? (
-                <span className="text-muted-foreground type-caption mr-2">
-                  {t("profile.tokenLimit", { count: maxTokens })}
-                </span>
-              ) : null}
-              <Button
-                type="button"
-                disabled={!dirty || update.isPending}
-                onClick={() => void save()}
-              >
-                {update.isPending ? (
-                  <LoaderCircle className="animate-spin" />
-                ) : null}
-                {t("common:save")}
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={update.isPending}
-                onClick={requestClose}
-              >
-                {t("common:cancel")}
-              </Button>
-            </DialogFooter>
+            <DialogFooter className="flex-wrap">{footer}</DialogFooter>
           </>
         )}
       </DialogContent>

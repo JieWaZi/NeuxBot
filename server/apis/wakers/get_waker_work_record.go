@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -58,7 +59,7 @@ func (g *GetWakerWorkRecord) Output(ctx *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
-	automaticCounts, err := global.AutomaticTaskControllerManager.Counts(ctx, g.WakerID)
+	automaticCounts, err := global.AutomaticTaskControllerManager.Counts(ctx, controllers.AutomaticTaskFilter{WakerID: g.WakerID})
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}

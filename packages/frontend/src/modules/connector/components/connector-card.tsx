@@ -11,6 +11,7 @@ import type { ConnectorSummary } from "../model/types";
 type Props = {
   connector: ConnectorSummary;
   disabled?: boolean;
+  headingLevel?: 2 | 3 | 4;
   onInstall?: () => void;
   onEnabledChange: (enabled: boolean) => void;
   wakerId: string;
@@ -19,6 +20,7 @@ type Props = {
 export function ConnectorCard({
   connector,
   disabled,
+  headingLevel,
   onInstall,
   onEnabledChange,
   wakerId,
@@ -28,6 +30,7 @@ export function ConnectorCard({
   return (
     <ResourceListItem
       appearance="row"
+      headingLevel={headingLevel}
       title={connector.name}
       description={connector.description}
       icon={<ResourceCategoryIcon category={connector.categories?.[0]} />}

@@ -59,7 +59,7 @@ func (s *Service) dispatchQueuedReportRun(ctx context.Context, run models.Automa
 	}
 	if !task.Enabled || task.ConfigurationVersion != run.ConfigurationRevision {
 		return s.config.Transactions.Transaction(ctx, func(tx context.Context) error {
-			if err := s.interrupt(tx, &run); err != nil {
+			if err := s.interrupt(tx, run); err != nil {
 				return err
 			}
 			return s.config.Tasks.ClearReportRunQueue(tx, run.ID)

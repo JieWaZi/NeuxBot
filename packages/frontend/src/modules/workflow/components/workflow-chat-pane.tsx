@@ -8,6 +8,8 @@ import {
 import { PERSONAL_ASSISTANT_WAKER_ID } from "@/modules/waker";
 import { useTranslation } from "react-i18next";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowCreationSession as ChatSession } from "@/shared/api/generated/types.gen";
+import { applicationErrorKey } from "@/shared/api/error-presentation";
+import { ApiError } from "@/shared/api/errors";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { withLocalErrorMutation } from "@/shared/api/local-error-surface";
 import {
@@ -100,7 +102,7 @@ export function WorkflowChatPane({
   const create = useMutation(withLocalErrorMutation(createWorkflowMutation()));
   const definitionRequest = useRef(draftId || crypto.randomUUID());
   const createdDefinition = useRef<string | undefined>(undefined);
-  const requests = useRef(new Map<string, { signature: string; id: string }>());
+  const requests = useRef(new Map<string, string>());
   const acceptedSessions = useRef(new Map<string, string>());
   const [draftScopeId] = useState(() => draftId ?? id);
   const [firstMessageSubmitted, setFirstMessageSubmitted] = useState(false);
@@ -227,25 +229,37 @@ export function WorkflowChatPane({
               permissionLevel,
             },
           };
-          const signature = JSON.stringify(body);
-          const previousRequest = requests.current.get(scopeKey);
-          const request =
-            previousRequest?.signature === signature
-              ? previousRequest
-              : { signature, id: crypto.randomUUID() };
-          requests.current.set(scopeKey, request);
+          const signature = JSON.stringify([scopeKey, body]);
+          const requestId =
+            requests.current.get(signature) ?? crypto.randomUUID();
+          requests.current.set(signature, requestId);
+          const retire = () => {
+            if (requests.current.get(signature) === requestId)
+              requests.current.delete(signature);
+          };
           let confirmed = false;
           return {
-            submissionId: request.id,
+            submissionId: requestId,
             confirmAccepted: () => {
               if (confirmed) return;
               confirmed = true;
-              if (visibleCanvasReferenceKey.current === canvasReferenceKey)
+              if (
+                currentScope.current.key === scopeKey &&
+                visibleCanvasReferenceKey.current === canvasReferenceKey
+              )
                 onCanvasReferencesSent?.();
-              if (requests.current.get(scopeKey) === request)
-                requests.current.delete(scopeKey);
+              retire();
             },
-            accept: async () => {
+            confirmRejected: (error) => {
+              if (
+                !(error instanceof ApiError) ||
+                applicationErrorKey(error.code) !== "OperationCanceled"
+              )
+                return false;
+              retire();
+              return true;
+            },
+            accept: async (_message, signal) => {
               setFirstMessageSubmitted(true);
               onFirstMessageSubmitted?.();
               let definitionId = id;
@@ -253,7 +267,9 @@ export function WorkflowChatPane({
                 if (!createdDefinition.current) {
                   const definition = await create.mutateAsync({
                     body: { requestId: definitionRequest.current },
+                    signal,
                   });
+                  signal?.throwIfAborted();
                   if (!definition.id) throw new Error("workflow_not_created");
                   createdDefinition.current = definition.id;
                 }
@@ -261,8 +277,10 @@ export function WorkflowChatPane({
               }
               const accepted = await send.mutateAsync({
                 path: { id: definitionId },
-                body: { ...body, requestId: request.id },
+                body: { ...body, requestId },
+                signal,
               });
+              signal?.throwIfAborted();
               if (!accepted.chatId || !accepted.acceptedExecutionId)
                 throw new Error("workflow_conversation_not_accepted");
               if (accepted.id)

@@ -9,6 +9,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agentapi "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	agentcap "github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/plugins"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
@@ -28,8 +29,10 @@ type ToolCapability struct {
 	validateWork func(models.Chat, string) error
 	// publishFinal 在执行终态提交前交付本次已保存、可辨认的用户答复。
 	publishFinal func(context.Context, func(context.Context) (string, error)) error
+	// canSteerBeforeReply 表明当前回合还未尝试独立公开答复。
+	canSteerBeforeReply func() bool
 	// finishTurn 让工单记录已持久化的本轮终态，生命周期仍由执行宿主管理。
-	finishTurn func(context.Context, constants.ExecutionStatus) error
+	finishTurn func(context.Context, eventlog.ExecutionFinishedData) error
 }
 
 // WorkflowTurnBinding 保存为当前接纳回合准备的工作流选择与受限能力。
@@ -83,6 +86,8 @@ type WorkIntent struct {
 	AdmissionBoundary AdmissionBoundary `json:"-"`
 	// BeforeQueuedNativeCommit 在队列输入完成授权后、原生输入批次落盘前登记交接边界。
 	BeforeQueuedNativeCommit func(context.Context) error `json:"-"`
+	// MainConversationSteering 允许这个公开默认会话回合接收原生引导。
+	MainConversationSteering bool `json:"-"`
 	// ClaimAttachments 在幂等检查后将原附件引用转换为本地路径，回调由宿主提供。
 	// 返回的释放函数以权威接纳结果结算附件租约。
 	ClaimAttachments func([]AttachmentInput) (func(bool), error) `json:"-"`
@@ -106,6 +111,8 @@ type CreateChatSpec struct {
 	HiddenFromWakerHistory bool
 	// WakerID 是新 Chat 永久绑定的伙伴标识。
 	WakerID string
+	// TeamID 把 Chat 归属到团队，实际原生执行仍由伙伴持有。
+	TeamID string `json:"-"`
 	// ProjectID 是用户选择的伙伴项目标识，临时文件夹 Chat 为空。
 	ProjectID string
 	// ProjectScope 是主会话交办在选定工作 Chat 前冻结的项目范围。
@@ -168,6 +175,12 @@ const WorkbenchEntryPoint = "workbench"
 type WorkOptions struct {
 	// EntryPoint 是宿主认证的入口标签，不接受来自外部请求的覆盖。
 	EntryPoint string `json:"-"`
+	// BusyInputMode 是伙伴主会话的派发偏好，不参与客户端请求摘要。
+	BusyInputMode string `json:"-"`
+	// PlanBeforeLongWork 控制主会话交办是否先展示计划。
+	PlanBeforeLongWork bool `json:"-"`
+	// AutoRenewDefaultConversation 允许新输入按最近一次原生上下文用量续接默认会话。
+	AutoRenewDefaultConversation bool `json:"-"`
 	// ConfigurationResolved 表示编排入口已冻结配置，合法空值不得再次继承当前默认选择。
 	ConfigurationResolved bool
 	// AccountID 是本次冻结的账号标识；空值使用智能体默认配置。
@@ -285,6 +298,10 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 	if intent.Admission == "" {
 		intent.Admission = constants.ExecutionAdmissionCommitOnRuntimeAccept
 	}
+	if intent.Options.PermissionLevel == constants.PermissionLevelUnspecified &&
+		(intent.Chat.Create != nil || intent.Chat.MainConversationSource != nil) {
+		intent.Options.PermissionLevel = constants.DefaultChatPermissionLevel
+	}
 	if intent.Options.SessionPolicy == "" {
 		intent.Options.SessionPolicy = constants.RuntimeSessionPolicyContinue
 	}
@@ -293,7 +310,8 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 		intent.Admission != constants.ExecutionAdmissionCommitBeforeDispatch && !queuedGate {
 		return AcceptedExecution{}, status_error.BadRequest
 	}
-	if intent.AdmissionBoundary != nil && intent.Admission != constants.ExecutionAdmissionCommitBeforeDispatch && !queuedGate {
+	teamRuntimeGate := intent.Admission == constants.ExecutionAdmissionCommitOnRuntimeAccept && intent.Chat.Create != nil && strings.TrimSpace(intent.Chat.Create.TeamID) != ""
+	if intent.AdmissionBoundary != nil && intent.Admission != constants.ExecutionAdmissionCommitBeforeDispatch && !queuedGate && !teamRuntimeGate {
 		return AcceptedExecution{}, status_error.BadRequest
 	}
 	if queuedGate != (intent.BeforeQueuedNativeCommit != nil) {
@@ -349,6 +367,7 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 		admission:                 intent.Admission,
 		admissionBoundary:         intent.AdmissionBoundary,
 		beforeQueuedNativeCommit:  intent.BeforeQueuedNativeCommit,
+		mainConversationSteering:  intent.MainConversationSteering,
 		toolCapabilities:          cloneToolCapabilities(intent.Options.ToolCapabilities),
 		workflowCreationSessionID: intent.Options.WorkflowCreationSessionID,
 		allowedConnectorIDs:       cloneConnectorAllowlist(intent.Options.AllowedConnectorIDs),
@@ -365,6 +384,7 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 			hiddenFromWakerHistory:       intent.Chat.Create.HiddenFromWakerHistory,
 			executionWorkspaceDirectory:  intent.Chat.Create.ExecutionWorkspaceDirectory,
 			wakerID:                      intent.Chat.Create.WakerID,
+			teamID:                       intent.Chat.Create.TeamID,
 			projectID:                    intent.Chat.Create.ProjectID,
 			workingDirectory:             intent.Chat.Create.WorkingDirectory,
 			additionalWorkingDirectories: append([]string(nil), intent.Chat.Create.AdditionalWorkingDirectories...),

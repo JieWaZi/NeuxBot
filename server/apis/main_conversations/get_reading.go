@@ -19,6 +19,8 @@ type GetMainConversationReading struct {
 	SubjectType string `in:"path" name:"subjectType" validate:"required,oneof=waker team"`
 	// 主体标识
 	SubjectID string `in:"path" name:"subjectId" validate:"required,max=32"`
+	// 独立团队会话
+	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 }
 
 // 主会话阅读响应
@@ -36,7 +38,7 @@ func (*GetMainConversationReading) Path() string { return "/:subjectType/:subjec
 // @err[WakerNotFound][40400000001][伙伴不存在]
 // @err[ChannelNotFound][40400000012][团队不存在]
 func (d *GetMainConversationReading) Output(ctx *gin.Context) (interface{}, error) {
-	request := ctx.Request.Context()
+	request := selectConversation(ctx.Request.Context(), d.SubjectType, d.SubjectID, d.ConversationID)
 	conversation, err := global.MainConversationService.Ensure(request, d.SubjectType, d.SubjectID)
 	if err != nil {
 		return nil, ginx.WithStack(err)

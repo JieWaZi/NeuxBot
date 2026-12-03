@@ -8,9 +8,13 @@ import {
 } from "react";
 
 import type { BotChatMessage, ChatReplyReference } from "./chat-projection";
-import type { ChatWorkflowReference } from "../components/chat-workflow-reference";
+import type {
+  ChatComposerDrafts,
+  ChatWorkflowReference,
+} from "../components/chat-workflow-reference";
 import type { ChatScopeKey } from "../model/conversation-identity";
 import type { PermissionLevel } from "@/shared/lib/runtime-permissions";
+import type { ChatSendFailure } from "./chat-send-failure";
 
 import type {
   GithubComJieWaZiNeuxBotServerServicesChannelQueuedLeadInput as QueuedLeadInput,
@@ -35,14 +39,17 @@ export type PreparedChatSubmission = {
   confirmRejected?: (error: unknown) => boolean;
   /** 明确拒绝已结算原身份时，重试用冻结输入重新准备。 */
   retryWithNewSubmission?: () => boolean;
-  /** 仅支持幂等重放的首发入口提供；待确认期间禁止开始替代提交。 */
+  /** 原接纳结果未知时重放同一请求，保留其冻结的输入与配置。 */
   hasUnconfirmedReceipt?: () => boolean;
   /** 本次准备失败且没有更早的不明回执时，允许取回原草稿。 */
   canReturnToDraft?: () => boolean;
   /** 首发未分配公开会话标识时，按冻结的原请求身份停止。 */
   cancel?: () => Promise<void>;
   /** 有独立消息流的入口可复用本次用户消息预览。 */
-  accept: (userMessage?: BotChatMessage) => Promise<ChatSubmissionResult>;
+  accept: (
+    userMessage?: BotChatMessage,
+    signal?: AbortSignal,
+  ) => Promise<ChatSubmissionResult>;
 };
 
 /** 冻结所属场景的请求构造器；出队时不读取后来改选的领域上下文。 */
@@ -60,9 +67,9 @@ export type ChatSendSelection = {
   optimizeProfile?: boolean;
   /** 团队主聊天显式指定的执行伙伴，与插件引用按同一输入冻结。 */
   mentionWakerId?: string;
+  /** 加入指定的活动原生回合。 */
+  nativeSteer?: boolean;
   steerExecutionId?: string;
-  /** 原输入尚未取得执行身份时，出队前沿其提交身份解析。 */
-  steerSubmissionId?: string;
   accountId?: string;
   runtimeId: string;
   model: string;
@@ -113,10 +120,20 @@ export type QueuedChatEntry = {
   chatId?: string;
   selection: ChatSendSelection;
   prepareSubmission?: ChatSubmissionPreparer;
+  steering?: QueuedChatSteering;
   /** 在原页签结算输入；延迟终态允许恢复到已重新清空且无占用的编辑器。 */
   settleDraft?: (rejected: boolean, restoreIfEmpty?: boolean) => boolean;
   replyDraft?: { isEmpty: () => boolean; restore: () => void };
 };
+
+export type QueuedChatSteering =
+  | { state: "waiting"; executionId?: string; submissionId?: string }
+  | {
+      state: "sending" | "uncertain";
+      executionId: string;
+      prepared: PreparedChatSubmission;
+    }
+  | { state: "unavailable" };
 
 export type ChatSendSnapshot = {
   conversationKey: ChatScopeKey;
@@ -155,11 +172,27 @@ type HandoffState = Record<string, readonly BotChatMessage[]>;
 const emptyEntries: readonly QueuedChatEntry[] = [];
 const emptyHandoffMessages: readonly BotChatMessage[] = [];
 const emptyTeamReplies: readonly QueuedTeamReply[] = [];
+const emptyScopedSubmissions: readonly ScopedComposerSubmission[] = [];
+
+/** 原会话中的待确认输入属于 Composer 作用域，离开页面时继续等待原请求。 */
+export type ScopedComposerSubmission = {
+  message: AppendMessage;
+  snapshot: ChatSendSnapshot;
+  prepared: PreparedChatSubmission;
+  submissionId: string;
+  pending: boolean;
+  failure?: ChatSendFailure;
+};
 
 export class ChatQueueStore {
+  readonly composerDrafts: ChatComposerDrafts = new Map();
   private state: QueueState = {};
   private handoffs: HandoffState = {};
   private readonly teamReplies = new Map<string, readonly QueuedTeamReply[]>();
+  private readonly scopedSubmissions = new Map<
+    string,
+    readonly ScopedComposerSubmission[]
+  >();
   private readonly listeners = new Set<Listener>();
   private readonly replyRetryHandlers = new Map<
     ChatScopeKey,
@@ -212,6 +245,49 @@ export class ChatQueueStore {
     reply?.snapshot.settleDraft?.(false);
   }
 
+  getScopedSubmissions(key: string): readonly ScopedComposerSubmission[] {
+    return this.scopedSubmissions.get(key) ?? emptyScopedSubmissions;
+  }
+
+  trackScopedSubmission(submission: ScopedComposerSubmission) {
+    const key = submission.snapshot.queueKey;
+    const current = this.getScopedSubmissions(key);
+    const exists = current.some(
+      (item) => item.submissionId === submission.submissionId,
+    );
+    this.scopedSubmissions.set(
+      key,
+      exists
+        ? current.map((item) =>
+            item.submissionId === submission.submissionId ? submission : item,
+          )
+        : [...current, submission],
+    );
+    this.emit();
+  }
+
+  takeScopedSubmission(key: string, submissionId: string) {
+    const current = this.getScopedSubmissions(key);
+    const item = current.find((entry) => entry.submissionId === submissionId);
+    if (!item) return;
+    if (current.length === 1) this.scopedSubmissions.delete(key);
+    else
+      this.scopedSubmissions.set(
+        key,
+        current.filter((entry) => entry !== item),
+      );
+    this.emit();
+    return item;
+  }
+
+  confirmScopedSubmission(key: string, submissionId: string) {
+    const item = this.takeScopedSubmission(key, submissionId);
+    item?.prepared.confirmAccepted?.();
+    item?.snapshot.settleDraft?.(false);
+  }
+
+  notifyComposerDraftRestored = () => this.emit();
+
   subscribe = (listener: Listener) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -225,38 +301,35 @@ export class ChatQueueStore {
       ? (this.handoffs[chatId] ?? emptyHandoffMessages)
       : emptyHandoffMessages;
 
-  enqueue(queueKey: string, entry: QueuedChatEntry, first = false) {
-    const current = this.getEntries(queueKey);
-    this.update(queueKey, first ? [entry, ...current] : [...current, entry]);
+  enqueue(queueKey: string, entry: QueuedChatEntry) {
+    this.update(queueKey, [...this.getEntries(queueKey), entry]);
   }
 
   take(queueKey: string): QueuedChatEntry | undefined {
     const current = this.getEntries(queueKey);
-    const head = current[0];
+    const head = current.find(
+      ({ steering }) => steering?.state !== "uncertain",
+    );
     if (!head) return undefined;
-    this.update(queueKey, current.slice(1));
+    this.update(
+      queueKey,
+      current.filter((entry) => entry !== head),
+    );
     return head;
   }
 
-  promote(
+  setSteering(
     queueKey: string,
-    entryId: string,
-    steer?: Pick<ChatSendSelection, "steerExecutionId" | "steerSubmissionId">,
+    entry: QueuedChatEntry,
+    steering: QueuedChatSteering,
   ) {
     const current = this.getEntries(queueKey);
-    const target = current.find((entry) => entry.id === entryId);
-    if (!target) return;
-    this.update(queueKey, [
-      {
-        ...target,
-        selection: {
-          ...target.selection,
-          steerExecutionId: steer?.steerExecutionId,
-          steerSubmissionId: steer?.steerSubmissionId,
-        },
-      },
-      ...current.filter((entry) => entry.id !== entryId),
-    ]);
+    if (!current.includes(entry)) return false;
+    this.update(
+      queueKey,
+      current.map((item) => (item === entry ? { ...entry, steering } : item)),
+    );
+    return true;
   }
 
   remove(queueKey: string, entryId: string) {
@@ -267,7 +340,13 @@ export class ChatQueueStore {
   }
 
   clear(queueKey: string) {
-    this.update(queueKey, emptyEntries);
+    this.update(
+      queueKey,
+      this.getEntries(queueKey).filter(
+        ({ steering }) =>
+          steering?.state === "sending" || steering?.state === "uncertain",
+      ),
+    );
   }
 
   setHandoff(chatId: string, messages: readonly BotChatMessage[]) {
@@ -335,6 +414,15 @@ export function useChatQueueStore(): ChatQueueStore {
     throw new Error("ChatQueueProvider is required");
   }
   return store;
+}
+
+export function useScopedComposerSubmissions(key: string) {
+  const store = useChatQueueStore();
+  return useSyncExternalStore(
+    store.subscribe,
+    () => store.getScopedSubmissions(key),
+    () => emptyScopedSubmissions,
+  );
 }
 
 export function useChatQueueEntries(queueKey: string) {

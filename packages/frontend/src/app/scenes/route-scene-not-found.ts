@@ -6,7 +6,10 @@ import {
 import { useMemo } from "react";
 
 import { mainConversationOptions } from "@/modules/chat/api/main-conversation";
-import { mainConversationOwner } from "./main-conversation-route";
+import {
+  conversationSubject,
+  mainConversationAddress,
+} from "@/shared/lib/main-conversation-navigation";
 import { useMissingQueries } from "@/shared/api/use-missing-queries";
 import {
   getChannelQueryKey,
@@ -25,11 +28,10 @@ import type { AppSceneTab } from "@/shared/workspace/app-scene-model";
 /** 只匹配页面自身及所属身份，关联资源或弹窗查询失败不使整个页面失效。 */
 function routeSceneQueryKeys(href: string): QueryKey[] {
   const [pathname = "", search] = href.split("?");
-  const owner = mainConversationOwner(pathname);
+  const owner = mainConversationAddress(pathname);
   if (owner) {
     return [
-      mainConversationOptions({ subjectType: owner.kind, subjectId: owner.id })
-        .queryKey,
+      mainConversationOptions(conversationSubject(owner)).queryKey,
       owner.kind === "waker"
         ? getWakerQueryKey({ path: { wakerId: owner.id } })
         : getChannelQueryKey({ path: { channelId: owner.id } }),
@@ -69,9 +71,7 @@ function routeSceneQueryKeys(href: string): QueryKey[] {
   const keys: QueryKey[] = [getWakerQueryKey({ path: { wakerId: id } })];
   if (resourceId) {
     if (section === "projects")
-      keys.push(
-        getProjectQueryKey({ path: { wakerId: id, projectId: resourceId } }),
-      );
+      keys.push(getProjectQueryKey({ path: { projectId: resourceId } }));
     if (section === "skills")
       keys.push(
         getWakerSkillQueryKey({ path: { wakerId: id, skillId: resourceId } }),

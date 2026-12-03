@@ -39,7 +39,7 @@ func (v AutomaticRunAdmission) Label() string {
 	case AutomaticRunAdmissionFailed:
 		return "AutomaticRunAdmissionFailed 表示接纳前的配置或执行准备失败。"
 	case AutomaticRunAdmissionInterrupted:
-		return "AutomaticRunAdmissionInterrupted 表示接纳过程中重启且未建立 Chat。"
+		return "AutomaticRunAdmissionInterrupted 表示接纳中断，或无法安全核验原接纳结果。"
 	case AutomaticRunAdmissionPending:
 		return "AutomaticRunAdmissionPending 表示已领取机会但尚未确认 Chat。"
 	case AutomaticRunAdmissionSkipped:

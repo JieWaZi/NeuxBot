@@ -1636,6 +1636,45 @@ describe("steer 连续工作展示", () => {
     displayParts: [{ id: "body", type: "text", text: "继续之前的工作" }],
     runMetrics: { durationMs: 9000 },
   };
+  it("同一原生回合的回复排在所有追加输入之后", () => {
+    const views = projection.update([
+      { id: "original", role: "user", content: "先说明原问题" },
+      {
+        id: "native-turn",
+        role: "assistant",
+        executionId: "native-turn",
+        status: "completed",
+        displayParts: [{ id: "answer", type: "text", text: "合并后的答复" }],
+      },
+      {
+        id: "first-steer",
+        role: "user",
+        executionId: "native-turn",
+        submissionId: "append-1",
+        content: "第一次追加",
+      },
+      {
+        id: "second-steer",
+        role: "user",
+        executionId: "native-turn",
+        submissionId: "append-2",
+        content: "第二次追加",
+      },
+      { id: "other-user", role: "user", content: "新一轮的独立问题" },
+    ]);
+    const { container } = render(<ChatMessageList views={views} name="伙伴" />);
+    expect(
+      Array.from(container.querySelectorAll("[data-message-id]"), (row) =>
+        row.getAttribute("data-message-id"),
+      ),
+    ).toEqual([
+      "original",
+      "first-steer",
+      "second-steer",
+      "native-turn",
+      "other-user",
+    ]);
+  });
   it("中间段保留正文并隐藏取消提示、耗时、复制及分叉操作", () => {
     const view = projection.update([message])[0];
     if (!view) throw new Error("missing test message");

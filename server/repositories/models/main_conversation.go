@@ -32,14 +32,28 @@ func init() {
 	dbhelper.RegisterTable(&MainConversationReadCursor{})
 }
 
-// MainConversation 是主体在本机持久可寻址的公开主会话。
+// MainConversation 是伙伴或团队的公开对话。
 type MainConversation struct {
 	// 会话标识
 	ID string `gorm:"size:32;primaryKey" json:"id"`
 	// 主体类型
-	SubjectType string `gorm:"size:12;not null;uniqueIndex:ux_main_subject,priority:1" json:"subjectType"`
+	SubjectType string `gorm:"size:12;not null;uniqueIndex:ux_public_conversation_scope,priority:1" json:"subjectType"`
 	// 主体标识
-	SubjectID string `gorm:"size:32;not null;uniqueIndex:ux_main_subject,priority:2" json:"subjectId"`
+	SubjectID string `gorm:"size:32;not null;uniqueIndex:ux_public_conversation_scope,priority:2" json:"subjectId"`
+	// ScopeID 定位独立团队会话，固定主会话的范围为空。
+	ScopeID string `gorm:"size:32;not null;default:'';uniqueIndex:ux_public_conversation_scope,priority:3" json:"-"`
+	// Title 是独立团队会话的标题。
+	Title string `gorm:"not null;default:''" json:"title,omitempty"`
+	// ProjectID 是独立团队会话首次接纳的项目，供任务栏归类。
+	ProjectID string `gorm:"size:32;not null;default:''" json:"-"`
+	// ProjectName 在项目配置移除后保留原任务的分组名称。
+	ProjectName string `gorm:"size:80;not null;default:''" json:"-"`
+	// UpdatedAt 是独立团队会话最后一次公开发言的时间，草稿为零。
+	UpdatedAt int64 `gorm:"not null;default:0;autoUpdateTime:false" json:"-"`
+	// RemovedAt 保留已删除会话的地址，避免旧页签重新建立该会话。
+	RemovedAt int64 `gorm:"not null;default:0" json:"-"`
+	// HistoryGeneration 隔离清理历史前后的私有 Router 上下文。
+	HistoryGeneration int64 `gorm:"not null;default:0" json:"-"`
 }
 
 // TableName 返回公开主会话表名。
@@ -59,6 +73,27 @@ type MainConversationWork struct {
 
 // MainConversationDefaultScope identifies the persisted Chat shared by unscoped turns of one subject and partner.
 const MainConversationDefaultScope = "main:default"
+
+// RetiredDefaultScope 保留不可读来源的默认会话归属，同时让出当前来源的查找键。
+func (w MainConversationWork) RetiredDefaultScope() string {
+	return MainConversationDefaultScope + ":retired:" + w.WorkChatID
+}
+
+// IsDefaultSource 判断当前或已退出的默认来源，历史消息仍指向原来源。
+func (w MainConversationWork) IsDefaultSource() bool {
+	return w.ScopeKey == MainConversationDefaultScope || w.IsRetiredDefaultSource()
+}
+
+// IsRetiredDefaultSource 判断此来源是否已退出默认 Chat 的接纳。
+func (w MainConversationWork) IsRetiredDefaultSource() bool {
+	return w.WorkChatID != "" && w.ScopeKey == w.RetiredDefaultScope()
+}
+
+// MainConversationRoutedScopePrefix 标记一个独立工单专属的来源 Chat。
+const MainConversationRoutedScopePrefix = "ticket:"
+
+// MainConversationDelegatedScopePrefix 标记受托工单专属的来源 Chat。
+const MainConversationDelegatedScopePrefix = "delegation:"
 
 // TableName 返回工作来源绑定表名。
 func (MainConversationWork) TableName() string { return "main_conversation_work" }
@@ -85,12 +120,22 @@ type MainConversationMessage struct {
 	SourceReadOnly bool `gorm:"not null;default:false" json:"sourceReadOnly,omitempty"`
 	// 发言伙伴
 	SourceWakerID string `gorm:"size:32;not null" json:"sourceWakerId,omitempty"`
+	// 点名成员
+	MemberWakerID string `gorm:"size:32;not null;default:''" json:"memberWakerId,omitempty"`
 	// ReplyToMessageID 关联原输入，即使相邻发言省略引用也保留。
 	ReplyToMessageID string `gorm:"size:32;not null;index" json:"replyToMessageId,omitempty"`
+	// ClarificationQuestionID 记录用户直接补充信息时所回答的澄清问题。
+	ClarificationQuestionID string `gorm:"size:32;not null;default:''" json:"-"`
+	// RouterClarificationOriginID 保留重复澄清所针对的原交办。
+	RouterClarificationOriginID string `gorm:"size:32;not null;default:''" json:"-"`
+	// DefaultConversation 将用户输入限定在默认会话，并将对应答复纳入同一记录。
+	DefaultConversation bool `gorm:"not null;default:false" json:"-"`
 	// QuoteReply 记录首次发布时的引用展示决定。
 	QuoteReply bool `gorm:"not null;default:false" json:"quoteReply,omitempty"`
 	// QuoteRequested 记录发言工具的原始引用请求，供同键重投核对。
 	QuoteRequested bool `gorm:"not null;default:false" json:"-"`
+	// ProgressOnly 标记用于告知进展的发言，结算时仍需交付答复。
+	ProgressOnly bool `gorm:"not null;default:false" json:"-"`
 	// 原会话工单
 	OriginalWork *MainConversationOriginalWork `gorm:"type:text;serializer:json" json:"originalWork,omitempty"`
 	// 工作流运行
@@ -193,6 +238,8 @@ type MainConversationActivity struct {
 	Running bool `json:"running,omitempty"`
 	// FromMain 表示本轮由主会话直接交办，原输入从时间线移除后仍保留归属。
 	FromMain bool `json:"-"`
+	// 默认会话交办
+	DefaultConversation bool `json:"defaultConversation,omitempty"`
 	// 活跃执行
 	ExecutionID string `json:"executionId"`
 	// 公开交办消息

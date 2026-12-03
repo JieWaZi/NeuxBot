@@ -2,13 +2,16 @@ package channel
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
+	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/services/chat"
 )
 
 // wakerDetachmentPlan 保存一个团队在伙伴删除时需要原子提交的变更。
@@ -26,32 +29,51 @@ type wakerDetachmentPlan struct {
 }
 
 // DetachWaker 将伙伴移除及需要级联删除的团队交给宿主的同一次聚合删除。
-func (s *service) DetachWaker(ctx context.Context, wakerID string, apply func(context.Context, []string, func(context.Context) error) error) error {
-	channelIDs, err := s.channels.ListIDsByMemberWaker(ctx, wakerID)
-	if err != nil {
+func (s *service) DetachWaker(ctx context.Context, wakerID string, apply func(context.Context, []string, chat.DeletionOptions, func(context.Context) error) error) error {
+	var plans []wakerDetachmentPlan
+	if err := s.transactions.Transaction(ctx, func(tx context.Context) error {
+		var err error
+		plans, err = s.prepareWakerDetachment(tx, wakerID)
 		return err
-	}
-	sort.Strings(channelIDs)
-	for _, id := range channelIDs {
-		locked, release, lockErr := teamwork.Acquire(ctx, id)
-		if lockErr != nil {
-			return lockErr
-		}
-		ctx = locked
-		defer release()
-	}
-	plans, err := s.prepareWakerDetachment(ctx, wakerID)
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	chatIDs := []string{}
+	var deletedTeamIDs []string
 	for _, plan := range plans {
 		chatIDs = append(chatIDs, plan.chatIDs...)
+		if plan.deleteChannel {
+			deletedTeamIDs = append(deletedTeamIDs, plan.channelID)
+		}
 	}
 	updatedAt := time.Now().UnixMilli()
 	return apply(
 		ctx,
 		chatIDs,
+		chat.DeletionOptions{
+			Scope: controllers.ChatDeletionScope{TeamIDs: deletedTeamIDs},
+			Commit: func(ctx context.Context, commit func(context.Context) error) error {
+				for _, plan := range plans {
+					locked, release, err := teamwork.Acquire(ctx, plan.channelID)
+					if err != nil {
+						return err
+					}
+					defer release()
+					ctx = locked
+				}
+				return commit(ctx)
+			},
+			Check: func(tx context.Context) error {
+				current, err := s.prepareWakerDetachment(tx, wakerID)
+				if err != nil {
+					return err
+				}
+				if !slices.EqualFunc(plans, current, sameWakerDetachmentPlan) {
+					return status_error.Conflict
+				}
+				return nil
+			},
+		},
 		func(transactionContext context.Context) error {
 			for _, plan := range plans {
 				if plan.deleteChannel {
@@ -92,6 +114,12 @@ func (s *service) DetachWaker(ctx context.Context, wakerID string, apply func(co
 	)
 }
 
+func sameWakerDetachmentPlan(left, right wakerDetachmentPlan) bool {
+	return left.channelID == right.channelID && left.deleteChannel == right.deleteChannel &&
+		left.newLeadWakerID == right.newLeadWakerID && slices.Equal(left.chatIDs, right.chatIDs) &&
+		slices.Equal(left.removedWakerIDs, right.removedWakerIDs)
+}
+
 func (s *service) prepareWakerDetachment(
 	ctx context.Context,
 	wakerID string,
@@ -104,12 +132,15 @@ func (s *service) prepareWakerDetachment(
 	if err != nil {
 		return nil, err
 	}
+	sort.Strings(channelIDs)
 	plans := make([]wakerDetachmentPlan, 0, len(channelIDs))
 	for _, channelID := range channelIDs {
 		plan, planErr := s.prepareChannelWakerDetachment(ctx, channelID, wakerID)
 		if planErr != nil {
 			return nil, planErr
 		}
+		sort.Strings(plan.chatIDs)
+		sort.Strings(plan.removedWakerIDs)
 		plans = append(plans, plan)
 	}
 	return plans, nil

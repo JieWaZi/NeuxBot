@@ -1,5 +1,7 @@
 export type PermissionLevel = "default" | "auto" | "full-access";
 
+export const defaultNewChatPermission: PermissionLevel = "full-access";
+
 export const permissionLevels: readonly PermissionLevel[] = [
   "default",
   "auto",

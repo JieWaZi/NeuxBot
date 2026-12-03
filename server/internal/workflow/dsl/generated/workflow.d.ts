@@ -5,8 +5,9 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Schema = { [key: string]: Json };
 interface VisualNode { id: string; label: string; description?: string; phase: string; inputs?: string[]; outputs?: string[]; successCondition?:{path:string;equals:Json} }
 interface WakerResolve { kind: 'waker'; wakerId: string; runtimeId?: string; accountId?: string; model?: string; reasoning?: string; permissionLevel?: 'default'|'auto'|'full-access' }
+interface TeamResolve { kind: 'team'; teamId: string }
 interface ToolPolicy { connectors?: {mode:'inherit'}; nativeTools?: {mode:'inherit'} }
-interface WorkerOptions { resolve: WakerResolve; schema?: Schema; toolPolicy?: ToolPolicy; retry?: {maxAttempts:number;safety:'pure'|'idempotent';idempotencyKey?:string} }
+interface WorkerOptions { resolve: WakerResolve | TeamResolve; schema?: Schema; toolPolicy?: ToolPolicy; retry?: {maxAttempts:number;safety:'pure'|'idempotent';idempotencyKey?:string} }
 interface HumanOptions { kind:'text'|'select'|'multiselect'|'form'|'confirm'; choices?:Array<{value:string;label:string}>|{fileRef:string}; allowCustom?:boolean; schema?:Schema; minSelections?:number; maxSelections?:number; defaultValue?:Json; allowSkip?:boolean; timeoutMs?:number; onTimeout?:'fail'|'skip'|'default' }
 interface HumanAnswer { questionId:string; status:'answered'|'skipped'|'timed_out'; source:'user'|'user_skip'|'timeout'|'cache_replay'; value?:Json }
 interface GroupOptions { id:string; failureMode?:'collect-null'|'fail-fast'; concurrency?:number }

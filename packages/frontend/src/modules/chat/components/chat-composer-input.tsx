@@ -10,6 +10,7 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { SuggestionOptions, SuggestionProps } from "@tiptap/suggestion";
+import { Crown } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -19,8 +20,10 @@ import {
   useReducer,
   useRef,
   useState,
+  type ReactPortal,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { pluginDetailHref } from "@/modules/plugin";
 import {
@@ -50,6 +53,7 @@ import {
   workspaceFileDragType,
 } from "../model/workspace-file-drag";
 import { toast } from "@/shared/ui/sonner";
+import { StaticAvatar } from "@/shared/ui/avatar";
 
 type MentionItem = {
   id: string;
@@ -59,6 +63,7 @@ type MentionItem = {
     "file" | "skill" | "connector" | "plugin" | "code" | "member" | "workflow";
   group?: string;
   pluginIcon?: ChatPluginIcon;
+  member?: ChatMemberMentionOption;
 };
 const fileReferenceLimit = 20;
 const contextReferenceSync = "chatContextReferenceSync";
@@ -71,8 +76,9 @@ export type ChatComposerContextReference = {
 const noContextReferences: ChatComposerContextReference[] = [];
 
 export type ChatMemberMentionOption = {
-  description?: string;
+  avatar?: string;
   id: string;
+  isLead: boolean;
   name: string;
 };
 
@@ -263,10 +269,18 @@ function renderSuggestion(
   title: string,
   emptyMessage: () => string,
   loadingMessage?: () => string,
-  pendingItems?: (query: string) => MentionItem[],
+  options?: {
+    pendingItems?: (query: string) => MentionItem[];
+    memberPresentation?: {
+      leadLabel: string;
+      setPortals: (portals: ReactPortal[]) => void;
+    };
+  },
 ): NonNullable<SuggestionOptions<MentionItem>["render"]> {
+  const { pendingItems, memberPresentation } = options ?? {};
   return () => {
     let popup: HTMLDivElement | undefined;
+    let memberHosts = new Map<string, HTMLSpanElement>();
     let selectedIndex = 0;
     let currentItems: MentionItem[] = [];
     let execute: ((item: MentionItem) => void) | undefined;
@@ -312,6 +326,8 @@ function renderSuggestion(
         popup.setAttribute("aria-label", title);
       }
       const list = popup;
+      const nextMemberHosts = new Map<string, HTMLSpanElement>();
+      const memberPortals: ReactPortal[] = [];
       popup.replaceChildren();
       popup.setAttribute("aria-busy", String(Boolean(props.loading)));
       const heading = document.createElement("div");
@@ -355,33 +371,70 @@ function renderSuggestion(
           group = item.group;
           const button = document.createElement("button");
           button.type = "button";
-          button.className =
-            "type-body flex min-h-row-rich w-full items-center gap-2 rounded-md px-2 py-1 text-left outline-none";
+          button.className = cn(
+            "type-body flex w-full items-center gap-2 rounded-md px-2 py-1 text-left outline-none",
+            item.member ? "min-h-row-default" : "min-h-row-rich",
+          );
           if (index === selectedIndex) button.classList.add("bg-muted");
           button.setAttribute("role", "option");
           button.setAttribute("aria-selected", String(index === selectedIndex));
-          const icon = renderPluginMentionIcon(item.pluginIcon);
-          if (icon) button.append(icon);
-          const text = document.createElement("span");
-          text.className = "min-w-0";
-          const label = document.createElement("span");
-          label.className = "block truncate font-medium";
-          label.textContent = item.label;
-          text.append(label);
-          if (item.description) {
-            const description = document.createElement("span");
-            description.className =
-              "text-muted-foreground type-caption block truncate";
-            description.textContent = item.description;
-            text.append(description);
+          if (item.member && memberPresentation) {
+            const { id, name, avatar, isLead } = item.member;
+            const host = memberHosts.get(id) ?? document.createElement("span");
+            host.className = "flex min-w-0 items-center gap-2";
+            nextMemberHosts.set(id, host);
+            button.append(host);
+            if (isLead) {
+              button.setAttribute(
+                "aria-description",
+                memberPresentation.leadLabel,
+              );
+            }
+            memberPortals.push(
+              createPortal(
+                <>
+                  <StaticAvatar name={name} src={avatar} size="sm" />
+                  <span className="truncate font-medium">{name}</span>
+                  {isLead && (
+                    <Crown
+                      aria-hidden="true"
+                      className="text-content-secondary size-icon-sm shrink-0"
+                      strokeWidth={1.5}
+                    />
+                  )}
+                </>,
+                host,
+                id,
+              ),
+            );
+          } else {
+            const icon = renderPluginMentionIcon(item.pluginIcon);
+            if (icon) button.append(icon);
+            const text = document.createElement("span");
+            text.className = "min-w-0";
+            const label = document.createElement("span");
+            label.className = "block truncate font-medium";
+            label.textContent = item.label;
+            text.append(label);
+            if (item.description) {
+              const description = document.createElement("span");
+              description.className =
+                "text-muted-foreground type-caption block truncate";
+              description.textContent = item.description;
+              text.append(description);
+            }
+            button.append(text);
           }
-          button.append(text);
           button.addEventListener("mousedown", (event) =>
             event.preventDefault(),
           );
           button.addEventListener("click", () => execute?.(item));
           itemContainer.append(button);
         });
+      }
+      if (memberHosts.size || nextMemberHosts.size) {
+        memberHosts = nextMemberHosts;
+        memberPresentation?.setPortals(memberPortals);
       }
       positionPopup();
       scrollSelectedIntoView();
@@ -424,6 +477,10 @@ function renderSuggestion(
       onExit: () => {
         popup?.remove();
         popup = undefined;
+        if (memberHosts.size) {
+          memberHosts.clear();
+          memberPresentation?.setPortals([]);
+        }
       },
     };
   };
@@ -515,7 +572,7 @@ export function ChatComposerInput({
   disabled = false,
 }: ChatComposerInputProps) {
   const { t } = useTranslation("chat");
-  const workflowsEnabled = Boolean(workflowPicker);
+  const workflowsEnabled = Boolean(workflowPicker?.search);
   const aui = useAui();
   const threadDisabled = useAuiState((state) => state.thread.isDisabled);
   const callbacksRef = useRef({
@@ -554,6 +611,9 @@ export function ChatComposerInput({
   const isComposingRef = useRef(false);
   const dropTargetRef = useRef<HTMLDivElement>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [memberSuggestionPortals, setMemberSuggestionPortals] = useState<
+    ReactPortal[]
+  >([]);
   const [, refreshAttachments] = useReducer(
     (revision: number) => revision + 1,
     0,
@@ -748,14 +808,17 @@ export function ChatComposerInput({
             ? []
             : membersRef.current
                 .filter((member) =>
-                  [member.name, member.description ?? ""].some((value) =>
+                  [
+                    member.name,
+                    t(member.isLead ? "team.lead" : "team.member"),
+                  ].some((value) =>
                     value.toLowerCase().includes(normalizedQuery),
                   ),
                 )
                 .map((member) => ({
                   id: member.id,
                   label: member.name,
-                  description: member.description ?? t("team.member"),
+                  member,
                   referenceType: "member" as const,
                 }));
           fileSearchFailedRef.current = false;
@@ -801,6 +864,12 @@ export function ChatComposerInput({
                   ? t("noWorkspaceFiles")
                   : t("noMatchingFiles"),
           () => t("fileReferenceLoading"),
+          {
+            memberPresentation: {
+              leadLabel: t("team.lead"),
+              setPortals: setMemberSuggestionPortals,
+            },
+          },
         ),
       }) as SuggestionOptions<MentionItem>,
     [hasMemberSuggestions, t],
@@ -887,7 +956,7 @@ export function ChatComposerInput({
         const items = connectorItems(query);
         const picker = workflowPickerRef.current;
         workflowSearchFailedRef.current = false;
-        if (!picker) return items;
+        if (!picker?.search) return items;
         try {
           const workflows = await picker.search(query);
           return [
@@ -944,7 +1013,7 @@ export function ChatComposerInput({
                 ),
         workflowsEnabled ? () => t("workflow.loading") : undefined,
         // eslint-disable-next-line react-hooks/refs
-        workflowsEnabled ? connectorItems : undefined,
+        { pendingItems: workflowsEnabled ? connectorItems : undefined },
       ),
     };
   }, [selectConnector, t, workflowsEnabled]);
@@ -1074,7 +1143,9 @@ export function ChatComposerInput({
                   ] as const,
                 ]
               : []),
-            `${node.attrs.referenceType === "member" ? "@" : ""}${node.attrs.label ?? node.attrs.id}`,
+            node.attrs.referenceType === "member"
+              ? ["span", { class: "truncate" }, `@${label}`]
+              : label,
           ];
         },
         suggestions: [fileSuggestion, skillSuggestion, resourceSuggestion],
@@ -1711,6 +1782,7 @@ export function ChatComposerInput({
           }
         }}
       />
+      {memberSuggestionPortals}
     </div>
   );
 }

@@ -33,6 +33,8 @@ type ModelCatalogSnapshot struct {
 	AgentModelCatalog
 	// Capabilities contains the initialized native client's evidence.
 	Capabilities AgentCapabilities
+	// NativeInitialized confirms a current handshake even when the launcher version is unknown.
+	NativeInitialized bool `json:"-"`
 	// State distinguishes a fresh empty response, stale evidence, and sign-out.
 	State string
 	// DetectedAt is the last successful native read in Unix milliseconds.
@@ -138,6 +140,7 @@ func (c *ModelCatalog) ReadForRuntime(ctx context.Context, runtimeID string, req
 	if result.State == CatalogUnavailable && entry.result.DetectedAt != 0 {
 		previous := entry.result
 		previous.State, previous.ErrorCode = CatalogStale, result.ErrorCode
+		previous.NativeInitialized = result.NativeInitialized
 		previous.QoderLoginVerified = result.QoderLoginVerified
 		previous.KimiLoginVerified = result.KimiLoginVerified
 		previous.WorkBuddyLoginVerified = result.WorkBuddyLoginVerified
@@ -223,6 +226,7 @@ func (c *ModelCatalog) readNative(ctx context.Context, request ProviderConnectio
 	fail := func(err error) ModelCatalogSnapshot {
 		failure := modelCatalogFailure(err)
 		failure.Capabilities = capabilities
+		failure.NativeInitialized = true
 		failure.QoderLoginVerified = qoderLoginVerified && failure.State != CatalogSignedOut
 		failure.KimiLoginVerified = kimiLoginVerified && failure.State != CatalogSignedOut
 		return failure
@@ -249,7 +253,7 @@ func (c *ModelCatalog) readNative(ctx context.Context, request ProviderConnectio
 	// This positive receipt differs from providers that publish models while signed out.
 	kimiLoginVerified = request.Account.Provider == constants.RuntimeIDKimi
 	return ModelCatalogSnapshot{AgentModelCatalog: models, Capabilities: client.Capabilities(), State: CatalogFresh,
-		DetectedAt: time.Now().UnixMilli(), QoderLoginVerified: qoderLoginVerified, KimiLoginVerified: kimiLoginVerified,
+		NativeInitialized: true, DetectedAt: time.Now().UnixMilli(), QoderLoginVerified: qoderLoginVerified, KimiLoginVerified: kimiLoginVerified,
 		WorkBuddyLoginVerified: request.Account.Provider == constants.RuntimeIDWorkBuddy}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/conversationfixture"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/messageview"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	channeltool "github.com/JieWaZi/NeuxBot/server/internal/teamcapability"
 	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
@@ -679,6 +680,55 @@ func (f *postTurnExecutionFake) startAt(index int) execution.WorkIntent {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	return f.starts[index]
+}
+
+func TestTeamDispatchResumesOriginalTaskWhenMemberChatRecovers(t *testing.T) {
+	fixture := newDeletionFixture(t)
+	ctx := t.Context()
+	service := fixture.service
+	service.tasks = controllers.NewChannelTaskController(fixture.db)
+	service.wakers = controllers.NewWakerController(fixture.db)
+	service.capabilities = channeltool.NewRegistry()
+	runtime := &postTurnExecutionFake{}
+	service.executions = runtime
+	thread := models.ChannelThread{ID: "team-thread", ChannelID: "team", LeadWakerID: "lead", LeadChatID: "lead-chat", MaxParallel: 2, ReadyAt: testTimestamp(1)}
+	if err := fixture.channels.Create(ctx, models.Channel{ID: thread.ChannelID, Name: "team", LeadWakerID: thread.LeadWakerID}, []models.ChannelMember{
+		{ChannelID: thread.ChannelID, WakerID: thread.LeadWakerID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.threads.Create(ctx, thread, []models.ChannelThreadMember{
+		{ThreadID: thread.ID, WakerID: "first", ChatID: "first-chat", RuntimeID: "codex", Position: 1},
+		{ThreadID: thread.ID, WakerID: "second", ChatID: "second-chat", RuntimeID: "codex", Position: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := models.ChannelTask{ID: "first-task", ThreadID: thread.ID, AssigneeWakerID: "first", Subject: "first", Description: "first work", Priority: 2, Status: constants.ChannelTaskStatusPending}
+	second := models.ChannelTask{ID: "second-task", ThreadID: thread.ID, AssigneeWakerID: "second", Subject: "second", Description: "second work", Priority: 1, Status: constants.ChannelTaskStatusPending}
+	for _, task := range []models.ChannelTask{first, second} {
+		if err := service.tasks.Create(ctx, task, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chats := &interactionChatFake{faults: map[string]error{"first-chat": &chatstorage.LogReadError{Cause: status_error.ChatLogCorrupted}}}
+	service.chats = chats
+	if _, err := service.schedule(ctx, thread.ID); !hasStatusErrorCode(err, status_error.ChatLogCorrupted.Code()) || runtime.startCount() != 0 {
+		t.Fatalf("shared read failure should stop scheduling: starts=%d error=%v", runtime.startCount(), err)
+	}
+	chats.faults["first-chat"] = &chatstorage.LogReadError{ChatID: "first-chat", Cause: status_error.ChatLogCorrupted}
+	started, err := service.schedule(ctx, thread.ID)
+	if err != nil || len(started) != 1 || started[second.ID] == nil || runtime.startCount() != 1 {
+		t.Fatalf("healthy task was not dispatched: started=%v calls=%d error=%v", started, runtime.startCount(), err)
+	}
+	pending, err := service.tasks.Get(ctx, first.ID)
+	if err != nil || pending.Status != constants.ChannelTaskStatusPending || pending.CurrentFence != 0 {
+		t.Fatalf("unreadable member changed the original task: %+v %v", pending, err)
+	}
+	delete(chats.faults, "first-chat")
+	started, err = service.schedule(ctx, thread.ID)
+	if err != nil || len(started) != 1 || started[first.ID] == nil || runtime.startCount() != 2 {
+		t.Fatalf("original task did not resume after recovery: started=%v calls=%d error=%v", started, runtime.startCount(), err)
+	}
 }
 
 func TestLeadCreatedTasksDispatchAfterLeadTerminalAndStartupRecovery(t *testing.T) {

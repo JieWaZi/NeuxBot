@@ -43,7 +43,8 @@ func (op *SendMainConversationMessage) continueTransferredWork(ctx context.Conte
 	if err != nil {
 		return MainConversationAcceptance{}, err
 	}
-	if quoted.AdmissionPending || quoted.RemovedAt != 0 {
+	if quoted.AdmissionPending || quoted.RemovedAt != 0 ||
+		(quoted.DefaultConversation && quoted.Role == string(constants.MessageRoleUser) && !body.DefaultConversation) {
 		return MainConversationAcceptance{}, status_error.ChatReplyTargetUnavailable
 	}
 	quote, err := publicReplyInstruction(quoted)
@@ -60,7 +61,7 @@ func (op *SendMainConversationMessage) continueTransferredWork(ctx context.Conte
 	item := models.MainConversationInput{
 		ConversationID: origin.ID, WorkChatID: ticket.WorkChatID, PublicMessageID: publicID,
 		ExecutionID: publicID, SourceMessageID: richSourceMessageID(publicID, input), PublicReplyID: quoted.ID,
-		TicketReplyID: quoted.ID, EntryPoint: models.MainConversationTransferredReply,
+		TicketReplyID: quoted.ID, EntryPoint: models.MainConversationTransferredReply, DefaultConversation: body.DefaultConversation,
 		PublicContent: content, RequestHash: digest, Input: intent.Input,
 	}
 	if global.MainConversationInputQueue != nil && receipt.ID == "" {

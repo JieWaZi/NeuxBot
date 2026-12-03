@@ -51,7 +51,13 @@ func (c *workTicketController) TransferOwner(ctx context.Context, previous, next
 			"generation": next.Generation, "status": next.Status, "current_execution_id": "", "pending_execution_id": next.PendingExecutionID,
 			"awaiting_delegation_returns": next.AwaitingDelegationReturns, "delegation_failed": next.DelegationFailed, "summary": next.Summary, "updated_at": next.UpdatedAt,
 		})
-	return workTicketChanged(result, "transfer_work_ticket_owner", previous.ID)
+	if err := workTicketChanged(result, "transfer_work_ticket_owner", previous.ID); err != nil {
+		return err
+	}
+	c.PublishActivityChange(ctx, previous)
+	c.PublishActivityChange(ctx, next)
+	c.publishDelegationAttentionChange(ctx, previous, next)
+	return nil
 }
 
 func (c *workTicketController) FreezeTransferDirectory(ctx context.Context, ticket models.WorkTicket) error {

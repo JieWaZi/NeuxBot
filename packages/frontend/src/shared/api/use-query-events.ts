@@ -7,6 +7,7 @@ import {
   isCancelledError,
 } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { ApiError } from "./errors";
 import {
   subscribeGlobalEvents,
   getReadyEventEpoch,
@@ -91,9 +92,18 @@ function authorityState(data: unknown): "complete" | "recovering" | "isolated" {
 }
 
 function shouldRetryAuthority(query: Query) {
-  return query.state.status === "error"
-    ? authorityState(query.state.error) !== "isolated"
-    : authorityState(query.state.data) === "recovering";
+  if (query.state.status !== "error")
+    return authorityState(query.state.data) === "recovering";
+  const error = query.state.error;
+  const status = error instanceof ApiError ? error.status : undefined;
+  return (
+    authorityState(error) !== "isolated" &&
+    (status === undefined ||
+      status < 400 ||
+      status >= 500 ||
+      status === 408 ||
+      status === 429)
+  );
 }
 
 export function hasPendingQueryEventRefresh(
@@ -153,6 +163,8 @@ function acquireOwner(client: QueryClient): RefreshOwner {
         }
         if (
           !requiresCompleteRead(refresh) ||
+          (event.action.type === "error" &&
+            !shouldRetryAuthority(event.query)) ||
           (event.action.type === "success" &&
             !event.action.manual &&
             authorityState(event.query.state.data) === "complete")
@@ -231,6 +243,52 @@ function scheduleRefresh(
         ? Math.min(1000 * 2 ** (refresh.failures - 1), 30_000)
         : 250,
   );
+}
+
+function requestRefresh(
+  client: QueryClient,
+  owner: RefreshOwner,
+  consumer: Consumer,
+  query: Query,
+  source: QueryEventRefreshSource,
+  immediate = false,
+) {
+  let pending = owner.queries.get(query.queryHash);
+  if (!pending) {
+    pending = { query, dirty: new Set(), revision: 0, running: false };
+    owner.queries.set(query.queryHash, pending);
+  }
+  pending.dirty.add(consumer);
+  if (consumer.current.onRefreshCommit) {
+    pending.sources ??= new Map();
+    // 同批变化以连接补读为准。
+    if (pending.sources.get(consumer) !== "recovery")
+      pending.sources.set(consumer, document.hidden ? "recovery" : source);
+  }
+  if (pending.failures && pending.timer !== undefined) {
+    clearTimeout(pending.timer);
+    pending.timer = undefined;
+  }
+  pending.failures = 0;
+  pending.revision++;
+  scheduleRefresh(client, owner, pending, immediate);
+}
+
+function restoreConsumer(
+  client: QueryClient,
+  owner: RefreshOwner,
+  consumer: Consumer,
+  recovering = false,
+) {
+  if (!consumer.current.active || document.visibilityState !== "visible")
+    return;
+  for (const pending of owner.queries.values()) {
+    if (!pending.dirty.has(consumer) || !matches(consumer, pending.query))
+      continue;
+    if (recovering && pending.sources?.has(consumer))
+      pending.sources.set(consumer, "recovery");
+    scheduleRefresh(client, owner, pending, true);
+  }
 }
 
 function reconcile(
@@ -360,6 +418,35 @@ function releaseConsumer(
   }
 }
 
+/** 已拥有领域流的消费者将持久变更交给同一个 Query 刷新调度。 */
+export function trackQueryEventRefresh(
+  client: QueryClient,
+  queryKey: QueryKey,
+  read: Consumer["read"],
+  onRefreshCommit: Consumer["current"]["onRefreshCommit"],
+) {
+  const owner = acquireOwner(client);
+  const consumer: Consumer = {
+    current: { active: true, queryKeys: [queryKey], onRefreshCommit },
+    authority: true,
+    read,
+  };
+  owner.consumers.add(consumer);
+  const restoreVisible = () => restoreConsumer(client, owner, consumer, true);
+  document.addEventListener("visibilitychange", restoreVisible);
+  return {
+    invalidate() {
+      const query = client.getQueryCache().find({ queryKey, exact: true });
+      if (query && owner.consumers.has(consumer))
+        requestRefresh(client, owner, consumer, query, "change");
+    },
+    close() {
+      document.removeEventListener("visibilitychange", restoreVisible);
+      releaseConsumer(client, owner, consumer, true);
+    },
+  };
+}
+
 /** 调用者可退出共享等待；实际读取的取消仍由原 Query owner 判断。 */
 function waitForRefresh(completion: Promise<void>, signal?: AbortSignal) {
   if (!signal) return completion;
@@ -438,6 +525,7 @@ export async function refreshQueryFromEvent(
       pending.dirty.has(consumer)
     ) {
       signal?.throwIfAborted();
+      const revision = pending.revision;
       if (pending.timer !== undefined) {
         clearTimeout(pending.timer);
         pending.timer = undefined;
@@ -446,6 +534,12 @@ export async function refreshQueryFromEvent(
         await waitForRefresh(reconcile(client, owner, pending), signal);
       } catch (error) {
         if (!isCancelledError(error)) throw error;
+      }
+      // 单次命令将失败留给活跃订阅者按原计划补读。
+      if (pending.failures && pending.revision === revision) {
+        if (read && pending.query.state.status === "error")
+          throw pending.query.state.error;
+        break;
       }
       if (document.visibilityState !== "visible") break;
     }
@@ -529,42 +623,11 @@ export function useQueryEvents({
           client.getQueryCache().findAll({ queryKey }),
         ),
       );
-      for (const query of queries) {
-        let pending = owner.queries.get(query.queryHash);
-        if (!pending) {
-          pending = { query, dirty: new Set(), revision: 0, running: false };
-          owner.queries.set(query.queryHash, pending);
-        }
-        pending.dirty.add(consumer);
-        if (current.current.onRefreshCommit) {
-          pending.sources ??= new Map();
-          // 同一批次含连接补读时，以补读为准。
-          if (pending.sources.get(consumer) !== "recovery")
-            pending.sources.set(
-              consumer,
-              document.hidden ? "recovery" : source,
-            );
-        }
-        if (pending.failures && pending.timer !== undefined) {
-          clearTimeout(pending.timer);
-          pending.timer = undefined;
-        }
-        pending.failures = 0;
-        pending.revision++;
-        scheduleRefresh(client, owner, pending, immediate);
-      }
+      for (const query of queries)
+        requestRefresh(client, owner, consumer, query, source, immediate);
     };
-    const restoreVisible = (event?: Event) => {
-      if (!current.current.active || document.visibilityState !== "visible")
-        return;
-      for (const pending of owner.queries.values()) {
-        if (!pending.dirty.has(consumer) || !matches(consumer, pending.query))
-          continue;
-        if (event && pending.sources?.has(consumer))
-          pending.sources.set(consumer, "recovery");
-        scheduleRefresh(client, owner, pending, true);
-      }
-    };
+    const restoreVisible = (event?: Event) =>
+      restoreConsumer(client, owner, consumer, Boolean(event));
     restore.current = restoreVisible;
     const close = subscribeGlobalEvents(topic, resourceRef.current, {
       onEvent: (frame: GlobalEventFrame) => {

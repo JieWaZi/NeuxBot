@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 
@@ -106,15 +107,20 @@ type workBoardController struct {
 // NewWorkBoardController 创建窄查询仓储。
 func NewWorkBoardController(db *gorm.DB) WorkBoardController { return &workBoardController{db: db} }
 
-const workBoardIndependentChat = `NOT EXISTS(SELECT 1 FROM channel_thread_members m WHERE m.chat_id=chat.id)
+// 旧团队线程的负责人和成员 Chat 没有当前产品的会话入口。
+const workBoardCurrentChat = `NOT EXISTS(SELECT 1 FROM channel_thread_members m WHERE m.chat_id=chat.id)
+ AND NOT EXISTS(SELECT 1 FROM channel_threads t WHERE t.lead_chat_id=chat.id)`
+
+const workBoardIndependentChat = workBoardCurrentChat + `
  AND NOT EXISTS(SELECT 1 FROM workflow_effects e WHERE e.chat_id=chat.id)`
 
 const workBoardChatSelect = `SELECT 'chat' AS owner_kind, chat.id AS owner_id, chat.title,
-chat.waker_id AS executor_id, '' AS executor_name,
+COALESCE(NULLIF(chat.team_id,''),chat.waker_id) AS executor_id, '' AS executor_name,
 CASE WHEN EXISTS(SELECT 1 FROM automatic_runs a WHERE a.chat_id=chat.id AND a.thread_id='') THEN 'automatic'
  WHEN EXISTS(SELECT 1 FROM im_conversation_links im WHERE im.chat_id=chat.id AND im.thread_id='') THEN 'im'
- WHEN EXISTS(SELECT 1 FROM workflow_creation_sessions s WHERE s.chat_id=chat.id) THEN 'workflow' ELSE 'chat' END AS source,
-chat.id AS chat_id, '' AS channel_id, COALESCE((SELECT definition_id FROM workflow_creation_sessions WHERE chat_id=chat.id),'') AS workflow_id, chat.waker_id,
+ WHEN EXISTS(SELECT 1 FROM workflow_creation_sessions s WHERE s.chat_id=chat.id) THEN 'workflow'
+ WHEN chat.team_id<>'' THEN 'team' ELSE 'chat' END AS source,
+chat.id AS chat_id, chat.team_id AS channel_id, COALESCE((SELECT definition_id FROM workflow_creation_sessions WHERE chat_id=chat.id),'') AS workflow_id, chat.waker_id,
 CASE WHEN chat.active_execution_id<>'' AND (chat.waiting_approval=1 OR chat.waiting_elicitation=1) THEN 'waiting'
  WHEN chat.active_execution_id<>'' THEN 'running' ELSE 'idle' END AS activity,
 chat.last_ended_execution_status AS last_status, chat.updated_at, chat.latest_readable_sequence,
@@ -126,17 +132,6 @@ WHERE ` + workBoardIndependentChat + `
  OR EXISTS(SELECT 1 FROM automatic_runs a WHERE a.chat_id=chat.id AND a.thread_id='')
  OR EXISTS(SELECT 1 FROM im_conversation_links im WHERE im.chat_id=chat.id AND im.thread_id='')
  OR EXISTS(SELECT 1 FROM workflow_creation_sessions s WHERE s.chat_id=chat.id AND EXISTS(SELECT 1 FROM workflow_definitions WHERE id=s.definition_id)))`
-
-const workBoardThreadSelect = `SELECT 'team_thread' AS owner_kind, thread.id AS owner_id, thread.title,
-thread.channel_id AS executor_id, '' AS executor_name,
-CASE WHEN EXISTS(SELECT 1 FROM automatic_runs a WHERE a.thread_id=thread.id) THEN 'automatic'
- WHEN EXISTS(SELECT 1 FROM im_conversation_links im WHERE im.thread_id=thread.id) THEN 'im' ELSE 'team' END AS source,
-thread.lead_chat_id AS chat_id, thread.channel_id, '' AS workflow_id, thread.lead_waker_id AS waker_id,
-CASE WHEN ` + channelThreadWaitingSQL + ` THEN 'waiting' WHEN ` + channelThreadRunningSQL + ` THEN 'running' ELSE 'idle' END AS activity,
-COALESCE((SELECT c.last_ended_execution_status FROM chats c WHERE c.id=thread.lead_chat_id),'') AS last_status, thread.updated_at,
-COALESCE((SELECT c.latest_readable_sequence FROM chats c WHERE c.id=thread.lead_chat_id),0) AS latest_readable_sequence,
-0 AS approval_count,0 AS input_count,0 AS review_count
-FROM channel_threads thread WHERE thread.ready_at IS NOT NULL`
 
 const workBoardRunSelect = `SELECT 'workflow_run' AS owner_kind, run.id AS owner_id, (SELECT title FROM workflow_definitions WHERE id=run.definition_id) AS title,
 run.definition_id AS executor_id, '' AS executor_name,
@@ -159,8 +154,10 @@ WHERE ` + automaticRunResultAvailableSQL + ` AND EXISTS (SELECT 1 FROM automatic
 
 // workBoardBranches 只返回每条工作一个来源，自动与 IM 不创建第二层包装行。
 func workBoardBranches() []string {
-	return []string{workBoardChatSelect, workBoardThreadSelect, workBoardRunSelect, workBoardAutomaticSelect}
+	return []string{workBoardChatSelect, workBoardRunSelect, workBoardAutomaticSelect}
 }
+
+var workBoardKinds = []constants.WorkOwnerKind{constants.WorkOwnerKindChat, constants.WorkOwnerKindWorkflowRun, constants.WorkOwnerKindAutomaticRun}
 
 func workBoardScope(db *gorm.DB, query WorkBoardQuery) *gorm.DB {
 	if query.ExecutorID != "" {
@@ -211,21 +208,18 @@ func workBoardScope(db *gorm.DB, query WorkBoardQuery) *gorm.DB {
 // Count 只读取覆盖索引上的范围和归属，不为分页加载整页或成果正文。
 func (c *workBoardController) Count(ctx context.Context, query WorkBoardQuery) (int64, error) {
 	db := controllerDB(ctx, c.db)
-	kinds := []constants.WorkOwnerKind{constants.WorkOwnerKindChat, constants.WorkOwnerKindTeamThread, constants.WorkOwnerKindWorkflowRun, constants.WorkOwnerKindAutomaticRun}
 	var total int64
 	for i, branch := range workBoardBranches() {
-		if !boardKindMatchesSource(kinds[i], query.Source) {
+		kind := workBoardKinds[i]
+		if !boardKindMatchesSource(kind, query.Source) {
 			continue
 		}
-		if kinds[i] != constants.WorkOwnerKindAutomaticRun && (query.Source == "automatic" || query.Source == "im") {
+		if kind != constants.WorkOwnerKindAutomaticRun && (query.Source == "automatic" || query.Source == "im") {
 			table, column := "automatic_runs", "chat_id"
 			if query.Source == "im" {
 				table = "im_conversation_links"
 			}
-			if kinds[i] == constants.WorkOwnerKindTeamThread {
-				column = "thread_id"
-			}
-			if kinds[i] == constants.WorkOwnerKindWorkflowRun {
+			if kind == constants.WorkOwnerKindWorkflowRun {
 				column = "workflow_run_id"
 			}
 			var exists int64
@@ -236,7 +230,7 @@ func (c *workBoardController) Count(ctx context.Context, query WorkBoardQuery) (
 				continue
 			}
 		}
-		if kinds[i] == constants.WorkOwnerKindChat && (query.Activity == constants.ChannelActivityStateRunning || (len(query.States) == 1 && query.States[0] == string(constants.WorkBoardStateRunning))) {
+		if kind == constants.WorkOwnerKindChat && (query.Activity == constants.ChannelActivityStateRunning || (len(query.States) == 1 && query.States[0] == string(constants.WorkBoardStateRunning))) {
 			var exists int64
 			if err := db.Raw("SELECT EXISTS(SELECT 1 FROM chats WHERE active_execution_id > '')").Find(&exists).Error; err != nil {
 				return 0, databaseError("probe_running_count", "", err)
@@ -246,7 +240,7 @@ func (c *workBoardController) Count(ctx context.Context, query WorkBoardQuery) (
 			}
 		}
 		var count int64
-		base := workBoardScope(db.Table("(?) board", db.Raw(boardCountBranch(boardNativeCandidates(branch, kinds[i], query), kinds[i], query))), query)
+		base := workBoardScope(db.Table("(?) board", db.Raw(boardCountBranch(boardNativeCandidates(branch, kind, query), kind, query))), query)
 		if err := base.Count(&count).Error; err != nil {
 			return 0, databaseError("count_work_board", "", err)
 		}
@@ -278,13 +272,13 @@ func (c *workBoardController) Counts(ctx context.Context, query WorkBoardQuery) 
 // List 在每个来源先筛选并 seek，再合并有界候选；不查询历史总数。
 func (c *workBoardController) List(ctx context.Context, query WorkBoardQuery) ([]models.WorkBoardEntry, error) {
 	values := make([]models.WorkBoardEntry, 0, 3*(query.Limit+1))
-	kinds := []constants.WorkOwnerKind{constants.WorkOwnerKindChat, constants.WorkOwnerKindTeamThread, constants.WorkOwnerKindWorkflowRun, constants.WorkOwnerKindAutomaticRun}
 	for i, branch := range workBoardBranches() {
-		if !boardKindMatchesSource(kinds[i], query.Source) {
+		kind := workBoardKinds[i]
+		if !boardKindMatchesSource(kind, query.Source) {
 			continue
 		}
-		branch = boardNativeCandidates(branch, kinds[i], query)
-		page, err := c.listBranchPage(ctx, query, branch, kinds[i])
+		branch = boardNativeCandidates(branch, kind, query)
+		page, err := c.listBranchPage(ctx, query, branch, kind)
 		if err != nil {
 			return nil, err
 		}
@@ -315,7 +309,7 @@ func (c *workBoardController) List(ctx context.Context, query WorkBoardQuery) ([
 // attachWorkEntries 在身份窗口确定后按种类批量读取详情，保留成果时间与原窗口顺序。
 func (c *workBoardController) attachWorkEntries(ctx context.Context, keys []models.WorkBoardEntry) ([]models.WorkBoardEntry, error) {
 	db := controllerDB(ctx, c.db)
-	kinds := []constants.WorkOwnerKind{constants.WorkOwnerKindChat, constants.WorkOwnerKindTeamThread, constants.WorkOwnerKindWorkflowRun, constants.WorkOwnerKindAutomaticRun, constants.WorkOwnerKindMainConversation}
+	kinds := append(slices.Clone(workBoardKinds), constants.WorkOwnerKindMainConversation)
 	byID := map[string]models.WorkBoardEntry{}
 	for i, branch := range append(workBoardBranches(), workBoardMainConversationSelect) {
 		ids := []string{}

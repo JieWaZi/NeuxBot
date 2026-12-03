@@ -27,11 +27,17 @@ import {
   completeInputBindings,
   supportsInputBindings,
 } from "../model/workflow-inputs";
-import { listProjectsOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
+import { getProjectOptions, useWorkspaceProjects } from "@/modules/project";
 import {
   localApiErrorMessage,
   withLocalErrorMutation,
+  withLocalErrorSurface,
 } from "@/shared/api/local-error-surface";
+import { cn } from "@/shared/lib/cn";
+import {
+  SettingsPaneFooter,
+  SettingsPaneHeader,
+} from "@/shared/ui/settings-pane";
 import { selectDirectory } from "@/shared/platform";
 import { useExecutionSelection } from "@/shared/hooks/use-execution-selection";
 import { Avatar } from "@/shared/ui/avatar";
@@ -41,6 +47,7 @@ import { Button } from "@/shared/ui/button";
 import { Card } from "@/shared/ui/card";
 import { DialogFooter } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/input";
+import { QueryRefreshError } from "@/shared/ui/query-state";
 import { FieldLabel } from "@/shared/ui/field-label";
 import { FieldControlTrigger } from "@/shared/ui/field-control-trigger";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
@@ -129,12 +136,16 @@ i18n.addResourceBundle(
 export function TaskForm({
   task,
   initialConfiguration,
+  layout = "dialog",
+  fixedWaker = false,
   wakerId,
   onSaved,
   onCancel,
 }: {
   task?: TaskView;
   initialConfiguration?: Partial<TaskConfiguration>;
+  layout?: "dialog" | "pane";
+  fixedWaker?: boolean;
   wakerId: string;
   onSaved: (value: SavedTask) => void;
   onCancel: () => void;
@@ -231,8 +242,9 @@ export function TaskForm({
   const team = executors.data?.teams.find(
     (item) => item.channel?.id === config.channelId,
   );
-  const selectedWakerId =
-    executorKind === "team"
+  const selectedWakerId = fixedWaker
+    ? wakerId
+    : executorKind === "team"
       ? team?.channel?.leadWakerId ||
         (config.channelId === task?.channelId ? task?.wakerId : "") ||
         ""
@@ -241,14 +253,29 @@ export function TaskForm({
     value: config,
     enabled: executorKind === "waker",
   });
-  const projects = useQuery({
-    ...listProjectsOptions({
-      path: { wakerId: selectedWakerId },
-      query: { pageNum: 1, pageSize: 100 },
-    }),
+  const projectScope =
+    !maintenance &&
+    executorKind !== "workflow" &&
+    scope === "project" &&
+    Boolean(selectedWakerId);
+  const catalogue = useWorkspaceProjects(projectScope);
+  const exactProject = useQuery({
+    ...getProjectOptions(
+      withLocalErrorSurface({ path: { projectId: config.projectId || "" } }),
+    ),
     enabled:
-      !maintenance && executorKind !== "workflow" && Boolean(selectedWakerId),
+      projectScope &&
+      Boolean(config.projectId) &&
+      !catalogue.projects.some(({ id }) => id === config.projectId),
   });
+  const projectOptions = catalogue.projects.filter((item) => item.available);
+  const currentProject = exactProject.data;
+  if (
+    currentProject?.available &&
+    !projectOptions.some(({ id }) => id === currentProject.id)
+  ) {
+    projectOptions.push(currentProject);
+  }
   const workflows = useTaskWorkflows(executorKind === "workflow");
   const policy =
     config.workflowRevisionPolicy ||
@@ -291,7 +318,7 @@ export function TaskForm({
     createWorkflow.isPending ||
     updateWorkflow.isPending;
   const canTrackDiscussion =
-    executorKind === "waker" &&
+    executorKind !== "workflow" &&
     (!config.reportDestination ||
       config.reportDestination === "main_conversation");
   const save = async (event: FormEvent) => {
@@ -445,12 +472,27 @@ export function TaskForm({
       </Select>
     </Field>
   );
+  const Footer = layout === "pane" ? SettingsPaneFooter : DialogFooter;
   return (
     <form
       onSubmit={(event) => void save(event)}
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <div className="relative min-h-0 flex-1 space-y-6 overflow-y-auto px-6 pb-6">
+      {layout === "pane" && (
+        <SettingsPaneHeader
+          title={t(task ? "edit" : "create")}
+          onBack={onCancel}
+          backDisabled={pending}
+        />
+      )}
+      <div
+        className={cn(
+          "relative min-h-0 min-w-0 flex-1 overflow-y-auto pb-6",
+          layout === "pane"
+            ? "space-y-4 overscroll-contain px-4 pt-4"
+            : "space-y-6 px-6",
+        )}
+      >
         <Field label={t("name")} htmlFor={`${id}-name`} required>
           <Input
             autoFocus
@@ -581,14 +623,7 @@ export function TaskForm({
               t("reportPolicy"),
               config.reportPolicy || "always",
               [
-                {
-                  id: "always",
-                  name: t(
-                    config.reportDestination === "topic"
-                      ? "reportAlways"
-                      : "reportAvailableResults",
-                  ),
-                },
+                { id: "always", name: t("reportAlways") },
                 { id: "changes_only", name: t("reportOnlyChanges") },
               ],
               (value) =>
@@ -598,7 +633,7 @@ export function TaskForm({
                 }),
             )
           : null}
-        {!maintenance ? (
+        {!maintenance && !fixedWaker ? (
           <div className="grid gap-3">
             <Field label={t("executor")} required>
               <SegmentedControl
@@ -732,11 +767,11 @@ export function TaskForm({
               </p>
             ) : null}
           </div>
-        ) : (
+        ) : maintenance ? (
           <p className="text-content-secondary type-ui">
             {t("wikiMaintenanceScope")}
           </p>
-        )}
+        ) : null}
         {executorKind === "workflow" ? (
           <div className="grid gap-4">
             {task?.workflowInputRevisionId &&
@@ -896,24 +931,31 @@ export function TaskForm({
               />
             </Field>
             {scope === "project" ? (
-              select(
-                t("project"),
-                config.projectId || "temporary",
-                [
-                  { id: "temporary", name: t("temporaryWorkspace") },
-                  ...(projects.data?.resources || []).filter(
-                    (item) => item.available,
-                  ),
-                ],
-                (projectId) =>
-                  set({
-                    projectId: projectId === "temporary" ? "" : projectId,
-                  }),
-                t("chooseProject"),
-                undefined,
-                true,
-                false,
-              )
+              <>
+                {select(
+                  t("project"),
+                  config.projectId || "temporary",
+                  [
+                    { id: "temporary", name: t("temporaryWorkspace") },
+                    ...projectOptions,
+                  ],
+                  (projectId) =>
+                    set({
+                      projectId: projectId === "temporary" ? "" : projectId,
+                    }),
+                  t("chooseProject"),
+                  undefined,
+                  true,
+                  false,
+                )}
+                {catalogue.error && (
+                  <QueryRefreshError
+                    error={catalogue.error}
+                    pending={catalogue.isFetching}
+                    onRetry={() => void catalogue.retry()}
+                  />
+                )}
+              </>
             ) : (
               <FieldControlTrigger
                 aria-label={t("directory")}
@@ -953,12 +995,9 @@ export function TaskForm({
             <p className="text-content-secondary type-caption">
               {t("workspaceHint")}
             </p>
-            {projects.isError || directoryError ? (
+            {scope === "directory" && directoryError ? (
               <p role="alert" className="text-destructive type-ui">
-                {localApiErrorMessage(
-                  directoryError || projects.error,
-                  t("actionFailed"),
-                )}
+                {localApiErrorMessage(directoryError, t("actionFailed"))}
               </p>
             ) : null}
           </div>
@@ -991,7 +1030,7 @@ export function TaskForm({
           </p>
         ) : null}
       </div>
-      <DialogFooter>
+      <Footer>
         <Button
           type="button"
           variant="secondary"
@@ -1030,7 +1069,7 @@ export function TaskForm({
           {pending ? <LoaderCircle className="animate-spin" /> : null}
           {t("save")}
         </Button>
-      </DialogFooter>
+      </Footer>
     </form>
   );
 }

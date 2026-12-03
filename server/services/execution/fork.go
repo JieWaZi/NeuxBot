@@ -116,6 +116,15 @@ func (m *service) prepareNativeFork(ctx context.Context, input chatservice.Nativ
 	thread := nativeThreadRequest(input.ChatID, workspace, instructions, request, environment, selection, key)
 	if config.EntryPoint == WorkbenchEntryPoint && !state.chat.HiddenFromWakerHistory && !state.profileOptimization {
 		thread.CoreMemoryOwner = state.chat.WakerID
+		if m.wakerController != nil {
+			waker, err := m.wakerController.Get(ctx, state.chat.WakerID)
+			if err != nil {
+				return fail(err)
+			}
+			if waker.BuiltinMemoryDisabled {
+				thread.CoreMemoryOwner = ""
+			}
+		}
 	}
 	thread.Connection.Account, err = m.resolveAccount(ctx, thread.Connection.Account, thread.Connection.Launch.ConfigHome)
 	if err != nil {

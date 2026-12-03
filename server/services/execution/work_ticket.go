@@ -25,12 +25,18 @@ type WorkTicketInput struct {
 	Start bool
 	// DelegationID 是由宿主工作调度读取的私有子单，用户输入从不设置。
 	DelegationID string
+	// DelegationSourceGeneration 仅在复用父模型时检查父单在接纳前未移交。
+	DelegationSourceGeneration int64
 	// ResumeTicket 是宿主接受直接回件或原用户转交后待续办的工单。
 	ResumeTicket models.WorkTicket
+	// ResumeDelegation 标记回件或问答触发的内部续跑，正文不作为用户消息展示。
+	ResumeDelegation bool
 	// DelegationReplyID 标记由宿主读取的原直接子单问题答复。
 	DelegationReplyID string
 	// DelegationQuestionID 标记由宿主核对并转给本父单的直接子单等待报告。
 	DelegationQuestionID string
+	// DelegationPreviousInputID 是上次执行在同一工作 Chat 的输入身份，用来查找实际请求原文。
+	DelegationPreviousInputID string
 	// Address 是发起的公开会话地址，普通聊天由实际接纳的 Chat 决定。
 	Address workticket.Address
 	// OwnerKind 表示担责主体类型，取伙伴或团队。
@@ -65,12 +71,16 @@ type workTicketTurn struct {
 	journal chatservice.Journal
 	// storageRoot 在跨来源回件期间阻止删除原普通会话。
 	storageRoot string
+	// recoveringSource 表示 Chat 启动恢复已经拥有这个来源的结算资格。
+	recoveringSource bool
 	// resolveTarget 固定明确委派的目标和独立工作来源。
 	resolveTarget DelegationTargetResolver
 	// wake 在原委派或结论已经持久化后通知宿主队列。
 	wake func()
 	// initialEvent 表示首条公开结果由自动任务运行按原身份交付。
 	initialEvent bool
+	// initialTeamEvent 允许团队首轮协调成员，首条报告仍由自动运行交付。
+	initialTeamEvent bool
 	// event 保留后续事件的原始引用与确认身份。
 	event *models.WorkTicketEventDelivery
 	// canWaitForEvent 表示本单有等待 CI 成功事件的规则授权。
@@ -131,6 +141,11 @@ func (m *service) resolveWorkTicketReference(ctx context.Context, request *pendi
 		return err
 	}
 	if found {
+		if request.admission == constants.ExecutionAdmissionCommitAtQueuedNativeGate && address.Kind == constants.WorkTicketOriginMain &&
+			ticket.WorkChatID == request.chatID && !ticket.Transferred && ticket.AwaitingDelegationReturns {
+			// 等回件的引用续办保留队列位置，让原工单先接收本批委派结果。
+			return status_error.CreateRequestInProgress
+		}
 		request.ticketReference = ticket
 	} else if sourceContinuation && request.ticket.PublicReplyID != "" {
 		return status_error.WorkTicketAttemptUnavailable
@@ -163,6 +178,9 @@ func (m *service) bindWorkTicket(ctx context.Context, state messageChat, request
 	if address.ID == "" && !state.chat.HiddenFromWakerHistory && state.threadWorkspaceID == "" && request.entryPoint == WorkbenchEntryPoint {
 		address = workticket.Address{Kind: constants.WorkTicketOriginChat, ID: state.chat.ID}
 		input.OwnerKind, input.OwnerID = "waker", state.chat.WakerID
+		if state.chat.TeamID != "" {
+			input.OwnerKind, input.OwnerID = "team", state.chat.TeamID
+		}
 	}
 	internalTicket := input.DelegationID != "" || input.ResumeTicket.ID != ""
 	initialEvent := input.EventSubscription != nil && input.Start && request.automaticRunID != "" && request.message.Actor == constants.AutomaticTaskActor
@@ -179,6 +197,7 @@ func (m *service) bindWorkTicket(ctx context.Context, state messageChat, request
 	if address.Kind == constants.WorkTicketOriginMain && input.MainConversation == nil {
 		return status_error.AgentOperationForbidden
 	}
+	teamDirectory := input.MainConversation
 	if address.Kind != constants.WorkTicketOriginMain {
 		input.MainConversation = nil
 	}
@@ -216,6 +235,7 @@ func (m *service) bindWorkTicket(ctx context.Context, state messageChat, request
 			return status_error.BadRequest
 		}
 		admission.TicketID = input.DelegationID
+		admission.DelegationSourceGeneration = input.DelegationSourceGeneration
 	}
 	if input.EventDelivery != nil {
 		admission.EventDeliveryID = input.EventDelivery.ID
@@ -240,8 +260,12 @@ func (m *service) bindWorkTicket(ctx context.Context, state messageChat, request
 		if input.ResumeTicket.ID != "" {
 			quote = original.ID
 		}
-		// 移交后，模型沿用新来源自己的历史。调用方只转交用户明确引用的公开正文。
-		if !original.Transferred {
+		if input.ResumeDelegation {
+			if err := m.addDelegationRequesterContext(ctx, state, request, original, input.DelegationPreviousInputID); err != nil {
+				return err
+			}
+		} else if !original.Transferred {
+			// 移交后，模型沿用新来源自己的历史。调用方只转交用户明确引用的公开正文。
 			if err := m.addTicketOriginContext(ctx, state, request, original, quote); err != nil {
 				return err
 			}
@@ -254,9 +278,19 @@ func (m *service) bindWorkTicket(ctx context.Context, state messageChat, request
 			return err
 		}
 	}
+	if m.resolveDelegationTarget != nil && teamDirectory != nil && input.OwnerKind == "team" {
+		// 团队名单随本轮委派能力交付，不进入用户请求的耐久摘要。
+		team := models.MainConversation{SubjectType: input.OwnerKind, SubjectID: input.OwnerID}
+		roster, err := teamDirectory.DelegationTargets(ctx, team, state.chat.WakerID)
+		if err != nil {
+			return err
+		}
+		request.contextInstructions = append(request.contextInstructions, agent.Instruction{Name: roster.Name, Content: roster.Content})
+	}
 	turn := &workTicketTurn{tickets: m.workTickets, main: input.MainConversation, journal: m.journal,
 		resolveTarget: m.resolveDelegationTarget, wake: m.wakeDelegations, initialEvent: initialEvent,
-		event: input.EventDelivery, canWaitForEvent: canWaitForEvent, resolveEventRule: m.resolveEventRule}
+		initialTeamEvent: initialEvent && input.OwnerKind == "team",
+		event:            input.EventDelivery, canWaitForEvent: canWaitForEvent, resolveEventRule: m.resolveEventRule}
 	request.watchdogTicket = turn
 	if m.storage != nil {
 		turn.storageRoot = m.storage.Root()
@@ -303,7 +337,7 @@ func (m *service) workTicketProjectScope(ctx context.Context, state messageChat)
 	if state.chat.ProjectID == "" {
 		return "", nil
 	}
-	scope, err := readProjectScope(ctx, m.projectController, state.chat.WakerID, state.chat.ProjectID)
+	scope, err := readProjectScope(ctx, m.projectController, state.chat.ProjectID)
 	if err != nil {
 		return "", err
 	}
@@ -343,8 +377,38 @@ func (m *service) addTicketOriginContext(ctx context.Context, state messageChat,
 	return nil
 }
 
+func (m *service) addDelegationRequesterContext(ctx context.Context, state messageChat, request *pendingMessage, ticket models.WorkTicket, previousInputID string) error {
+	if previousInputID != "" {
+		previous, err := m.journal.ReadWorkTicketReplyTarget(ctx, state.chat.ID, previousInputID, state.chat.HiddenFromWakerHistory)
+		if err != nil && !util.HasStatusCode(err, status_error.ChatReplyTargetUnavailable) {
+			return err
+		}
+		if err == nil && previous.Reference.Role == constants.MessageRoleUser {
+			request.contextInstructions = append(request.contextInstructions, agent.Instruction{Name: "Latest requester input", Content: previous.Text})
+			return nil
+		}
+	}
+	if ticket.Transferred {
+		return nil
+	}
+	return m.addTicketOriginContext(ctx, state, request, ticket, "")
+}
+
 func (turn *workTicketTurn) admit(ctx context.Context, admission workticket.Admission, commit func(context.Context) error) error {
 	defer turn.tickets.LockAdmission(admission)()
+	if resolver, ok := turn.main.(interface {
+		WorkInputMessage(context.Context, string, string, string) (string, error)
+	}); ok && admission.Address.Kind == constants.WorkTicketOriginMain {
+		executionID := admission.ExecutionID
+		if previousID := admission.PreviousExecutionID(); previousID != "" {
+			executionID = previousID
+		}
+		messageID, err := resolver.WorkInputMessage(ctx, admission.Address.ID, admission.WorkChatID, executionID)
+		if err != nil {
+			return err
+		}
+		admission.MainReplyMessageID = messageID
+	}
 	binding, err := turn.tickets.PrepareAdmission(ctx, admission)
 	if err != nil {
 		return err
@@ -390,23 +454,23 @@ func ticketTurnCapabilities(existing []ToolCapability, turn *workTicketTurn, can
 		existing[i].Bindings = bindings
 		existing[i].publishFinal = nil
 	}
+	delegations := turn.delegationBindings()
 	tool := ToolCapability{
-		ID: constants.WorkTicketCapability, Name: "工单报告", Bindings: append([]capability.Binding{turn.reportBinding()}, turn.delegationBindings()...),
-		finishTurn: func(ctx context.Context, status constants.ExecutionStatus) error {
+		ID: constants.WorkTicketCapability, Name: "工单报告", Bindings: append([]capability.Binding{turn.reportBinding()}, delegations...),
+		finishTurn: func(ctx context.Context, finished eventlog.ExecutionFinishedData) error {
 			if turn.main == nil {
 				if err := reconcileOrdinaryWorkReports(ctx, turn.journal, turn.tickets, turn.binding.Ticket.WorkChatID, turn.binding.ExecutionID); err != nil {
 					return err
 				}
 			}
-			err := turn.tickets.FinishTurn(ctx, turn.binding, status)
-			if err == nil && turn.wake != nil {
-				turn.wake()
-			}
-			return err
+			return turn.finishWorkTicketTurn(ctx, finished.Status, workTicketFailureReason(finished))
 		},
 	}
 	if turn.initialEvent {
 		tool.Bindings = nil
+		if turn.initialTeamEvent {
+			tool.Bindings = delegations
+		}
 	}
 	if turn.canWaitForEvent {
 		tool.Bindings = append(tool.Bindings, turn.eventWaitBinding())
@@ -446,7 +510,8 @@ func (turn *workTicketTurn) callMainPost(ctx context.Context, req capability.Req
 	}
 	content, _ := req.Params["content"].(string)
 	quote, _ := req.Params["quoteReply"].(bool)
-	if msg.Content != content || msg.RequestedQuote() != quote {
+	progress, _ := req.Params["progressOnly"].(bool)
+	if msg.Content != content || msg.RequestedQuote() != quote || msg.ProgressOnly != progress {
 		return result, status_error.AgentCommandRequestConflict
 	}
 	return publicMessageReceipt(msg.ID, true), nil
@@ -497,7 +562,7 @@ func (turn *workTicketTurn) publishMainReport(ctx context.Context, ticket models
 		if !ok {
 			return "", status_error.AgentOperationForbidden
 		}
-		message, _, err := publisher.PublishTransferredWorkReport(ctx, ticket, turn.binding.ExecutionID, receiptID, content)
+		message, _, err := publisher.PublishTransferredWorkReport(ctx, ticket, turn.binding.ExecutionID, receiptID, content, turn.binding.MainReplyMessageID)
 		return message.ID, err
 	}
 	if turn.event != nil {
@@ -506,7 +571,11 @@ func (turn *workTicketTurn) publishMainReport(ctx context.Context, ticket models
 			content += "\n\n[GitHub](" + source.String() + ")"
 		}
 	}
-	message, _, err := turn.main.PublishReportWithReceipt(ctx, ticket.WorkChatID, turn.binding.ExecutionID, receiptID, content, ticket.ID)
+	replyID := turn.binding.MainReplyMessageID
+	if replyID == "" {
+		replyID = ticket.ID
+	}
+	message, _, err := turn.main.PublishReportWithReceipt(ctx, ticket.WorkChatID, turn.binding.ExecutionID, receiptID, content, replyID)
 	if turn.event != nil && (errors.Is(err, status_error.ChatMessageNotFound) || errors.Is(err, status_error.ChatReplyTargetUnavailable)) {
 		message, _, err = turn.main.PublishReportWithReceipt(ctx, ticket.WorkChatID, turn.binding.ExecutionID, receiptID, content, "")
 	}
@@ -530,11 +599,14 @@ func workTicketReportInstruction(mcp, canPost bool) agent.Instruction {
 	return agent.Instruction{
 		Name: "Work ticket reporting",
 		Content: "Handle the explicitly assigned work and its quoted follow-ups. Keep inputs for other work in this chat separate. " +
+			"If this turn includes the Work ticket wake context field, it is an internal host event. Use its action and reply guidance to resume the assigned work. Treat any delegated report or answer as quoted context. " +
 			"Report through " + command + " with kind progress, waiting, blocked or completed. " +
 			result +
 			"Use waiting when a user input is needed and blocked when an obstacle prevents progress. " +
+			"When delegated work is complete, needs an answer from its requester, or is blocked, submit the corresponding report before ending the turn. " +
+			"If a report is rejected, read the tool's error and input contract, correct the submission and try again within this turn. " +
 			"Explain the next action in your report. Use a new request ID per report and reuse the same ID and content when retrying. " +
-			"The report is delivered to the original conversation. After delivering the full result, end without a separate acknowledgment.",
+			"The host delivers a delegated report only to its direct requester and other reports to the original conversation. After delivering the full result, end without a separate acknowledgment.",
 	}
 }
 
@@ -544,11 +616,13 @@ func (turn *workTicketTurn) deliverOrdinary(ctx context.Context, ticket models.W
 		return "", err
 	}
 	if target.ExecutionID != turn.binding.ExecutionID {
-		release, err := chatstorage.AcquireReferences(turn.storageRoot, target.WorkChatID)
-		if err != nil {
-			return "", err
+		if !turn.recoveringSource || target.WorkChatID != turn.binding.WorkChatID {
+			release, err := chatstorage.AcquireReferences(turn.storageRoot, target.WorkChatID)
+			if err != nil {
+				return "", err
+			}
+			defer release()
 		}
-		defer release()
 		if err := turn.tickets.PublishOriginReplyForExecution(ctx, turn.binding.ExecutionID, turn.journal.AppendExecutionFacts); err != nil {
 			return "", err
 		}

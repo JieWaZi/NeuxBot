@@ -11,6 +11,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -40,7 +41,7 @@ type CreateWaker struct {
 // Path 返回创建伙伴接口路径。
 func (c *CreateWaker) Path() string { return "" }
 
-// Output 先持久化伙伴，再接纳建档对话。
+// Output 保存伙伴与主会话，首条消息到达后再启动建档。
 func (c *CreateWaker) Output(ctx *gin.Context) (interface{}, error) {
 	body := c.Body
 	body.Name = util.NormalizeName(body.Name)
@@ -91,12 +92,16 @@ func (c *CreateWaker) Output(ctx *gin.Context) (interface{}, error) {
 			WorkStyle:         []string{},
 			WorkMethods:       []profile.WorkMethod{},
 		}
-		return global.WakerControllerManager.Create(tx, waker)
+		if err := global.WakerControllerManager.Create(tx, waker); err != nil {
+			return err
+		}
+		_, err = global.MainConversationService.ReserveExactWork(tx, "waker", id, id, mainconversation.DefaultWorkScope, waker.OnboardingChatID)
+		return err
 	})
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
-	return startWakerOnboarding(ctx, waker, false), nil
+	return WakerOnboardingResponse{WakerID: waker.ID}, nil
 }
 
 func normalizeDefaultModel(input *models.WakerDefaultModel) (*models.WakerDefaultModel, error) {

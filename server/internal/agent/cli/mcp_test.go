@@ -31,10 +31,20 @@ func TestMCPBridgeStartsBeforeAdmissionWithoutEnablingCalls(t *testing.T) {
 			}
 			return nil
 		},
-		Bindings: []capability.Binding{{Operation: "workflow.source.get", Call: func(context.Context, capability.Request) (capability.Result, error) {
-			calls.Add(1)
-			return capability.Result{Data: map[string]any{"workflowId": "bound", "source": "draft"}}, nil
-		}}},
+		Bindings: []capability.Binding{
+			{Operation: "workflow.source.get", Call: func(context.Context, capability.Request) (capability.Result, error) {
+				calls.Add(1)
+				return capability.Result{Data: map[string]any{"workflowId": "bound", "source": "draft"}}, nil
+			}},
+			{Operation: constants.WorkTicketReportOperation,
+				Call: func(context.Context, capability.Request) (capability.Result, error) {
+					return capability.Result{}, nil
+				},
+				Receipt: func(context.Context, string) (capability.Result, error) {
+					return capability.Result{}, nil
+				},
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -73,14 +83,20 @@ func TestMCPBridgeStartsBeforeAdmissionWithoutEnablingCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	found, foundReport := false, false
 	for _, tool := range listing.Tools {
 		found = found || tool.Name == "workflow_source_get"
+		if tool.Name == "work_tickets_report" {
+			foundReport = true
+			if tool.Title != tool.Name || tool.Annotations == nil || tool.Annotations.ReadOnlyHint {
+				t.Fatalf("native approval identity or report mutation annotation lost: %+v", tool)
+			}
+		}
 		if tool.Name == "workflow_source_save" {
 			t.Fatal("bootstrap exposed an unbound operation")
 		}
 	}
-	if !found {
+	if !found || !foundReport {
 		t.Fatal("prepared operation missing from MCP tool index")
 	}
 	call := func(name string) *mcp.CallToolResult {

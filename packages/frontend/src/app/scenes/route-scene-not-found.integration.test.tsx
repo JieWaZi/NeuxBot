@@ -223,8 +223,8 @@ describe("页面主记录不存在时的 Scene 标签", () => {
     ],
     [
       "/wakers/w1/projects/p1",
-      getProjectQueryKey({ path: { wakerId: "w1", projectId: "p1" } }),
-      "/api/v1/wakers/w1/projects/p1",
+      getProjectQueryKey({ path: { projectId: "p1" } }),
+      "/api/v1/projects/p1",
     ],
     [
       "/wakers/w1/skills/s1",
@@ -283,8 +283,8 @@ describe("页面主记录不存在时的 Scene 标签", () => {
     const { queryClient, rerender } = renderScene("/wakers/w1/projects/p1");
     await fetchRecord(
       queryClient,
-      getProjectQueryKey({ path: { wakerId: "w1", projectId: "p1" } }),
-      "/api/v1/wakers/w1/projects/p1",
+      getProjectQueryKey({ path: { projectId: "p1" } }),
+      "/api/v1/projects/p1",
     );
     rerender("/chats/c1");
     expect(
@@ -356,8 +356,8 @@ describe("页面主记录不存在时的 Scene 标签", () => {
     const { queryClient } = renderScene("/automatic-tasks/a1");
     await fetchRecord(
       queryClient,
-      getProjectQueryKey({ path: { wakerId: "w1", projectId: "p1" } }),
-      "/api/v1/wakers/w1/projects/p1",
+      getProjectQueryKey({ path: { projectId: "p1" } }),
+      "/api/v1/projects/p1",
     );
     expect(screen.getByRole("tab")).not.toHaveAttribute("aria-description");
   });

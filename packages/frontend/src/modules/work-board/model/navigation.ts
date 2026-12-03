@@ -4,6 +4,7 @@ import { mainConversationHref } from "@/shared/lib/main-conversation-navigation"
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention as Attention } from "@/shared/api/generated/types.gen";
 
 export function workEntryHref(entry: Entry, result = false) {
+  if (entry.ownerKind === "team_thread") return "/work-board";
   if (entry.ownerKind === "main_conversation") {
     const owner = mainConversationWorkOwner(entry);
     return owner
@@ -23,10 +24,11 @@ export function workEntryHref(entry: Entry, result = false) {
       params.set("message", entry.firstUnreadMessageID);
     return `/workflows/${entry.workflowId}?${params}`;
   }
-  const base =
-    entry.ownerKind === "team_thread"
-      ? `/teams/${entry.channelId}/threads/${entry.ownerId}`
-      : chatHref(entry.chatId ?? entry.ownerId ?? "", entry.wakerId ?? "");
+  const base = chatHref(
+    entry.chatId ?? entry.ownerId ?? "",
+    entry.wakerId ?? "",
+    entry.channelId,
+  );
   const id = result ? entry.firstUnreadMessageID : undefined;
   return id
     ? `${base}${base.includes("?") ? "&" : "?"}message=${encodeURIComponent(id)}`
@@ -34,16 +36,22 @@ export function workEntryHref(entry: Entry, result = false) {
 }
 
 export function mainConversationWorkOwner(
-  entry: Pick<Entry, "ownerKind" | "channelId" | "wakerId">,
+  entry: Pick<Entry, "ownerKind" | "channelId" | "wakerId" | "conversationId">,
 ) {
   if (entry.ownerKind !== "main_conversation") return;
-  if (entry.channelId) return { kind: "team" as const, id: entry.channelId };
+  if (entry.channelId)
+    return {
+      kind: "team" as const,
+      id: entry.channelId,
+      ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
+    };
   if (entry.wakerId) return { kind: "waker" as const, id: entry.wakerId };
 }
 
 export type WorkAttentionTarget = Attention;
 
 export function workAttentionHref(entry: WorkAttentionTarget) {
+  if (entry.ownerKind === "team_thread") return "/work-board?mode=action";
   const request = entry.requestId ?? entry.id ?? "";
   if (entry.ownerKind === "main_conversation") {
     const owner = mainConversationWorkOwner(entry);
@@ -69,18 +77,5 @@ export function workAttentionHref(entry: WorkAttentionTarget) {
     if (entry.instanceId) params.set("instance", entry.instanceId);
     return `/workflows/${entry.workflowId}/runs/${entry.runId}?${params}`;
   }
-  if (entry.ownerKind === "team_thread") {
-    const params = new URLSearchParams();
-    if (entry.taskId && entry.kind === "review") {
-      params.set("task", entry.taskId);
-      if (entry.requestFence != null)
-        params.set("fence", String(entry.requestFence));
-    } else {
-      if (entry.wakerId) params.set("wakerId", entry.wakerId);
-      if (entry.chatId) params.set("requestChat", entry.chatId);
-      if (request) params.set("request", request);
-    }
-    return `/teams/${entry.channelId}/threads/${entry.ownerId}?${params}`;
-  }
-  return `${chatHref(entry.chatId ?? "", entry.wakerId ?? "")}&request=${encodeURIComponent(request)}`;
+  return `${chatHref(entry.chatId ?? "", entry.wakerId ?? "", entry.channelId)}&request=${encodeURIComponent(request)}`;
 }

@@ -17,7 +17,7 @@ describe("AppModuleRail", () => {
     render(<AppModuleRail activeModule="resources" onNavigate={onNavigate} />);
     const rail = screen.getByRole("navigation", { name: "模块导航" });
     for (const [label, id] of [
-      ["伙伴", "partners"],
+      ["聊天", "partners"],
       ["用量统计", "usage"],
       ["自动任务", "automatic-tasks"],
       ["资源库", "resources"],
@@ -37,7 +37,7 @@ describe("AppModuleRail", () => {
       within(rail)
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["伙伴", "用量统计", "自动任务", "更多模块", "资源库", "设置"]);
+    ).toEqual(["聊天", "用量统计", "自动任务", "更多模块", "资源库", "设置"]);
     expect(
       within(rail).getByRole("button", { name: "资源库" }).parentElement,
     ).toBe(within(rail).getByRole("button", { name: "设置" }).parentElement);

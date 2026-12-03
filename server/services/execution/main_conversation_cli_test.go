@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shrewx/ginx/pkg/conf"
 	"github.com/shrewx/ginx/pkg/dbhelper"
 )
@@ -159,7 +161,8 @@ func TestBoundConversationCLICommitsIndependentMessagesAndReplaysTheirReceipts(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := publisher.AdmitUser(ctx, "waker", "other", "another-person", "outside this conversation", "", foreign.WorkChatID, "", "", "", "", func(context.Context) error { return nil }); err != nil {
+	foreignInput, err := publisher.AdmitUser(ctx, "waker", "other", "another-person", "outside this conversation", "", foreign.WorkChatID, "", "", "", "", func(context.Context) error { return nil })
+	if err != nil {
 		t.Fatal(err)
 	}
 	latest := run("", "conversations", "messages", "list", "--limit", "2").Data.(map[string]any)
@@ -180,6 +183,62 @@ func TestBoundConversationCLICommitsIndependentMessagesAndReplaysTheirReceipts(t
 			default:
 				t.Errorf("private message metadata leaked in history: %s", key)
 			}
+		}
+	}
+	// 整条正文在 JSON 转义后超过 4 MiB，且分段位置会遇到多字节字符。
+	large := strings.Repeat("<&🧭\n", 310_000)
+	largePost, _, err := publisher.PublishWithReceipt(ctx, work.WorkChatID, "execution", "large-post", large, inbound.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded := run("", "conversations", "messages", "list", "--limit", "100").Data.(map[string]any)
+	boundedRows := bounded["messages"].([]any)
+	if len(boundedRows) == 0 {
+		t.Fatal("large history returned an empty page")
+	}
+	largeRow := boundedRows[len(boundedRows)-1].(map[string]any)
+	offset, ok := largeRow["nextContentOffset"].(float64)
+	if !ok || largeRow["id"] != largePost.ID || largeRow["content"] != large[:int(offset)] {
+		t.Fatalf("wrong initial chunk: id=%v, offset=%v", largeRow["id"], offset)
+	}
+	tail := run("", "conversations", "messages", "get", "--message-id", largePost.ID, "--content-offset", strconv.Itoa(int(offset))).Data.(map[string]any)
+	next := int(tail["nextContentOffset"].(float64))
+	if tail["content"] != large[int(offset):next] {
+		t.Fatal("CLI continuation changed the message bytes")
+	}
+	run("ChatMessageNotFound", "conversations", "messages", "get", "--message-id", foreignInput.ID)
+	run("AgentInputInvalid", "conversations", "messages", "get", "--message-id", largePost.ID, "--content-offset", "3")
+
+	bridgeContext, cancel := context.WithCancel(ctx)
+	defer cancel()
+	bridge, peer := net.Pipe()
+	defer bridge.Close()
+	defer peer.Close()
+	go cli.Execute(bridgeContext, []string{"mcp", "serve", "--context", contextFile}, cli.IO{In: bridge, Out: bridge})
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "history-test", Version: "1"}, nil)
+	session, err := mcpClient.Connect(ctx, &mcp.IOTransport{Reader: peer, Writer: peer}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	mcpArgs := map[string]map[string]any{
+		"conversations_messages_list": {"limit": 100},
+		"conversations_messages_get":  {"messageId": largePost.ID, "contentOffset": offset},
+	}
+	for name, expected := range map[string]map[string]any{"conversations_messages_list": bounded, "conversations_messages_get": tail} {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: mcpArgs[name]})
+		if err != nil || result.IsError {
+			t.Fatalf("MCP %s failed: %v", name, err)
+		}
+		wire, _ := json.Marshal(result.StructuredContent)
+		var response capability.Response
+		if err := json.Unmarshal(wire, &response); err != nil {
+			t.Fatal(err)
+		}
+		want, _ := json.Marshal(expected)
+		got, _ := json.Marshal(response.Data)
+		if !response.OK || !bytes.Equal(want, got) || len(wire) > constants.AgentCLIRequestMaximumBytes {
+			t.Fatalf("MCP %s returned different bounded data", name)
 		}
 	}
 	finish()

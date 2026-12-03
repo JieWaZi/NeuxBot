@@ -3,8 +3,7 @@ package channels
 import (
 	"strings"
 
-	"github.com/JieWaZi/NeuxBot/server/apis/uploads"
-	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	channelservice "github.com/JieWaZi/NeuxBot/server/services/channel"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/gin-gonic/gin"
@@ -45,23 +44,7 @@ func (s *SendChannelMessage) Path() string {
 	return "/:channelId/threads/:threadId/messages"
 }
 
-// Output 复用原团队对话和成员 Chat 上下文路由用户输入。
-// [MessageAttachmentInvalid][40000000017][消息附件不合法或不可读取]
-// [ChatReplyTargetUnavailable][40400007202][当前对话中没有可引用的这条消息]
-func (s *SendChannelMessage) Output(ctx *gin.Context) (interface{}, error) {
-	if _, err := channelThread(ctx, s.ChannelID, s.ThreadID); err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	result, err := global.ChannelService.SubmitMessage(ctx, channelservice.SubmitMessageInput{Continue: &channelservice.SendMessageInput{
-		ThreadID:       s.ThreadID,
-		MentionWakerID: s.Body.MentionWakerID,
-		Input:          s.Body.workInput(),
-		ClaimAttachments: func(input *execution.WorkInput) (func(bool), error) {
-			return uploads.ClaimWork(ctx, input)
-		},
-	}})
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	return *result.Message, nil
+// Output 拒绝旧团队线程发送，团队普通对话通过标准 Chat 接纳。
+func (*SendChannelMessage) Output(*gin.Context) (interface{}, error) {
+	return channelservice.SendMessageResult{}, ginx.WithStack(status_error.AgentOperationForbidden)
 }

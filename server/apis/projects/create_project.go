@@ -14,8 +14,8 @@ import (
 // 创建项目
 type CreateProject struct {
 	ginx.MethodPost
-	// 伙伴标识
-	WakerID string `in:"path" name:"wakerId" validate:"required"`
+	// 同时选用项目的伙伴标识
+	SelectionWakerID string `in:"query" name:"selectionWakerId" validate:"max=32"`
 	// 请求体
 	Body ProjectInput `in:"body"`
 }
@@ -39,11 +39,8 @@ func (c *CreateProject) Validate(*gin.Context) error {
 	return nil
 }
 
-// Output 原子创建项目与目录关联后返回新项目标识。
+// Output 原子创建项目、目录关联与可选的伙伴选用关系。
 func (c *CreateProject) Output(ctx *gin.Context) (interface{}, error) {
-	if _, err := global.WakerControllerManager.Get(ctx, c.WakerID); err != nil {
-		return nil, ginx.WithStack(err)
-	}
 	directories, err := resolveProjectDirectories(c.Body)
 	if err != nil {
 		return nil, ginx.WithStack(err)
@@ -51,7 +48,7 @@ func (c *CreateProject) Output(ctx *gin.Context) (interface{}, error) {
 	now := time.Now().UnixMilli()
 	project := models.Project{
 		ID:        util.New(),
-		WakerID:   c.WakerID,
+		Shared:    c.Body.Shared,
 		Name:      c.Body.Name,
 		Brief:     c.Body.Brief,
 		CreatedAt: now,
@@ -59,6 +56,11 @@ func (c *CreateProject) Output(ctx *gin.Context) (interface{}, error) {
 	}
 	run := func() error {
 		return global.TransactionControllerManager.Transaction(ctx, func(transactionContext context.Context) error {
+			if c.SelectionWakerID != "" {
+				if _, err := global.WakerControllerManager.Get(transactionContext, c.SelectionWakerID); err != nil {
+					return err
+				}
+			}
 			for index := range directories {
 				directories[index].Source.CreatedAt = now
 				directories[index].Source.UpdatedAt = now
@@ -78,6 +80,9 @@ func (c *CreateProject) Output(ctx *gin.Context) (interface{}, error) {
 				directories,
 			); err != nil {
 				return err
+			}
+			if c.SelectionWakerID != "" {
+				return global.ProjectControllerManager.SetSelected(transactionContext, c.SelectionWakerID, project.ID, true)
 			}
 			return nil
 		})

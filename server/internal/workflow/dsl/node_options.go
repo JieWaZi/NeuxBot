@@ -2,12 +2,26 @@ package dsl
 
 import (
 	"math"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/parser"
 )
+
+// WorkerTeamID 返回已声明的团队 worker 目标；其他目标返回空值。
+func WorkerTeamID(options map[string]any) string {
+	resolve, _ := options["resolve"].(map[string]any)
+	if resolve["kind"] != "team" {
+		return ""
+	}
+	id, _ := resolve["teamId"].(string)
+	if strings.TrimSpace(id) != id {
+		return ""
+	}
+	return id
+}
 
 func (c *compiler) validateNodeOptions(node ast.Node, kind string, opts map[string]any) {
 	allowed := map[string]bool{}

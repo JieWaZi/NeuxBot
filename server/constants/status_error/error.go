@@ -319,9 +319,15 @@ const (
 	// @errZH 操作已取消
 	// @errEN operation canceled
 	OperationCanceled StatusError = http.StatusRequestTimeout*1e8 + iota + 1
-	// @errZH 操作等待超时
-	// @errEN operation timed out
+	// @errZH 这次操作超时，暂时无法确认结果。请先查看是否已生效，再决定是否重试。
+	// @errEN This operation timed out and its result is unconfirmed. Check whether it took effect before trying again.
 	OperationTimeout
+	// @errZH 智能体准备对话超时，这条消息还没交给智能体。请重试一次。如果仍然超时，请在「设置 → 智能体」检查所选智能体是否能正常启动。
+	// @errEN The agent took too long to prepare the conversation. Your message has not reached the agent. Retry once. If it times out again, check that the selected agent can start in Settings → Agents.
+	RuntimeSessionPreparationTimeout
+	// @errZH 智能体已收到消息，但在时限内没有返回完整回复。请先查看这轮已有的消息和工作记录，再决定是否重试。
+	// @errEN The agent received your message but did not return a complete reply in time. Check this turn's messages and work log before trying again.
+	RuntimeResponseTimeout
 )
 
 const (
@@ -414,8 +420,8 @@ const (
 	// @errZH 当前对话已有运行中的执行
 	// @errEN chat already has an active execution
 	ChatHasActiveExecution
-	// @errZH 当前伙伴下已存在同名项目
-	// @errEN project name already exists for this waker
+	// @errZH 此项目列表已有同名项目
+	// @errEN project name already exists in this list
 	ProjectNameConflict
 	// @errZH 当前范围内已存在同名技能
 	// @errEN skill name already exists in this scope
@@ -543,8 +549,8 @@ const (
 	// @errZH 智能体返回了无法识别的响应，请重试或更新应用
 	// @errEN the agent returned an unexpected response; try again or update the app
 	RuntimeProtocolIncompatible
-	// @errZH 智能体长时间未响应，请稍后重试
-	// @errEN the agent has not responded for a long time; try again later
+	// @errZH 智能体长时间没有更新进度。请先查看这轮已有的消息和工作记录，再决定是否重试。
+	// @errEN The agent stopped reporting progress. Check this turn's messages and work log before trying again.
 	RuntimeInactivityTimeout
 	// @errZH 对话权威日志内容已损坏或不兼容
 	// @errEN authoritative chat log is corrupted or incompatible
@@ -636,11 +642,11 @@ const (
 	// @errZH 智能体会话已失效，请新建对话后继续
 	// @errEN the agent session is no longer available; start a new chat to continue
 	RuntimeSessionNotFound
-	// @errZH 所选智能体需要重新登录，请前往账号设置登录
-	// @errEN the selected agent requires signing in again; open account settings to sign in
+	// @errZH 当前账号需要重新登录。请打开所选智能体的账号设置，重新登录后再发送。
+	// @errEN Your current account needs to be signed in again. Open the selected agent's account settings, sign in, then resend your message.
 	RuntimeAuthRequired
-	// @errZH {{if .ModelUnavailable}}当前账号无法使用所选模型{{else}}智能体执行失败{{end}}
-	// @errEN {{if .ModelUnavailable}}the selected model is unavailable to the current account{{else}}agent execution failed{{end}}
+	// @errZH {{if .ModelUnavailable}}当前账号无法使用所选模型。请在输入框旁的模型菜单中选择可用模型，再重试。{{else}}智能体未完成这轮处理。请先查看这轮是否已有回复或执行结果，确认后再决定是否重试。{{end}}
+	// @errEN {{if .ModelUnavailable}}Your current account cannot use the selected model. Choose an available model next to the message box and try again.{{else}}The agent could not finish this turn. Check for an existing reply or work result before trying again.{{end}}
 	RuntimeExecutionFailed
 
 	// @errZH 无法读取或保存 AI 账号凭据
@@ -658,14 +664,14 @@ const (
 	// @errZH 执行事件未能完整交付，请先检查执行结果
 	// @errEN execution events could not be fully delivered; check the execution result before continuing
 	RuntimeEventQueueOverflow
-	// @errZH 当前额度已用尽，请切换模型或等待额度恢复后重试
-	// @errEN current quota is exhausted; switch models or wait for the quota to reset
+	// @errZH 当前账号的模型额度已用尽。请等额度恢复，或在模型菜单中切换到仍有额度的账号再试。
+	// @errEN This account has used up its model quota. Wait for it to reset, or switch to an account with quota remaining in the model menu and try again.
 	RuntimeQuotaExhausted
-	// @errZH 请求过于频繁，请稍后重试
-	// @errEN too many requests; try again later
+	// @errZH 模型服务暂时限制了请求频率。请等一会儿，再重试一次。
+	// @errEN The model service is temporarily limiting requests. Wait a moment, then try again once.
 	RuntimeRateLimited
-	// @errZH 无法切换到所选模型，请重新选择模型后重试
-	// @errEN the selected model could not be applied; select a model again and retry
+	// @errZH 当前智能体无法使用所选模型。请在输入框旁的模型菜单中换一个可用模型，再重试。
+	// @errEN This agent could not use the selected model. Choose an available model next to the message box and try again.
 	RuntimeModelSelectionFailed
 	// @errZH 无法新建智能体会话，请重试
 	// @errEN the agent could not start a new session; try again
@@ -673,6 +679,15 @@ const (
 	// @errZH 无法恢复已有的智能体会话，请重试
 	// @errEN the agent could not restore the existing session; try again
 	RuntimeSessionRestoreFailed
+)
+
+const (
+	// @errZH 智能体已结束这轮执行，结果未能回传。请先查看工作记录里的已有内容，再决定是否重试。
+	// @errEN The agent finished this run, but the result could not be delivered. Check the work record before deciding whether to retry.
+	ConversationReplyDeliveryFailed StatusError = http.StatusInternalServerError*1e8 + 9201
+	// @errZH 无法确认上一条消息是否被智能体接收。请先查看工作记录。你可以继续发送新消息。
+	// @errEN The agent did not confirm the previous message. Check the work record. You can continue sending new messages.
+	ConversationInputUnconfirmed StatusError = http.StatusInternalServerError*1e8 + 9202
 )
 
 const (
@@ -691,6 +706,18 @@ const (
 	// @errZH MCP 连接测试失败，继续使用原配置
 	// @errEN MCP connection test failed. Using the previous configuration.
 	MCPConnectorProbeFailed
+	// @errZH 无法连接模型服务。请检查网络，使用代理时也检查代理连接。若不确定消息是否已发出，请先查看对话记录。
+	// @errEN Could not connect to the model service. Check your internet connection and your proxy if you use one. If delivery is uncertain, check the conversation first.
+	RuntimeNetworkError
+	// @errZH 模型服务暂时不可用。请稍后重试，或在模型菜单中切换到其他可用服务。
+	// @errEN The model service is temporarily unavailable. Try again later or choose another available service in the model menu.
+	RuntimeUpstreamUnavailable
+)
+
+const (
+	// @errZH 当前对话已超过所选模型的上下文上限，请缩短输入或新建对话
+	// @errEN The conversation exceeds the selected model's context limit. Shorten the input or start a new chat.
+	RuntimeContextTooLarge StatusError = http.StatusUnprocessableEntity*1e8 + 9401
 )
 
 const (
@@ -909,6 +936,10 @@ const (
 	// @errZH 这轮执行已无权更新工单
 	// @errEN this execution can no longer update the work ticket
 	WorkTicketAttemptUnavailable StatusError = http.StatusConflict*1e8 + 7212
+
+	// @errZH 请先在工单的工作会话中结束受托或已移交的工作，再删除此对话
+	// @errEN finish or stop the delegated or transferred work in its work conversation before deleting this conversation
+	TeamConversationLinkedWorkActive StatusError = http.StatusConflict*1e8 + 7213
 )
 
 const (

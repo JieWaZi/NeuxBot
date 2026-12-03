@@ -208,6 +208,8 @@ type Group struct {
 
 // ProgramBundle 包含主流程和独立 callback 程序。
 type ProgramBundle struct {
+	// StructuredConclusion 标识此版本通过结构化运行结果表达定时检查无变化。
+	StructuredConclusion bool `json:"structuredConclusion,omitempty"`
 	// Scripts 保存当前不可变版本的完整静态脚本字节。
 	Scripts map[string]ScriptDefinition `json:"scripts,omitempty"`
 	// Version 是序列化指令格式版本。

@@ -13,9 +13,72 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
+	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/shrewx/ginx/pkg/conf"
 	"github.com/shrewx/ginx/pkg/dbhelper"
 )
+
+type trackedEventReceiptChats struct {
+	// Chats 优先复用测试的原生首发权威读取。
+	configurationAdmissionChats
+}
+
+func (b trackedEventReceiptChats) ReadSubmission(ctx context.Context, chatID, submissionID string) (*models.Execution, error) {
+	initial, err := b.ReadInitialExecution(ctx, chatID)
+	if err != nil || initial.InitialExecution == nil || initial.InitialExecution.SubmissionID != submissionID {
+		return nil, err
+	}
+	return initial.InitialExecution, nil
+}
+
+func TestTrackedTeamEventRecoversOriginalWorkReceipt(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	database, err := dbhelper.NewDB(conf.DB{Type: conf.Sqlite, DBName: filepath.Join(root, "tracked-event.db"), Migrate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, err := database.DB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sql.Close() })
+	tasks := controllers.NewAutomaticTaskController(database.DB)
+	run := models.AutomaticRun{
+		ID: "event-run", TaskID: "rule", WakerID: "actual-lead", OccurrenceKey: "opened:42", ExecutionID: "initial-execution",
+		Admission: constants.AutomaticRunAdmissionPending, Source: constants.AutomaticRunSourceEvent,
+		SourceEvent: &eventsource.Event{ID: "opened:42"},
+		Configuration: models.AutomaticTaskConfiguration{
+			ChannelID: "tracked-team", Event: &eventsource.Config{TrackDiscussion: true},
+			ReportDestination: constants.AutomaticReportDestinationMainConversation,
+		},
+	}
+	if err := tasks.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	chatID := EventRunChatID(run)
+	chats := trackedEventReceiptChats{configurationAdmissionChats{executions: &configurationAdmissionExecutions{
+		states: map[string]chat.InitialExecutionState{chatID: {
+			Chat: models.Chat{ID: chatID, WakerID: "actual-lead"},
+			InitialExecution: &models.Execution{ID: run.ExecutionID, ChatID: chatID, AutomaticRunID: run.ID,
+				SubmissionID: run.ID, Status: constants.ExecutionStatusRunning},
+		}},
+	}}}
+	service := New(Config{Tasks: tasks, ManagedFilesDirectory: root, Chats: chats,
+		BindEventWork: func(_ context.Context, _ models.AutomaticRun, intent execution.WorkIntent) (execution.WorkIntent, error) {
+			t.Fatal("reconciliation tried to dispatch a new Worker")
+			return intent, nil
+		},
+	})
+	if err := service.ReconcileRun(ctx, &run); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := tasks.GetRun(ctx, run.ID)
+	if err != nil || stored.Admission != constants.AutomaticRunAdmissionAccepted || stored.ChatID != chatID ||
+		stored.WakerID != "actual-lead" || stored.ThreadID != "" {
+		t.Fatalf("accepted event did not recover the original team work source: %+v, %v", stored, err)
+	}
+}
 
 func TestEventTopicSerializesPendingEvaluationAndCancellation(t *testing.T) {
 	entered := make(chan string, 2)

@@ -98,21 +98,25 @@ export function NodeInspector({
           ? original.prompt
           : draft.prompt,
       // 只保留实际编辑的键，后台修订的其他执行字段继续随权威版本更新。
-      resolve: changedTarget
-        ? original.resolve
-        : Object.fromEntries(
-            [
-              ...new Set([
-                ...Object.keys(original.resolve),
-                ...Object.keys(draft.resolve),
-              ]),
-            ].map((key) => [
-              key,
-              draft.resolve[key] === baseline.values.resolve[key]
-                ? original.resolve[key]
-                : draft.resolve[key],
-            ]),
-          ),
+      resolve:
+        changedTarget || sameResolve(draft.resolve, baseline.values.resolve)
+          ? original.resolve
+          : draft.resolve.kind !== baseline.values.resolve.kind ||
+              original.resolve.kind !== baseline.values.resolve.kind
+            ? draft.resolve
+            : Object.fromEntries(
+                [
+                  ...new Set([
+                    ...Object.keys(original.resolve),
+                    ...Object.keys(draft.resolve),
+                  ]),
+                ].map((key) => [
+                  key,
+                  draft.resolve[key] === baseline.values.resolve[key]
+                    ? original.resolve[key]
+                    : draft.resolve[key],
+                ]),
+              ),
     });
     setBaseline({ revisionId, identity, values: original });
     setSaved(false);
@@ -142,21 +146,35 @@ export function NodeInspector({
     draft.label !== baseline.values.label ||
     draft.prompt !== baseline.values.prompt ||
     !sameResolve(draft.resolve, baseline.values.resolve);
+  const targetField = draft.resolve.kind === "team" ? "teamId" : "wakerId";
+  const targetValid =
+    node?.kind !== "worker" || Boolean(draft.resolve[targetField]);
   const change = (patch: Partial<typeof draft>) => {
     setDraft({ ...draft, ...patch });
     setSaved(false);
   };
   const save = async () => {
-    if (readOnly || configure.pending || !dirty || !draft.label.trim()) return;
+    if (
+      readOnly ||
+      configure.pending ||
+      !dirty ||
+      !draft.label.trim() ||
+      !targetValid
+    )
+      return;
     const submitted = { ...draft, label: draft.label.trim() };
     const editingContext = context.current;
     const fields: Record<string, unknown> = {};
     if (submitted.label !== baseline.values.label)
       fields[node ? "label" : "title"] = submitted.label;
     if (node?.kind === "worker") {
-      for (const [key, value] of Object.entries(submitted.resolve)) {
-        if (value !== baseline.values.resolve[key])
-          fields[`resolve.${key}`] = value;
+      if (submitted.resolve.kind !== baseline.values.resolve.kind) {
+        fields.resolve = submitted.resolve;
+      } else {
+        for (const [key, value] of Object.entries(submitted.resolve)) {
+          if (value !== baseline.values.resolve[key])
+            fields[`resolve.${key}`] = value;
+        }
       }
     }
     if (
@@ -288,7 +306,9 @@ export function NodeInspector({
           <Button
             type="submit"
             form={formId}
-            disabled={configure.pending || !dirty || !draft.label.trim()}
+            disabled={
+              configure.pending || !dirty || !draft.label.trim() || !targetValid
+            }
           >
             {t(configure.pending ? "saving" : "save")}
           </Button>

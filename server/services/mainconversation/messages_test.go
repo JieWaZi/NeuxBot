@@ -226,6 +226,55 @@ func TestMainReportReusesOnlyPublicationFromTheSameExecution(t *testing.T) {
 	}
 }
 
+func TestTransferredReportUsesCurrentDefaultInput(t *testing.T) {
+	ctx := t.Context()
+	service, wakers, _, _, _ := newTestService(t)
+	for _, id := range []string{"requester", "receiver"} {
+		if err := wakers.Create(ctx, models.Waker{ID: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	origin, err := service.Ensure(ctx, "waker", "requester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldWork, err := service.ReserveWork(ctx, "waker", "requester", "requester", "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := service.AdmitUser(ctx, "waker", "requester", "original", "检查结果", "", oldWork.WorkChatID, "original-turn", "", "", "", func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := service.ReserveWork(ctx, "waker", "receiver", "receiver", "transferred")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := models.WorkTicket{ID: root.ID, Transferred: true, OriginKind: constants.WorkTicketOriginMain, OriginID: origin.ID,
+		OwnerKind: "waker", OwnerID: "receiver", OwnerWakerID: "receiver", WorkChatID: work.WorkChatID, CurrentExecutionID: "continued"}
+	input, err := service.AdmitTransferredUser(ctx, origin, ticket, models.MainConversationMessage{
+		AdmissionSubmissionID: "continue", Content: "补充今日数据", ReplyToMessageID: root.ID,
+		SourceChatID: work.WorkChatID, SourceExecutionID: "continued", SourceReadOnly: true, DefaultConversation: true,
+	}, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range 2 {
+		message, replay, err := service.PublishTransferredWorkReport(ctx, ticket, "continued", "report", "数据已补充", input.ID)
+		if err != nil || replay != (index == 1) || message.ReplyToMessageID != input.ID || !message.DefaultConversation {
+			t.Fatalf("expected one actual reply to the current input: %+v, replay=%t, error=%v", message, replay, err)
+		}
+	}
+	public, _, err := service.Messages(ctx, origin.ID, 0, 10)
+	if err != nil || len(public) != 2 || public[1].ID != "report" {
+		t.Fatalf("public view should keep the report and hide the private input: %+v, %v", public, err)
+	}
+	private, _, err := service.Messages(ctx, origin.ID, 0, 10, true)
+	if err != nil || len(private) != 2 || private[0].ID != input.ID || private[1].ID != "report" {
+		t.Fatalf("default view lost its input or reply: %+v, %v", private, err)
+	}
+}
+
 func TestConcurrentMainAndCommittedChanges(t *testing.T) {
 	service, wakers, _, _, hub := newTestService(t)
 	ctx := context.Background()

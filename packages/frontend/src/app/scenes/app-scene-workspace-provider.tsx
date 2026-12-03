@@ -30,6 +30,10 @@ import {
   unsentChatSceneForOwner,
 } from "../layout/entity-navigation-history";
 import { useRouteSceneNotFound } from "./route-scene-not-found";
+import {
+  withChatPanelOwner,
+  type ChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
 
 export function AppSceneWorkspaceProvider({
   children,
@@ -65,6 +69,7 @@ export function AppSceneWorkspaceProvider({
       newWaker: t("partnerNavigation.createWaker"),
       page: t("sceneTabs.page"),
       partner: t("sceneTabs.partner"),
+      partnerOverview: t("partnerNavigation.sections.overview"),
       settings: t("sceneTabs.settings"),
       team: t("sceneTabs.team"),
       teamChat: t("sceneTabs.teamChat"),
@@ -131,13 +136,17 @@ export function AppSceneWorkspaceProvider({
   }, [navigationKey, navigationType, pathname, routeScene, search]);
 
   const navigateToScene = useCallback(
-    (target: AppSceneTab | undefined, tabs: readonly AppSceneTab[]) => {
+    (
+      target: AppSceneTab | undefined,
+      tabs: readonly AppSceneTab[],
+      chatPanelOwner?: ChatPanelOwner,
+    ) => {
       if (!target?.href) return;
       const owner =
         target.kind === "workspace"
           ? tabs.find((tab) => tab.id === target.ownerTabId)
           : target;
-      const state = owner?.navigationState;
+      const state = withChatPanelOwner(owner?.navigationState, chatPanelOwner);
       if (
         target.href === `${pathname}${search}` &&
         Object.is(state, navigationState)
@@ -191,7 +200,7 @@ export function AppSceneWorkspaceProvider({
           if (contribution)
             contribution.onSelect(contribution.primaryWorkspaceTabId);
         }
-        navigateToScene(target, next.tabs);
+        navigateToScene(target, next.tabs, command.chatPanelOwner);
         return;
       }
 
@@ -210,7 +219,7 @@ export function AppSceneWorkspaceProvider({
             contribution.onSelect(contribution.primaryWorkspaceTabId);
           }
         }
-        navigateToScene(target, next.tabs);
+        navigateToScene(target, next.tabs, command.chatPanelOwner);
         return;
       }
 
@@ -234,7 +243,7 @@ export function AppSceneWorkspaceProvider({
           if (contribution)
             contribution.onSelect(contribution.primaryWorkspaceTabId);
         }
-        navigateToScene(target, next.tabs);
+        navigateToScene(target, next.tabs, command.chatPanelOwner);
       }
 
       if (
@@ -275,20 +284,22 @@ export function AppSceneWorkspaceProvider({
   );
 
   const openNewChat = useCallback(
-    (requestedOwner?: ChatSceneOwner) => {
+    (requestedOwner?: ChatSceneOwner, chatPanelOwner?: ChatPanelOwner) => {
       const contribution = workspaceContributionsRef.current.get(routeScene.id);
       const current = snapshot.tabs.find((tab) => tab.id === routeScene.id);
       const owner =
         requestedOwner ?? contribution?.chatOwner ?? chatOwnerForScene(current);
       const draft = unsentChatSceneForOwner(snapshot.tabs, owner);
       if (draft) {
-        dispatch({ type: "select", tabId: draft.id });
+        dispatch({ type: "select", tabId: draft.id, chatPanelOwner });
         return true;
       }
       if (
         requestedOwner &&
         !sameChatOwner(chatOwnerForScene(current), requestedOwner)
       )
+        return false;
+      if (chatPanelOwner !== undefined && !sameChatOwner(chatPanelOwner, owner))
         return false;
       if (!contribution?.onNewChat) return false;
       contribution.onNewChat();

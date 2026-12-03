@@ -1,3 +1,4 @@
+import { conversationRequest } from "@/shared/lib/main-conversation-navigation";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   resolveMainConversationSourceApproval,
@@ -21,7 +22,8 @@ export function mainConversationSourceRequests(
   workChatId: string,
   chat: NonNullable<GetMainConversationSourceResponse["chat"]>,
 ): ChatRequestSource {
-  const path = { ...subject, workChatId };
+  const request = conversationRequest(subject);
+  const path = { ...request.path, workChatId };
   return {
     chatId: workChatId,
     pendingApprovals: chat.pendingApprovals ?? [],
@@ -29,6 +31,7 @@ export function mainConversationSourceRequests(
     resolveApproval: (_chatId, approvalId, optionId) =>
       resolveMainConversationSourceApproval(
         withLocalErrorSurface({
+          ...request,
           path: { ...path, approvalId },
           body: { optionId },
           throwOnError: true,
@@ -37,6 +40,7 @@ export function mainConversationSourceRequests(
     resolveElicitation: (_chatId, elicitationId, content, declined) =>
       resolveMainConversationSourceElicitation(
         withLocalErrorSurface({
+          ...request,
           path: { ...path, elicitationId },
           body: { content, declined },
           throwOnError: true,
@@ -45,6 +49,7 @@ export function mainConversationSourceRequests(
     onSettled: () => {
       for (const queryKey of [
         mainConversationOptions(subject).queryKey,
+        mainConversationOptions(subject, true).queryKey,
         sourceScopeOptions(subject, workChatId).queryKey,
         sourceHistoryOptions(subject, workChatId).queryKey,
       ]) {

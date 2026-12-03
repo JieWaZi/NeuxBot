@@ -33,6 +33,10 @@ type WakerController interface {
 	Update(ctx context.Context, id string, waker models.Waker) error
 	// UpdateDefaultModel 只更新伙伴用于新对话的默认模型配置。
 	UpdateDefaultModel(ctx context.Context, id string, defaultModel *models.WakerDefaultModel, updatedAt int64) error
+	// UpdateDelegationModels 只更新伙伴的委派模型档位。
+	UpdateDelegationModels(ctx context.Context, id string, delegationModels *models.WakerDelegationModels, updatedAt int64) error
+	// UpdateExecutionPreferences 保存伙伴的执行偏好。
+	UpdateExecutionPreferences(ctx context.Context, waker models.Waker) error
 	// UpdateProfileProjection 更新伙伴的结构化档案展示摘要。
 	UpdateProfileProjection(
 		ctx context.Context,
@@ -42,6 +46,8 @@ type WakerController interface {
 	) error
 	// SetOnboardingInterview 记录未完成伙伴的结构化建档问答位置。
 	SetOnboardingInterview(ctx context.Context, wakerID, chatID string, interview models.WakerOnboardingInterview) error
+	// RebindOnboarding 同时保存待建档伙伴的默认 Chat 和经调用方核对的问答位置。
+	RebindOnboarding(ctx context.Context, waker models.Waker, chatID string) error
 	// CompleteOnboarding 保存展示字段并完成建档。
 	CompleteOnboarding(ctx context.Context, wakerID, chatID string, overview models.Waker) error
 	// ListNavigationGroups 查询导航分组、每组成员和未分组伙伴的当前顺序。
@@ -212,6 +218,28 @@ func (c *wakerController) UpdateDefaultModel(ctx context.Context, id string, def
 	return nil
 }
 
+// UpdateDelegationModels 保存委派档位并发布伙伴变更。
+func (c *wakerController) UpdateDelegationModels(ctx context.Context, id string, delegationModels *models.WakerDelegationModels, updatedAt int64) error {
+	result := controllerDB(ctx, c.db).Model(&models.Waker{}).Where("id = ?", id).
+		Select("delegation_models", "updated_at").Updates(&models.Waker{DelegationModels: delegationModels, UpdatedAt: updatedAt})
+	if result.Error != nil {
+		return databaseError("update_waker_delegation_models", "waker_id="+id, result.Error)
+	}
+	publishCommittedChange(ctx, c.db, "entities", eventsResource("waker", id))
+	return nil
+}
+
+// UpdateExecutionPreferences 只写入参与本次偏好配置的字段。
+func (c *wakerController) UpdateExecutionPreferences(ctx context.Context, waker models.Waker) error {
+	result := controllerDB(ctx, c.db).Model(&models.Waker{}).Where("id = ?", waker.ID).
+		Select("default_permission_level", "busy_input_mode", "auto_renew_default_conversation", "plan_before_long_work", "builtin_memory_disabled", "updated_at").Updates(&waker)
+	if result.Error != nil {
+		return databaseError("update_waker_execution_preferences", "waker_id="+waker.ID, result.Error)
+	}
+	publishCommittedChange(ctx, c.db, "entities", eventsResource("waker", waker.ID))
+	return nil
+}
+
 // UpdateProfileProjection 更新伙伴的结构化档案展示摘要。
 func (c *wakerController) UpdateProfileProjection(
 	ctx context.Context,
@@ -239,6 +267,9 @@ func (c *wakerController) UpdateProfileProjection(
 // Delete 删除伙伴。
 func (c *wakerController) Delete(ctx context.Context, id string) error {
 	db := controllerDB(ctx, c.db)
+	if err := db.Where("waker_id = ?", id).Delete(&models.PartnerProjectSelection{}).Error; err != nil {
+		return databaseError("delete_partner_project_selections", "waker_id="+id, err)
+	}
 	if err := deleteWorkTickets(db, models.WorkTicket{OriginKind: constants.WorkTicketOriginChat, OwnerKind: "waker", OwnerID: id}, id); err != nil {
 		return err
 	}
@@ -283,6 +314,27 @@ func (c *wakerController) SetOnboardingInterview(ctx context.Context, wakerID, c
 	}
 	if result.RowsAffected == 0 {
 		return status_error.WakerOnboardingUnavailable
+	}
+	return nil
+}
+
+// RebindOnboarding 同时保存待建档伙伴的默认 Chat 和经调用方核对的问答位置。
+func (c *wakerController) RebindOnboarding(ctx context.Context, waker models.Waker, chatID string) error {
+	origin := waker.OnboardingChatID
+	if waker.OnboardingInterview != nil && waker.OnboardingInterview.ChatID == "" {
+		interview := *waker.OnboardingInterview
+		interview.ChatID = origin
+		waker.OnboardingInterview = &interview
+	}
+	waker.OnboardingChatID = chatID
+	result := controllerDB(ctx, c.db).Model(&models.Waker{}).
+		Where("id = ? AND onboarding_chat_id = ? AND onboarding_status = ?", waker.ID, origin, constants.WakerOnboardingStatusPending).
+		Select("onboarding_chat_id", "onboarding_interview").UpdateColumns(&waker)
+	if result.Error != nil {
+		return databaseError("rebind_waker_onboarding", "waker_id="+waker.ID, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return status_error.WakerOnboardingStateChanged
 	}
 	return nil
 }

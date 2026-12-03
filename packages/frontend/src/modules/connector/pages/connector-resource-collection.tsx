@@ -1,3 +1,4 @@
+import { InstalledResourceGroup } from "@/modules/settings";
 import { type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -25,23 +26,110 @@ import { ConnectorCard } from "../components/connector-card";
 import { toConnectorSummary } from "../model/connector-view";
 import type { ConnectorSummary } from "../model/types";
 
+function connectorLibraryKey(search: string) {
+  return listLibraryConnectorsQueryKey({
+    query: { query: search, pageSize: 24 },
+  });
+}
+
+export function usePartnerConnectorResources(wakerId: string, search = "") {
+  const active = useRouteSceneActive();
+  const options = listWakerConnectorsOptions(
+    withLocalErrorSurface({ path: { wakerId }, query: { query: search } }),
+  );
+  const installed = useQuery({
+    ...options,
+    enabled: active && Boolean(wakerId),
+  });
+  useQueryEvents({
+    topic: "resources",
+    resource: { kind: "global" },
+    queryKeys: [[...connectorLibraryKey(search), "infinite"], options.queryKey],
+    active,
+  });
+  const connectors = (installed.data ?? []).flatMap(
+    (item) => toConnectorSummary(item) ?? [],
+  );
+  return {
+    ...installed,
+    connectors,
+    installedConnectors: connectors.filter(
+      (connector) => connector.scope !== "built_in",
+    ),
+  };
+}
+
+function useConnectorSwitch(wakerId: string) {
+  const { t } = useTranslation("plugin");
+  const client = useQueryClient();
+  const toggle = useMutation({
+    ...withLocalErrorMutation(setWakerConnectorEnabledMutation()),
+    onSuccess: () => invalidateVisibleConnectorQueries(client),
+  });
+  const toggleError = toggle.error && (
+    <p role="alert" className="text-destructive type-body">
+      {localApiErrorMessage(toggle.error, t("failed"))}
+    </p>
+  );
+  const setEnabled = (connectorId: string, enabled: boolean) =>
+    toggle.mutate({ path: { wakerId, connectorId }, body: { enabled } });
+  return { toggle, toggleError, setEnabled };
+}
+
+export function InstalledConnectorSection({
+  wakerId,
+  installed,
+}: {
+  wakerId: string;
+  installed: ReturnType<typeof usePartnerConnectorResources>;
+}) {
+  const { t } = useTranslation("plugin");
+  const active = useRouteSceneActive();
+  const { toggle, toggleError, setEnabled } = useConnectorSwitch(wakerId);
+  const window = useResourceWindow(installed.installedConnectors, wakerId, 24);
+  return (
+    <InstalledResourceGroup
+      title={t("connectors")}
+      empty={window.visible.length === 0}
+      pending={installed.isPending}
+      refreshing={installed.isFetching}
+      error={installed.error}
+      onRetry={() => void installed.refetch()}
+    >
+      {window.visible.map((connector) => (
+        <ConnectorCard
+          key={connector.id}
+          connector={connector}
+          wakerId={wakerId}
+          headingLevel={4}
+          disabled={toggle.isPending}
+          onEnabledChange={(enabled) => setEnabled(connector.id, enabled)}
+        />
+      ))}
+      {toggleError}
+      <ResourceInfiniteScroll
+        showLoadMoreButton={false}
+        hasMore={active && window.hasMore}
+        onLoadMore={window.loadMore}
+      />
+    </InstalledResourceGroup>
+  );
+}
+
 export function ConnectorResourceCollection({
   wakerId = "",
-  search,
+  search = "",
   filters,
   onInstall,
 }: {
   wakerId?: string;
-  search: string;
-  filters: ReactNode;
-  onInstall: (id: string, name: string) => void;
+  search?: string;
+  filters?: ReactNode;
+  onInstall?: (id: string, name: string) => void;
 }) {
   const { t } = useTranslation("plugin");
   const active = useRouteSceneActive();
-  const client = useQueryClient();
-  const libraryKey = listLibraryConnectorsQueryKey({
-    query: { query: search, pageSize: 24 },
-  });
+  const libraryKey = connectorLibraryKey(search);
   const library = useResourcePages({
     queryKey: libraryKey,
     fetchPage: async (pageNum, signal) => {
@@ -56,37 +144,18 @@ export function ConnectorResourceCollection({
     },
     enabled: active && !wakerId,
   });
-  const installed = useQuery({
-    ...listWakerConnectorsOptions(
-      withLocalErrorSurface({ path: { wakerId }, query: { query: search } }),
-    ),
-    enabled: active && Boolean(wakerId),
-  });
-  useQueryEvents({
-    topic: "resources",
-    resource: { kind: "global" },
-    queryKeys: [
-      [...libraryKey, "infinite"],
-      listWakerConnectorsOptions({
-        path: { wakerId },
-        query: { query: search },
-      }).queryKey,
-    ],
-    active,
-  });
+  const installed = usePartnerConnectorResources(wakerId, search);
   const query = wakerId ? installed : library;
-  const records = wakerId ? (installed.data ?? []) : library.items;
-  const connectors = records.flatMap((item) => toConnectorSummary(item) ?? []);
+  const connectors = wakerId
+    ? installed.connectors
+    : library.items.flatMap((item) => toConnectorSummary(item) ?? []);
   const window = useResourceWindow(
     connectors,
     JSON.stringify([wakerId, search]),
     24,
   );
   const visible = wakerId ? window.visible : connectors;
-  const toggle = useMutation({
-    ...withLocalErrorMutation(setWakerConnectorEnabledMutation()),
-    onSuccess: () => invalidateVisibleConnectorQueries(client),
-  });
+  const { toggle, toggleError, setEnabled } = useConnectorSwitch(wakerId);
   const mine = wakerId
     ? []
     : visible.filter(({ affectedWakerCount }) => affectedWakerCount > 0);
@@ -104,14 +173,12 @@ export function ConnectorResourceCollection({
           connector={connector}
           wakerId={wakerId}
           disabled={toggle.isPending}
-          onEnabledChange={(enabled) =>
-            toggle.mutate({
-              path: { wakerId, connectorId: connector.id },
-              body: { enabled },
-            })
-          }
+          onEnabledChange={(enabled) => setEnabled(connector.id, enabled)}
           onInstall={
-            !wakerId && connector.scope === "public" && !connector.ownerWakerId
+            onInstall &&
+            !wakerId &&
+            connector.scope === "public" &&
+            !connector.ownerWakerId
               ? () => onInstall(connector.id, connector.name)
               : undefined
           }
@@ -170,11 +237,7 @@ export function ConnectorResourceCollection({
               onRetry={() => void query.refetch()}
             />
           )}
-        {toggle.error && (
-          <p role="alert" className="text-destructive type-body">
-            {localApiErrorMessage(toggle.error, t("failed"))}
-          </p>
-        )}
+        {toggleError}
         <ResourceInfiniteScroll
           showLoadMoreButton={false}
           hasMore={

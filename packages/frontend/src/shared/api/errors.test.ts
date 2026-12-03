@@ -85,10 +85,12 @@ it("模型确认失败使用当前语言的产品说明并覆盖旧服务文案"
     message: "Runtime configuration is invalid",
     messageSource: "localized",
   });
-  expect(failure.message).toBe("无法切换到所选模型，请重新选择模型后重试");
+  expect(failure.message).toBe(
+    "当前智能体无法使用所选模型。请在输入框旁的模型菜单中换一个可用模型，再重试。",
+  );
   await i18n.changeLanguage("en-US");
   expect(failure.message).toBe(
-    "the selected model could not be applied; select a model again and retry",
+    "This agent could not use the selected model. Choose an available model next to the message box and try again.",
   );
   await i18n.changeLanguage("zh-CN");
 });

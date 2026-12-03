@@ -28,3 +28,4 @@ export {
 } from "./components/settings-draft-guard";
 
 export { IntegrationBreadcrumbs } from "./components/integration-breadcrumbs";
+export { InstalledResourceGroup } from "./components/installed-resource-group";

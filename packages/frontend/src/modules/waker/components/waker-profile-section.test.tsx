@@ -15,7 +15,6 @@ const fixture = vi.hoisted(() => ({
   content: "# 协作说明\n\n先确认 **交付目标**，再给出建议。",
   style: "核对来源",
   observers: new Set<GlobalEventObserver>(),
-  start: vi.fn(),
   save: vi.fn(),
 }));
 
@@ -64,7 +63,6 @@ vi.mock("../api/waker-queries", async (importOriginal) => ({
     ],
   }),
   updateWakerDocumentMutation: () => ({ mutationFn: fixture.save }),
-  startWakerOnboardingMutation: () => ({ mutationFn: fixture.start }),
 }));
 
 vi.mock("@/modules/automatic-task", () => ({
@@ -92,7 +90,7 @@ function LocationProbe() {
   );
 }
 
-function renderProfile(pending = false) {
+function renderProfile(pending = false, onBack?: () => void) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -102,6 +100,7 @@ function renderProfile(pending = false) {
         <MemoryRouter>
           <LocationProbe />
           <WakerProfileSection
+            onBack={onBack}
             waker={{
               id: "partner",
               ...(pending
@@ -121,7 +120,6 @@ function renderProfile(pending = false) {
 beforeEach(() => {
   fixture.content = "# 协作说明\n\n先确认 **交付目标**，再给出建议。";
   fixture.style = "核对来源";
-  fixture.start.mockReset();
   fixture.save.mockReset();
   fixture.observers.clear();
 });
@@ -140,7 +138,50 @@ it("AI 优化打开当前伙伴的独立聊天草稿", async () => {
   );
 });
 
-it("伙伴档案按可用高度预览完整正文，在弹窗编辑并仅保存正文", async () => {
+it("设置档案的返回、标题和编辑共用页头，正文末尾在独立滚动区", async () => {
+  fixture.content += "\n\n" + "详细职责与边界。".repeat(60) + "\n\n## 交付规范";
+  const onBack = vi.fn();
+  renderProfile(false, onBack);
+  const user = userEvent.setup();
+  const title = screen.getByRole("heading", { name: "伙伴档案" });
+  const header = title.closest("header");
+  if (!header) throw new Error("档案标题缺少页头");
+  const back = within(header).getByRole("button", { name: "后退" });
+  expect(back).toHaveFocus();
+  expect(back.querySelector(".lucide-chevron-left")).toBeInTheDocument();
+  expect(title).toHaveClass("text-center");
+  expect(
+    await within(header).findByRole("button", { name: "编辑伙伴档案" }),
+  ).toBeVisible();
+  const end = screen.getByRole("heading", { name: "交付规范" });
+  const scrolling = end.closest(".overflow-y-auto");
+  expect(scrolling).toBeInTheDocument();
+  expect(scrolling).not.toContainElement(header);
+  expect(end.closest(".max-h-96")).toBeNull();
+  await user.click(back);
+  expect(onBack).toHaveBeenCalledOnce();
+});
+
+it("在右栏编辑档案，返回先确认是否放弃草稿", async () => {
+  renderProfile(false, vi.fn());
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "编辑伙伴档案" }));
+  expect(screen.getByRole("heading", { name: "编辑伙伴档案" })).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await user.type(
+    screen.getByRole("textbox", { name: "伙伴档案 Markdown" }),
+    "新内容",
+  );
+  await user.click(screen.getByRole("button", { name: "后退" }));
+  const confirm = screen.getByRole("dialog");
+  await user.click(within(confirm).getByRole("button", { name: "放弃修改" }));
+  expect(
+    await screen.findByRole("heading", { name: "伙伴档案" }),
+  ).toBeVisible();
+  expect(fixture.save).not.toHaveBeenCalled();
+});
+
+it("伙伴概览预览档案，在弹窗编辑并仅保存正文", async () => {
   fixture.content +=
     "\n\n" +
     "详细职责与边界。".repeat(60) +
@@ -187,33 +228,13 @@ it("伙伴档案按可用高度预览完整正文，在弹窗编辑并仅保存�
   );
 });
 
-it("建档启动失败后继续在同一伙伴重试，进入服务器返回的对话", async () => {
+it("从待建档伙伴的档案进入其主会话", async () => {
   fixture.content = "";
-  fixture.start
-    .mockResolvedValueOnce({
-      wakerId: "partner",
-      chatId: "onboarding-chat",
-      startError: "模型暂不可用",
-    })
-    .mockResolvedValueOnce({ wakerId: "partner", chatId: "onboarding-chat" });
   renderProfile(true);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "继续设置" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("模型暂不可用");
-  expect(screen.getByRole("link", { name: "打开对话" })).toHaveAttribute(
-    "href",
-    "/chats/onboarding-chat?wakerId=partner",
-  );
-  await user.click(screen.getByRole("button", { name: "继续设置" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("当前位置")).toHaveTextContent(
-      "/chats/onboarding-chat?wakerId=partner",
-    ),
-  );
-  expect(fixture.start).toHaveBeenNthCalledWith(
-    2,
-    expect.objectContaining({ path: { wakerId: "partner" } }),
-    expect.anything(),
+  await user.click(screen.getByRole("link", { name: "继续设置" }));
+  expect(screen.getByLabelText("当前位置")).toHaveTextContent(
+    "/chat/main/waker/partner",
   );
 });
 

@@ -105,6 +105,7 @@ func nativeThreadRequest(chatID string, workspace agent.Workspace, instructions 
 		HistoryTurns: request.runtime.HistoryTurns,
 	}
 	thread.Selection = &agent.TurnSelection{Reasoning: request.runtime.Reasoning, Fast: request.runtime.Fast, ContextWindow: request.runtime.ContextWindow}
+	thread.Selection.ResolveCodexDefault = request.runtime.Model == "" || request.ticket.DelegationID != ""
 	defaultAccountID := environment.DefaultAccountID
 	if defaultAccountID == "" {
 		defaultAccountID = agent.SystemAccountID
@@ -268,9 +269,19 @@ func (m *service) startNativeExecution(
 	instructions, contextInstructions := nativeInstructionInputs(request, files)
 	message := nativeMessage(request, files)
 	agentRequest := request
+	if m.wakerController != nil {
+		waker, err := m.wakerController.Get(ctx, state.chat.WakerID)
+		if err != nil {
+			return AcceptedExecution{}, err
+		}
+		agentRequest.builtinMemoryDisabled = waker.BuiltinMemoryDisabled
+	}
 	agentRequest.entryPoint = trustedWorkbenchEntryPoint(request, state)
 	if allowsTeamRuleManagement(request, state) {
 		agentRequest.entryPoint = ConversationRuleTeamEntryPoint
+	}
+	if request.entryPoint == MainConversationEntryPoint && request.message.Actor == constants.WakerOnboardingActor {
+		agentRequest.entryPoint = MainConversationEntryPoint
 	}
 	if (request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint) &&
 		request.message.Actor == string(constants.MessageRoleUser) && request.automaticRunID == "" &&
@@ -329,7 +340,7 @@ func (m *service) startNativeExecution(
 		request.admission == constants.ExecutionAdmissionCommitAtQueuedNativeGate) &&
 		state.chat.HiddenFromWakerHistory && request.message.Actor == "user" &&
 		(request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint)
-	if agentRequest.entryPoint == WorkbenchEntryPoint {
+	if agentRequest.entryPoint == WorkbenchEntryPoint && !agentRequest.builtinMemoryDisabled {
 		thread.CoreMemoryOwner = state.chat.WakerID
 	}
 	thread.Connection.Launch.BotCLIContextFile = grant.cliContextFile
@@ -347,7 +358,8 @@ func (m *service) startNativeExecution(
 	work := nativeExecutionWork{
 		chat: state.chat, state: state, files: files, journal: journal,
 		input: request, execution: newExecutionIndex(state, request, executionID, userMessageID),
-		cliContextFile: grant.cliContextFile, activate: grant.activate, finishToolScope: grant.finish, started: make(chan executionStartResult, 1),
+		ticketMCPReport: slices.Contains(grant.mcpOperations, constants.WorkTicketReportOperation),
+		cliContextFile:  grant.cliContextFile, activate: grant.activate, finishToolScope: grant.finish, started: make(chan executionStartResult, 1),
 	}
 	if grant.singleExecution {
 		work.cliContextFile = ""
@@ -401,6 +413,10 @@ func (m *service) startNativeExecution(
 		work.input.runtime.Fast = request.runtime.Fast
 		work.execution.Fast = request.runtime.Fast
 	}
+	if model := turn.ResolvedDefaultModel(); model != "" {
+		work.input.runtime.Model = model
+		work.execution.Model = model
+	}
 	rawResources, exists := m.nativeResources.Load(state.chat.ID)
 	if !exists {
 		return AcceptedExecution{}, status_error.RuntimeUnavailable
@@ -430,6 +446,7 @@ func (m *service) startNativeExecution(
 	work.execution.PluginResources = slices.Clone(work.resources.plugins)
 	work.skills = selectedSkillReferences(request.message.SkillIDs, enabledSkills)
 	work.connectors = selectedConnectorReferences(request.message.ConnectorIDs, work.resources.connectors)
+	m.registerNativeSteering(state, work.execution, journal, turn, request)
 
 	// A reliable entrypoint commits the pending job before dispatch. The native admission
 	// batch then adds execution.started and the actual input identity together.
@@ -582,6 +599,8 @@ type nativeExecutionWork struct {
 	resources *nativeResourceProjection
 	// cliContextFile 是当前回合的常驻 CLI 连接文件，内部 MCP 分支不设置此路径。
 	cliContextFile string
+	// ticketMCPReport 表示本轮的宿主已授予内部 MCP 按当前工单范围提交报告。
+	ticketMCPReport bool
 	// activate enables a grant only after durable admission and projection.
 	activate func()
 	// finishToolScope 结束本轮工具范围。
@@ -673,7 +692,19 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 				live.Close()
 			}
 		},
-		Input: func(ctx context.Context, _ agent.AgentScope, input agent.AgentInputRequest) (agent.AgentInputResponse, error) {
+		Input: func(ctx context.Context, scope agent.AgentScope, input agent.AgentInputRequest) (agent.AgentInputResponse, error) {
+			permission := work.input.runtime.PermissionLevel
+			if input.CodexWorkTicketReport && work.ticketMCPReport && scope.HostInvocationID == executionID &&
+				!work.input.runtime.WorkspaceReadOnly && (permission == constants.PermissionLevelAuto || permission == constants.PermissionLevelFullAccess) {
+				if err := ctx.Err(); err != nil {
+					return agent.AgentInputResponse{Action: "cancel"}, err
+				}
+				if !m.IsExecutionActive(chatID, executionID) {
+					return agent.AgentInputResponse{Action: "cancel"}, status_error.OperationCanceled
+				}
+				// 仅确认本轮已授予的报告动作，实际调用仍由工单凭据和尝试代次校验。
+				return agent.AgentInputResponse{Action: "accept", Content: map[string]any{}}, nil
+			}
 			if work.input.message.Actor == constants.WakerOnboardingActor && m.onboardingCommands != nil {
 				err := m.checkWakerOnboardingProgress(ctx, work.chat, false)
 				if errors.Is(err, status_error.WakerOnboardingInterviewRequired) {
@@ -716,6 +747,9 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 				return commit(ctx)
 			})
 		}
+	} else if work.input.admission == constants.ExecutionAdmissionCommitOnRuntimeAccept && work.input.admissionBoundary != nil {
+		// 团队首发在发往原生 Runtime 前提交 Chat，原生准备不占用团队锁。
+		ports.CommitAdmission = work.input.admissionBoundary.Commit
 	}
 	if !work.input.runtime.WorkspaceReadOnly {
 		ports.Approve = func(ctx context.Context, _ agent.AgentScope, request agent.AgentApproval) (string, error) {
@@ -756,7 +790,9 @@ func (work *nativeExecutionWork) projectAdmission(ctx context.Context, receipt a
 	}
 	work.chat, work.execution = accepted.Chat, accepted.Execution
 	work.projected.Store(true)
-	if ticket := work.input.ticket; hub != nil && work.precommitted && work.chat.HiddenFromWakerHistory &&
+	if turn := work.input.watchdogTicket; turn != nil && work.precommitted && work.execution.Status == constants.ExecutionStatusRunning {
+		turn.tickets.PublishNativeStart(ctx, turn.binding)
+	} else if ticket := work.input.ticket; hub != nil && work.precommitted && work.chat.HiddenFromWakerHistory &&
 		work.input.entryPoint == MainConversationEntryPoint && work.execution.Status == constants.ExecutionStatusRunning &&
 		ticket.Address.Kind == constants.WorkTicketOriginMain && ticket.PublicMessageID == work.execution.ID &&
 		(ticket.OwnerKind == "waker" || ticket.OwnerKind == "team") && ticket.OwnerID != "" {
@@ -966,8 +1002,19 @@ func nativeExecutionOutcome(result agent.TurnResult) nativeExecutionStatus {
 	var safe statuserror.CommonError
 	if public := status_error.PublicError(failure); public != nil {
 		out.err = public
-		_ = errors.As(public, &safe)
 	}
+	providerTurn := result.StorageError == nil && result.DeliveryError == nil && result.CleanupError == nil
+	if providerTurn && out.err == status_error.RuntimeExecutionFailed {
+		if errors.Is(failure, context.DeadlineExceeded) {
+			out.err = status_error.OperationTimeout
+		} else if result.Outcome != nil {
+			if status := agent.NativeProviderFailureStatus(result.Outcome.NativeErrorKind); status != 0 {
+				out.err = status
+			}
+		}
+	}
+	_ = errors.As(out.err, &safe)
+	out.params = status_error.PublicParams(out.err)
 	out.code, out.message = string(constants.RuntimeFailureCodeExecutionFailed), status_error.PublicMessage(out.err)
 	isStatus := func(want status_error.StatusError) bool {
 		return safe != nil && safe.Code() == want.Code()
@@ -981,40 +1028,32 @@ func nativeExecutionOutcome(result agent.TurnResult) nativeExecutionStatus {
 		out.code = string(constants.RuntimeFailureCodeQuotaExhausted)
 	case isStatus(status_error.RuntimeRateLimited):
 		out.code = string(constants.RuntimeFailureCodeRateLimited)
+	case isStatus(status_error.RuntimeNetworkError):
+		out.code = string(constants.RuntimeFailureCodeNetworkError)
+	case isStatus(status_error.OperationTimeout), isStatus(status_error.RuntimeResponseTimeout):
+		out.code = string(constants.RuntimeFailureCodeRequestTimeout)
+	case isStatus(status_error.RuntimeUpstreamUnavailable):
+		out.code = string(constants.RuntimeFailureCodeUpstreamUnavailable)
+	case isStatus(status_error.RuntimeContextTooLarge):
+		out.code = string(constants.RuntimeFailureCodeContextTooLarge)
+	case isStatus(status_error.RuntimeModelSelectionFailed), out.params["ModelUnavailable"] == true:
+		out.code = string(constants.RuntimeFailureCodeModelUnavailable)
+	case isStatus(status_error.RuntimeSessionNotFound):
+		out.code = string(constants.RuntimeFailureCodeSessionNotFound)
 	case isStatus(status_error.RuntimePolicyUnsupported):
 		out.code = string(constants.RuntimeFailureCodePolicyUnsupported)
 	case isStatus(status_error.RuntimeProtocolIncompatible):
 		out.code = string(constants.RuntimeFailureCodeProtocolIncompatible)
 	case isStatus(status_error.RuntimeUnavailable):
 		out.code = string(constants.RuntimeFailureCodeRuntimeUnavailable)
-	case errors.Is(failure, context.DeadlineExceeded):
-		out.code = string(constants.RuntimeFailureCodeRequestTimeout)
-	}
-	if result.Outcome != nil && result.Outcome.NativeErrorKind == "rate_limit" &&
-		result.StorageError == nil && result.DeliveryError == nil && result.CleanupError == nil {
-		out.code = string(constants.RuntimeFailureCodeRateLimited)
-	}
-	if result.Outcome != nil && result.Outcome.NativeErrorKind == "quota_exhausted" &&
-		result.StorageError == nil && result.DeliveryError == nil && result.CleanupError == nil {
-		out.code = string(constants.RuntimeFailureCodeQuotaExhausted)
 	}
 	out.messageSource = constants.ErrorMessageSourceLocalized
 	if out.message != "" {
 		out.messageSource = constants.ErrorMessageSourcePublic
 	}
 	out.failureCode = constants.RuntimeFailureCode(out.code)
-	if out.err == status_error.RuntimeExecutionFailed {
-		switch out.failureCode {
-		case constants.RuntimeFailureCodeQuotaExhausted:
-			out.err = status_error.RuntimeQuotaExhausted
-		case constants.RuntimeFailureCodeRateLimited:
-			out.err = status_error.RuntimeRateLimited
-		}
-	}
-	var public statuserror.CommonError
-	if errors.As(out.err, &public) {
-		out.code = public.Key()
-		out.params = status_error.PublicParams(out.err)
+	if safe != nil {
+		out.code = safe.Key()
 	}
 	return out
 }

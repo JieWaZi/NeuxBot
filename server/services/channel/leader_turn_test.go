@@ -572,6 +572,56 @@ func TestWorkflowOnlyTeamFirstSendUsesTheSelectedName(t *testing.T) {
 	}
 }
 
+// workflowNotificationRecoveryChat 按原负责人身份提供重启前已完成或未接纳的执行。
+type workflowNotificationRecoveryChat struct {
+	// Service 提供本测试不调用的 Chat 能力。
+	chatservice.Service
+	// chatID 是当前团队负责人的权威 Chat。
+	chatID string
+}
+
+func (f workflowNotificationRecoveryChat) ReadExecution(_ context.Context, chatID, executionID string) (models.Execution, error) {
+	if chatID == f.chatID && executionID == "completed-notification" {
+		return models.Execution{ChatID: chatID, ID: executionID, Status: constants.ExecutionStatusCompleted}, nil
+	}
+	return models.Execution{}, status_error.ExecutionNotFound
+}
+
+func TestWorkflowNotificationRecoveryDoesNotReplayAcceptedLeadTurn(t *testing.T) {
+	ctx := t.Context()
+	fixture := newDeletionFixture(t)
+	thread := models.ChannelThread{ID: "workflow-thread", ChannelID: "workflow-team", LeadChatID: "workflow-lead-chat",
+		LeadWakerID: "lead", ReadyAt: testTimestamp(10), WorkflowWorker: &models.ChannelWorkflowWorker{}}
+	if err := fixture.threads.Create(ctx, thread, []models.ChannelThreadMember{
+		{ThreadID: thread.ID, WakerID: thread.LeadWakerID, ChatID: thread.LeadChatID, IsLead: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tasks := controllers.NewChannelTaskController(fixture.db)
+	for _, executionID := range []string{"completed-notification", "reservation-only"} {
+		if err := tasks.CreateNotification(ctx, models.ChannelLeadNotification{
+			ID: executionID, ThreadID: thread.ID, TaskID: executionID, AttemptID: executionID,
+			Status: constants.ChannelNotificationStatusDelivering, LeadExecutionID: executionID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sut := fixture.service
+	sut.tasks, sut.chats = tasks, workflowNotificationRecoveryChat{chatID: thread.LeadChatID}
+	for range 2 {
+		if err := sut.recoverWorkflowNotifications(ctx, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if confirmed, err := tasks.HasConsumedLeadResult(ctx, thread.ID, "completed-notification"); err != nil || !confirmed {
+		t.Fatalf("completed original lead result was not recovered: %t %v", confirmed, err)
+	}
+	pending, err := tasks.ListPendingNotifications(ctx, thread.ID, 10)
+	if err != nil || len(pending) != 1 || pending[0].ID != "reservation-only" || pending[0].LeadExecutionID != "" {
+		t.Fatalf("only provably unaccepted work may be dispatched again: %+v %v", pending, err)
+	}
+}
+
 // directedPluginReferenceFixture 返回被点名成员的固定插件展示版本。
 type directedPluginReferenceFixture struct {
 	// PluginController 保留本用例不使用的插件端口。

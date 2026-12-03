@@ -2,15 +2,17 @@ package conversation
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agent "github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
+	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"gorm.io/gorm"
 )
 
@@ -20,7 +22,7 @@ func adapterRowID(session agent.NativeSessionKey, adapterID string) []byte {
 	return nativeRowID(agent.NativeResultKey{Session: session, InvocationID: adapterID})
 }
 
-// ReadVersion returns the durable Chat cursor without reading history rows.
+// ReadVersion 返回公开日志游标，原生展示由读取消息的调用方单独取得。
 func (s *Store) ReadVersion(ctx context.Context, chatID string) (int64, error) {
 	slot := s.chatSlot(chatID)
 	slot.mu.Lock()
@@ -36,88 +38,102 @@ func (s *Store) ReadVersion(ctx context.Context, chatID string) (int64, error) {
 	return idx.version(), nil
 }
 
-func (s *Store) ensureReverseCoverage(ctx context.Context) error {
+func (s *Store) ensureReverseCoverage(ctx context.Context) (uint64, error) {
 	s.reverseMu.Lock()
 	defer s.reverseMu.Unlock()
 	if err := s.indexes.with(ctx, func(*gorm.DB) error { return nil }); err != nil {
-		return err
+		return 0, err
 	}
 	epoch, dirty := s.indexes.reverseState()
 	if !s.reverseReady || s.reverseEpoch != epoch {
 		if err := s.catalog.Refresh(); err != nil {
-			return err
+			return 0, err
 		}
+		s.reverseDeferred = nil
 		for _, chatID := range s.catalog.ListChatIDs() {
-			if _, err := s.ReadVersion(ctx, chatID); err != nil {
-				return err
-			}
-		}
-		for shard := range streamShards {
-			path := filepath.Join(s.root, nativeDirectory, fmt.Sprintf("%02x.jsonl", shard))
-			if err := s.loadNativeShard(ctx, shard, path); err != nil {
-				return err
+			if err := s.refreshReverseChat(ctx, chatID); err != nil {
+				return 0, err
 			}
 		}
 		var after uint64
 		after, dirty = s.indexes.reverseState()
 		if after != epoch {
 			s.reverseReady = false
-			return status_error.ChatLogIndexCorrupted
+			return 0, status_error.ChatLogIndexCorrupted
 		}
 		s.reverseEpoch = after
 		s.reverseReady = true
 	}
 	for _, path := range dirty {
 		if !filepath.IsLocal(path) {
-			return status_error.ChatLogIndexCorrupted
+			return 0, status_error.ChatLogIndexCorrupted
 		}
 		if filepath.Dir(path) == nativeDirectory {
-			base := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-			shard, err := strconv.ParseUint(base, 16, 8)
-			if err != nil || shard >= streamShards {
-				return status_error.ChatLogIndexCorrupted
-			}
-			if err := s.loadNativeShard(ctx, int(shard), filepath.Join(s.root, path)); err != nil {
-				return err
-			}
+			// 该分片的接纳查找会自行追平，不把它的故障传给其他分片。
 			continue
 		}
-		if _, err := s.ReadVersion(ctx, strings.TrimSuffix(filepath.Base(path), ".jsonl")); err != nil {
-			return err
+		if err := s.refreshReverseChat(ctx, strings.TrimSuffix(filepath.Base(path), ".jsonl")); err != nil {
+			return 0, err
 		}
 	}
-	return nil
+	// 每次定位最多主动探查一个此前隔离的日志，恢复后重新纳入反向索引。
+	for chatID, retryAt := range s.reverseDeferred {
+		if !time.Now().Before(retryAt) {
+			if err := s.refreshReverseChat(ctx, chatID); err != nil {
+				return 0, err
+			}
+			break
+		}
+	}
+	after, _ := s.indexes.reverseState()
+	if after != s.reverseEpoch {
+		return 0, status_error.ChatLogIndexCorrupted
+	}
+	return after, nil
 }
 
-func (s *Store) prepareNativeCoverage(ctx context.Context) error {
-	entries, err := os.ReadDir(filepath.Join(s.root, nativeDirectory))
-	if os.IsNotExist(err) {
+// refreshReverseChat 在指定 Chat 的日志暂时不可读时保留已有定位。
+func (s *Store) refreshReverseChat(ctx context.Context, chatID string) error {
+	retryAt, isolated := s.reverseDeferred[chatID]
+	if isolated && time.Now().Before(retryAt) {
 		return nil
 	}
-	if err != nil {
-		return status_error.ChatLogError
+	// 反向定位只需要原始接纳行。旧消息的原生展示无法读取时仍须保留其接纳定位。
+	_, err := s.ReadVersion(ctx, chatID)
+	if err == nil {
+		delete(s.reverseDeferred, chatID)
+		return nil
 	}
-	for _, entry := range entries {
-		base := entry.Name()
-		if entry.IsDir() || filepath.Ext(base) != ".jsonl" {
-			continue
-		}
-		shard, err := strconv.ParseUint(strings.TrimSuffix(base, ".jsonl"), 16, 8)
-		if err != nil || shard >= streamShards {
-			continue
-		}
-		if err := s.loadNativeShard(ctx, int(shard), filepath.Join(s.root, nativeBucketPath(int(shard)))); err != nil {
-			return err
+	var failure *chatstorage.LogReadError
+	if !errors.As(err, &failure) || failure.ChatID != chatID {
+		return err
+	}
+	if !isolated {
+		logx.Warnf("isolate public log from native input lookup: chat_id=%s error=%v", chatID, err)
+	}
+	if s.reverseDeferred == nil {
+		s.reverseDeferred = make(map[string]time.Time)
+	}
+	s.reverseDeferred[chatID] = time.Now().Add(5 * time.Second)
+	return nil
+}
+
+func (s *Store) loadNativeBuckets(ctx context.Context, buckets [streamShards]bool) error {
+	for shard, needed := range buckets {
+		if needed {
+			if err := s.loadNativeShard(ctx, shard); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (s *Store) loadNativeShard(ctx context.Context, shard int, path string) error {
+func (s *Store) loadNativeShard(ctx context.Context, shard int) error {
 	slot := &s.natives[shard]
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
-	_, err := slot.load(ctx, path, false)
+	_, err := slot.load(ctx, filepath.Join(s.root, nativeBucketPath(shard)), false)
 	return err
 }
 
@@ -142,10 +158,14 @@ func (s *Store) ReadNativeInputs(ctx context.Context, session agent.NativeSessio
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	if err := s.ensureReverseCoverage(ctx); err != nil {
+	epoch, err := s.ensureReverseCoverage(ctx)
+	if err != nil {
 		return nil, err
 	}
-	rows, paths, err := s.indexes.adapterPositions(ctx, keys)
+	if err := s.loadNativeShard(ctx, nativeShard(session)); err != nil {
+		return nil, err
+	}
+	rows, paths, err := s.indexes.adapterPositions(ctx, keys, &epoch)
 	if err != nil {
 		return nil, err
 	}
@@ -268,11 +288,15 @@ func (s *Store) prepareInputClaims(ctx context.Context, inputs []agent.HostInput
 			}
 		}
 	}
-	if err := s.ensureReverseCoverage(ctx); err != nil {
+	epoch, err := s.ensureReverseCoverage(ctx)
+	if err != nil {
 		release()
 		return nil, noop, err
 	}
-	epoch, _ := s.indexes.reverseState()
+	if err := s.loadNativeBuckets(ctx, locked); err != nil {
+		release()
+		return nil, noop, err
+	}
 	check := func() error {
 		var row rowIndex
 		var changed bool

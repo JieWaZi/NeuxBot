@@ -309,7 +309,7 @@ type unavailableAuthoringProjects struct {
 	controllers.ProjectController
 }
 
-func (unavailableAuthoringProjects) ListByWaker(context.Context, string, string, int, int) ([]models.Project, error) {
+func (unavailableAuthoringProjects) List(context.Context, string, []string, int, int) ([]models.Project, error) {
 	return nil, status_error.DatabaseError
 }
 

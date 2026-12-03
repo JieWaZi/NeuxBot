@@ -351,11 +351,11 @@ test("projection recovery withdraws only the affected stale request", async () =
 });
 
 test("a raw chat request uses the verified work and is withdrawn when that work is deleted", async () => {
-  const threadId = "e".repeat(32);
+  const mainId = "e".repeat(32);
   const channelId = "f".repeat(32);
-  const work = { kind: "team_thread", id: threadId };
+  const work = { kind: "main_conversation", id: mainId };
   let valid = false;
-  const host = setup(async () => ({ valid, work, threadId, channelId }));
+  const host = setup(async () => ({ valid, work, channelId }));
   host.ready();
   host.send("request_opened");
   await flush();
@@ -371,9 +371,20 @@ test("a raw chat request uses the verified work and is withdrawn when that work 
   host.send("request_opened", { requestId: "1".repeat(32) });
   await flush();
   valid = false;
-  host.recheck("team_thread", threadId);
+  host.recheck("main_conversation", mainId);
   await flush();
   assert.equal(host.shown[1].notification.closed, true);
+  host.stop();
+});
+
+test("retired team events and targets never show a reminder", async () => {
+  const work = { kind: "team_thread", id: "e".repeat(32) };
+  const host = setup(async () => ({ valid: true, work }));
+  host.ready();
+  host.send("completed", { work });
+  host.send("request_opened");
+  await flush();
+  assert.equal(host.shown.length, 0);
   host.stop();
 });
 

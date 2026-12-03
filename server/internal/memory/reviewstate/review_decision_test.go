@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 )
 
@@ -38,12 +39,20 @@ func TestReviewRetriesMalformedModelDecision(t *testing.T) {
 			if err := store.Observe(ctx, "chat", "partner"); err != nil {
 				t.Fatal(err)
 			}
+			calls := 0
+			originalInput := ""
 			worker := New(store, Ports{
 				Chat:    func(context.Context, string) (ChatAccess, error) { return ChatAccess{WakerID: "partner"}, nil },
 				Resolve: func(context.Context, string, Settings) (Selection, error) { return Selection{RuntimeID: "claude"}, nil },
 				Skills:  func(context.Context, string) ([]SkillCandidate, error) { return nil, nil },
 				Guard:   func(string, string) (func(), error) { return func() {}, nil },
-				Generate: func(ctx context.Context, _ Selection, _, _, _, _ string, gate func(context.Context) error) (string, error) {
+				Generate: func(ctx context.Context, _ Selection, _, _, instructions, input string, gate func(context.Context) error) (string, error) {
+					calls++
+					if calls == 1 {
+						originalInput = input
+					} else if calls > 2 || input != originalInput || !strings.Contains(instructions, "previous response failed validation") {
+						t.Fatalf("correction must reuse the evidence once: %q", input)
+					}
 					return answer, gate(ctx)
 				},
 			})
@@ -54,7 +63,7 @@ func TestReviewRetriesMalformedModelDecision(t *testing.T) {
 			}
 			p := Progress{ChatID: "chat", WakerID: "partner", Through: 10}
 			err = worker.evaluate(ctx, selection, cfg, origin, p, []Turn{{Sequence: 10, UserID: "user", User: "a correction", Skill: true}})
-			if !util.HasStatusCode(err, status_error.RuntimeProtocolIncompatible) {
+			if calls != 2 || !util.HasStatusCode(err, status_error.RuntimeProtocolIncompatible) {
 				t.Fatalf("malformed decision should return a retryable protocol error, got %v", err)
 			}
 			updated, ok, err := store.Ready(ctx, time.Now())
@@ -62,6 +71,65 @@ func TestReviewRetriesMalformedModelDecision(t *testing.T) {
 				t.Fatalf("malformed decision consumed the input cursor: %+v, %t, %v", updated, ok, err)
 			}
 		})
+	}
+}
+
+func TestReviewToolRejectsUnknownEvidenceAndAcceptsCorrectionInSameTurn(t *testing.T) {
+	ctx := t.Context()
+	store := openReviewTestStore(t)
+	cfg := Partner{MemoryEnabled: true, MemoryGeneration: 1, SkillMode: ModeOff}
+	if err := store.SetPartner(ctx, "partner", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Observe(ctx, "chat", "partner"); err != nil {
+		t.Fatal(err)
+	}
+	calls, prepares := 0, 0
+	worker := New(store, Ports{
+		Chat:     func(context.Context, string) (ChatAccess, error) { return ChatAccess{WakerID: "partner"}, nil },
+		Guard:    func(string, string) (func(), error) { return func() {}, nil },
+		Memories: func(context.Context, string, string) ([]ReviewMemory, error) { return nil, nil },
+		Generate: func(ctx context.Context, _ Selection, _, _, _, _ string, gate func(context.Context) error) (string, error) {
+			calls++
+			if err := gate(ctx); err != nil {
+				return "", err
+			}
+			binding, ok := ReviewSubmissionBinding(ctx)
+			if !ok || binding.Operation != capability.ReviewDecisionSubmit {
+				t.Fatalf("unexpected review grant: %+v", binding)
+			}
+			change := map[string]any{"action": "add", "content": "Prefers numbered lists.", "evidenceIds": []string{"foreign-user"}}
+			request := capability.Request{RequestID: "proposal", Params: map[string]any{"operations": []map[string]any{change}}}
+			if _, err := binding.Call(ctx, request); !util.HasStatusCode(err, status_error.AgentInputInvalid) {
+				t.Fatalf("foreign evidence was accepted: %v", err)
+			}
+			change["evidenceIds"] = []string{"e1"}
+			receipt, err := binding.Call(ctx, request)
+			if err != nil || receipt.CommandID == "" || prepares != 0 {
+				t.Fatalf("candidate did not wait for completion: %+v %v", receipt, err)
+			}
+			replay, err := binding.Receipt(ctx, request.RequestID)
+			if err != nil || !replay.Replayed || replay.CommandID != receipt.CommandID {
+				t.Fatalf("receipt changed: %+v %v", replay, err)
+			}
+			change["content"] = "Different content."
+			if _, err := binding.Call(ctx, request); !util.HasStatusCode(err, status_error.AgentCommandRequestConflict) {
+				t.Fatalf("accepted decision was overwritten: %v", err)
+			}
+			return "Unstructured final reply", nil
+		},
+		Prepare: func(_ context.Context, batch MemoryBatch) (MemoryCommit, error) {
+			prepares++
+			if len(batch.Changes) != 1 || batch.Changes[0].Content != "Prefers numbered lists." || batch.Changes[0].EvidenceIDs[0] != "user" {
+				t.Fatalf("accepted evidence was not restored: %+v", batch.Changes)
+			}
+			return store.CommitOnly, nil
+		},
+	})
+	err := worker.evaluate(ctx, Selection{}, cfg, cfg.admission(), Progress{ChatID: "chat", WakerID: "partner", Through: 10},
+		[]Turn{{Sequence: 10, UserID: "user", User: "Please keep using numbered lists.", Memory: true}})
+	if err != nil || calls != 1 || prepares != 1 {
+		t.Fatalf("review calls=%d prepares=%d error=%v", calls, prepares, err)
 	}
 }
 

@@ -78,6 +78,8 @@ type PublicApprovalLocation struct {
 type PublicApprovalRequest struct {
 	// ApprovalID 是 NeuxBot 为本次审批生成的稳定交互标识。
 	ApprovalID string `json:"approvalId"`
+	// 所属执行标识
+	ExecutionID string `json:"executionId"`
 	// ToolCallID 是 Runtime Session 内对应工具调用的标识。
 	ToolCallID string `json:"toolCallId"`
 	// Title 是 Runtime 提供的安全操作标题。
@@ -118,6 +120,8 @@ type PublicElicitationRequest struct {
 	AllowSkip *bool `json:"allowSkip,omitempty"`
 	// ElicitationID 是 NeuxBot 为本次交互生成的稳定标识。
 	ElicitationID string `json:"elicitationId"`
+	// 所属执行标识
+	ExecutionID string `json:"executionId"`
 	// ToolCallID 是 Runtime Session 内对应工具调用的标识。
 	ToolCallID string `json:"toolCallId,omitempty"`
 	// Mode 是 form 或 url。
@@ -774,14 +778,14 @@ func publicEventFromStream(event eventstream.PublicEvent) PublicEvent {
 		ErrorMessage:          event.ErrorMessage,
 		ErrorParams:           event.ErrorParams,
 		ErrorMessageSource:    event.ErrorMessageSource,
-		ApprovalRequest:       publicApprovalRequest(event.ApprovalRequest),
+		ApprovalRequest:       publicApprovalRequest(event.ExecutionID, event.ApprovalRequest),
 		ApprovalResolution:    publicApprovalResolution(event.ApprovalResolution),
-		ElicitationRequest:    publicElicitationRequest(event.ElicitationRequest),
+		ElicitationRequest:    publicElicitationRequest(event.ExecutionID, event.ElicitationRequest),
 		ElicitationResolution: publicElicitationResolution(event.ElicitationResolution),
 	}
 }
 
-func publicApprovalRequest(request *eventlog.ApprovalRequestedData) *PublicApprovalRequest {
+func publicApprovalRequest(executionID string, request *eventlog.ApprovalRequestedData) *PublicApprovalRequest {
 	if request == nil {
 		return nil
 	}
@@ -794,14 +798,15 @@ func publicApprovalRequest(request *eventlog.ApprovalRequestedData) *PublicAppro
 		options[index] = PublicApprovalOption{ID: option.ID, Name: option.Name, Kind: option.Kind}
 	}
 	return &PublicApprovalRequest{
-		ApprovalID: request.ApprovalID,
-		ToolCallID: request.ToolCallID,
-		Title:      request.Title,
-		Kind:       request.Kind,
-		Summary:    request.Summary,
-		Command:    request.Command,
-		Locations:  locations,
-		Options:    options,
+		ApprovalID:  request.ApprovalID,
+		ExecutionID: executionID,
+		ToolCallID:  request.ToolCallID,
+		Title:       request.Title,
+		Kind:        request.Kind,
+		Summary:     request.Summary,
+		Command:     request.Command,
+		Locations:   locations,
+		Options:     options,
 	}
 }
 
@@ -820,13 +825,14 @@ func publicApprovalResolution(resolution *eventlog.ApprovalResolvedData) *Public
 	}
 }
 
-func publicElicitationRequest(request *eventlog.ElicitationRequestedData) *PublicElicitationRequest {
+func publicElicitationRequest(executionID string, request *eventlog.ElicitationRequestedData) *PublicElicitationRequest {
 	if request == nil {
 		return nil
 	}
 	return &PublicElicitationRequest{
 		AllowSkip:       request.AllowSkip,
 		ElicitationID:   request.ElicitationID,
+		ExecutionID:     executionID,
 		ToolCallID:      request.ToolCallID,
 		Mode:            request.Mode,
 		Message:         request.Message,

@@ -14,13 +14,54 @@ import (
 
 const recoveryPageSize = 100
 
+// RecoveryBinding 核对原执行是否归工单所有，并恢复已在 Chat 接纳的确切绑定。
+func (s *Service) RecoveryBinding(ctx context.Context, chatID, executionID string) (Binding, bool, error) {
+	input, err := s.store.Input(ctx, executionID)
+	if err != nil || input.ExecutionID == "" {
+		return Binding{}, false, err
+	}
+	if input.WorkChatID != chatID {
+		return Binding{}, true, status_error.ChatLogCorrupted
+	}
+	if input.ConfirmedAt == nil {
+		if err := s.ConfirmExecution(ctx, executionID); err != nil {
+			if errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
+				return Binding{}, true, nil
+			}
+			return Binding{}, true, err
+		}
+		input, err = s.store.Input(ctx, executionID)
+		if err != nil {
+			return Binding{}, true, err
+		}
+	}
+	ticket, err := s.store.Ticket(ctx, input.TicketID)
+	if err != nil || ticket.ID == "" || input.ConfirmedAt == nil {
+		return Binding{}, true, err
+	}
+	return inputBinding(ticket, input, false), true, nil
+}
+
 // RecoverOrdinaryReports 核对普通 Chat 原结论的待投行和权威收件记录，只补交已接纳的结案报告。
 func (s *Service) RecoverOrdinaryReports(ctx context.Context,
 	read func(string, string) ([]eventlog.Record, error), deliver func(context.Context, models.WorkTicket, models.WorkTicketReport) (string, error),
 ) error {
+	return s.recoverOrdinaryReports(ctx, "", read, deliver)
+}
+
+// RecoverOrdinaryExecutionReports 补交原执行的持久报告，暂时无法读取时保留原执行待恢复。
+func (s *Service) RecoverOrdinaryExecutionReports(ctx context.Context, executionID string,
+	read func(string, string) ([]eventlog.Record, error), deliver func(context.Context, models.WorkTicket, models.WorkTicketReport) (string, error),
+) error {
+	return s.recoverOrdinaryReports(ctx, executionID, read, deliver)
+}
+
+func (s *Service) recoverOrdinaryReports(ctx context.Context, executionID string,
+	read func(string, string) ([]eventlog.Record, error), deliver func(context.Context, models.WorkTicket, models.WorkTicketReport) (string, error),
+) error {
 	var result error
 	for after := ""; ; {
-		rows, err := s.store.PendingReports(ctx, after, recoveryPageSize)
+		rows, err := s.store.PendingReports(ctx, executionID, after, recoveryPageSize)
 		if err != nil {
 			return errors.Join(result, err)
 		}
@@ -30,10 +71,18 @@ func (s *Service) RecoverOrdinaryReports(ctx context.Context,
 				return errors.Join(result, err)
 			}
 			err := s.recoverOrdinaryReport(ctx, row, read, deliver)
-			if reportRecoverySourceUnavailable(err) || util.HasStatusCode(err, status_error.WorkTicketAttemptUnavailable) {
-				// 没有积极的原址删除或转交凭据，不能因为原始记录暂不可读而改址。
-				logx.Warnf("read ordinary work report recovery evidence: report_id=%s error=%v", row.ID, err)
+			if util.HasStatusCode(err, status_error.WorkTicketAttemptUnavailable) {
 				continue
+			}
+			if executionID != "" && err != nil {
+				return err
+			}
+			if executionID == "" && reportRecoverySourceUnavailable(err) {
+				// 全局扫描不改变地址。暂时 I/O 失败保留在协作工作者的重试中。
+				logx.Warnf("read ordinary work report recovery evidence: report_id=%s error=%v", row.ID, err)
+				if !util.HasStatusCode(err, status_error.ChatLogError) {
+					continue
+				}
 			}
 			result = errors.Join(result, err)
 		}
@@ -90,7 +139,9 @@ func (s *Service) recoverOrdinaryReport(ctx context.Context, row models.WorkTick
 			return s.reconcilePublishedReports(ctx, input.ExecutionID, publications)
 		}
 	}
-	if report.Status != constants.WorkTicketStatusCompleted {
+	if report.Status != constants.WorkTicketStatusCompleted &&
+		report.ID != reportIdentity(input.ExecutionID, delegationWakeRejectedKey) &&
+		report.ID != reportIdentity(input.ExecutionID, delegationWakeFailureKey) {
 		return nil
 	}
 	ticket, err := s.ordinaryConclusionTarget(ctx, input)

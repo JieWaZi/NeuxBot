@@ -14,6 +14,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	acp "github.com/JieWaZi/acp-go-sdk"
+	native "github.com/JieWaZi/acp-go/pkg/agentclient"
 	ginxlogx "github.com/shrewx/ginx/pkg/logx"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -71,6 +72,32 @@ func TestNativePreparationDiagnosticsUseActualOperationAndTrace(t *testing.T) {
 	}
 }
 
+func TestNativeTimeoutPresentationFollowsAdmissionEvidence(t *testing.T) {
+	logs, ctx := nativePreparationTestLog(t)
+	client := &directAgentClient{
+		native: failingNativeSessionClient{err: context.DeadlineExceeded},
+	}
+	_, err := client.NewSession(ctx, AgentSessionOptions{})
+	if !errors.Is(err, status_error.RuntimeSessionPreparationTimeout) || !strings.Contains(logs.String(), "reason=deadline_exceeded") {
+		t.Fatalf("session/new timeout lost its preparation status: %v, logs=%q", err, logs.String())
+	}
+	for _, cause := range []error{context.DeadlineExceeded, status_error.OperationTimeout} {
+		if err := nativeResponseFailure(string(native.AdmissionUnknown), cause); err != cause {
+			t.Fatalf("unknown admission was presented as a reply timeout: %v", err)
+		}
+		if err := nativeResponseFailure(string(native.AdmissionConfirmed), cause); err != status_error.RuntimeResponseTimeout {
+			t.Fatalf("confirmed admission lost its reply timeout: %v", err)
+		}
+	}
+	if err := nativeResponseFailure(string(native.AdmissionConfirmed), status_error.RuntimeNetworkError); err != status_error.RuntimeNetworkError {
+		t.Fatalf("known network failure was replaced: %v", err)
+	}
+	failure := errors.Join(status_error.RuntimeNetworkError, status_error.OperationTimeout)
+	if err := nativeResponseFailure(string(native.AdmissionConfirmed), failure); err != failure {
+		t.Fatalf("a secondary timeout replaced the primary network failure: %v", err)
+	}
+}
+
 func TestNativePreparationDiagnosticsRetainOnlySafeCauses(t *testing.T) {
 	logs, ctx := nativePreparationTestLog(t)
 	for _, failure := range []struct {
@@ -104,7 +131,7 @@ func TestNativePreparationDiagnosticsRetainOnlySafeCauses(t *testing.T) {
 		{"process exited", errors.New("ACP agent CLI exited with code 17"),
 			[]string{`reason=process_exited`, `process_exit_code=17`}, []string{`detail=`, `native_rpc_code=`}},
 		{"deadline", context.DeadlineExceeded,
-			[]string{`reason=deadline_exceeded`, `error_code=OperationTimeout`}, []string{`detail=`, `native_rpc_code=`}},
+			[]string{`reason=deadline_exceeded`, `error_code=RuntimeSessionPreparationTimeout`}, []string{`detail=`, `native_rpc_code=`}},
 		{"codex busy", errors.New("Codex session already has an operation in progress"),
 			[]string{`reason=native_busy`, `error_code=RuntimeSessionRestoreFailed`}, []string{`detail=`, `Codex session already`}},
 		{"typed process exit", nativePreparationTestExit(t),
@@ -157,8 +184,9 @@ func TestNativePreparationDiagnosticsKeepCodexModelRefusal(t *testing.T) {
 		t.Fatalf("successful native session = %+v, error = %v, logs = %q", session, err, logs.String())
 	}
 	_, err = codex.ConfigureCodexTurn(ctx, session.ID, "private-requested-model", "", nil)
-	if !errors.Is(err, status_error.RuntimeConfigurationInvalid) ||
+	if !errors.Is(err, status_error.RuntimeModelSelectionFailed) ||
 		!strings.Contains(logs.String(), "operation=session/configure_codex_turn") ||
+		!strings.Contains(logs.String(), "error_code=RuntimeModelSelectionFailed") ||
 		!strings.Contains(logs.String(), "native_rpc_code=-32602") ||
 		!strings.Contains(logs.String(), "reason=model_unavailable") ||
 		strings.Contains(logs.String(), "private-requested-model") {

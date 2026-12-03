@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { client } from "@/shared/api/generated/client.gen";
+import { ApiError } from "@/shared/api/errors";
 import type { ChatEvent } from "@/shared/api/events";
 
 import {
@@ -279,6 +280,41 @@ describe("chat history network budget", () => {
     server.listen({ onUnhandledRequest: "error" });
   });
   afterAll(() => server.close());
+
+  it("执行和交互独立恢复同一 Chat 摘要，消息读取仍不可用", async () => {
+    const chatId = "history-lifecycle";
+    const chat = {
+      id: chatId,
+      latestSequence: 8,
+      lastEndedExecutionId: "execution-1",
+    };
+    server.use(
+      http.get(`http://127.0.0.1:19876/api/v1/chats/${chatId}`, () =>
+        HttpResponse.json({ chat }),
+      ),
+    );
+    const queryClient = new QueryClient();
+    const history = { messages: [], latestSequence: 0, ready: false };
+    const fallback = {
+      summary: { ...chat, latestSequence: 3 },
+      summaryError: new ApiError("暂时不可用", "NETWORK", 500),
+      historyError: new ApiError("首屏历史不可读", "ChatLogCorrupted", 500),
+    };
+    const source = chatMessageSource(queryClient, chatId, history, fallback);
+    expect(source.snapshot).toEqual({ ...history, lifecycleSequence: 3 });
+    const signal = new AbortController().signal;
+    await expect(source.reconcileLifecycle?.(signal)).resolves.toBe(8);
+    expect(
+      queryClient.getQueryData(getChatQueryKey({ path: { chatId } })),
+    ).toEqual({ chat });
+    expect(queryClient.getQueryState(chatMessagesKey(chatId))).toBeUndefined();
+
+    const unverified = chatMessageSource(queryClient, chatId, history, {
+      ...fallback,
+      summaryError: new ApiError("无法查看会话", "Forbidden", 403),
+    });
+    expect(unverified.snapshot.lifecycleSequence).toBeUndefined();
+  });
 
   it("隐藏时仅标记历史陈旧，不发请求；五分钟内恢复可见也会对账最新窗口", async () => {
     let reads = 0;

@@ -418,42 +418,66 @@
           "type": "string"
         },
         "resolve": {
-          "additionalProperties": false,
-          "properties": {
-            "accountId": {
-              "type": "string"
-            },
-            "kind": {
-              "enum": [
-                "waker"
-              ]
-            },
-            "model": {
-              "type": "string"
-            },
-            "permissionLevel": {
-              "enum": [
-                "default",
-                "auto",
-                "full-access"
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "accountId": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "waker"
+                  ],
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "permissionLevel": {
+                  "enum": [
+                    "default",
+                    "auto",
+                    "full-access"
+                  ],
+                  "type": "string"
+                },
+                "reasoning": {
+                  "type": "string"
+                },
+                "runtimeId": {
+                  "type": "string"
+                },
+                "wakerId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "wakerId"
               ],
-              "type": "string"
+              "type": "object"
             },
-            "reasoning": {
-              "type": "string"
-            },
-            "runtimeId": {
-              "type": "string"
-            },
-            "wakerId": {
-              "type": "string"
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "team"
+                  ],
+                  "type": "string"
+                },
+                "teamId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "teamId"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "kind",
-            "wakerId"
-          ],
-          "type": "object"
+          ]
         },
         "toolPolicy": {
           "additionalProperties": false,

@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Plus, Settings } from "lucide-react";
+import { LoaderCircle, Plus } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 
 import {
   deleteMemoryMutation,
@@ -17,6 +17,11 @@ import { MemoryGroup } from "../components/memory-group";
 import { useDebouncedValue } from "../hooks/use-debounced-value";
 import { useImeSafeDraft } from "../hooks/use-ime-safe-draft";
 import type { MemoryResource } from "../model/types";
+import {
+  SettingsPaneBody,
+  SettingsPaneHeader,
+  SettingsPaneSearch,
+} from "@/shared/ui/settings-pane";
 import { WakerDetailLayout } from "@/modules/waker";
 import {
   localApiErrorMessage,
@@ -27,8 +32,8 @@ import {
   localDateRangeBounds,
   normalizeDateInput,
 } from "@/shared/lib/local-date";
-import { partnerReviewSettingsHref } from "@/shared/lib/partner-review-settings";
 import { Button } from "@/shared/ui/button";
+import { QueryState } from "@/shared/ui/query-state";
 import { DateRangePicker } from "@/shared/ui/date-range-picker";
 import {
   Dialog,
@@ -53,10 +58,24 @@ function readPage(value: string | null) {
 
 export function WakerMemoryPage() {
   const { wakerId = "" } = useParams();
-  return <PartnerMemory key={wakerId} wakerId={wakerId} />;
+  return (
+    <WakerDetailLayout active="memory">
+      <WakerMemoryPanel key={wakerId} wakerId={wakerId} />
+    </WakerDetailLayout>
+  );
 }
 
-function PartnerMemory({ wakerId }: { wakerId: string }) {
+export function WakerMemoryPanel({
+  wakerId,
+  embedded = false,
+  onBack,
+  title,
+}: {
+  wakerId: string;
+  embedded?: boolean;
+  onBack?: () => void;
+  title?: string;
+}) {
   const { t } = useTranslation("memory");
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -210,101 +229,147 @@ function PartnerMemory({ wakerId }: { wakerId: string }) {
     },
   };
   const filtered = Boolean(search || from || to);
+  const empty =
+    !showCoreGroup &&
+    !regularItems.length &&
+    core.isSuccess &&
+    regular.isSuccess;
 
-  return (
-    <WakerDetailLayout active="memory">
-      <ResourcePageSurface appearance="catalog">
-        <ResourcePageHeader
-          appearance="catalog"
-          title={t("title")}
-          description={undefined}
+  const dateRange = (
+    <DateRangePicker
+      appearance={embedded ? "icon" : "field"}
+      from={from}
+      labels={{
+        clear: t("range.clear"),
+        empty: t("range.allTime"),
+        help: t("range.help"),
+        title: t("range.title"),
+        trigger: t("range.trigger"),
+      }}
+      to={to}
+      onChange={(nextFrom, nextTo) =>
+        updateFilters({ from: nextFrom, to: nextTo })
+      }
+    />
+  );
+  const groups = (
+    <div className="grid min-w-0 gap-4">
+      {showCoreGroup ? (
+        <MemoryGroup
+          {...groupActions}
+          compact={embedded}
+          sectionRef={coreGroup}
+          title={t("core.title")}
+          empty={t("manager.noResults")}
+          items={coreItems}
+          query={core}
+          page={corePage}
+          pageSize={PAGE_SIZE}
+          onPageChange={(page) => changePage("corePage", page)}
         />
-        <ResourcePageToolbar
-          appearance="catalog"
-          filters={
-            <>
-              <DateRangePicker
-                from={from}
-                labels={{
-                  clear: t("range.clear"),
-                  empty: t("range.allTime"),
-                  help: t("range.help"),
-                  title: t("range.title"),
-                  trigger: t("range.trigger"),
-                }}
-                to={to}
-                onChange={(nextFrom, nextTo) =>
-                  updateFilters({ from: nextFrom, to: nextTo })
-                }
-              />
-              <ResourcePageSearchField
-                appearance="catalog"
+      ) : null}
+      <MemoryGroup
+        {...groupActions}
+        compact={embedded}
+        sectionRef={regularGroup}
+        title={t("regular.title")}
+        empty={t(filtered ? "manager.noResults" : "regular.empty")}
+        items={regularItems}
+        query={regular}
+        page={regularPage}
+        pageSize={PAGE_SIZE}
+        onPageChange={(page) => changePage("regularPage", page)}
+      />
+    </div>
+  );
+  const editor =
+    formTarget !== undefined ? (
+      <MemoryFormDialog
+        key={formTarget?.id ?? "create"}
+        memory={formTarget}
+        open
+        layout={embedded ? "pane" : "dialog"}
+        wakerId={wakerId}
+        onOpenChange={(open) => {
+          if (!open) setFormTarget(undefined);
+        }}
+      />
+    ) : null;
+
+  if (embedded && editor) return editor;
+  return (
+    <>
+      {embedded && onBack ? (
+        <>
+          <SettingsPaneHeader
+            title={title ?? t("title")}
+            onBack={onBack}
+            secondaryAction={dateRange}
+            action={{
+              label: t("addAction"),
+              icon: Plus,
+              onClick: () => setFormTarget(null),
+            }}
+          />
+          <SettingsPaneBody>
+            <div className="grid min-w-0 gap-4">
+              <SettingsPaneSearch
                 aria-label={t("search")}
                 placeholder={t("search")}
                 {...searchDraft}
               />
-              <PageAction
-                appearance="catalog"
-                intent="edit"
-                hitArea="comfortable"
-                aria-label={t("settingsAction")}
-                asChild
-              >
-                <Link to={partnerReviewSettingsHref(wakerId)}>
-                  <Settings />
-                </Link>
-              </PageAction>
-              <PageAction
-                appearance="catalog"
-                intent="primary"
-                className="shrink-0 whitespace-nowrap"
-                onClick={() => setFormTarget(null)}
-              >
-                <Plus />
-                {t("addAction")}
-              </PageAction>
-            </>
-          }
-        />
-
-        <div className="mt-5 grid gap-6">
-          {showCoreGroup ? (
-            <MemoryGroup
-              {...groupActions}
-              sectionRef={coreGroup}
-              title={t("core.title")}
-              empty={t("manager.noResults")}
-              items={coreItems}
-              query={core}
-              page={corePage}
-              pageSize={PAGE_SIZE}
-              onPageChange={(page) => changePage("corePage", page)}
-            />
-          ) : null}
-          <MemoryGroup
-            {...groupActions}
-            sectionRef={regularGroup}
-            title={t("regular.title")}
-            empty={t(filtered ? "manager.noResults" : "regular.empty")}
-            items={regularItems}
-            query={regular}
-            page={regularPage}
-            pageSize={PAGE_SIZE}
-            onPageChange={(page) => changePage("regularPage", page)}
+              {empty ? (
+                <QueryState
+                  dense
+                  emptyLabel={t(
+                    filtered ? "manager.noResults" : "manager.empty",
+                  )}
+                  onRetry={() => {
+                    void core.refetch();
+                    void regular.refetch();
+                  }}
+                />
+              ) : (
+                groups
+              )}
+            </div>
+          </SettingsPaneBody>
+        </>
+      ) : (
+        <ResourcePageSurface appearance="catalog">
+          <ResourcePageHeader
+            appearance="catalog"
+            title={t("title")}
+            description={undefined}
           />
-        </div>
-      </ResourcePageSurface>
+          <ResourcePageToolbar
+            appearance="catalog"
+            filters={
+              <>
+                {dateRange}
+                <ResourcePageSearchField
+                  appearance="catalog"
+                  aria-label={t("search")}
+                  placeholder={t("search")}
+                  {...searchDraft}
+                />
+                <PageAction
+                  appearance="catalog"
+                  intent="primary"
+                  className="shrink-0 whitespace-nowrap"
+                  onClick={() => setFormTarget(null)}
+                >
+                  <Plus />
+                  {t("addAction")}
+                </PageAction>
+              </>
+            }
+          />
 
-      {formTarget !== undefined ? (
-        <MemoryFormDialog
-          memory={formTarget}
-          open
-          wakerId={wakerId}
-          onOpenChange={(open) => {
-            if (!open) setFormTarget(undefined);
-          }}
-        />
-      ) : null}
+          <div className="mt-5">{groups}</div>
+        </ResourcePageSurface>
+      )}
+      {editor}
       <Dialog
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
@@ -353,6 +418,6 @@ function PartnerMemory({ wakerId }: { wakerId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </WakerDetailLayout>
+    </>
   );
 }

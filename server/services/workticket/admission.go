@@ -7,6 +7,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
@@ -18,6 +19,8 @@ type Admission struct {
 	TicketID string
 	// MessageID 是本次输入在原会话内的身份。
 	MessageID string
+	// MainReplyMessageID 源自已预留的主会话输入，可由宿主续跑继承。
+	MainReplyMessageID string
 	// SourceMessageID 是本次输入在实际工作记录内的身份。
 	SourceMessageID string
 	// SourceReplyMessageID 是本次从工作记录中引用的原消息。
@@ -44,6 +47,8 @@ type Admission struct {
 	WorkingDirectory string
 	// AllowedDirectories 是当前实际授权的目录集合。
 	AllowedDirectories []string
+	// DelegationSourceGeneration 仅在子单复用发起方模型时核对父代次未发生移交。
+	DelegationSourceGeneration int64
 	// PermissionLevel 是当前授予的执行权限。
 	PermissionLevel constants.PermissionLevel
 	// ResumeAfterExecutionID 只标记宿主消费已落盘直接回件的续办及其前轮。
@@ -74,6 +79,8 @@ type Binding struct {
 	ExecutionID string
 	// WorkChatID 定位该轮接纳时的实际工作记录。
 	WorkChatID string
+	// MainReplyMessageID 固定本轮向主会话回件时对应的用户输入。
+	MainReplyMessageID string
 	// Generation 是绑定的尝试代次。
 	Generation int64
 	// Replayed 表示提交已经有同一输入回执。
@@ -121,10 +128,22 @@ func (s *Service) PrepareAdmission(ctx context.Context, in Admission) (binding B
 		if err != nil {
 			return err
 		}
+		if previousID := in.PreviousExecutionID(); previousID != "" && in.Address.Kind == constants.WorkTicketOriginMain {
+			previous, err := s.store.Input(tx, previousID)
+			if err != nil {
+				return err
+			}
+			if previous.ConfirmedAt == nil || previous.TicketID != ticket.ID || previous.WorkChatID != in.WorkChatID {
+				return status_error.WorkTicketAttemptUnavailable
+			}
+			if previous.MainReplyMessageID != "" {
+				in.MainReplyMessageID = previous.MainReplyMessageID
+			}
+		}
 		input = models.WorkTicketInput{
 			ExecutionID: in.ExecutionID, TicketID: ticket.ID, Generation: attempt.Generation,
 			OriginKind: in.Address.Kind, OriginID: in.Address.ID, SubmissionID: in.SubmissionID, SubmissionHash: in.SubmissionHash,
-			MessageID: in.MessageID, WorkChatID: in.WorkChatID, SourceMessageID: in.SourceMessageID,
+			MessageID: in.MessageID, MainReplyMessageID: in.MainReplyMessageID, WorkChatID: in.WorkChatID, SourceMessageID: in.SourceMessageID,
 			ConsumesDelegationReturns: in.consumesDelegationReturns(),
 			DelegationReplyID:         in.DelegationReplyID,
 			DelegationQuestionID:      in.DelegationQuestionID,
@@ -142,9 +161,17 @@ func (s *Service) PrepareAdmission(ctx context.Context, in Admission) (binding B
 	return binding, err
 }
 
+// PreviousExecutionID 返回宿主唤醒所绑定的同一工单上一轮。
+func (in Admission) PreviousExecutionID() string {
+	if in.EventPreviousExecutionID != "" {
+		return in.EventPreviousExecutionID
+	}
+	return in.ResumeAfterExecutionID
+}
+
 func inputBinding(ticket models.WorkTicket, input models.WorkTicketInput, replayed bool) Binding {
 	return Binding{Ticket: ticket, ExecutionID: input.ExecutionID, WorkChatID: input.WorkChatID,
-		Generation: input.Generation, Replayed: replayed, Confirmed: input.ConfirmedAt != nil}
+		MainReplyMessageID: input.MainReplyMessageID, Generation: input.Generation, Replayed: replayed, Confirmed: input.ConfirmedAt != nil}
 }
 
 func (in Admission) consumesDelegationReturns() bool {
@@ -205,17 +232,21 @@ func (s *Service) prepareContinuation(ctx context.Context, in Admission) (models
 		return s.prepareTransferredAdmission(ctx, ticket, in)
 	}
 	if ticket.ParentTicketID != "" && ticket.Generation == 0 {
+		if in.DelegationSourceGeneration != 0 && in.DelegationSourceGeneration != ticket.ParentGeneration {
+			return ticket, models.WorkTicketAttempt{}, status_error.WorkTicketAttemptUnavailable
+		}
 		managedOnly := len(in.AllowedDirectories) == 0 || len(in.AllowedDirectories) == 1 && in.AllowedDirectories[0] == in.WorkingDirectory
 		if ticket.Status != constants.WorkTicketStatusActive || ticket.PendingExecutionID != "" || ticket.ID != in.MessageID ||
 			ticket.ID != in.ExecutionID || ticket.ID != in.SubmissionID || ticket.WorkChatID != in.WorkChatID ||
 			ticket.OwnerKind != in.OwnerKind || ticket.OwnerID != in.OwnerID || ticket.OwnerWakerID != in.OwnerWakerID ||
-			in.ProjectID != "" || in.ProjectScope != "" || !managedOnly || in.PermissionLevel != ticket.PermissionLevel ||
+			in.ProjectID != "" || in.ProjectScope != "" || !managedOnly || in.PermissionLevel != queuedDelegationPermission(ticket) ||
 			(ticket.WorkingDirectory != "" && ticket.WorkingDirectory != in.WorkingDirectory) {
 			return ticket, models.WorkTicketAttempt{}, status_error.WorkTicketCannotContinue
 		}
 		next := ticket
 		next.PendingExecutionID, next.WorkingDirectory, next.UpdatedAt = in.ExecutionID, in.WorkingDirectory, ticketTime(ticket)
 		next.AllowedDirectories = slices.Clone(in.AllowedDirectories)
+		next.PermissionLevel = in.PermissionLevel
 		if err := s.authorizeDelegationChain(ctx, next); err != nil {
 			return ticket, models.WorkTicketAttempt{}, err
 		}
@@ -227,6 +258,10 @@ func (s *Service) prepareContinuation(ctx context.Context, in Admission) (models
 	}
 	if ticket.Status == constants.WorkTicketStatusStopped || ticket.PendingExecutionID != "" || ticket.Generation == 0 || !sameScope(ticket, in) {
 		return ticket, models.WorkTicketAttempt{}, status_error.WorkTicketCannotContinue
+	}
+	if ticket.AwaitingDelegationReturns && (in.EventDeliveryID != "" ||
+		in.Address.Kind == constants.WorkTicketOriginMain && !ticket.Transferred && in.ResumeAfterExecutionID == "") {
+		return ticket, models.WorkTicketAttempt{}, status_error.CreateRequestInProgress
 	}
 	if in.EventDeliveryID != "" {
 		delivery, err := s.store.EventDelivery(ctx, in.EventDeliveryID)
@@ -421,6 +456,7 @@ func (s *Service) confirmAdmission(ctx context.Context, input models.WorkTicketI
 	next := ticket
 	next.PendingExecutionID, next.CurrentExecutionID = "", input.ExecutionID
 	next.Generation, next.Status, next.UpdatedAt = input.Generation, constants.WorkTicketStatusActive, now
+	next.DelegationFailed = false
 	if input.ConsumesDelegationReturns {
 		next.AwaitingDelegationReturns = false
 	}
@@ -480,4 +516,34 @@ func (s *Service) AbortAdmission(ctx context.Context, binding Binding) error {
 		}
 		return s.store.AbortAdmission(tx, ticket, input)
 	})
+}
+
+// ReconcileDelegationAdmission 先核对已预留的委派执行，再决定确认接纳还是释放预留。
+func (s *Service) ReconcileDelegationAdmission(ctx context.Context, observed models.WorkTicket,
+	read func(context.Context, string, string) (*models.Execution, error),
+) error {
+	defer s.lockSettlement(observed.ID)()
+	ticket, err := s.store.Ticket(ctx, observed.ID)
+	if err != nil || ticket.PendingExecutionID == "" || ticket.PendingExecutionID != observed.PendingExecutionID {
+		return err
+	}
+	input, err := s.store.Input(ctx, ticket.PendingExecutionID)
+	if err != nil {
+		return err
+	}
+	if input.TicketID != ticket.ID || input.WorkChatID != ticket.WorkChatID || input.ConfirmedAt != nil {
+		return status_error.WorkTicketAttemptUnavailable
+	}
+	receipt, err := read(ctx, input.WorkChatID, input.SubmissionID)
+	if err != nil && !util.HasStatusCode(err, status_error.ChatNotFound) {
+		return err
+	}
+	binding := inputBinding(ticket, input, false)
+	if receipt == nil {
+		return s.AbortAdmission(ctx, binding)
+	}
+	if receipt.ID != input.ExecutionID || receipt.ChatID != input.WorkChatID || receipt.SubmissionHash != input.SubmissionHash {
+		return status_error.ChatLogCorrupted
+	}
+	return s.ConfirmAdmission(ctx, binding)
 }

@@ -28,6 +28,8 @@ type TurnSelection struct {
 	Fast *bool
 	// DefaultFast applies only to models declaring Fast support.
 	DefaultFast *bool
+	// ResolveCodexDefault checks the opened session's implicit or inherited model against its native options.
+	ResolveCodexDefault bool
 }
 
 type codexTurnConfigurer interface {
@@ -44,6 +46,20 @@ func (t *Turn) applyCodexSettings(client AgentClient, request ThreadRequest) err
 	}
 	settings := request.Selection
 	model := request.Connection.Account.Model
+	if settings.ResolveCodexDefault {
+		if available, missing := availableCodexDefault(t.effective.Options, *settings); missing {
+			if model == "" {
+				if available == "" {
+					return status_error.RuntimeModelSelectionFailed
+				}
+				model = available
+			} else if slices.ContainsFunc(t.effective.Options, func(option AgentSessionOption) bool {
+				return option.ID == "model" && option.Value.ID == model
+			}) {
+				return status_error.RuntimeModelSelectionFailed
+			}
+		}
+	}
 	fast := settings.Fast
 	if fast == nil && settings.DefaultFast != nil {
 		for _, option := range t.effective.Options {
@@ -68,8 +84,46 @@ func (t *Turn) applyCodexSettings(client AgentClient, request ThreadRequest) err
 	}
 	t.applyOptionReceipt(revision, options)
 	t.requestedFast = fast
+	if request.Connection.Account.Model == "" {
+		t.resolvedDefaultModel = model
+	}
 	return nil
 }
+
+func availableCodexDefault(options []AgentSessionOption, selection TurnSelection) (model string, missing bool) {
+	for _, option := range options {
+		if option.ID != "model" {
+			continue
+		}
+		// Codex also echoes the opened thread's model when the account catalog omitted it.
+		// Only catalog rows carry the per-model configuration metadata.
+		if slices.ContainsFunc(option.Choices, func(choice AgentChoice) bool {
+			return choice.ID == option.Value.ID && choice.ID != "default" && choice.Config != nil
+		}) {
+			return "", false
+		}
+		for _, choice := range option.Choices {
+			if choice.ID == "" || choice.ID == "default" || choice.Config == nil {
+				continue
+			}
+			missing = true
+			if selection.Fast != nil && choice.FastServiceTier == "" {
+				continue
+			}
+			if selection.Reasoning == "" || slices.ContainsFunc(choice.Config.Options, func(setting AgentSessionOption) bool {
+				return setting.Category == "thought_level" && slices.ContainsFunc(setting.Choices, func(value AgentChoice) bool {
+					return value.ID == selection.Reasoning
+				})
+			}) {
+				return choice.ID, true
+			}
+		}
+	}
+	return "", missing
+}
+
+// ResolvedDefaultModel reports an advertised model explicitly selected during preparation.
+func (t *Turn) ResolvedDefaultModel() string { return t.resolvedDefaultModel }
 
 // RequestedFast reports the frozen intent from the native setter, independently of native observation.
 func (t *Turn) RequestedFast() *bool {

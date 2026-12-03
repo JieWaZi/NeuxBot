@@ -329,7 +329,6 @@ export const baseEn = {
       temporaryFolder: "Temporary folder",
       members: "Team members",
       lead: "Lead",
-      table: "Chat tasks",
       loading: "Loading chats",
       loadError: "Team chats are temporarily unavailable.",
       empty: "No team chats yet",
@@ -356,43 +355,6 @@ export const baseEn = {
       waiting_approval: "Awaiting approval",
       waiting_input: "Awaiting input",
       failed: "Failed",
-    },
-    threadTable: {
-      title: "Chat tasks",
-      description: "View and manage all chats in “{{team}}”.",
-      activityRange: "Last activity",
-      activityRangeHelp:
-        "Filter chat tasks by activity within the selected dates.",
-      allTime: "All time",
-      selectActivityRange: "Choose last activity range",
-      clearRange: "Clear",
-      invalidRange: "The start date cannot be after the end date.",
-      search: "Search by name",
-      searchPlaceholder: "Enter a chat name",
-      status: {
-        running: "Running",
-        waiting: "Needs attention",
-        idle: "Idle",
-      },
-      tableLabel: "Chat tasks",
-      name: "Task name",
-      workspace: "Workspace",
-      lastActive: "Last activity",
-      actions: "Actions",
-      rowActions: "Actions for {{title}}",
-      unknownWorkspace: "Unnamed workspace scope",
-      loadError: "Chat tasks are temporarily unavailable.",
-      empty: "No chat tasks yet.",
-      filteredEmpty: "No chat tasks match these filters.",
-      pagination: {
-        navigation: "Chat task pagination",
-        previous: "Previous",
-        next: "Next",
-        page: "Go to page {{page}}",
-        pageSize: "{{size}} per page",
-        pageSizeSelection: "Page size",
-        total: "{{count}} total",
-      },
     },
   },
   connector: {
@@ -582,7 +544,7 @@ export const baseEn = {
   },
   memory: {
     title: "Memory",
-    settingsAction: "Settings",
+
     addAction: "New memory",
     core: { title: "Core memories" },
     regular: { title: "Regular memories", empty: "No regular memories yet." },
@@ -609,6 +571,7 @@ export const baseEn = {
     },
     manager: {
       noResults: "No matching memories.",
+      empty: "No memories yet.",
     },
     delete: {
       title: "Forget memory",
@@ -1355,8 +1318,10 @@ export const baseEn = {
   project: {
     title: "Project",
     description:
-      "Organize one or more local directories for the current partner and reuse them in chats.",
+      "Organize local directories into workspace projects for use in chats.",
     newProject: "New",
+    emptyProjects: "No projects yet",
+    createProjectAction: "New project",
     allProjects: "All projects",
     search: "Search projects",
     noResults: "No matching projects.",
@@ -1387,14 +1352,37 @@ export const baseEn = {
     instructionsEnabled: "Load instructions",
     instructionsDisabled: "Do not load instructions",
     sourceUnavailable: "Unavailable",
+    catalog: {
+      title: "Add project",
+      personal: "My projects",
+      shared: "Global projects",
+      add: "Add",
+      added: "Added",
+      addNamed: "Add {{name}}",
+      addedNamed: "{{name}} added",
+      createAndAdd: "Create and add",
+    },
+    selection: {
+      title: "Choose projects",
+      chooseExisting: "Choose an existing project",
+      createAndUse: "Create and use",
+      empty: "This partner has no selected projects.",
+      use: "Use",
+      useNamed: "Use {{name}}",
+      selected: "Selected",
+      selectedNamed: "{{name}} selected",
+      remove: "Stop using",
+      removeNamed: "Stop using {{name}}",
+      failed: "Could not update project selection. Try again.",
+    },
     form: {
       createTitle: "New",
       editTitle: "Edit",
-      description:
-        "This project belongs to the current partner and can combine multiple local directories.",
+      description: "Use this workspace project with any partner or team.",
       name: "Project name",
       namePlaceholder: "For example: My desktop project",
-      nameHelp: "Names must be unique among this partner's projects.",
+      nameHelp: "Choose a unique name within its project list.",
+      shared: "Show under Global projects",
       brief: "Bio",
       briefPlaceholder:
         "Briefly describe the project's purpose, technology, and points of attention.",
@@ -1416,11 +1404,15 @@ export const baseEn = {
       setDefaultDirectory: "Set as default",
       loadDirectoryInstructions: "Load instructions",
       loadDirectoryInstructionsFor: "Load instructions from {{path}}",
-      nameConflict: "This partner already has a project with this name.",
+      nameConflict:
+        "This project list already contains a project with this name.",
       saveFailed: "Could not save. Check the project directories and retry.",
     },
     delete: {
       title: "Delete project",
+      sectionTitle: "Danger zone",
+      sectionDescription:
+        "Removes the project from the workspace and from partners that use it. Local files are kept.",
       batchTitle: "Delete selected projects",
       batchWarning:
         "Delete the following projects and their directory associations. Local directories, files, and existing chats will be kept.",
@@ -2004,6 +1996,8 @@ export const baseEn = {
     errorActionFailed: "The operation failed. Check the status and try again.",
     sendUnknown:
       "The send outcome is unknown. Your input is saved while chat history resyncs; check it before sending another message.",
+    sendReceiptWaitStopped:
+      "Stopped waiting for a send receipt. Server acceptance is unconfirmed. Your input is saved.",
     firstSendUnconfirmed:
       "The first message is unconfirmed. Retrying uses the original partner, model, and permissions.",
     retryFirstSend: "Retry original send",
@@ -2012,11 +2006,13 @@ export const baseEn = {
       thinkingRequired:
         "This model requires thinking. Adjust the thinking setting and try again.",
       networkError:
-        "The connection was interrupted. Check the execution status before sending again.",
-      inputTimeout: "Timed out waiting for your answer",
-      approvalTimeout: "Timed out waiting for approval",
+        "The connection was interrupted. Check your internet connection and your proxy if you use one. If delivery is uncertain, check the conversation first.",
+      inputTimeout:
+        "The agent timed out waiting for your answer. Include the missing information when you send your next message.",
+      approvalTimeout:
+        "This action was not approved in time. Review the original request and start it again if you still want it to run.",
       requestTimeout:
-        "The request timed out. Check the execution status before sending again.",
+        "This request timed out. Check the conversation for an existing reply or work result before trying again.",
       contextTooLarge:
         "The conversation exceeds the model context limit. Start a new conversation or choose a model with a larger context.",
       authRequired: "Your login has expired. Sign in again before sending.",
@@ -2053,7 +2049,7 @@ export const baseEn = {
       unsupportedCapability:
         "The execution environment does not support this capability.",
       unknown:
-        "Execution did not complete. Check its result and configuration before sending again.",
+        "The agent could not finish this turn. Check for an existing reply or work result before trying again.",
     },
     wakers: "Partner",
     wakerFallback: "Partner",
@@ -2184,6 +2180,7 @@ export const baseEn = {
     unknownRuntimeEvent: "Unknown event",
     runtimeActivityRecorded: "Work records are saved for troubleshooting.",
     failed: "Execution failed",
+    messageNotSent: "Message not sent",
     canceled: "Execution canceled",
     user: "Me",
     placeholder:
@@ -2255,7 +2252,8 @@ export const baseEn = {
     backToRuntimeList: "Back to agents",
     permissionUnsupported:
       "The model catalog does not list the selected permissions. The agent will confirm them at runtime.",
-    permissionDowngraded: "Some agents cannot enable full access.",
+    permissionDowngraded:
+      "This agent uses supported permissions because full access is unavailable.",
     skills: "Skills",
     connectors: "MCP connectors",
     selectSkills: "Choose a skill",
@@ -2356,64 +2354,16 @@ export const baseEn = {
     cancelAction: "Cancel",
     saveTask: "Save",
     addToQueue: "Add to send queue",
-    sendNow: "Send now",
     removeQueued: "Remove from queue",
     steerQueued: "Steer",
+    steeringQueued: "Steering…",
+    steeringNextTurn: "Sends next turn",
+    retrySteering: "Retry steering",
     queuedMessages: "{{count}} queued messages",
     expandQueuedMessages: "Expand queued messages",
     collapseQueuedMessages: "Collapse queued messages",
     temporaryQueueNotice:
       "Temporary queue. Cleared when the app is refreshed or closed.",
-    taskListTitle: "Chat tasks",
-    taskListEmpty: "No chat tasks yet",
-    taskPage: {
-      title: "Chat tasks",
-      description: "View and manage all chats for the current partner.",
-      activityRange: "Last activity",
-      activityRangeHelp:
-        "Filter chat tasks by activity within the selected dates.",
-      allTime: "All time",
-      selectActivityRange: "Choose last activity range",
-      clearRange: "Clear",
-      nameQuery: "Search by name",
-      nameQueryPlaceholder: "Enter a chat name",
-      selectAll: "Select all chats on this page",
-      selectTask: "Select chat “{{title}}”",
-      selectedCount: "{{count}} selected",
-      clearSelection: "Deselect",
-      deleteSelected: "Delete selected",
-      batchDeleteTitle: "Delete selected chats",
-      batchDeleteDescription: "This cannot be undone.",
-      batchDeleteWarning:
-        "Permanently delete messages, execution records, and managed files for {{count}} selected chats.",
-      batchDeleteFailed: "{{count}} chats could not be deleted. Please retry.",
-      invalidRange: "The start date cannot be after the end date.",
-      loadError: "Chat tasks are temporarily unavailable.",
-      loading: "Loading chat tasks",
-      retry: "Retry",
-      tableLabel: "Chat tasks",
-      name: "Task name",
-      workspace: "Workspace",
-      lastActive: "Last activity",
-      actions: "Actions",
-      executing: "Running",
-      waitingApproval: "Awaiting approval",
-      waitingElicitation: "Awaiting input",
-      idle: "Idle",
-      unknownWorkspace: "Unnamed workspace scope",
-      empty:
-        "No chat tasks yet. Use “New chat” at the top right to get started.",
-      filteredEmpty: "No chat tasks match these filters.",
-      pagination: {
-        navigation: "Chat task pagination",
-        previous: "Previous",
-        next: "Next",
-        page: "Go to page {{page}}",
-        pageSize: "{{size}} per page",
-        pageSizeSelection: "Page size",
-        total: "{{count}} total",
-      },
-    },
     loadEarlierMessages: "Load earlier messages",
     loadEarlierFailed: "Could not load earlier messages. Please retry.",
     loadingMessages: "Loading chat messages",

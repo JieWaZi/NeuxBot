@@ -79,7 +79,7 @@ func (s *Service) completeReport(ctx context.Context, run models.AutomaticRun) e
 	if err != nil || Unfinished(view.State) {
 		return err
 	}
-	if s.config.ReportReady != nil && !s.config.ReportReady(run) {
+	if !s.executionReleased(run) {
 		return nil
 	}
 	if run.ReportByAgent {
@@ -87,7 +87,7 @@ func (s *Service) completeReport(ctx context.Context, run models.AutomaticRun) e
 		if err != nil || fresh.ReportState != constants.AutomaticReportStatePending {
 			return err
 		}
-		if fresh.AgentReportKey != "" {
+		if fresh.AgentReportKey != "" && fresh.AgentReportBody != "" {
 			return s.deliverAgentReport(ctx, fresh, fresh.AgentReportBody)
 		}
 		if view.State == constants.AutomaticRunStateFailed {
@@ -97,11 +97,18 @@ func (s *Service) completeReport(ctx context.Context, run models.AutomaticRun) e
 			}
 			return s.deliverAgentReport(ctx, fresh, body)
 		}
-		state := constants.AutomaticReportStateUnavailable
-		if view.State == constants.AutomaticRunStateCompleted && fresh.Configuration.ReportPolicy == constants.AutomaticReportPolicyChangesOnly {
-			state = constants.AutomaticReportStateQuiet
+		if view.State == constants.AutomaticRunStateCompleted {
+			noChanges := fresh.AgentReportKey != ""
+			switch fresh.Configuration.ReportPolicy {
+			case constants.AutomaticReportPolicyAlways:
+				return s.deliverAgentReport(ctx, fresh, noReportBody(run.Configuration.Instruction, noChanges))
+			case constants.AutomaticReportPolicyChangesOnly:
+				if noChanges {
+					return s.config.Tasks.FinishReport(ctx, fresh.ID, constants.AutomaticReportStateQuiet, "")
+				}
+			}
 		}
-		return s.config.Tasks.FinishReport(ctx, fresh.ID, state, "")
+		return s.config.Tasks.FinishReport(ctx, fresh.ID, constants.AutomaticReportStateUnavailable, "")
 	}
 	if view.State != constants.AutomaticRunStateCompleted {
 		return s.config.Tasks.FinishReport(ctx, run.ID, constants.AutomaticReportStateUnavailable, "")
@@ -115,8 +122,7 @@ func (s *Service) completeReport(ctx context.Context, run models.AutomaticRun) e
 	}
 	body = strings.TrimSpace(body)
 	if body == "" || body == ReportNoChanges {
-		if run.Configuration.ReportDestination == constants.AutomaticReportDestinationMainConversation ||
-			run.Configuration.ReportPolicy == constants.AutomaticReportPolicyChangesOnly {
+		if run.Configuration.ReportPolicy == constants.AutomaticReportPolicyChangesOnly {
 			return s.config.Tasks.FinishReport(ctx, run.ID, constants.AutomaticReportStateQuiet, "")
 		}
 		// 只有明确无变化的回执可以说明已检查。无正文的成功运行保留各自含义。
@@ -138,27 +144,29 @@ func (s *Service) AgentReportBinding(ctx context.Context, source models.Chat, ex
 	if err != nil || !run.ReportByAgent || run.ReportState != constants.AutomaticReportStatePending || s.config.PublishReport == nil {
 		return capability.Binding{}, err
 	}
-	if run.Configuration.ChannelID == "" {
-		if source.ID != candidateChatID(run) || source.WakerID != run.WakerID || executionID != run.ExecutionID {
-			return capability.Binding{}, nil
-		}
-	} else {
-		if s.config.Threads == nil || (run.ChatID != "" && run.ChatID != source.ID) {
-			return capability.Binding{}, nil
-		}
-		thread, found, err := s.config.Threads.FindByChatID(ctx, source.ID)
-		if err != nil || !found || thread.LeadChatID != source.ID || thread.LeadWakerID != source.WakerID ||
-			thread.AutomaticRunID != runID || thread.ChannelID != run.Configuration.ChannelID {
-			return capability.Binding{}, err
-		}
+	if (run.Admission != constants.AutomaticRunAdmissionPending && run.Admission != constants.AutomaticRunAdmissionAccepted) ||
+		run.ThreadID != "" || executionID == "" || executionID != run.ExecutionID ||
+		run.WakerID == "" || source.WakerID != run.WakerID || (run.ChatID != "" && source.ID != run.ChatID) {
+		return capability.Binding{}, nil
+	}
+	// 待接纳投影可晚于工具装配。事件跟进使用已预留的主会话来源，回退仍使用标准 Chat。
+	standard := source.ID == candidateChatID(run) && source.TeamID == run.Configuration.ChannelID
+	tracked := trackedEventWork(run) && source.ID == EventRunChatID(run) && source.TeamID == ""
+	if !standard && !tracked {
+		return capability.Binding{}, nil
 	}
 	return capability.Binding{
-		Operation: constants.ConversationMessagePostOperation,
+		Operation: constants.AutomaticReportSubmitOperation,
 		Call: func(ctx context.Context, request capability.Request) (capability.Result, error) {
+			outcome, _ := request.Params["outcome"].(string)
 			body, _ := request.Params["content"].(string)
 			body = strings.TrimSpace(body)
-			if quoted, _ := request.Params["quoteReply"].(bool); quoted || body == "" || !capability.ValidRequestID(request.RequestID) {
-				return capability.Result{}, status_error.AgentInputInvalid
+			_, hasContent := request.Params["content"]
+			if !capability.ValidRequestID(request.RequestID) ||
+				(outcome != constants.AutomaticReportOutcomeReport && outcome != constants.AutomaticReportOutcomeNoChanges) ||
+				(outcome == constants.AutomaticReportOutcomeReport && body == "") ||
+				(outcome == constants.AutomaticReportOutcomeNoChanges && hasContent) {
+				return capability.Result{}, capability.Reject(status_error.AgentInputInvalid, "Use outcome report with non-empty content, or no_changes without content.")
 			}
 			reserved, err := s.config.Tasks.ReserveAgentReport(ctx, runID, request.RequestID, body)
 			if err != nil {
@@ -171,10 +179,13 @@ func (s *Service) AgentReportBinding(ctx context.Context, source models.Chat, ex
 			if stored.AgentReportKey != request.RequestID || stored.AgentReportBody != body {
 				return capability.Result{}, status_error.AgentCommandRequestConflict
 			}
+			if body == "" {
+				return agentReportReceipt(stored, !reserved), nil
+			}
 			if stored.ReportState == constants.AutomaticReportStatePending {
 				if stored.ChatID == "" {
 					// 首次原生回合可能在运行接纳投影之前调用工具。
-					stored.ChatID, stored.WakerID = source.ID, source.WakerID
+					stored.ChatID = source.ID
 				}
 				if err := s.deliverAgentReport(ctx, stored, body); err != nil {
 					return capability.Result{}, err
@@ -192,7 +203,7 @@ func (s *Service) AgentReportBinding(ctx context.Context, source models.Chat, ex
 			if err != nil {
 				return capability.Result{}, err
 			}
-			if stored.AgentReportKey != key || stored.ReportState != constants.AutomaticReportStateDelivered {
+			if stored.AgentReportKey != key || (stored.AgentReportBody != "" && stored.ReportState != constants.AutomaticReportStateDelivered) {
 				return capability.Result{}, status_error.AgentReceiptNotFound
 			}
 			return agentReportReceipt(stored, true), nil
@@ -212,8 +223,12 @@ func (s *Service) deliverAgentReport(ctx context.Context, run models.AutomaticRu
 }
 
 func agentReportReceipt(run models.AutomaticRun, replayed bool) capability.Result {
+	if run.AgentReportBody == "" {
+		id := (requestidempotency.Identity{ID: run.ID}).ResourceID(constants.AutomaticReportSubmitOperation, constants.AutomaticReportOutcomeNoChanges)
+		return capability.Result{CommandID: id, Replayed: replayed, Data: map[string]any{"outcome": constants.AutomaticReportOutcomeNoChanges}}
+	}
 	id := AutomaticReportMessageID(run)
-	return capability.Result{CommandID: id, Replayed: replayed, Data: map[string]any{"messageId": id}}
+	return capability.Result{CommandID: id, Replayed: replayed, Data: map[string]any{"outcome": constants.AutomaticReportOutcomeReport, "messageId": id}}
 }
 
 // AutomaticReportMessageID 返回与实际主会话或专属话题相同的持久消息身份。

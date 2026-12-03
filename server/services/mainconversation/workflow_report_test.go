@@ -56,3 +56,48 @@ func TestWorkflowOriginAndConclusionStayWithTheOriginalMainInput(t *testing.T) {
 		t.Fatalf("report sent to a different subject: %+v %v", otherRows, err)
 	}
 }
+
+func TestWorkflowStepOutputPreservesInputPrivacyAndRechecksTeamMembership(t *testing.T) {
+	ctx := t.Context()
+	service, wakers, teams, _, _ := newTestService(t)
+	for _, id := range []string{"old-lead", "lead", "member"} {
+		if err := wakers.Create(ctx, models.Waker{ID: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	team := models.Channel{ID: "team", Name: "Team", LeadWakerID: "old-lead"}
+	members := []models.ChannelMember{{ChannelID: team.ID, WakerID: "old-lead"}, {ChannelID: team.ID, WakerID: "lead"}}
+	if err := teams.Create(ctx, team, members); err != nil {
+		t.Fatal(err)
+	}
+	work, err := service.ReserveWork(ctx, "team", team.ID, "old-lead", "workflow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := service.AdmitUser(ctx, "team", team.ID, "run", "Private workflow input", "", work.WorkChatID, "execution", "", "", "", func(context.Context) error { return nil }, UserAdmissionOptions{DefaultConversation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := models.WorkflowRun{ID: "run", DefinitionID: "definition", ConclusionRequested: true, ConclusionMainID: work.ConversationID,
+		ConclusionReplyID: input.ID, SourceChatID: work.WorkChatID, SourceExecutionID: "execution", SourceWakerID: "old-lead"}
+	if err := teams.UpdateLead(ctx, team.ID, "lead", 1); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := service.PublishWorkflowStep(ctx, run, "step", "Step output"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, _, err := service.Messages(ctx, work.ConversationID, 0, 10)
+	if err != nil || len(rows) != 1 || rows[0].ReplyToMessageID != input.ID || rows[0].QuoteReply || !rows[0].DefaultConversation {
+		t.Fatalf("unexpected public step projection: %+v, %v", rows, err)
+	}
+	team.LeadWakerID = "lead"
+	members[0].WakerID = "member"
+	if err := teams.Update(ctx, team, members); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.PublishWorkflowConclusion(ctx, run, "Forbidden output"); !errors.Is(err, status_error.AgentOperationForbidden) {
+		t.Fatalf("source partner could publish after revocation: %v", err)
+	}
+}

@@ -1,6 +1,8 @@
 package controllers
 
 import (
+	"strings"
+
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"gorm.io/gorm"
@@ -8,16 +10,18 @@ import (
 
 // 工作看板的成果使用公开发言排序，来源 Chat 只负责执行过程与原待办。
 const workBoardMainConversationSelect = `SELECT 'main_conversation' AS owner_kind, main.id AS owner_id, main.subject_id AS executor_id,
-CASE main.subject_type WHEN 'team' THEN (SELECT name FROM channels WHERE id=main.subject_id)
+CASE main.subject_type WHEN 'team' THEN COALESCE(NULLIF(main.title, ''), (SELECT name FROM channels WHERE id=main.subject_id))
  ELSE (SELECT name FROM wakers WHERE id=main.subject_id) END AS title,
 CASE main.subject_type WHEN 'team' THEN 'team' ELSE 'chat' END AS source,
 CASE WHEN main.subject_type='team' THEN main.subject_id ELSE '' END AS channel_id,
+main.scope_id AS conversation_id,
 CASE WHEN main.subject_type='waker' THEN main.subject_id ELSE '' END AS waker_id,
 'idle' AS activity, '' AS last_status,
 COALESCE((SELECT created_at FROM main_conversation_messages WHERE conversation_id=main.id AND role='assistant' AND removed_at=0 ORDER BY sequence DESC LIMIT 1),0) AS updated_at
 FROM main_conversations main
-WHERE (main.subject_type='waker' AND EXISTS (SELECT 1 FROM wakers WHERE id=main.subject_id))
-   OR (main.subject_type='team' AND EXISTS (SELECT 1 FROM channels WHERE id=main.subject_id))`
+WHERE main.removed_at=0 AND (
+  (main.subject_type='waker' AND EXISTS (SELECT 1 FROM wakers WHERE id=main.subject_id))
+   OR (main.subject_type='team' AND EXISTS (SELECT 1 FROM channels WHERE id=main.subject_id)))`
 
 const boardMainUnreadRange = ` FROM main_conversation_messages WHERE role='assistant' AND removed_at=0 AND conversation_id=reading.owner_id AND sequence>reading.through_sequence`
 const boardMainUnreadCount = "(SELECT COUNT(*)" + boardMainUnreadRange + ")"
@@ -93,22 +97,50 @@ func attachMainBoardReadings(db *gorm.DB, reader string, entries []models.WorkBo
 	return nil
 }
 
-// mainBoardUnreadBySubject 聚合指定伙伴和团队的公开主会话阅读，不将其置入普通聊天列表。
-func mainBoardUnreadBySubject(db *gorm.DB, reader string, subjects []string) (map[string]MainConversationSubjectUnread, error) {
+// mainBoardSubjectReading 在同一批次读取主会话未读与最近可见消息身份，再按身份补齐有限正文。
+func mainBoardSubjectReading(db *gorm.DB, reader string, subjects []string) (map[string]MainConversationSubjectUnread, map[string]*models.MainConversationPreview, error) {
 	var rows []struct {
 		// ExecutorID 是主会话的公开主体标识。
 		ExecutorID string
+		// MessageID 是主时间线可见的最后一条消息。
+		MessageID string
 		// MainConversationSubjectUnread 来自与未读计数相同的读取快照。
 		MainConversationSubjectUnread `gorm:"embedded"`
 	}
-	err := boardMainUnreadScope(db, reader, WorkBoardQuery{}).Where("executor_id IN ?", subjects).
-		Select("executor_id, unread_generation, " + boardMainUnreadCount + " AS count").Scan(&rows).Error
+	messageID := mainTimelineMessages(db.Model(&models.MainConversationMessage{})).Select("id").
+		Where("conversation_id = reading.owner_id AND removed_at = 0 AND admission_pending = 0").Order("sequence DESC").Limit(1)
+	err := boardMainReadingScope(db, reader, WorkBoardQuery{}).Where("executor_id IN ? AND conversation_id = ''", subjects).
+		Select("executor_id, unread_generation, "+boardMainUnreadCount+" AS count, (?) AS message_id", messageID).Scan(&rows).Error
 	if err != nil {
-		return nil, databaseError("read_main_subject_unread", "", err)
+		return nil, nil, databaseError("read_main_subject_reading", "", err)
 	}
 	counts := make(map[string]MainConversationSubjectUnread, len(rows))
+	ids := make([]string, 0, len(rows))
+	byID := make(map[string]string, len(rows))
 	for _, row := range rows {
-		counts[row.ExecutorID] = row.MainConversationSubjectUnread
+		if row.Count > 0 {
+			counts[row.ExecutorID] = row.MainConversationSubjectUnread
+		}
+		if row.MessageID != "" {
+			ids = append(ids, row.MessageID)
+			byID[row.MessageID] = row.ExecutorID
+		}
 	}
-	return counts, nil
+	previews := make(map[string]*models.MainConversationPreview, len(ids))
+	if len(ids) == 0 {
+		return counts, previews, nil
+	}
+	var messages []models.MainConversationMessage
+	const previewColumns = `id, created_at, substr(COALESCE(NULLIF(trim(content), ''),
+		CASE WHEN json_valid(automatic_task_receipts) THEN json_extract(automatic_task_receipts, '$[0].name') END,
+		''), 1, 480) AS content`
+	if err := db.Select(previewColumns).Where("id IN ?", ids).Find(&messages).Error; err != nil {
+		return nil, nil, databaseError("read_main_previews", "", err)
+	}
+	for _, message := range messages {
+		previews[byID[message.ID]] = &models.MainConversationPreview{
+			Text: strings.Join(strings.Fields(message.Content), " "), CreatedAt: message.CreatedAt,
+		}
+	}
+	return counts, previews, nil
 }

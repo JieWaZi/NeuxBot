@@ -51,7 +51,9 @@ func (p *MessageViewBuilder) ApplyNativeIncrement(messageID string, change agent
 	if !exists {
 		return update, status_error.ChatLogError
 	}
-	part := agent.MessagePart{Type: change.ContentType, Text: change.Text, ToolCallID: change.ToolCallID, Data: change.Data}
+	part := agent.MessagePart{
+		Type: change.ContentType, Text: change.Text, NativeMessageID: change.MessageID, ToolCallID: change.ToolCallID, Data: change.Data,
+	}
 	p.increment = &update
 	err := p.applyNativePart(&p.messages[index], part, change.Revision, recordedAt)
 	p.increment = nil
@@ -67,11 +69,11 @@ func (p *MessageViewBuilder) NativeToolMovesPart(messageID, toolCallID string) b
 func (p *MessageViewBuilder) applyNativePart(message *Message, part agent.MessagePart, cursor, recordedAt int64) error {
 	switch part.Type {
 	case constants.RuntimeEventTypeTextDelta:
-		p.appendText(message, constants.MessageDisplayPartText, part.Text, false)
+		p.appendText(message, constants.MessageDisplayPartText, part.Text, part.NativeMessageID, false)
 	case constants.RuntimeEventTypeCommentaryDelta:
-		p.appendText(message, constants.MessageDisplayPartProcessCommentary, part.Text, false)
+		p.appendText(message, constants.MessageDisplayPartProcessCommentary, part.Text, part.NativeMessageID, false)
 	case constants.RuntimeEventTypeThinkingDelta:
-		p.appendText(message, constants.MessageDisplayPartReasoning, part.Text, false)
+		p.appendText(message, constants.MessageDisplayPartReasoning, part.Text, part.NativeMessageID, false)
 	case constants.RuntimeEventTypeToolUse, constants.RuntimeEventTypeToolUpdate, constants.RuntimeEventTypeToolInputSnapshot, constants.RuntimeEventTypeToolResult:
 		var data map[string]any
 		if json.Unmarshal(part.Data, &data) != nil || data == nil {

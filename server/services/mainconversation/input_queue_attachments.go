@@ -35,18 +35,19 @@ func (q *InputQueue) stageAttachments(input *models.MainConversationInput, claim
 			unclaim(false)
 		}
 	}()
-	root, err := q.attachmentRoot(input.WorkChatID)
+	chatID := input.AttachmentChatID()
+	root, err := q.attachmentRoot(chatID)
 	if err != nil {
 		return nil, err
 	}
-	if err := workspace.RemoveQueuedAttachments(root, input.WorkChatID, input.PublicMessageID); err != nil {
+	if err := workspace.RemoveQueuedAttachments(root, chatID, input.PublicMessageID); err != nil {
 		return nil, err
 	}
 	files := make([]workspace.AttachmentInput, 0, len(input.Input.Attachments))
 	for _, item := range input.Input.Attachments {
 		files = append(files, workspace.AttachmentInput{SourcePath: item.SourcePath})
 	}
-	prepared, err := workspace.StageQueuedAttachments(root, input.WorkChatID, input.PublicMessageID, files)
+	prepared, err := workspace.StageQueuedAttachments(root, chatID, input.PublicMessageID, files)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +58,7 @@ func (q *InputQueue) stageAttachments(input *models.MainConversationInput, claim
 	return func(committed, keepStaged bool) {
 		if !keepStaged {
 			if err := prepared.Rollback(); err != nil {
-				logx.Warnf("rollback main input attachments: chat_id=%s input_id=%s error=%v", input.WorkChatID, input.PublicMessageID, err)
+				logx.Warnf("rollback main input attachments: chat_id=%s input_id=%s error=%v", chatID, input.PublicMessageID, err)
 			}
 		}
 		unclaim(committed)
@@ -68,12 +69,13 @@ func (q *InputQueue) releaseAttachments(input models.MainConversationInput) {
 	if q.options.Layout == nil || len(input.Input.Attachments) == 0 {
 		return
 	}
-	root, err := q.options.Layout.ChatRoot(input.WorkChatID)
+	chatID := input.AttachmentChatID()
+	root, err := q.options.Layout.ChatRoot(chatID)
 	if err == nil {
-		err = workspace.RemoveQueuedAttachments(root, input.WorkChatID, input.PublicMessageID)
+		err = workspace.RemoveQueuedAttachments(root, chatID, input.PublicMessageID)
 	}
 	if err != nil {
-		logx.Warnf("release main input attachments: chat_id=%s input_id=%s error=%v", input.WorkChatID, input.PublicMessageID, err)
+		logx.Warnf("release main input attachments: chat_id=%s input_id=%s error=%v", chatID, input.PublicMessageID, err)
 	}
 }
 

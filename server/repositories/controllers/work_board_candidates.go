@@ -1,8 +1,9 @@
 package controllers
 
 import (
-	"github.com/JieWaZi/NeuxBot/server/constants"
 	"strings"
+
+	"github.com/JieWaZi/NeuxBot/server/constants"
 )
 
 // boardCountBranch 计数不读取名称，归属排除使用覆盖索引集合，避免每行三次主键反查。
@@ -54,14 +55,10 @@ func boardKindMatchesSource(kind constants.WorkOwnerKind, source string) bool {
 	switch source {
 	case "automatic":
 		return true
-	case "chat":
+	case "chat", "team", "im":
 		return kind == constants.WorkOwnerKindChat
-	case "team":
-		return kind == constants.WorkOwnerKindTeamThread
 	case "workflow":
 		return kind == constants.WorkOwnerKindChat || kind == constants.WorkOwnerKindWorkflowRun
-	case "im":
-		return kind == constants.WorkOwnerKindChat || kind == constants.WorkOwnerKindTeamThread
 	}
 	return true
 }
@@ -72,13 +69,14 @@ func boardNativeCandidates(branch string, kind constants.WorkOwnerKind, q WorkBo
 		return branch
 	}
 	alias, column := "chat", "chat_id"
-	if kind == constants.WorkOwnerKindTeamThread {
-		alias, column = "thread", "thread_id"
-	}
 	if kind == constants.WorkOwnerKindWorkflowRun {
 		alias, column = "run", "workflow_run_id"
 	}
 	switch q.Source {
+	case "team":
+		if kind == constants.WorkOwnerKindChat {
+			branch += " AND chat.team_id<>''"
+		}
 	case "automatic":
 		branch += " AND " + alias + ".id IN (SELECT " + column + " FROM automatic_runs WHERE " + column + " <> '')"
 	case "im":
@@ -112,12 +110,6 @@ func boardNativeCandidates(branch string, kind constants.WorkOwnerKind, q WorkBo
 			branch += " AND chat.id IN (SELECT id FROM chats WHERE active_execution_id > '')"
 		case constants.WorkOwnerKindWorkflowRun:
 			branch += " AND run.id IN (SELECT id FROM workflow_runs WHERE status IN ('queued','running','recovering','cancelling'))"
-		case constants.WorkOwnerKindTeamThread:
-			branch += ` AND thread.id IN (
-   SELECT thread_id FROM channel_thread_members WHERE chat_id IN (SELECT id FROM chats WHERE active_execution_id>'')
-   UNION SELECT thread_id FROM channel_tasks WHERE status IN ('pending','in_progress')
-   UNION SELECT thread_id FROM channel_lead_inputs WHERE status IN ('pending','delivering')
-   UNION SELECT thread_id FROM channel_lead_notifications WHERE status IN ('pending','delivering'))`
 		}
 	case constants.ChannelActivityStateWaiting:
 		switch kind {
@@ -125,8 +117,6 @@ func boardNativeCandidates(branch string, kind constants.WorkOwnerKind, q WorkBo
 			branch += " AND chat.id IN (SELECT id FROM chats WHERE waiting_approval=1 OR waiting_elicitation=1) AND chat.active_execution_id<>''"
 		case constants.WorkOwnerKindWorkflowRun:
 			branch += " AND run.id IN (SELECT id FROM workflow_runs WHERE status='waiting')"
-		case constants.WorkOwnerKindTeamThread:
-			branch += ` AND thread.id IN (SELECT thread_id FROM channel_thread_members WHERE chat_id IN (SELECT id FROM chats WHERE active_execution_id<>'' AND (waiting_approval=1 OR waiting_elicitation=1)) UNION SELECT thread_id FROM channel_tasks WHERE status='in_review')`
 		}
 	}
 	return branch

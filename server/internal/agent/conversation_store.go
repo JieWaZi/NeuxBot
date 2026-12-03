@@ -31,6 +31,8 @@ type ConversationStore interface {
 	ReadNativeFragments(context.Context, NativeFragmentRange) ([]MessageChange, error)
 	CommitNativeResult(context.Context, NativeResult) error
 	ReadNativeResult(context.Context, NativeResultKey) (NativeResult, error)
+	// ReadNativeResultForInput locates canonical consumption before its Chat link exists.
+	ReadNativeResultForInput(context.Context, HostInput) (*NativeResult, error)
 	ReadNativeInputs(context.Context, NativeSessionKey, []string) ([]DurableHostInput, error)
 	ConfirmNativeResult(context.Context, NativeResultKey, []HostInputRef) error
 }
@@ -79,6 +81,8 @@ type ConversationChange struct {
 	Input *HostInput `json:"input,omitempty"`
 	// Consumption links the admitted host input to the canonical native outcome.
 	Consumption *InputConsumption `json:"consumption,omitempty"`
+	// Steering records the adapter's definitive decision for an additional input.
+	Steering *SteeringDecision `json:"steering,omitempty"`
 }
 
 // ChatFact retains existing Chat business event identities and payload schemas.
@@ -187,6 +191,8 @@ type MessagePart struct {
 	Type constants.RuntimeEventType
 	// Text is the content of a text segment.
 	Text string
+	// NativeMessageID identifies the source of text fragments within this invocation.
+	NativeMessageID string
 	// ToolCallID is the identity of an affected tool, when applicable.
 	ToolCallID string
 	// Data is the normalized payload of a non-text segment or snapshot.
@@ -295,6 +301,8 @@ type HostInput struct {
 	Attribution *UsageAttribution `json:"usageAttribution,omitempty"`
 	// HostInvocationID identifies the host invocation H.
 	HostInvocationID string `json:"hostInvocationId"`
+	// SubmissionHash verifies an explicitly targeted input replay.
+	SubmissionHash string `json:"submissionHash,omitempty"`
 	// AdapterInputID is the input identity used by native outcome consumption.
 	AdapterInputID string `json:"adapterInputId"`
 	// NativeInputID is the optional wire identity actually supported by the provider.
@@ -305,7 +313,31 @@ type HostInput struct {
 	ExecutionID string `json:"executionId,omitempty"`
 	// AssistantMessageID is the durable reply identity used when the result outlives the waiter.
 	AssistantMessageID string `json:"assistantMessageId,omitempty"`
+	// SteeredMessage is staged privately until native admission is confirmed.
+	SteeredMessage *ChatFact `json:"steeredMessage,omitempty"`
+	// SteeringDecision is populated when reading the separate durable decision.
+	SteeringDecision *bool `json:"-"`
 }
+
+// SteeringDecision records definitive native admission or rejection of a staged input.
+type SteeringDecision struct {
+	// HostInvocationID identifies the original staged input.
+	HostInvocationID string `json:"hostInvocationId"`
+	// Accepted means the adapter confirmed this input in the target turn.
+	Accepted bool `json:"accepted"`
+}
+
+// SteeringState distinguishes native confirmation, rejection, and missing evidence.
+type SteeringState uint8
+
+const (
+	// SteeringPending has no definitive receipt yet.
+	SteeringPending SteeringState = iota
+	// SteeringAccepted confirms native admission and public message commit.
+	SteeringAccepted
+	// SteeringRejected confirms the original input did not enter the native turn.
+	SteeringRejected
+)
 
 // InputConsumption links H to the one native invocation P that consumed its adapter input.
 type InputConsumption struct {
@@ -365,7 +397,7 @@ type NativeResult struct {
 	Context *ContextUsageData `json:"context,omitempty"`
 	// FinalMessage is the optional native-proven final body.
 	FinalMessage *NativeFinalMessage `json:"finalMessage,omitempty"`
-	// StreamAnswerEligible records a fully observed WorkBuddy turn with no native interaction.
+	// StreamAnswerEligible records a fully observed stream-only turn with no native interaction.
 	StreamAnswerEligible bool `json:"streamAnswerEligible,omitempty"`
 	// StopReason is the native terminal classification when known.
 	StopReason string `json:"stopReason,omitempty"`

@@ -91,7 +91,10 @@ func CanvasManifestSchema() map[string]any {
 	integer := map[string]any{"type": "integer", "minimum": 0}
 	object := map[string]any{"type": "object", "additionalProperties": true}
 	stringsSchema := map[string]any{"type": "array", "items": text}
-	resolve := closedCanvasObject(map[string]any{"kind": map[string]any{"enum": []any{"waker"}}, "wakerId": text, "runtimeId": text, "accountId": text, "model": text, "reasoning": text, "permissionLevel": canvasStringEnum("default", "auto", "full-access")}, "kind", "wakerId")
+	resolve := map[string]any{"oneOf": []any{
+		closedCanvasObject(map[string]any{"kind": canvasStringEnum("waker"), "wakerId": text, "runtimeId": text, "accountId": text, "model": text, "reasoning": text, "permissionLevel": canvasStringEnum("default", "auto", "full-access")}, "kind", "wakerId"),
+		closedCanvasObject(map[string]any{"kind": canvasStringEnum("team"), "teamId": text}, "kind", "teamId"),
+	}}
 	connectorPolicy := map[string]any{"oneOf": []any{closedCanvasObject(map[string]any{"mode": map[string]any{"enum": []any{"inherit"}}}, "mode"), closedCanvasObject(map[string]any{"mode": map[string]any{"enum": []any{"allowlist"}}, "connectorIds": stringsSchema}, "mode", "connectorIds")}}
 	nativePolicy := map[string]any{"oneOf": []any{closedCanvasObject(map[string]any{"mode": map[string]any{"enum": []any{"inherit"}}}, "mode"), closedCanvasObject(map[string]any{"mode": map[string]any{"enum": []any{"allowlist"}}, "capabilityIds": stringsSchema}, "mode", "capabilityIds")}}
 	toolPolicy := closedCanvasObject(map[string]any{"connectors": connectorPolicy, "nativeTools": nativePolicy})

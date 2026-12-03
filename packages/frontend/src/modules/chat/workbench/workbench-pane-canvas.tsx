@@ -21,6 +21,7 @@ import {
   PanelsTopLeft,
   TerminalSquare,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -93,6 +94,8 @@ type PaneTabStripProps = {
   scopeKey: string;
   pane: WorkbenchPane;
   tabs: WorkbenchTab[];
+  contentTab?: { contentId: string; icon?: LucideIcon };
+  additionalContentTab?: { contentId: string; icon?: LucideIcon };
   trailing?: ReactNode;
   draggedTabId: React.RefObject<string>;
   onClose: (tab: WorkbenchTab) => void | Promise<void>;
@@ -110,6 +113,8 @@ export function WorkbenchPaneTabStrip({
   scopeKey,
   pane,
   tabs,
+  contentTab,
+  additionalContentTab,
   trailing,
   draggedTabId,
   onClose,
@@ -228,7 +233,13 @@ export function WorkbenchPaneTabStrip({
           aria-hidden="true"
         />
         {ordered.map((tab) => {
-          const Icon = tabIcon(tab.kind);
+          const Icon =
+            tab.contentId === additionalContentTab?.contentId &&
+            additionalContentTab.icon
+              ? additionalContentTab.icon
+              : tab.contentId === contentTab?.contentId && contentTab.icon
+                ? contentTab.icon
+                : tabIcon(tab.kind);
           const title =
             tab.kind === "changes"
               ? t("workspace.diffTab")

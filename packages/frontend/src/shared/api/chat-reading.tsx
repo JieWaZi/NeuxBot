@@ -1,3 +1,4 @@
+import { conversationKeyParts } from "@/shared/lib/main-conversation-navigation";
 import {
   useQuery,
   useQueryClient,
@@ -38,7 +39,7 @@ const unreadWrites = new WeakMap<QueryClient, Map<string, number>>();
 function readingKeyOf(target: ReadingTarget) {
   return typeof target === "string"
     ? target
-    : `main:${target.subjectType}:${target.subjectId}`;
+    : `main:${conversationKeyParts(target).join(":")}`;
 }
 
 function pendingUnread(client: QueryClient, readingKey: string) {
@@ -239,15 +240,20 @@ export function useChatReading({
 export function useMainConversationReading({
   subjectType,
   subjectId,
+  selectedId,
   conversationId,
   active,
 }: MainConversationReadingSubject & {
-  conversationId?: string;
+  selectedId?: string;
   active: boolean;
 }) {
   const target = useMemo(
-    () => ({ subjectType, subjectId }),
-    [subjectType, subjectId],
+    () => ({
+      subjectType,
+      subjectId,
+      ...(selectedId ? { conversationId: selectedId } : {}),
+    }),
+    [subjectType, subjectId, selectedId],
   );
   return useConversationReading(target, conversationId, active);
 }

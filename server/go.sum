@@ -10,6 +10,14 @@ github.com/JieWaZi/acp-go v0.1.1-0.20261121112353-0efc9e5553a9 h1:snfdXSuQzsujia
 github.com/JieWaZi/acp-go v0.1.1-0.20261121112353-0efc9e5553a9/go.mod h1:GC3wtmyMzKixwzHmH0IgYY++4UDJnSQS2a8d0C6SJQs=
 github.com/JieWaZi/acp-go v0.1.1-0.20261124094900-52d8d92be641 h1:Uww2OqT2amC6L3hA7b5qGY00HuxfnLUG5LUfAb+nFbw=
 github.com/JieWaZi/acp-go v0.1.1-0.20261124094900-52d8d92be641/go.mod h1:GC3wtmyMzKixwzHmH0IgYY++4UDJnSQS2a8d0C6SJQs=
+github.com/JieWaZi/acp-go v0.1.1-0.20261129141946-46ff9732bfaa h1:DuRv0Q/EQyLW3niVJK7mFeQsGaAthsnBnvad9DQQd5k=
+github.com/JieWaZi/acp-go v0.1.1-0.20261129141946-46ff9732bfaa/go.mod h1:GC3wtmyMzKixwzHmH0IgYY++4UDJnSQS2a8d0C6SJQs=
+github.com/JieWaZi/acp-go v0.1.1-0.20261130062712-79f7e5b65cbe h1:6io7bEr4HPpZvTknoM6QVJNQFbxbmaarka3tL+LWBm8=
+github.com/JieWaZi/acp-go v0.1.1-0.20261130062712-79f7e5b65cbe/go.mod h1:GC3wtmyMzKixwzHmH0IgYY++4UDJnSQS2a8d0C6SJQs=
+github.com/JieWaZi/acp-go v0.1.1-0.20261130102422-4fa79ba1242d h1:6TGH/UYOcr7XXiQ+YjnzSCMLQNl57MZcGCQlJcn0/I8=
+github.com/JieWaZi/acp-go v0.1.1-0.20261130102422-4fa79ba1242d/go.mod h1:GC3wtmyMzKixwzHmH0IgYY++4UDJnSQS2a8d0C6SJQs=
+github.com/JieWaZi/acp-go v0.1.1-0.20261130104037-bad3cee8c3ab h1:hJhWJ88eaI1hLLAPj4r31yGPqcK4gFu5csJMrvaSbJM=
+github.com/JieWaZi/acp-go v0.1.1-0.20261130104037-bad3cee8c3ab/go.mod h1:GC3wtmyMzKixwzHmH0IgYY++4UDJnSQS2a8d0C6SJQs=
 github.com/JieWaZi/acp-go-sdk v0.13.6-0.20261106052225-bbb4e22da7a0 h1:Y46nCi5hp+5nSYHyGqW5wwxiaWpjM8ET9balw/wfcOk=
 github.com/JieWaZi/acp-go-sdk v0.13.6-0.20261106052225-bbb4e22da7a0/go.mod h1:ihZeWNFaLNhbUws7YVMJf/4yf4aR3ZXokGCrRyDbwek=
 github.com/JieWaZi/neux-knowledge v0.1.2-0.20261030094232-fff1c7595373 h1:++x1w16EOSZkIx04D7LlYFZmfhZuCdtWKpjqu2YZb1o=

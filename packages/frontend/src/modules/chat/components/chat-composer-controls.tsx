@@ -5,6 +5,8 @@ import { listAiAccountsOptions } from "@/shared/api/generated/@tanstack/react-qu
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useContext } from "react";
+import { WorkspaceProjectWorkbench } from "./chat-workspace-host";
 
 import type {
   GithubComJieWaZiNeuxBotServerApisProjectsProjectResource as ProjectResource,
@@ -40,6 +42,7 @@ type ChatComposerControlsProps = {
   onModelPickerOpenChange?: (open: boolean) => void;
   preservePermissionOnModelChange?: boolean;
   executionControlsDisabled?: boolean;
+  permissionDisabled?: boolean;
   workspaceReadOnly?: boolean;
   hideWorkspace?: boolean;
   selectedAccountId?: string;
@@ -70,6 +73,7 @@ type ChatComposerControlsProps = {
   selectedDraftProject?: ProjectResource;
   selectedModel: string;
   selectedModelName: string;
+  permissionNote?: string;
   selectedPermissionLevel: PermissionLevel;
   selectedReasoning: string;
   selectedRuntime?: RuntimeOption;
@@ -89,6 +93,7 @@ export function useChatComposerControls({
   onModelPickerOpenChange,
   preservePermissionOnModelChange = true,
   executionControlsDisabled = false,
+  permissionDisabled = executionControlsDisabled,
   workspaceReadOnly = false,
   hideWorkspace = false,
   selectedAccountId,
@@ -119,6 +124,7 @@ export function useChatComposerControls({
   selectedDraftProject,
   selectedModel,
   selectedModelName,
+  permissionNote,
   selectedPermissionLevel,
   selectedReasoning,
   selectedRuntime,
@@ -150,6 +156,7 @@ export function useChatComposerControls({
           reasoningOptions: [],
         }))
       : (selectedRuntime?.models ?? []));
+  const projectWorkbench = useContext(WorkspaceProjectWorkbench);
   const workspaceLocked = workspaceReadOnly || Boolean(activeChatId);
   const workspaceControl = workspaceLocked ? (
     <span
@@ -170,6 +177,9 @@ export function useChatComposerControls({
       projects={projects}
       projectId={selectedDraftProject?.id}
       ownerId={selectedWakerId}
+      onManageProjects={
+        projectWorkbench ? () => projectWorkbench.open() : undefined
+      }
       onPickDirectory={onPickDirectory}
       onSelectManaged={onSelectManaged}
       onSelectProject={onSelectProject}
@@ -193,9 +203,10 @@ export function useChatComposerControls({
 
   const renderPermissionControl = (simplified: boolean) => (
     <ExecutionPermissionControl
-      disabled={executionControlsDisabled}
+      disabled={permissionDisabled}
       selectedPermissionLevel={selectedPermissionLevel}
       supportedPermissions={supportedPermissions}
+      note={permissionNote}
       iconOnly={simplified}
       triggerClassName={simplified ? undefined : stripControlClassName}
       onChange={(permissionLevel) =>

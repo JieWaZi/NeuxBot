@@ -132,7 +132,7 @@ func (m *service) SetMainConversationSourceModel(ctx context.Context, chatID, mo
 			return "", nil, err
 		}
 		record := factRecord(chatID, agent.ConversationRecord{Cursor: receipt.First, RecordedAt: receipt.RecordedAt, Change: changes[0]})
-		m.queryIndexes.indexChatCursor(chatID, []eventlog.Record{record})
+		m.projectChatCursor(chatID, []eventlog.Record{record})
 		m.ObserveCommitted(chatID, receipt)
 		change := data.project(receipt.First, receipt.RecordedAt)
 		return model, &change, nil

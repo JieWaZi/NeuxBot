@@ -257,9 +257,9 @@ it.each([true, false])(
   },
 );
 
-it.each([false, true])(
-  "没有全局智能体时，纯本地或已绑定智能体流程可运行，绑定=%s",
-  async (bound) => {
+it.each(["local", "waker", "team"] as const)(
+  "没有全局智能体目录时，可启动已选择执行目标的流程，目标=%s",
+  async (target) => {
     let body: unknown;
     server.use(
       http.post(`${origin}/api/v1/workflows/flow/runs`, async ({ request }) => {
@@ -290,35 +290,39 @@ it.each([false, true])(
                 edges: [],
                 phases: [],
                 scripts: [],
-                nodes: bound
-                  ? [
-                      {
-                        id: "worker",
-                        kind: "worker",
-                        label: "审核",
-                        inputs: [],
-                        execution: {
-                          resolve: {
-                            kind: "waker",
-                            wakerId: "reviewer",
-                            runtimeId: "codex",
+                nodes:
+                  target !== "local"
+                    ? [
+                        {
+                          id: "worker",
+                          kind: "worker",
+                          label: "审核",
+                          inputs: [],
+                          execution: {
+                            resolve:
+                              target === "team"
+                                ? { kind: "team", teamId: "reviewers" }
+                                : {
+                                    kind: "waker",
+                                    wakerId: "reviewer",
+                                    runtimeId: "codex",
+                                  },
                           },
                         },
-                      },
-                    ]
-                  : [
-                      {
-                        id: "local",
-                        kind: "functionTask",
-                        label: "整理数据",
-                        inputs: [],
-                        execution: {
-                          language: "javascript",
-                          executionMode: "pure",
-                          codeDigest: "digest",
+                      ]
+                    : [
+                        {
+                          id: "local",
+                          kind: "functionTask",
+                          label: "整理数据",
+                          inputs: [],
+                          execution: {
+                            language: "javascript",
+                            executionMode: "pure",
+                            codeDigest: "digest",
+                          },
                         },
-                      },
-                    ],
+                      ],
               },
             }}
           />

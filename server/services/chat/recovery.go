@@ -12,6 +12,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/shrewx/ginx/pkg/statuserror"
 )
@@ -62,10 +63,21 @@ type recoveryCoordinator struct {
 	logStore chatJournalStorage
 	// queryIndexes 提供可从 JSONL 重建的 SQLite 当前投影。
 	queryIndexes *queryIndexStore
+	// recoverSource 先交付默认来源的已完成结果，再由 Chat 提交持久终态。
+	recoverSource func(context.Context, models.Chat, eventlog.ExecutionCreatedData) (*eventlog.ExecutionFinishedData, bool, error)
 	// healthMutex 保护最近一次恢复健康快照。
 	healthMutex sync.RWMutex
 	// health 保存最近一次完整启动恢复结果。
 	health RecoveryHealth
+	// pending 保存暂时无法结算的原执行，由 healthMutex 保护。
+	pending map[string]deferredExecutionSettlement
+}
+
+type deferredExecutionSettlement struct {
+	// executionID 冻结启动时待恢复的唯一执行。
+	executionID string
+	// after 是为该执行补发已提交事件的起始游标。
+	after int64
 }
 
 // currentProjection 是正常启动增量恢复使用的有界当前状态。
@@ -79,7 +91,7 @@ func newRecoveryCoordinator(
 	logStore chatJournalStorage,
 	queryIndexes *queryIndexStore,
 ) *recoveryCoordinator {
-	return &recoveryCoordinator{logStore: logStore, queryIndexes: queryIndexes}
+	return &recoveryCoordinator{logStore: logStore, queryIndexes: queryIndexes, pending: make(map[string]deferredExecutionSettlement)}
 }
 
 // RecoveryHealth 返回最近一次启动恢复结果的防御性副本。
@@ -122,9 +134,12 @@ func (c *recoveryCoordinator) reconcileAll(ctx context.Context) error {
 	}
 	health := RecoveryHealth{Chats: make([]RecoveryDiagnostic, 0, len(chatIDs))}
 	for _, chatID := range chatIDs {
-		diagnostic, recoveryErr := c.reconcileChat(ctx, chatID)
+		diagnostic, recoveryErr := c.reconcileChat(ctx, chatID, "")
 		if recoveryErr != nil {
-			if infrastructureReadingError(recoveryErr) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if _, pending := c.pendingSettlement(chatID); !pending && infrastructureReadingError(recoveryErr) {
 				return recoveryErr
 			}
 			diagnostic.ChatID = chatID
@@ -155,7 +170,7 @@ func (c *recoveryCoordinator) reconcileAll(ctx context.Context) error {
 // reconcileChat 校验文件索引后，从 SQLite checkpoint 增量读取 JSONL 尾部。
 func (c *recoveryCoordinator) reconcileChat(
 	ctx context.Context,
-	chatID string,
+	chatID, targetExecutionID string,
 ) (RecoveryDiagnostic, error) {
 	diagnostic := RecoveryDiagnostic{ChatID: chatID, State: constants.ChatRecoveryStateHealthy}
 	latest, err := c.logStore.ReadLatestSequence(chatID)
@@ -165,12 +180,13 @@ func (c *recoveryCoordinator) reconcileChat(
 	diagnostic.LogLatestSequence = latest
 
 	indexed, missing, err := c.queryIndexes.inspectChat(ctx, chatID)
-	if err != nil {
+	brokenProjection := hasStatusErrorCode(err, status_error.ChatLogIndexCorrupted.Code())
+	if err != nil && !brokenProjection {
 		return diagnostic, err
 	}
 	if missing {
 		diagnostic.Issues = appendIssue(diagnostic.Issues, constants.ChatRecoveryIssueChatProjectionMissing)
-		return c.rebuildProjection(ctx, chatID, diagnostic, true, false)
+		return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
 	}
 	diagnostic.IndexedSequence = indexed.LatestSequence
 	if indexed.LatestSequence > latest {
@@ -178,18 +194,22 @@ func (c *recoveryCoordinator) reconcileChat(
 		if c.queryIndexes.reading != nil {
 			return diagnostic, status_error.ChatLogCorrupted
 		}
-		return c.rebuildProjection(ctx, chatID, diagnostic, true, false)
+		return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
+	}
+	if brokenProjection {
+		diagnostic.Issues = appendIssue(diagnostic.Issues, constants.ChatRecoveryIssueChatProjectionContentMismatch)
+		return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
 	}
 	if indexed.LastActivityAt <= 0 && (indexed.LatestSequence < latest || indexed.ActiveExecutionID != "") {
 		// 存量会话没有已核验的活动前缀时，不能用迟到的尾部或中断终态代替完整历史。
 		diagnostic.Issues = appendIssue(diagnostic.Issues, constants.ChatRecoveryIssueChatProjectionContentMismatch)
-		return c.rebuildProjection(ctx, chatID, diagnostic, true, false)
+		return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
 	}
 	if valid, validateErr := c.staticProjectionMatches(chatID, indexed); validateErr != nil {
 		return diagnostic, validateErr
 	} else if !valid {
 		diagnostic.Issues = appendIssue(diagnostic.Issues, constants.ChatRecoveryIssueChatProjectionContentMismatch)
-		return c.rebuildProjection(ctx, chatID, diagnostic, true, false)
+		return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
 	}
 
 	if c.queryIndexes.reading != nil {
@@ -198,7 +218,7 @@ func (c *recoveryCoordinator) reconcileChat(
 			return diagnostic, err
 		}
 		if !exists {
-			return c.rebuildProjection(ctx, chatID, diagnostic, true, false)
+			return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
 		}
 	}
 	projection := currentProjection{chat: indexed}
@@ -210,28 +230,37 @@ func (c *recoveryCoordinator) reconcileChat(
 		diagnostic.Issues = appendIssue(diagnostic.Issues, constants.ChatRecoveryIssueChatProjectionLagging)
 		diagnostic.State = constants.ChatRecoveryStateRepaired
 		if err := applyProjectionTail(&projection, tail); err != nil {
-			return c.rebuildProjection(ctx, chatID, diagnostic, true, false)
+			return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
 		}
 	}
-	if projection.chat.ActiveExecutionID != "" {
-		canceled, appendErr := c.appendInterruptedRecovery(ctx, chatID, projection.chat.ActiveExecutionID, projection.chat.PendingElicitations)
-		if appendErr != nil {
-			return diagnostic, appendErr
-		}
-		if err := applyProjectionTail(&projection, canceled); err != nil {
+	activeID := projection.chat.ActiveExecutionID
+	if activeID != "" && (targetExecutionID == "" || activeID == targetExecutionID) {
+		issue, err := c.settleRecoveredExecution(ctx, projection.chat)
+		if err != nil {
+			c.deferSettlement(chatID, activeID, latest, err)
 			return diagnostic, err
 		}
-		tail = append(tail, canceled...)
-		diagnostic.LogLatestSequence = canceled[len(canceled)-1].Sequence
-		diagnostic.Issues = appendIssue(
-			diagnostic.Issues,
-			constants.ChatRecoveryIssueInterruptedExecutionCanceled,
-		)
+		settled, err := c.logStore.ReadAfter(chatID, latest, 0)
+		if err != nil {
+			c.deferSettlement(chatID, activeID, latest, err)
+			return diagnostic, err
+		}
+		if err := applyProjectionTail(&projection, settled); err != nil {
+			return diagnostic, err
+		}
+		tail = append(tail, settled...)
+		diagnostic.LogLatestSequence = projection.chat.LatestSequence
+		if issue != "" {
+			diagnostic.Issues = appendIssue(diagnostic.Issues, issue)
+		}
 		diagnostic.State = constants.ChatRecoveryStateRepaired
 	}
 	if len(tail) > 0 || projection.chat.LatestSequence != indexed.LatestSequence {
 		fields := chatProjectionFields(projection.chat)
 		if err := c.queryIndexes.advanceChatReading(ctx, chatID, indexed.LatestSequence, fields, tail); err != nil {
+			if diagnostic.LogLatestSequence > latest {
+				c.deferSettlement(chatID, activeID, latest, err)
+			}
 			return diagnostic, err
 		}
 	}
@@ -243,11 +272,12 @@ func (c *recoveryCoordinator) rebuildProjection(
 	ctx context.Context,
 	chatID string,
 	diagnostic RecoveryDiagnostic,
+	targetExecutionID string,
 	interrupt, baseline bool,
 ) (RecoveryDiagnostic, error) {
 	if baseline {
 		indexed, missing, err := c.queryIndexes.inspectChat(ctx, chatID)
-		if err != nil {
+		if err != nil && !hasStatusErrorCode(err, status_error.ChatLogIndexCorrupted.Code()) {
 			return diagnostic, err
 		}
 		if !missing && indexed.LatestSequence > diagnostic.LogLatestSequence {
@@ -262,30 +292,75 @@ func (c *recoveryCoordinator) rebuildProjection(
 	if err != nil {
 		return diagnostic, err
 	}
-	if interrupt && state.chat.ActiveExecutionID != "" {
-		canceled, appendErr := c.appendInterruptedRecovery(ctx, chatID, state.chat.ActiveExecutionID, state.chat.PendingElicitations)
-		if appendErr != nil {
-			return diagnostic, appendErr
+	activeID := state.chat.ActiveExecutionID
+	if interrupt && activeID != "" && (targetExecutionID == "" || activeID == targetExecutionID) {
+		issue, err := c.settleRecoveredExecution(ctx, state.chat)
+		if err != nil {
+			c.deferSettlement(chatID, activeID, diagnostic.LogLatestSequence, err)
+			return diagnostic, err
 		}
-		records = append(records, canceled...)
+		settled, err := c.logStore.ReadAfter(chatID, diagnostic.LogLatestSequence, 0)
+		if err != nil {
+			c.deferSettlement(chatID, activeID, diagnostic.LogLatestSequence, err)
+			return diagnostic, err
+		}
+		records = append(records, settled...)
 		state, err = replayChatState(records)
 		if err != nil {
 			return diagnostic, err
 		}
-		diagnostic.Issues = appendIssue(
-			diagnostic.Issues,
-			constants.ChatRecoveryIssueInterruptedExecutionCanceled,
-		)
+		if issue != "" {
+			diagnostic.Issues = appendIssue(diagnostic.Issues, issue)
+		}
 	}
 	projection := currentProjection{
 		chat: state.chat,
 	}
 	if err := c.queryIndexes.replaceReadingProjection(ctx, projection, baseline); err != nil {
+		if state.chat.LatestSequence > diagnostic.LogLatestSequence {
+			c.deferSettlement(chatID, activeID, diagnostic.LogLatestSequence, err)
+		}
 		return diagnostic, err
 	}
 	diagnostic.LogLatestSequence = state.chat.LatestSequence
 	diagnostic.State = constants.ChatRecoveryStateRebuilt
 	return diagnostic, nil
+}
+
+func (c *recoveryCoordinator) deferSettlement(chatID, executionID string, after int64, err error) {
+	if !isDeferredSettlementError(err) {
+		return
+	}
+	c.healthMutex.Lock()
+	defer c.healthMutex.Unlock()
+	if _, exists := c.pending[chatID]; !exists {
+		c.pending[chatID] = deferredExecutionSettlement{executionID: executionID, after: after}
+	}
+}
+
+func isDeferredSettlementError(err error) bool {
+	return infrastructureReadingError(err) || util.HasStatusCode(err, status_error.ChatLogError) ||
+		util.HasStatusCode(err, status_error.CreateRequestInProgress) || util.HasStatusCode(err, status_error.ChatHasActiveExecution) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+func (c *recoveryCoordinator) pendingSettlement(chatID string) (deferredExecutionSettlement, bool) {
+	c.healthMutex.RLock()
+	defer c.healthMutex.RUnlock()
+	attempt, pending := c.pending[chatID]
+	return attempt, pending
+}
+
+func (c *recoveryCoordinator) clearPendingSettlement(chatID string) {
+	c.healthMutex.Lock()
+	defer c.healthMutex.Unlock()
+	delete(c.pending, chatID)
+}
+
+// RecoveringExecution 表示这次启动待结算的会话仍保有原执行的恢复任务。
+func (m *service) RecoveringExecution(chatID, executionID string) bool {
+	attempt, pending := m.recovery.pendingSettlement(chatID)
+	return pending && attempt.executionID == executionID
 }
 
 // staticProjectionMatches 以常量级首行读取校验不会变化的 Chat 身份和工作范围。
@@ -303,6 +378,7 @@ func (c *recoveryCoordinator) staticProjectionMatches(
 	}
 	return indexed.ID == chatID &&
 		indexed.WakerID == data.WakerID &&
+		indexed.TeamID == data.TeamID &&
 		indexed.ProjectID == data.ProjectID &&
 		indexed.ProjectName == data.ProjectName &&
 		indexed.WorkspaceDirectory == data.WorkspaceDirectory &&
@@ -426,7 +502,7 @@ func (p *queryIndexStore) inspectChat(
 	indexed, err := p.chatController.Get(ctx, chatID)
 	missing := hasStatusErrorCode(err, status_error.ChatNotFound.Code())
 	if err != nil && !missing {
-		return models.Chat{}, false, err
+		return indexed, false, err
 	}
 	return indexed, missing, nil
 }

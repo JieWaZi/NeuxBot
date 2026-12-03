@@ -1,4 +1,5 @@
 import {
+  applicationErrorKey,
   applicationErrorMessage,
   type ErrorParameters,
   type ErrorMessageSource,
@@ -64,6 +65,7 @@ function classifyChatSendFailureKind(error: unknown): ChatSendFailureKind {
     return "create-request-conflict";
   }
   if (
+    applicationErrorKey(error.code) === "RuntimeSessionPreparationTimeout" ||
     error.code === "RuntimeUnavailable" ||
     error.code === "SkillUnavailable" ||
     error.code === "ChatReplyTargetUnavailable"

@@ -101,3 +101,6 @@ const WorkflowFailureStopRequestedField = "stopRequested"
 
 // WorkflowNodeDescriptionMaxRunes 限制节点卡片业务说明的 Unicode 字符数。
 const WorkflowNodeDescriptionMaxRunes = 500
+
+// WorkflowTeamTaskFailedCode 表示团队步骤的成员任务已经失败。
+const WorkflowTeamTaskFailedCode = "WORKFLOW_TEAM_TASK_FAILED"

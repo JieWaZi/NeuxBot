@@ -72,5 +72,6 @@ func (u *UpdateChannel) Output(ctx *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
+	global.WakeWorkTicketCollaboration()
 	return ginx.CommonSuccessResponse(), nil
 }

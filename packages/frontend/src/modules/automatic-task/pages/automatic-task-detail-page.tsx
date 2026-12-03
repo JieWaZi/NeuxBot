@@ -150,7 +150,7 @@ export function AutomaticTaskDetailPage() {
   const project = useQuery({
     ...getProjectOptions(
       withLocalErrorSurface({
-        path: { wakerId, projectId: query.data?.projectId || "" },
+        path: { projectId: query.data?.projectId || "" },
       }),
     ),
     enabled: Boolean(query.data?.projectId),

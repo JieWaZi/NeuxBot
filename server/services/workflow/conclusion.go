@@ -65,7 +65,8 @@ func (s *Service) publishConclusion(ctx context.Context, run models.WorkflowRun)
 		switch {
 		case util.HasStatusCode(err, status_error.ChatNotFound), util.HasStatusCode(err, status_error.ChatMessageNotFound),
 			util.HasStatusCode(err, status_error.ExecutionNotFound), util.HasStatusCode(err, status_error.WakerNotFound),
-			util.HasStatusCode(err, status_error.ChannelNotFound), util.HasStatusCode(err, status_error.ChatReplyTargetUnavailable):
+			util.HasStatusCode(err, status_error.ChannelNotFound), util.HasStatusCode(err, status_error.ChatReplyTargetUnavailable),
+			util.HasStatusCode(err, status_error.AgentOperationForbidden):
 			code = util.ErrorCode(err, status_error.ChatNotFound.Key())
 		case err != nil:
 			return err
@@ -80,23 +81,41 @@ func (s *Service) publishConclusion(ctx context.Context, run models.WorkflowRun)
 		})
 	}
 	content := workflowConclusion(run)
-	if run.ConclusionRecipient != nil && run.Status == constants.WorkflowRunStatusSucceeded {
-		if run.Result == nil {
-			return finish(ctx, nil)
+	mainDestination := run.ConclusionMainID != "" || run.ConclusionRecipient != nil
+	if mainDestination && run.Status == constants.WorkflowRunStatusSucceeded {
+		staged, err := s.stagedMainOutput(ctx, run.ID)
+		if err != nil {
+			return err
 		}
-		if report, ok := run.Result.(string); ok {
-			switch strings.TrimSpace(report) {
-			case "", constants.AutomaticReportNoChanges:
-				return finish(ctx, nil)
-			}
-			value := []rune(report)
-			content = report
-			if len(value) > 2000 {
-				content = strings.TrimRight(string(value[:2000]), " \n") + "…"
+		if staged != "" {
+			content = staged
+		}
+		if staged == "" && run.ConclusionRecipient != nil {
+			report, textResult := run.Result.(string)
+			trimmed := strings.TrimSpace(report)
+			switch {
+			case run.StructuredConclusion && workflowConfirmsNoChanges(run.Result),
+				!run.StructuredConclusion && textResult && trimmed == constants.AutomaticReportNoChanges:
+				if run.ConclusionPolicy != constants.AutomaticReportPolicyAlways {
+					return finish(ctx, nil)
+				}
+				content = "本次没有需要汇报的变化。"
+			case run.Result == nil || textResult && trimmed == "":
+				if run.ConclusionPolicy != constants.AutomaticReportPolicyAlways {
+					return finish(ctx, nil)
+				}
+				// 有成功状态即可定期回报。无输出无法证明本次检查没有变化。
+				content = workflowConclusion(models.WorkflowRun{SourceName: run.SourceName, Context: run.Context, Status: run.Status})
+			case textResult:
+				value := []rune(report)
+				content = report
+				if len(value) > 2000 {
+					content = strings.TrimRight(string(value[:2000]), " \n") + "…"
+				}
 			}
 		}
 	}
-	if run.ConclusionMainID != "" || run.ConclusionRecipient != nil {
+	if mainDestination {
 		if s.publishMainConclusion == nil {
 			return status_error.WorkflowCapabilityUnsupported
 		}
@@ -121,6 +140,63 @@ func (s *Service) publishConclusion(ctx context.Context, run models.WorkflowRun)
 		ChatID: run.SourceChatID, ExecutionID: run.SourceExecutionID, SourceID: run.ID,
 		Summary: content, SummaryFallback: true,
 	}))
+}
+
+func (s *Service) mainOutputCall(ctx context.Context, run models.WorkflowRun, effect models.WorkflowEffect, call models.WorkflowActionCall) (any, error) {
+	input, _ := call.Input.(map[string]any)
+	mode, _ := input["mode"].(string)
+	content, _ := input["content"].(string)
+	content = strings.TrimSpace(content)
+	if len(input) != 2 || content == "" || (mode != constants.WorkflowMainOutputStep && mode != constants.WorkflowMainOutputConclusion) {
+		return nil, status_error.WorkflowEffectFailed.WithField("code", "TOOL_FAILED").WithField("field", "input")
+	}
+	if workflowstate.TerminalRun(run.Status) || run.Status == constants.WorkflowRunStatusCancelling {
+		return nil, status_error.WorkflowCancelled
+	}
+	if !run.ConclusionRequested || (run.ConclusionMainID == "" && run.ConclusionRecipient == nil) {
+		return map[string]any{"status": "no_destination"}, nil
+	}
+	if mode == constants.WorkflowMainOutputConclusion {
+		// 当前调用的持久参数和成功回执已足够恢复整图投递。
+		return map[string]any{"status": "staged"}, nil
+	}
+	if s.publishMainStep == nil || effect.InstanceID == "" {
+		return nil, status_error.WorkflowCapabilityUnsupported
+	}
+	stepKey := workflowstate.Digest([]string{effect.InstanceID, call.CallID})
+	if err := s.publishMainStep(ctx, run, stepKey, content); err != nil {
+		return nil, err
+	}
+	return map[string]any{"status": "sent"}, nil
+}
+
+func (s *Service) stagedMainOutput(ctx context.Context, runID string) (string, error) {
+	calls, err := s.runs.ListMainOutputCalls(ctx, runID)
+	if err != nil {
+		return "", err
+	}
+	seen := make(map[string]bool, len(calls))
+	var parts []string
+	for _, call := range calls {
+		input, _ := call.Input.(map[string]any)
+		if input["mode"] != constants.WorkflowMainOutputConclusion {
+			continue
+		}
+		text, _ := input["content"].(string)
+		text = strings.TrimSpace(text)
+		if text != "" && !seen[text] {
+			parts = append(parts, text)
+			seen[text] = true
+		}
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
+// workflowConfirmsNoChanges 读取已成功结算的工作流返回的专用报告结果。
+func workflowConfirmsNoChanges(result any) bool {
+	output, _ := result.(map[string]any)
+	report, _ := output["automaticReport"].(map[string]any)
+	return len(output) == 1 && len(report) == 1 && report["outcome"] == constants.AutomaticReportOutcomeNoChanges
 }
 
 func workflowConclusion(run models.WorkflowRun) string {

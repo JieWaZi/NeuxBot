@@ -3,11 +3,33 @@ package mainconversation
 
 import (
 	"context"
+	"encoding/hex"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
+
+type conversationSelectionKey struct{}
+
+type conversationSelection struct {
+	// kind identifies the subject category.
+	kind string
+	// subjectID identifies the owner used for membership checks.
+	subjectID string
+	// scopeID selects the independent conversation; empty selects the fixed conversation.
+	scopeID string
+}
+
+// SelectConversation binds a public request to the chosen address under its subject.
+func SelectConversation(ctx context.Context, kind, subjectID, scopeID string) context.Context {
+	return context.WithValue(ctx, conversationSelectionKey{}, conversationSelection{kind: kind, subjectID: subjectID, scopeID: scopeID})
+}
+
+func selectedScope(ctx context.Context, kind, subjectID string) (string, bool) {
+	selection, ok := ctx.Value(conversationSelectionKey{}).(conversationSelection)
+	return selection.scopeID, ok && selection.kind == kind && selection.subjectID == subjectID
+}
 
 // Service 在接纳和重放时核对同一主体、工作范围与公开目标。
 type Service struct {
@@ -19,11 +41,17 @@ type Service struct {
 	wakers controllers.WakerController
 	// teams 提供团队的当前负责人。
 	teams controllers.ChannelController
+	// tickets 提供本主会话可选的原工单及接续授权。
+	tickets controllers.WorkTicketStore
 }
 
 // New 把主会话接到 Core 现有的主体和事务所有者。
-func New(store controllers.MainConversationStore, tx controllers.TransactionController, wakers controllers.WakerController, teams controllers.ChannelController) *Service {
-	return &Service{store: store, tx: tx, wakers: wakers, teams: teams}
+func New(store controllers.MainConversationStore, tx controllers.TransactionController, wakers controllers.WakerController, teams controllers.ChannelController, tickets ...controllers.WorkTicketStore) *Service {
+	service := &Service{store: store, tx: tx, wakers: wakers, teams: teams}
+	if len(tickets) != 0 {
+		service.tickets = tickets[0]
+	}
+	return service
 }
 
 // subjectActor 核对主体仍存在并返回当前可开工的实际伙伴。
@@ -43,14 +71,27 @@ func (s *Service) subjectActor(ctx context.Context, kind, id string) (string, er
 	}
 }
 
-// Ensure 返回主体唯一的主会话；主体不存在时不会建立孤立记录。
+// Ensure opens the selected public address, defaulting to the subject's fixed conversation.
 func (s *Service) Ensure(ctx context.Context, kind, id string) (row models.MainConversation, err error) {
+	scope, selected := selectedScope(ctx, kind, id)
+	if selected && scope != "" {
+		if kind != "team" || len(scope) != 32 {
+			return row, status_error.BadRequest
+		}
+		if _, err := hex.DecodeString(scope); err != nil {
+			return row, status_error.BadRequest
+		}
+	}
 	err = s.tx.Transaction(ctx, func(tx context.Context) error {
 		if _, e := s.subjectActor(tx, kind, id); e != nil {
 			return e
 		}
 		var e error
-		row, e = s.store.Ensure(tx, kind, id)
+		if selected && scope != "" {
+			row, e = s.store.EnsureTeamConversation(tx, id, scope)
+		} else {
+			row, e = s.store.Ensure(tx, kind, id)
+		}
 		return e
 	})
 	return

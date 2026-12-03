@@ -25,6 +25,8 @@ type finalReplyPublisher struct {
 	executionID string
 	// writes 记录发往主会话的正文。
 	writes []string
+	// hasReply 表示本轮已有公开结果。
+	hasReply bool
 	// reject 模拟公开发言被拒绝。
 	reject bool
 	// automaticReceipt 模拟预先提交的精确定时回执。
@@ -37,6 +39,10 @@ func (p *finalReplyPublisher) HasAutomaticTaskReceipt(_ context.Context, chatID,
 	return p.automaticReceipt && chatID == p.chatID && executionID == p.executionID, nil
 }
 
+func (p *finalReplyPublisher) HasWorkReply(_ context.Context, chatID, executionID string) (bool, error) {
+	return p.hasReply && chatID == p.chatID && executionID == p.executionID, nil
+}
+
 func (p *finalReplyPublisher) PublishWithReceipt(ctx context.Context, chatID, executionID, key, content, replyID string) (models.MainConversationMessage, bool, error) {
 	if p.reject {
 		return models.MainConversationMessage{}, false, status_error.AgentOperationForbidden
@@ -45,10 +51,18 @@ func (p *finalReplyPublisher) PublishWithReceipt(ctx context.Context, chatID, ex
 		return models.MainConversationMessage{}, false, errors.New("wrong destination")
 	}
 	p.writes = append(p.writes, content)
+	p.hasReply = true
 	if p.notify != nil {
 		events.AfterCommit(ctx, p.notify)
 	}
 	return models.MainConversationMessage{ID: "post"}, false, nil
+}
+
+func (p *finalReplyPublisher) PublishProgressWithReceipt(ctx context.Context, chatID, executionID, key, content, replyID string, _ bool) (models.MainConversationMessage, bool, error) {
+	hasReply := p.hasReply
+	row, replayed, err := p.PublishWithReceipt(ctx, chatID, executionID, key, content, replyID)
+	p.hasReply = hasReply
+	return row, replayed, err
 }
 
 func (p *finalReplyPublisher) PublishReportWithReceipt(ctx context.Context, chatID, executionID, key, content, replyID string) (models.MainConversationMessage, bool, error) {
@@ -56,7 +70,7 @@ func (p *finalReplyPublisher) PublishReportWithReceipt(ctx context.Context, chat
 }
 
 func TestMainConversationFinalUsesOnlyUnpublishedAnswer(t *testing.T) {
-	for _, attempt := range []string{"none", "posted", "denied", "invalid"} {
+	for _, attempt := range []string{"none", "posted", "progress", "denied", "invalid"} {
 		t.Run(attempt, func(t *testing.T) {
 			publisher := &finalReplyPublisher{chatID: "source", executionID: "work"}
 			grant := MainConversationTools("source", "work", "input", publisher)[0]
@@ -67,23 +81,26 @@ func TestMainConversationFinalUsesOnlyUnpublishedAnswer(t *testing.T) {
 				op.Attempt()
 				if attempt != "invalid" {
 					publisher.reject = attempt == "denied"
-					_, _ = op.Call(t.Context(), capability.Request{RequestID: "send", Params: map[string]any{"content": "published"}})
+					_, _ = op.Call(t.Context(), capability.Request{RequestID: "send", Params: map[string]any{"content": "published", "progressOnly": attempt == "progress"}})
 					publisher.reject = false
 				}
 			}
 			err := grant.publishFinal(t.Context(), func(context.Context) (string, error) {
-				if attempt != "none" {
-					t.Fatal("read an answer after an explicit send attempt")
+				if attempt == "posted" {
+					t.Fatal("read an answer after a committed result")
 				}
 				return "final", nil
 			})
-			wantFailure := attempt == "denied" || attempt == "invalid"
-			if wantFailure && !errors.Is(err, status_error.RuntimeExecutionFailed) || !wantFailure && err != nil {
+			if err != nil {
 				t.Fatalf("unexpected settlement error: %v", err)
 			}
-			if attempt == "none" && (len(publisher.writes) != 1 || publisher.writes[0] != "final") ||
-				attempt == "posted" && (len(publisher.writes) != 1 || publisher.writes[0] != "published") ||
-				(attempt == "invalid" || attempt == "denied") && len(publisher.writes) != 0 {
+			want := "final"
+			if attempt == "posted" {
+				want = "published"
+			} else if attempt == "progress" {
+				want = "published,final"
+			}
+			if strings.Join(publisher.writes, ",") != want {
 				t.Fatalf("unexpected deliveries: %v", publisher.writes)
 			}
 		})
@@ -172,7 +189,7 @@ func TestMainConversationReportsUndeliveredNativeFinal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Execution.Status != constants.ExecutionStatusFailed || outcome.Execution.ErrorCode != status_error.RuntimeExecutionFailed.Key() ||
+	if outcome.Execution.Status != constants.ExecutionStatusFailed || outcome.Execution.ErrorCode != status_error.ConversationReplyDeliveryFailed.Key() ||
 		outcome.FailureCode != constants.RuntimeFailureCodeEventDelivery || outcome.FailureMessage != "" ||
 		outcome.ErrorMessageSource != constants.ErrorMessageSourceLocalized {
 		t.Fatalf("undelivered answer was not recorded for the user: %+v", outcome)

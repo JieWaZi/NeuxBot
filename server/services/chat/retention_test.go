@@ -3,21 +3,88 @@ package chat
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"testing"
 	"time"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
-	"os"
-	"testing"
-
-	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/workspace"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
+
+func TestRetentionDeletesTaskSourceAndKeepsPublicHistory(t *testing.T) {
+	ctx := t.Context()
+	db, chats, _ := newDeleteTestService(t)
+	const chatID = "abcdefabcdefabcdefabcdefabcdefab"
+	const ticketID = "ticket"
+	cwd, err := chats.storage.AgentWorkspace("partner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.EnsureAgentWorkspace(cwd, "partner"); err != nil {
+		t.Fatal(err)
+	}
+	created, err := chats.CreateDormantChats(ctx, []DormantChat{{Chat: models.Chat{
+		ID: chatID, WakerID: "partner", WorkspaceDirectory: cwd, HiddenFromWakerHistory: true,
+		AdditionalWorkingDirectories: []string{t.TempDir()},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&models.MainConversationWork{WorkChatID: chatID, ConversationID: "main", WakerID: "partner", ScopeKey: models.MainConversationRoutedScopePrefix + ticketID + ":managed"},
+		&models.WorkTicket{ID: ticketID, WorkChatID: chatID, Status: constants.WorkTicketStatusCompleted},
+		&models.WorkTicketReport{ID: "report", TicketID: ticketID, MessageID: "published", Content: "保留的结论"},
+		&models.MainConversationMessage{ID: "published", ConversationID: "main", Sequence: 1, SourceChatID: chatID, Content: "保留的结论"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	cutoff := created[0].CreatedAt + 1
+	rows, err := chats.ListRetentionCandidatesByIDs(ctx, cutoff, []string{chatID})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("task candidate: %+v %v", rows, err)
+	}
+	pending := models.MainConversationInput{PublicMessageID: "pending", WorkChatID: chatID, Status: constants.MainConversationInputQueued}
+	if ok, err := chats.DeleteChatIfExpired(ctx, rows[0], cutoff, func(context.Context, string) (bool, error) {
+		// 来源开始暂存前，有新回合进入持久队列。
+		return true, db.Create(&pending).Error
+	}); ok || err != nil {
+		t.Fatalf("late queued input should protect the task: %v %v", ok, err)
+	}
+	if _, err := chats.GetChatSummary(ctx, chatID); err != nil {
+		t.Fatalf("rollback should restore Chat files: %v", err)
+	}
+	if err := db.Model(&pending).Update("status", constants.MainConversationInputFailed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := chats.DeleteChatIfExpired(ctx, rows[0], cutoff, func(context.Context, string) (bool, error) {
+		return true, nil
+	}); !ok || err != nil {
+		t.Fatalf("idle task deletion: %v %v", ok, err)
+	}
+	if _, err := chats.GetChatSummary(ctx, chatID); !hasStatusErrorCode(err, status_error.ChatNotFound.Code()) {
+		t.Fatalf("deleted Chat still readable: %v", err)
+	}
+	if _, found, err := controllers.NewMainConversationController(db).FindWork(ctx, chatID); err != nil || found {
+		t.Fatalf("deleted Chat still has a source binding: %v %v", found, err)
+	}
+	var published models.MainConversationMessage
+	if err := db.Where("id = ?", "published").Take(&published).Error; err != nil || published.SourceChatID != chatID || published.Content != "保留的结论" {
+		t.Fatalf("public message: %+v %v", published, err)
+	}
+	report, err := controllers.NewWorkTicketController(db).Report(ctx, "report")
+	if err != nil || report.MessageID != published.ID {
+		t.Fatalf("work report: %+v %v", report, err)
+	}
+}
 
 func TestRetentionProtectionRecoveryAndExpiredDeletion(t *testing.T) {
 	ctx := t.Context()
@@ -68,7 +135,7 @@ func TestRetentionProtectionRecoveryAndExpiredDeletion(t *testing.T) {
 	if err := db.Model(&models.Chat{}).Where("id = ?", id).Updates(map[string]any{"last_activity_at": 0, "retention_protected": false}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := chats.recovery.reconcileChat(ctx, id); err != nil {
+	if _, err := chats.recovery.reconcileChat(ctx, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	if rows := candidates(); len(rows) != 0 {
@@ -219,7 +286,7 @@ func TestRetentionRecoveryBackfillsLaggingOldPrefixBeforeOlderTail(t *testing.T)
 		t.Fatal(err)
 	}
 	chats.recovery.logStore = retentionClockRollbackJournal{chatJournalStorage: chats.logStore}
-	if _, err := chats.recovery.reconcileChat(ctx, id); err != nil {
+	if _, err := chats.recovery.reconcileChat(ctx, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	current, err := chats.queryIndexes.chatController.Get(ctx, id)
@@ -267,7 +334,7 @@ func TestRetentionActivityUsesOriginalCheckpointTime(t *testing.T) {
 func TestRetentionKeepsPublishedForkAndRecoversCommittedPurge(t *testing.T) {
 	ctx := t.Context()
 	chats, parent := forkFixture(t)
-	if _, err := chats.recovery.reconcileChat(ctx, parent); err != nil {
+	if _, err := chats.recovery.reconcileChat(ctx, parent, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := chats.SetRetentionProtection(ctx, parent, true); err != nil {
@@ -322,7 +389,7 @@ func TestRetentionRechecksNativeProgressAfterIdleClose(t *testing.T) {
 	ctx := t.Context()
 	chats, id := forkFixture(t)
 	cutoff := time.Now().Add(time.Hour).UnixMilli()
-	if _, err := chats.recovery.reconcileChat(ctx, id); err != nil {
+	if _, err := chats.recovery.reconcileChat(ctx, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := chats.ListRetentionCandidatesByIDs(ctx, cutoff, []string{id})

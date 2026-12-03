@@ -48,6 +48,69 @@ func TestSubscriptionRestoresRevisionBaselineWithoutPrefixBacklog(t *testing.T) 
 	}
 }
 
+// TestInteractionEventsExposeExecutionIdentity 核对实时与历史都能将交互绑定到同一个原执行。
+func TestInteractionEventsExposeExecutionIdentity(t *testing.T) {
+	manager, chatID, latest := eventCursorService(t, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	subscription, err := manager.SubscribeEvents(ctx, chatID, latest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subscription.Close()
+	approval, err := eventlog.MarshalData(eventlog.ApprovalRequestedData{ApprovalID: "approval"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	elicitation, err := eventlog.MarshalData(eventlog.ElicitationRequestedData{ElicitationID: "question", Mode: "form"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := manager.logStore.Append(chatID, []eventlog.AppendInput{
+		{Type: constants.ChatEventTypeApprovalRequested, ExecutionID: "active", Data: approval},
+		{Type: constants.ChatEventTypeElicitationRequested, ExecutionID: "active", Data: elicitation},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.subscriptions.publishCommitted(chatID, records)
+	history, err := manager.ListEvents(ctx, chatID, latest, 0)
+	if err != nil || len(history) != len(records) {
+		t.Fatalf("interaction history = %+v, err = %v", history, err)
+	}
+	assertExecution := func(event PublicEvent, record eventlog.Record) {
+		t.Helper()
+		wire, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := map[string]json.RawMessage{}
+		if err := json.Unmarshal(wire, &payload); err != nil {
+			t.Fatal(err)
+		}
+		request := payload["approvalRequest"]
+		if event.Type == constants.ChatEventTypeElicitationRequested {
+			request = payload["elicitationRequest"]
+		}
+		var interaction map[string]json.RawMessage
+		if err := json.Unmarshal(request, &interaction); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type != record.Type || payload["executionId"] != nil || string(interaction["executionId"]) != `"active"` {
+			t.Fatalf("event %s = %s, want execution %q", record.Type, wire, record.ExecutionID)
+		}
+	}
+	for i, record := range records {
+		assertExecution(history[i], record)
+		select {
+		case live := <-subscription.Events:
+			assertExecution(live, record)
+		case <-ctx.Done():
+			t.Fatalf("subscription did not deliver %s", record.Type)
+		}
+	}
+}
+
 func TestSubscriptionHubReplaysLatestLiveSnapshotToNewSubscriber(t *testing.T) {
 	hub := newSubscriptionHub()
 	hub.publishLive("event-1", eventstream.PublicEvent{

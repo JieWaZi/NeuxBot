@@ -26,6 +26,7 @@ export function WorkspaceScopePicker({
   onPickDirectory,
   onSelectProject,
   onSelectManaged,
+  onManageProjects,
 }: {
   trigger: ReactElement;
   projects: ProjectResource[];
@@ -34,8 +35,14 @@ export function WorkspaceScopePicker({
   onPickDirectory: () => void | Promise<void>;
   onSelectProject: (id: string) => void;
   onSelectManaged?: () => void;
+  onManageProjects?: () => void;
 }) {
-  const { t } = useTranslation("chat");
+  const { t } = useTranslation(["chat", "project"]);
+  const names = new Map<string, number>();
+  for (const { name } of projects) {
+    const key = name?.toLowerCase() ?? "";
+    names.set(key, (names.get(key) ?? 0) + 1);
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
@@ -77,9 +84,23 @@ export function WorkspaceScopePicker({
                       <span className="truncate">{project.name}</span>
                       <span className="text-muted-foreground type-caption truncate">
                         {project.available
-                          ? t("projectDirectoryCount", {
-                              count: project.sources?.length ?? 0,
-                            })
+                          ? (names.get(project.name?.toLowerCase() ?? "") ??
+                              0) > 1
+                            ? [
+                                t(
+                                  project.shared
+                                    ? "project:catalog.shared"
+                                    : "project:catalog.personal",
+                                ),
+                                project.sources?.find(
+                                  ({ isDefault }) => isDefault,
+                                )?.path,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : t("projectDirectoryCount", {
+                                count: project.sources?.length ?? 0,
+                              })
                           : t("projectUnavailable")}
                       </span>
                     </span>
@@ -87,14 +108,20 @@ export function WorkspaceScopePicker({
                 ))
               )}
             </DropdownMenuRadioGroup>
-            {ownerId ? (
+            {onManageProjects || ownerId ? (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem asChild>
-                  <Link to={`/wakers/${ownerId}/projects`}>
+                {onManageProjects ? (
+                  <DropdownMenuItem onSelect={onManageProjects}>
                     {t("manageProjects")}
-                  </Link>
-                </DropdownMenuItem>
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem asChild>
+                    <Link to={`/wakers/${ownerId}/projects`}>
+                      {t("manageProjects")}
+                    </Link>
+                  </DropdownMenuItem>
+                )}
               </>
             ) : null}
           </DropdownMenuSubContent>

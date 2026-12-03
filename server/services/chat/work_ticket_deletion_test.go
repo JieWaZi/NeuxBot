@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -15,6 +16,203 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 )
+
+func TestDeleteRecipientPreservesReferencedReportsUntilParentExecutionSettles(t *testing.T) {
+	ctx := t.Context()
+	db, chats, _ := newDeleteTestService(t)
+	const origin = "41111111111111111111111111111111"
+	const recipient = "42222222222222222222222222222222"
+	wakers := controllers.NewWakerController(db)
+	var parentDirs []string
+	for id, owner := range map[string]string{origin: "author", recipient: "receiver"} {
+		if err := wakers.Create(ctx, models.Waker{ID: owner, Name: owner}); err != nil {
+			t.Fatal(err)
+		}
+		wd, err := chats.storage.AgentWorkspace(owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := workspace.EnsureAgentWorkspace(wd, owner); err != nil {
+			t.Fatal(err)
+		}
+		dirs := []string{wd}
+		if id == origin {
+			parentDirs = dirs
+		}
+		if _, err := chats.CreateDormantChats(ctx, []DormantChat{{Chat: models.Chat{ID: id, WakerID: owner, WorkspaceDirectory: wd,
+			AdditionalWorkingDirectories: dirs, HiddenFromWakerHistory: id == recipient}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := chats.storage.ChatRoot(recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(dir, "delegated-evidence.txt")
+	if err := os.WriteFile(artifact, []byte("verified evidence"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tickets := controllers.NewWorkTicketController(db)
+	parent := models.WorkTicket{ID: "parent", WorkChatID: origin, OriginKind: constants.WorkTicketOriginChat, OriginID: origin,
+		OwnerKind: "waker", OwnerID: "author", OwnerWakerID: "author", AllowedDirectories: parentDirs,
+		Status: constants.WorkTicketStatusActive, Generation: 1, CurrentExecutionID: "parent-resume"}
+	child := models.WorkTicket{ID: "child", WorkChatID: recipient, OriginKind: constants.WorkTicketOriginMain, OriginID: "recipient-public",
+		ParentTicketID: parent.ID, ParentGeneration: 1, ParentExecutionID: "parent-first", Generation: 1,
+		Status: constants.WorkTicketStatusCompleted, CurrentExecutionID: "child-execution"}
+	for _, ticket := range []*models.WorkTicket{&parent, &child} {
+		if err := tickets.CreateTicket(ctx, ticket); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, next := int64(10), int64(20)
+	for _, input := range []models.WorkTicketInput{
+		{ExecutionID: "parent-first", TicketID: parent.ID, Generation: 1, SubmissionID: "first", MessageID: "first", ConfirmedAt: &first, FinishedAt: &next},
+		{ExecutionID: "parent-resume", TicketID: parent.ID, Generation: 1, SubmissionID: "resume", MessageID: "resume", ConfirmedAt: &next, ConsumesDelegationReturns: true},
+	} {
+		if err := tickets.CreateInput(ctx, input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := models.WorkTicketReport{ID: "result", MessageID: "result", TicketID: child.ID, ExecutionID: child.CurrentExecutionID,
+		Status: constants.WorkTicketStatusCompleted, Content: "evidence required to answer the original request"}
+	if err := tickets.CreateReport(ctx, report); err != nil {
+		t.Fatal(err)
+	}
+	service := workticket.New(tickets, chats.queryIndexes.transactionController, nil, nil)
+	binding := workticket.Binding{Ticket: parent, Generation: 1, ExecutionID: parent.CurrentExecutionID}
+	remove := func() error {
+		return chats.DeleteWakerChats(ctx, "receiver", nil, func([]string) (func() error, error) { return nil, nil },
+			func(tx context.Context) error { return wakers.Delete(tx, "receiver") })
+	}
+	if err := remove(); !errors.Is(err, status_error.TeamConversationLinkedWorkActive) {
+		t.Fatalf("父回合仍持有回件时删除了接手伙伴: %v", err)
+	}
+	if reports, err := service.DelegationReports(ctx, binding, report.ID); err != nil || len(reports) != 1 || reports[0].Content != report.Content {
+		t.Fatalf("父回合无法读取原正文: %v %v", reports, err)
+	}
+	if got, err := os.ReadFile(artifact); err != nil || string(got) != "verified evidence" {
+		t.Fatalf("删除尝试改变了受托 Chat 私有文件: %q %v", got, err)
+	}
+	if err := service.FinishTurn(ctx, binding, constants.ExecutionStatusCompleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := remove(); err != nil {
+		t.Fatalf("父执行结算后仍无法删除接手伙伴: %v", err)
+	}
+	if _, err := os.Stat(artifact); !os.IsNotExist(err) {
+		t.Fatalf("删除未清理受托 Chat 文件: %v", err)
+	}
+}
+
+func TestDeleteOrdinaryChatProtectsDelegatedWork(t *testing.T) {
+	for _, duringDeletion := range []bool{false, true} {
+		name := "preflight"
+		if duringDeletion {
+			name = "commit recheck"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db, chats, _ := newDeleteTestService(t)
+			const origin = "11111111111111111111111111111111"
+			const recipient = "22222222222222222222222222222222"
+			workspaceDir, err := chats.storage.AgentWorkspace("author")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := workspace.EnsureAgentWorkspace(workspaceDir, "author"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := chats.CreateDormantChats(ctx, []DormantChat{{Chat: models.Chat{ID: origin, WakerID: "author", WorkspaceDirectory: workspaceDir,
+				AdditionalWorkingDirectories: []string{workspaceDir}}}}); err != nil {
+				t.Fatal(err)
+			}
+			tickets := controllers.NewWorkTicketController(db)
+			parent := models.WorkTicket{ID: "parent", WorkChatID: origin, OriginID: origin, OriginKind: constants.WorkTicketOriginChat,
+				Status: constants.WorkTicketStatusWaiting, AwaitingDelegationReturns: true, Generation: 1}
+			if err := tickets.CreateTicket(ctx, &parent); err != nil {
+				t.Fatal(err)
+			}
+			child := models.WorkTicket{ID: "child", WorkChatID: recipient, OriginID: "recipient-public", OriginKind: constants.WorkTicketOriginMain,
+				Status: constants.WorkTicketStatusActive, ParentTicketID: parent.ID, ParentGeneration: 1, Generation: 1, CurrentExecutionID: "child-execution"}
+			if duringDeletion {
+				chats.prepareDelete = func(ctx context.Context, _ []string) error { return tickets.CreateTicket(ctx, &child) }
+			} else if err := tickets.CreateTicket(ctx, &child); err != nil {
+				t.Fatal(err)
+			}
+			chats.stopExecution = func(_ context.Context, id string) error {
+				if !duringDeletion || id != origin {
+					t.Fatalf("删除预检错误停止了会话 %s", id)
+				}
+				return nil
+			}
+			if err := chats.DeleteChat(ctx, origin); !errors.Is(err, status_error.TeamConversationLinkedWorkActive) {
+				t.Fatalf("删除仍被其他会话接续的工单: %v", err)
+			}
+			if _, err := chats.GetChatSummary(ctx, origin); err != nil {
+				t.Fatalf("删除失败后原会话无法打开: %v", err)
+			}
+			stored, err := tickets.Ticket(ctx, child.ID)
+			if err != nil || stored.Status != constants.WorkTicketStatusActive || stored.ParentTicketID != parent.ID {
+				t.Fatalf("接收方工作被修改: %+v %v", stored, err)
+			}
+		})
+	}
+}
+
+func TestDeleteChatPreservesUnconsumedReturnsAndAllowsDeletingBothSides(t *testing.T) {
+	ctx := t.Context()
+	db, chats, _ := newDeleteTestService(t)
+	const origin = "11111111111111111111111111111111"
+	const recipient = "22222222222222222222222222222222"
+	for id, owner := range map[string]string{origin: "author", recipient: "recipient"} {
+		workdir, err := chats.storage.AgentWorkspace(owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := workspace.EnsureAgentWorkspace(workdir, owner); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := chats.CreateDormantChats(ctx, []DormantChat{{Chat: models.Chat{ID: id, WakerID: owner, WorkspaceDirectory: workdir,
+			AdditionalWorkingDirectories: []string{workdir}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tickets := controllers.NewWorkTicketController(db)
+	parent := models.WorkTicket{ID: "parent", WorkChatID: origin, OriginID: origin, OriginKind: constants.WorkTicketOriginChat,
+		Status: constants.WorkTicketStatusWaiting, AwaitingDelegationReturns: true, Generation: 1}
+	child := models.WorkTicket{ID: "child", WorkChatID: recipient, OriginID: "recipient-public", OriginKind: constants.WorkTicketOriginMain,
+		Status: constants.WorkTicketStatusCompleted, ParentTicketID: parent.ID, ParentGeneration: 1, Generation: 1,
+		ParentExecutionID: "parent-execution", CurrentExecutionID: "child-execution"}
+	for _, ticket := range []*models.WorkTicket{&parent, &child} {
+		if err := tickets.CreateTicket(ctx, ticket); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := chats.DeleteChat(ctx, recipient); !errors.Is(err, status_error.TeamConversationLinkedWorkActive) {
+		t.Fatalf("删除了仍在等待外部父工单取回的子工单: %v", err)
+	}
+	if _, err := chats.queryIndexes.chatController.LinkedWorkDeletionExecutions(ctx, []string{origin, recipient}, controllers.ChatDeletionScope{}); err != nil {
+		t.Fatalf("同批父子工作被当成了外部回件: %v", err)
+	}
+	first, next := int64(10), int64(20)
+	for _, input := range []models.WorkTicketInput{
+		{ExecutionID: child.ParentExecutionID, TicketID: parent.ID, Generation: 1, SubmissionID: "parent-submission", MessageID: "parent-message", ConfirmedAt: &first},
+		{ExecutionID: "parent-consumption", TicketID: parent.ID, Generation: 1, SubmissionID: "consumption-submission", MessageID: "consumption-message", ConfirmedAt: &next, ConsumesDelegationReturns: true},
+	} {
+		if err := db.Create(&input).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := chats.queryIndexes.chatController.LinkedWorkDeletionExecutions(ctx, []string{recipient}, controllers.ChatDeletionScope{}); err != nil {
+		t.Fatalf("父单开始新一批工作后仍拦住已消费的历史回件: %v", err)
+	}
+	if err := chats.DeleteChats(ctx, []string{origin, recipient}); err != nil {
+		t.Fatalf("同一批次包含父子会话仍无法删除: %v", err)
+	}
+}
 
 func TestDeleteOrdinaryWorkOriginSettlesItsExactOutstandingReport(t *testing.T) {
 	for _, scenario := range []struct {

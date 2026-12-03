@@ -7,9 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
+	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
+	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/gin-gonic/gin"
 )
@@ -119,11 +125,77 @@ type createChatReplayExecution struct {
 	execution.Service
 	// intent 保存首发用例收到的业务输入。
 	intent execution.WorkIntent
+	// prepare 在真实 HTTP 首发委托期间模拟原生准备和业务提交。
+	prepare func(context.Context, execution.WorkIntent) (execution.AcceptedExecution, error)
 }
 
-func (s *createChatReplayExecution) Start(_ context.Context, intent execution.WorkIntent) (execution.AcceptedExecution, error) {
+func (s *createChatReplayExecution) Start(ctx context.Context, intent execution.WorkIntent) (execution.AcceptedExecution, error) {
 	s.intent = intent
+	if s.prepare != nil {
+		return s.prepare(ctx, intent)
+	}
 	return execution.AcceptedExecution{Replayed: true}, nil
+}
+
+type teamChatStartConfig struct {
+	// ChannelController 保留测试不调用的团队仓储能力。
+	controllers.ChannelController
+	// lead 保存准备期间最新的团队负责人；空值表示团队已被删除。
+	lead string
+}
+
+func (c *teamChatStartConfig) Get(_ context.Context, id string) (models.Channel, error) {
+	if c.lead == "" {
+		return models.Channel{}, status_error.ChannelNotFound.WithParams(map[string]any{"ChannelID": id})
+	}
+	return models.Channel{ID: id, LeadWakerID: c.lead}, nil
+}
+
+func TestCreateTeamChatRechecksScopeAtNativeGateWithoutHoldingTeamDuringPreparation(t *testing.T) {
+	for _, nextLead := range []string{"lead", "successor", ""} {
+		t.Run("lead="+nextLead, func(t *testing.T) {
+			const teamID = "team"
+			previousExecution, previousChannels := global.ExecutionService, global.ChannelControllerManager
+			t.Cleanup(func() { global.ExecutionService, global.ChannelControllerManager = previousExecution, previousChannels })
+			channels := &teamChatStartConfig{lead: "lead"}
+			global.ChannelControllerManager = channels
+			commits := 0
+			global.ExecutionService = &createChatReplayExecution{prepare: func(ctx context.Context, intent execution.WorkIntent) (execution.AcceptedExecution, error) {
+				wait, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				_, release, err := teamwork.Acquire(wait, teamID)
+				if err != nil {
+					t.Fatalf("团队首发准备阻塞其他会话输入: %v", err)
+				}
+				channels.lead = nextLead
+				release()
+				if intent.Admission != constants.ExecutionAdmissionCommitOnRuntimeAccept || intent.AdmissionBoundary == nil {
+					t.Fatalf("团队首发改变了原生接纳方式或缺少确权: %+v", intent)
+				}
+				return execution.AcceptedExecution{Chat: models.Chat{ID: "admitted", TeamID: teamID}}, intent.AdmissionBoundary.Commit(ctx, func(context.Context) error {
+					commits++
+					return nil
+				})
+			}}
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chats", nil).WithContext(t.Context())
+			request := CreateChat{Body: CreateChatRequest{ClientRequestID: "first", WakerID: "lead", TeamID: teamID}}
+			result, err := request.Output(ctx)
+			if nextLead == "lead" {
+				if err != nil || commits != 1 || result.(execution.AcceptedExecution).Chat.ID != "admitted" {
+					t.Fatalf("有效团队首发未返回接纳回执: %+v %v", result, err)
+				}
+				return
+			}
+			want := status_error.ChannelLeadInvalid
+			if nextLead == "" {
+				want = status_error.ChannelNotFound
+			}
+			if !util.HasStatusCode(err, want) || commits != 0 {
+				t.Fatalf("团队权限变化后仍提交首发: commits=%d error=%v", commits, err)
+			}
+		})
+	}
 }
 
 func TestCreateChatCanReplayBeforeClaimingUnavailableUpload(t *testing.T) {

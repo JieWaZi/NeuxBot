@@ -26,7 +26,7 @@ func startWorkTicketCollaboration(ctx context.Context, wake <-chan struct{}, cor
 }
 
 // ResolveWorkTicketDelegationTarget 固定明确子单对应的本地目标和独立工作来源。
-func ResolveWorkTicketDelegationTarget(ctx context.Context, delegationID, kind, subjectID string) (workticket.DelegationInput, error) {
+func ResolveWorkTicketDelegationTarget(ctx context.Context, delegationID, kind, subjectID, difficulty string) (workticket.DelegationInput, error) {
 	var target workticket.DelegationInput
 	conversation, err := MainConversationService.Ensure(ctx, kind, subjectID)
 	if err != nil {
@@ -40,12 +40,26 @@ func ResolveWorkTicketDelegationTarget(ctx context.Context, delegationID, kind, 
 		}
 		owner = team.LeadWakerID
 	}
-	work, err := MainConversationService.ReserveWork(ctx, kind, subjectID, owner, "delegation:"+delegationID)
+	work, err := MainConversationService.ReserveWork(ctx, kind, subjectID, owner, models.MainConversationDelegatedScopePrefix+delegationID)
 	if err != nil {
 		return target, err
 	}
+	var model *models.WakerDefaultModel
+	var permission constants.PermissionLevel
+	if kind == "waker" || difficulty != "" {
+		waker, err := WakerControllerManager.Get(ctx, owner)
+		if err != nil {
+			return target, err
+		}
+		if difficulty != "" {
+			model = waker.EffectiveDelegationModel(difficulty)
+		}
+		if kind == "waker" {
+			permission = waker.DefaultPermissionLevel
+		}
+	}
 	return workticket.DelegationInput{Target: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conversation.ID},
-		OwnerKind: kind, OwnerID: subjectID, OwnerWakerID: owner, WorkChatID: work.WorkChatID}, nil
+		OwnerKind: kind, OwnerID: subjectID, OwnerWakerID: owner, WorkChatID: work.WorkChatID, Model: model, PermissionLevel: permission}, nil
 }
 
 func delegatedWorkOptions(ctx context.Context, ticket models.WorkTicket) (execution.WorkOptions, error) {
@@ -66,17 +80,30 @@ func delegatedWorkOptions(ctx context.Context, ticket models.WorkTicket) (execut
 			return options, status_error.WorkTicketAttemptUnavailable
 		}
 		for _, member := range members {
-			if member.WakerID == ticket.OwnerWakerID && member.RuntimeID != "" {
+			if ticket.DelegationDifficulty == "" && member.WakerID == ticket.OwnerWakerID && member.RuntimeID != "" {
 				return execution.WorkOptions{RuntimeID: member.RuntimeID, AccountID: member.AccountID, Model: member.Model,
 					Reasoning: member.Reasoning, Fast: member.Fast}, nil
 			}
 		}
 	}
-	waker, err := WakerControllerManager.Get(ctx, ticket.OwnerWakerID)
+	if ticket.DelegationDifficulty != "" {
+		return delegatedModelOptions(ctx, ticket.DelegationModel)
+	}
+	return delegatedPartnerOptions(ctx, ticket.OwnerWakerID)
+}
+
+func delegatedPartnerOptions(ctx context.Context, wakerID string) (execution.WorkOptions, error) {
+	var options execution.WorkOptions
+	waker, err := WakerControllerManager.Get(ctx, wakerID)
 	if err != nil {
 		return options, err
 	}
-	if model := waker.DefaultModel; model != nil {
+	return delegatedModelOptions(ctx, waker.DefaultModel)
+}
+
+func delegatedModelOptions(ctx context.Context, model *models.WakerDefaultModel) (execution.WorkOptions, error) {
+	var options execution.WorkOptions
+	if model != nil {
 		options.RuntimeID, options.AccountID, options.Model, options.Reasoning = model.RuntimeID, model.AccountID, model.Model, model.Reasoning
 	}
 	environments, err := RuntimeEnvironmentControllerManager.List(ctx)
@@ -117,22 +144,38 @@ func drainWorkTicketCollaboration(ctx context.Context, core execution.Service) (
 		logx.Warnf("recover work ticket origin replies: error=%v", err)
 		retry = true
 	}
+	if err := execution.RecoverOrdinaryWorkTicketReports(ctx, Config.ManagedFilesDirectory, ChatService, WorkTicketService); err != nil && ctx.Err() == nil {
+		logx.Warnf("recover ordinary work ticket reports: error=%v", err)
+		retry = true
+	}
+	if err := execution.ReconcileInactiveWorkTicketTurns(ctx, Config.ManagedFilesDirectory, ChatService, AgentThreads, WorkTicketService, MainConversationService, core); err != nil && ctx.Err() == nil {
+		logx.Warnf("reconcile work ticket turns: error=%v", err)
+		retry = true
+	}
 	const pageSize = 32
 	for after := ""; ctx.Err() == nil; {
 		children, err := WorkTicketService.PendingDelegations(ctx, after, pageSize)
 		if err != nil {
 			logx.Warnf("read pending delegated work: error=%v", err)
-			return true
+			retry = true
 		}
-		for _, child := range children {
-			after = child.ID
-			options, err := delegatedWorkOptions(ctx, child)
+		for _, launch := range children {
+			after = launch.Ticket.ID
+			if reconcileDelegationAdmission(ctx, core, launch.Ticket) {
+				retry = true
+				continue
+			}
+			options, err := delegatedWorkOptions(ctx, launch.Ticket)
 			if err == nil {
-				err = execution.StartDelegatedWork(ctx, core, child, options, MainConversationService)
+				err = execution.StartDelegatedWork(ctx, core, launch, options, MainConversationService, ChatService.ReadExecution, delegatedPartnerOptions)
 			}
 			if err != nil && ctx.Err() == nil {
-				logx.Warnf("start delegated work: ticket_id=%s error=%v", child.ID, err)
-				retry = true
+				logx.Warnf("start delegated work: ticket_id=%s error=%v", launch.Ticket.ID, err)
+				settled, settleErr := WorkTicketService.BlockRejectedDelegation(ctx, launch, err)
+				if settleErr != nil {
+					logx.Warnf("settle rejected delegation: ticket_id=%s error=%v", launch.Ticket.ID, settleErr)
+				}
+				retry = retry || !settled
 			}
 		}
 		if len(children) < pageSize {
@@ -140,6 +183,10 @@ func drainWorkTicketCollaboration(ctx context.Context, core execution.Service) (
 		}
 	}
 	if err := WorkTicketService.ReadyDelegationReplies(ctx, func(launch workticket.DelegationReplyLaunch) error {
+		if launch.Ticket.PendingExecutionID == launch.Reply.ID && reconcileDelegationAdmission(ctx, core, launch.Ticket) {
+			retry = true
+			return nil
+		}
 		if core.IsExecutionActive(launch.Ticket.WorkChatID, launch.Reply.ExecutionID) {
 			retry = true
 			return nil
@@ -150,7 +197,11 @@ func drainWorkTicketCollaboration(ctx context.Context, core execution.Service) (
 		}
 		if err != nil && ctx.Err() == nil {
 			logx.Warnf("resume work after direct question reply: ticket_id=%s error=%v", launch.Ticket.ID, err)
-			retry = true
+			settled, settleErr := WorkTicketService.BlockRejectedDelegationReply(ctx, launch, err)
+			if settleErr != nil {
+				logx.Warnf("settle rejected delegation reply: ticket_id=%s error=%v", launch.Ticket.ID, settleErr)
+			}
+			retry = retry || !settled
 		}
 		return nil
 	}); err != nil && ctx.Err() == nil {
@@ -161,11 +212,15 @@ func drainWorkTicketCollaboration(ctx context.Context, core execution.Service) (
 		parents, err := WorkTicketService.ReadyDelegationParents(ctx, after, pageSize)
 		if err != nil {
 			logx.Warnf("read delegated replies ready for consumption: error=%v", err)
-			return true
+			retry = true
 		}
 		for _, parent := range parents {
 			ticket := parent.Ticket
 			after = ticket.ID
+			if reconcileDelegationAdmission(ctx, core, ticket) {
+				retry = true
+				continue
+			}
 			if core.IsExecutionActive(ticket.WorkChatID, ticket.CurrentExecutionID) {
 				retry = true
 				continue
@@ -176,7 +231,11 @@ func drainWorkTicketCollaboration(ctx context.Context, core execution.Service) (
 			}
 			if err != nil && ctx.Err() == nil {
 				logx.Warnf("resume work with direct delegated results: ticket_id=%s error=%v", ticket.ID, err)
-				retry = true
+				settled, settleErr := execution.SettleRejectedDelegationWake(ctx, WorkTicketService, parent, err, Config.ManagedFilesDirectory, ChatService, MainConversationService)
+				if settleErr != nil {
+					logx.Warnf("settle rejected delegation wake: ticket_id=%s error=%v", ticket.ID, settleErr)
+				}
+				retry = retry || !settled
 			}
 		}
 		if len(parents) < pageSize {
@@ -184,4 +243,16 @@ func drainWorkTicketCollaboration(ctx context.Context, core execution.Service) (
 		}
 	}
 	return retry
+}
+
+func reconcileDelegationAdmission(ctx context.Context, core execution.Service, ticket models.WorkTicket) bool {
+	if ticket.PendingExecutionID == "" {
+		return false
+	}
+	if !core.IsExecutionActive(ticket.WorkChatID, ticket.PendingExecutionID) {
+		if err := WorkTicketService.ReconcileDelegationAdmission(ctx, ticket, ChatService.ReadSubmission); err != nil && ctx.Err() == nil {
+			logx.Warnf("reconcile delegated admission: ticket_id=%s execution_id=%s error=%v", ticket.ID, ticket.PendingExecutionID, err)
+		}
+	}
+	return true
 }

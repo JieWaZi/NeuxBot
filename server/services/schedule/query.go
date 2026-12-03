@@ -46,7 +46,11 @@ func (s *Service) List(ctx context.Context, filter controllers.AutomaticTaskFilt
 	if err != nil {
 		return nil, 0, controllers.AutomaticTaskCounts{}, err
 	}
-	counts, err := s.config.Tasks.Counts(ctx, filter.WakerID)
+	scope := controllers.AutomaticTaskFilter{WakerID: filter.WakerID}
+	if scope.WakerID != "" {
+		scope.ExecutorKind = filter.ExecutorKind
+	}
+	counts, err := s.config.Tasks.Counts(ctx, scope)
 	if err != nil {
 		return nil, 0, counts, err
 	}

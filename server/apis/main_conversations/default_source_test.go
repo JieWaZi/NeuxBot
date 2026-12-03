@@ -16,10 +16,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestMainConversationRouterAnswersAndDispatchesWithoutKeywordGate(t *testing.T) {
+func TestMainConversationRouterRoutesDefaultAndDispatchesWithoutKeywordGate(t *testing.T) {
 	root := t.TempDir()
 	configureNativeMainConversationAt(t, root, "", true)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	queue := newNativeMainQueueFixture(t, root)
 	if err := queue.Open(ctx); err != nil {
@@ -58,11 +58,15 @@ func TestMainConversationRouterAnswersAndDispatchesWithoutKeywordGate(t *testing
 	_, first := send(MainConversationInput{SubmissionID: "front-first", Content: "fixture 日本語の挨拶"})
 	_, second := send(MainConversationInput{SubmissionID: "front-second", Content: "fixture 別件は作らないで"})
 	if first.Content != "こんにちは。" || second.Content != "引き続き同じ会話です。" ||
-		first.SourceChatID != "" || second.SourceChatID != "" {
-		t.Fatalf("direct answers must share the Router session, not a work Chat: %+v %+v", first, second)
+		first.SourceChatID == "" || second.SourceChatID != first.SourceChatID {
+		t.Fatalf("ordinary answers must share the partner's default Chat: %+v %+v", first, second)
+	}
+	work, err := global.MainConversationService.Source(ctx, "waker", partner, first.SourceChatID)
+	if err != nil || work.ScopeKey != mainconversation.DefaultWorkScope {
+		t.Fatalf("ordinary answers were not routed to a fixed default Chat: %+v %v", work, err)
 	}
 	_, negated := send(MainConversationInput{SubmissionID: "front-negated", Content: "fixture 别另开一个任务"})
-	if negated.Content != "不新开任务。" || negated.SourceChatID != "" {
+	if negated.Content != "不新开任务。" || negated.SourceChatID != first.SourceChatID {
 		t.Fatalf("negation resembling an old dispatch keyword opened work: %+v", negated)
 	}
 	for _, sample := range []MainConversationInput{

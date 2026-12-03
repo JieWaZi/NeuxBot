@@ -52,8 +52,18 @@ func nativePreparationError(ctx context.Context, operation string, err error, fa
 		return nil
 	}
 	mapped := safeAgentError(err, fallback)
+	if operation == acp.AgentMethodSessionNew {
+		mapped = nativeSessionPreparationFailure(mapped)
+	}
 	logNativePreparationFailure(ctx, operation, "", err, mapped)
 	return mapped
+}
+
+func nativeSessionPreparationFailure(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || util.HasStatusCode(err, status_error.OperationTimeout) {
+		return status_error.RuntimeSessionPreparationTimeout
+	}
+	return err
 }
 
 // logNativePreparationFailure projects protocol and process evidence without logging raw errors.
@@ -202,6 +212,12 @@ func nativePreparationCause(err error, rpc *acp.RequestError, kind, detail strin
 		return "quota_exhausted", ""
 	case status_error.RuntimeRateLimited.Key():
 		return "rate_limit", ""
+	case status_error.RuntimeNetworkError.Key():
+		return "network_error", ""
+	case status_error.RuntimeUpstreamUnavailable.Key():
+		return "upstream_unavailable", ""
+	case status_error.RuntimeContextTooLarge.Key():
+		return "context_window_exceeded", ""
 	}
 	if rpc == nil {
 		if cause := singleNativeFailure(err); cause != nil {

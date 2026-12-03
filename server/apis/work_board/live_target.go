@@ -54,6 +54,8 @@ type WorkBoardLiveTarget struct {
 	WakerID string `json:"wakerId,omitempty"`
 	// ChannelID 是原团队标识。
 	ChannelID string `json:"channelId,omitempty"`
+	// ConversationID 是独立团队会话标识。
+	ConversationID string `json:"conversationId,omitempty"`
 	// ThreadID 是原团队对话标识。
 	ThreadID string `json:"threadId,omitempty"`
 	// DefinitionID 是原工作流定义标识。
@@ -87,16 +89,14 @@ func (d *GetWorkBoardLiveTarget) Output(ctx *gin.Context) (interface{}, error) {
 		if err != nil {
 			return nil, ginx.WithStack(err)
 		}
-		if target.ID == "" || (target.Kind != "review" && target.ChatID != "" && global.ChatService != nil &&
+		if target.ID == "" || (target.ChatID != "" && global.ChatService != nil &&
 			global.ChatService.ReadingIncompleteReason([]string{target.ChatID}) == "isolated") {
 			return WorkBoardLiveTarget{}, nil
 		}
 		value := WorkBoardLiveTarget{Valid: true, Work: &models.WorkRef{Kind: target.OwnerKind, ID: target.OwnerID},
 			Title: target.WorkTitle, ChatID: target.ChatID, WakerID: target.WakerID, ChannelID: target.ChannelID,
-			DefinitionID: target.WorkflowID, RunID: target.RunID, TaskID: target.TaskID, InstanceID: target.InstanceID}
-		if target.OwnerKind == constants.WorkOwnerKindTeamThread {
-			value.ThreadID = target.OwnerID
-		}
+			ConversationID: target.ConversationID,
+			DefinitionID:   target.WorkflowID, RunID: target.RunID, TaskID: target.TaskID, InstanceID: target.InstanceID}
 		if d.IncludePreview {
 			value.Preview = livePreview(target.Title)
 		}
@@ -118,7 +118,7 @@ func (d *GetWorkBoardLiveTarget) Output(ctx *gin.Context) (interface{}, error) {
 	if owner.OwnerID == "" {
 		return WorkBoardLiveTarget{}, nil
 	}
-	value := WorkBoardLiveTarget{Work: &models.WorkRef{Kind: owner.OwnerKind, ID: owner.OwnerID}, Title: owner.Title, ChatID: owner.ChatID, WakerID: owner.WakerID, ChannelID: owner.ChannelID, DefinitionID: owner.WorkflowID, AutomaticTaskID: owner.AutomaticTaskID}
+	value := WorkBoardLiveTarget{Work: &models.WorkRef{Kind: owner.OwnerKind, ID: owner.OwnerID}, Title: owner.Title, ChatID: owner.ChatID, WakerID: owner.WakerID, ChannelID: owner.ChannelID, ConversationID: owner.ConversationID, DefinitionID: owner.WorkflowID, AutomaticTaskID: owner.AutomaticTaskID}
 	switch owner.OwnerKind {
 	case constants.WorkOwnerKindMainConversation:
 		if d.MessageID == "" || d.ChatID != "" {
@@ -141,10 +141,7 @@ func (d *GetWorkBoardLiveTarget) Output(ctx *gin.Context) (interface{}, error) {
 		if d.IncludePreview {
 			value.Preview = livePreview(message.Content)
 		}
-	case constants.WorkOwnerKindTeamThread, constants.WorkOwnerKindChat:
-		if owner.OwnerKind == constants.WorkOwnerKindTeamThread {
-			value.ThreadID = owner.OwnerID
-		}
+	case constants.WorkOwnerKindChat:
 		if d.ChatID != owner.ChatID || d.MessageID == "" || (global.ChatService != nil &&
 			global.ChatService.ReadingIncompleteReason([]string{d.ChatID}) == "isolated") {
 			return WorkBoardLiveTarget{}, nil

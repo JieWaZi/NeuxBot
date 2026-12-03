@@ -219,17 +219,18 @@ func handoffClaimed(handoff *NativeHandoff) bool {
 	return handoff != nil && handoff.Claim != nil
 }
 
-// failedHandoffForReplacement preserves frozen history without acknowledging or replaying the failed input.
-func (l *ThreadLifecycle) failedHandoffForReplacement(ctx context.Context, chatID string, binding NativeBinding) (*NativeHandoff, error) {
+// settledHandoffForReplacement preserves frozen history without acknowledging or replaying the settled input.
+func (l *ThreadLifecycle) settledHandoffForReplacement(ctx context.Context, state *threadState, binding NativeBinding) (*NativeHandoff, error) {
 	if !handoffClaimed(binding.Handoff) {
 		return nil, nil
 	}
+	chatID := state.chatID
 	claim := binding.Handoff.Claim
 	input, consumption, err := l.store.ReadHostInputConsumption(ctx, HostInputRef{ChatID: chatID, HostInvocationID: claim.HostInvocationID})
 	if err != nil {
 		return nil, err
 	}
-	if input.Session != binding.Session || input.AdapterInputID != claim.AdapterInputID {
+	if input.Session != binding.Session || input.HostInvocationID != claim.HostInvocationID || input.AdapterInputID != claim.AdapterInputID {
 		return nil, status_error.ChatLogCorrupted
 	}
 	if consumption != nil || input.ExecutionID == "" {
@@ -245,11 +246,25 @@ func (l *ThreadLifecycle) failedHandoffForReplacement(ctx context.Context, chatI
 			continue
 		}
 		switch fact.Type {
-		case constants.ChatEventTypeExecutionFailed:
+		case constants.ChatEventTypeExecutionFailed, constants.ChatEventTypeExecutionCanceled:
+			// An exact terminal can precede its Chat link. If the producer is
+			// still owned, retire and drain it before concluding no receipt is available.
+			if _, err := l.reconcileHandoff(ctx, chatID, binding, nil); err != status_error.ChatLogNativeOutcomePending {
+				return nil, err
+			}
+			reader := l.sessionReader(state)
+			if reader != nil && reader.session == binding.Session {
+				if err := l.closeConnection(ctx, state); err != nil {
+					return nil, err
+				}
+				if _, err := l.reconcileHandoff(ctx, chatID, binding, nil); err != status_error.ChatLogNativeOutcomePending {
+					return nil, err
+				}
+			}
 			handoff := cloneBinding(binding).Handoff
 			handoff.Claim = nil
 			return handoff, nil
-		case constants.ChatEventTypeExecutionCompleted, constants.ChatEventTypeExecutionCanceled:
+		case constants.ChatEventTypeExecutionCompleted:
 			return nil, nil
 		}
 	}
@@ -271,7 +286,14 @@ func (l *ThreadLifecycle) reconcileHandoff(ctx context.Context, chatID string, b
 			return status_error.ChatLogCorrupted
 		}
 		if consumption == nil {
-			return status_error.ChatLogNativeOutcomePending
+			result, err := l.store.ReadNativeResultForInput(ctx, input)
+			if err != nil {
+				return err
+			}
+			if result == nil {
+				return status_error.ChatLogNativeOutcomePending
+			}
+			return recordNativeConsumption(ctx, l.store, DurableHostInput{Ref: ref, Input: input}, *result, nil)
 		}
 		if consumption.HostInvocationID != claim.HostInvocationID || consumption.Result.Session != binding.Session {
 			return status_error.ChatLogCorrupted
@@ -281,7 +303,7 @@ func (l *ThreadLifecycle) reconcileHandoff(ctx context.Context, chatID string, b
 	err := check()
 	if errors.Is(err, status_error.ChatLogNativeOutcomePending) && reader != nil && reader.session == binding.Session {
 		drainErr := l.drainNativeOutcomes(ctx, reader, false)
-		if err = check(); err != nil {
+		if err = check(); err != nil && drainErr != nil {
 			err = errors.Join(err, drainErr)
 		}
 	}

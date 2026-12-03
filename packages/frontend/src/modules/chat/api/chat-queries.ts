@@ -16,8 +16,6 @@ export {
   resolveElicitationMutation,
   listWakerSkillsOptions,
   listWakerSkillsQueryKey,
-  listWakerChatsOptions,
-  listWakerChatsQueryKey,
   sendMessageMutation,
   updateChatMutation,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
@@ -34,6 +32,7 @@ import { useEffect } from "react";
 
 import { clearChatLastActiveIfMatches } from "@/shared/lib/chat-navigation";
 import { refreshQueryFromEvent } from "@/shared/api/use-query-events";
+import { ApiError } from "@/shared/api/errors";
 import {
   localApiErrorMessage,
   withLocalErrorSurface,
@@ -82,7 +81,7 @@ function invalidateResourceTimeline(queryClient: QueryClient, chatId: string) {
   });
 }
 
-import { chatListKey } from "@/shared/api/chat-list-key";
+import { chatListKey, teamChatListKey } from "@/shared/api/chat-list-key";
 export { chatListKey };
 
 export const chatMessagesKey = (chatId: string) =>
@@ -174,14 +173,39 @@ export function commitAcceptedChat(
   return true;
 }
 
-/** 普通 Chat 的持久事实只写原消息 Query；初次读取仍由该 Query 的活跃消费者负责。 */
+/** 持久消息只写原消息 Query。执行和交互的恢复复用同一 Chat 详情 Query。 */
 export function chatMessageSource(
   queryClient: QueryClient,
   chatId: string | undefined,
   snapshot: ChatMessageSource["snapshot"],
+  fallback?: {
+    summary: GetChatResponse["chat"];
+    summaryError: unknown;
+    historyError: unknown;
+  },
 ): ChatMessageSource {
+  const accessUnverified = [
+    fallback?.summaryError,
+    fallback?.historyError,
+  ].some(
+    (error) =>
+      error instanceof ApiError &&
+      (error.status === 401 || error.status === 403 || error.status === 404),
+  );
+  // 详情暂时不可读时保留先前核验的序号，让现有订阅继续对账。
+  const lifecycleSequence =
+    !snapshot.ready &&
+    chatId &&
+    fallback?.summary?.id === chatId &&
+    fallback.historyError &&
+    !accessUnverified
+      ? fallback.summary.latestSequence
+      : undefined;
   return {
-    snapshot,
+    snapshot:
+      lifecycleSequence === undefined
+        ? snapshot
+        : { ...snapshot, lifecycleSequence },
     commit: (events) =>
       chatId ? mergeChatHistoryEvents(queryClient, chatId, events) : undefined,
     reconcile: async (signal) => {
@@ -206,6 +230,21 @@ export function chatMessageSource(
           ?.pages[0]?.latestSequence ?? 0;
       if (after > before) invalidateResourceTimeline(queryClient, chatId);
       return after;
+    },
+    reconcileLifecycle: async (signal) => {
+      if (!chatId) return undefined;
+      const options = getChatOptions({ path: { chatId } });
+      await refreshQueryFromEvent(
+        queryClient,
+        options.queryKey,
+        () => queryClient.fetchQuery({ ...options, staleTime: 0 }),
+        0,
+        signal,
+      );
+      const chat = queryClient.getQueryData<GetChatResponse>(
+        options.queryKey,
+      )?.chat;
+      return chat?.id === chatId ? chat.latestSequence : undefined;
     },
   };
 }
@@ -335,14 +374,24 @@ export function nextMessageCursor(
 }
 
 export function chatListInfiniteOptions(wakerId: string, query?: string) {
+  return conversationListOptions({ wakerId }, chatListKey(wakerId), query);
+}
+
+export function teamChatListInfiniteOptions(teamId: string, query?: string) {
+  return conversationListOptions({ teamId }, teamChatListKey(teamId), query);
+}
+
+function conversationListOptions(
+  owner: { wakerId: string } | { teamId: string },
+  key: ReturnType<typeof chatListKey> | ReturnType<typeof teamChatListKey>,
+  query?: string,
+) {
   return infiniteQueryOptions({
-    queryKey: query
-      ? [...chatListKey(wakerId), { query }]
-      : chatListKey(wakerId),
+    queryKey: query ? [...key, { query }] : key,
     initialPageParam: undefined as ChatCursor | undefined,
     queryFn: async ({ pageParam, signal }) => {
       const { data } = await listChats({
-        query: { wakerId, limit: query ? 20 : 50, ...pageParam, query },
+        query: { ...owner, limit: query ? 20 : 50, ...pageParam, query },
         signal,
         throwOnError: true,
       });

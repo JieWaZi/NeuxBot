@@ -64,6 +64,61 @@ func TestMainInputQueueOrdersEachChatAndRestoresOriginalSubmissions(t *testing.T
 	waitMainInputStatus(t, q, b, constants.MainConversationInputAccepted)
 }
 
+func TestMainInputQueueContinuesAfterOnboardingFailure(t *testing.T) {
+	ctx := t.Context()
+	store, work, _ := mainInputTestStore(t)
+	fake := &queueTestDispatch{receipts: make(map[string]models.Execution), calls: make(chan models.MainConversationInput, 2)}
+	ready := make(chan struct{})
+	q := NewInputQueue(store, InputQueueOptions{
+		ReadSubmission: fake.read,
+		Dispatch:       fake.dispatch,
+		PrepareOnboarding: func(_ context.Context, _ models.MainConversationInput) error {
+			select {
+			case <-ready:
+				return nil
+			default:
+				return status_error.RuntimeUnavailable
+			}
+		},
+	})
+	if err := q.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(q.Close)
+	first := mainInputTestRow(work, "original-question")
+	first.Options.OnboardingLanguage = constants.WakerOnboardingEnglishLanguage
+	receipt := enqueueMainInput(t, q, first)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		row, found, err := store.Get(ctx, first.ConversationID, first.PublicMessageID)
+		if err != nil || !found {
+			t.Fatalf("original message disappeared: %+v %v", row, err)
+		}
+		if row.Status == constants.MainConversationInputFailed && row.ErrorCode == status_error.RuntimeUnavailable.Key() {
+			if row.PublicContent != first.PublicContent {
+				t.Fatalf("failed input lost its original message: %+v", row)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the failed setup did not settle the original message")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case row := <-fake.calls:
+		t.Fatalf("regular execution started before onboarding: %+v", row)
+	default:
+	}
+	close(ready)
+	next := mainInputTestRow(work, "next-question")
+	next.Options.OnboardingLanguage = constants.WakerOnboardingEnglishLanguage
+	second := enqueueMainInput(t, q, next)
+	assertMainInputCall(t, fake.calls, second.SubmissionID)
+	waitMainInputStatus(t, q, receipt, constants.MainConversationInputFailed)
+	waitMainInputStatus(t, q, second, constants.MainConversationInputAccepted)
+}
+
 func TestMainInputQueueRecoveryReadsAuthorityBeforeDispatch(t *testing.T) {
 	ctx := t.Context()
 	store, work, another := mainInputTestStore(t)
@@ -72,7 +127,7 @@ func TestMainInputQueueRecoveryReadsAuthorityBeforeDispatch(t *testing.T) {
 	first := enqueueMainInput(t, before, mainInputTestRow(work, "already"))
 	second := enqueueMainInput(t, before, mainInputTestRow(work, "after-confirmed"))
 	third := enqueueMainInput(t, before, mainInputTestRow(another, "uncertain"))
-	enqueueMainInput(t, before, mainInputTestRow(another, "held"))
+	fourth := enqueueMainInput(t, before, mainInputTestRow(another, "held"))
 	for _, receipt := range []models.MainConversationInputReceipt{first, third} {
 		claimed, err := store.Claim(ctx, receipt.Sequence)
 		if err != nil || !claimed {
@@ -92,14 +147,51 @@ func TestMainInputQueueRecoveryReadsAuthorityBeforeDispatch(t *testing.T) {
 	restarted.Wake(work.WorkChatID)
 	restarted.Wake(another.WorkChatID)
 	waitMainInputStatus(t, restarted, first, constants.MainConversationInputAccepted)
-	assertMainInputCall(t, fake.calls, second.SubmissionID)
 	waitMainInputStatus(t, restarted, second, constants.MainConversationInputAccepted)
-	waitMainInputStatus(t, restarted, third, constants.MainConversationInputUncertain)
-	// 迟到的权威回执解开原工作来源，不造成第二次提交。
-	fake.record(mainInputTestRow(another, "uncertain"))
-	restarted.Wake(another.WorkChatID)
-	waitMainInputStatus(t, restarted, third, constants.MainConversationInputAccepted)
-	assertMainInputCall(t, fake.calls, "held")
+	waitMainInputStatus(t, restarted, third, constants.MainConversationInputFailed)
+	// 原提交缺少确认时保留失败回执，下一条输入沿原来源继续。
+	waitMainInputStatus(t, restarted, fourth, constants.MainConversationInputAccepted)
+	for expected := map[string]bool{second.SubmissionID: true, fourth.SubmissionID: true}; len(expected) > 0; {
+		select {
+		case row := <-fake.calls:
+			id := row.Input.SubmissionID
+			if !expected[id] {
+				t.Fatalf("unexpected dispatch: %s", id)
+			}
+			delete(expected, id)
+		default:
+			t.Fatalf("missing dispatches: %v", expected)
+		}
+	}
+}
+
+func TestMainInputQueueRequeuesDefinitivelyRejectedSteering(t *testing.T) {
+	store, work, _ := mainInputTestStore(t)
+	fake := &queueTestDispatch{receipts: make(map[string]models.Execution), calls: make(chan models.MainConversationInput, 3)}
+	rejected := false
+	queue := NewInputQueue(store, InputQueueOptions{
+		ReadSubmission: fake.read,
+		ReadSteeredInput: func(context.Context, models.MainConversationInput) (bool, error) {
+			return false, status_error.RuntimePolicyUnsupported
+		},
+		Dispatch: func(ctx context.Context, input models.MainConversationInput, mark func(context.Context) error) (models.Execution, error) {
+			if !rejected {
+				rejected = true
+				if err := mark(ctx); err != nil {
+					return models.Execution{}, err
+				}
+				return models.Execution{}, status_error.RuntimePolicyUnsupported
+			}
+			return fake.dispatch(ctx, input, mark)
+		},
+	})
+	if err := queue.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(queue.Close)
+	receipt := enqueueMainInput(t, queue, mainInputTestRow(work, "rejected-then-queued"))
+	assertMainInputCall(t, fake.calls, receipt.SubmissionID)
+	waitMainInputStatus(t, queue, receipt, constants.MainConversationInputAccepted)
 }
 
 func TestMainInputQueueRestartsRoutingFromPublishedAuthority(t *testing.T) {
@@ -202,11 +294,17 @@ func TestMainInputQueueContinuesAfterRouterDeadline(t *testing.T) {
 			return false, nil
 		},
 		Route: func(ctx context.Context, row models.MainConversationInput, _ bool, mark func(context.Context) error, _ func(context.Context, models.MainConversationInput) error) error {
+			if row.Input.SubmissionID == "preparation-deadline" {
+				return status_error.RuntimeSessionPreparationTimeout
+			}
 			if err := mark(ctx); err != nil {
 				return err
 			}
 			if row.Input.SubmissionID == "deadline" {
 				return context.DeadlineExceeded
+			}
+			if row.Input.SubmissionID == "reply-deadline" {
+				return status_error.RuntimeResponseTimeout
 			}
 			return nil
 		},
@@ -216,13 +314,31 @@ func TestMainInputQueueContinuesAfterRouterDeadline(t *testing.T) {
 	second := mainInputTestRow(work, "after-deadline")
 	second.WorkChatID, second.RouterWakerID = "", work.WakerID
 	failing := enqueueMainInput(t, q, first)
+	for _, id := range []string{"preparation-deadline", "reply-deadline"} {
+		input := mainInputTestRow(work, id)
+		input.WorkChatID, input.RouterWakerID = "", work.WakerID
+		enqueueMainInput(t, q, input)
+	}
 	next := enqueueMainInput(t, q, second)
 	if err := q.Open(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(q.Close)
 	waitMainInputStatus(t, q, failing, constants.MainConversationInputFailed)
+	failed, err := q.Receipt(t.Context(), failing.ConversationID, failing.SubmissionID)
+	if err != nil || failed.ErrorCode != status_error.OperationTimeout.Key() {
+		t.Fatalf("router deadline lost its public timeout code: %+v, %v", failed, err)
+	}
 	waitMainInputStatus(t, q, next, constants.MainConversationInputAccepted)
+	for id, code := range map[string]status_error.StatusError{
+		"preparation-deadline": status_error.RuntimeSessionPreparationTimeout,
+		"reply-deadline":       status_error.RuntimeResponseTimeout,
+	} {
+		got, err := q.Receipt(t.Context(), failing.ConversationID, id)
+		if err != nil || got.ErrorCode != code.Key() {
+			t.Fatalf("router deadline lost its stage: %+v, %v", got, err)
+		}
+	}
 }
 
 func TestMainInputQueueWakesDefaultSourceAfterDirectRouterReply(t *testing.T) {
@@ -285,6 +401,73 @@ func TestMainInputQueueWakesDefaultSourceAfterDirectRouterReply(t *testing.T) {
 	}
 	close(release)
 	assertMainInputCall(t, fake.calls, "source")
+	waitMainInputStatus(t, q, late, constants.MainConversationInputAccepted)
+}
+
+func TestMainInputQueueWakesRoutedSourceInAdmissionOrder(t *testing.T) {
+	ctx := t.Context()
+	db := mainInputTestDB(t)
+	store := controllers.NewMainConversationInputController(db)
+	work := models.MainConversationWork{ConversationID: "main", WorkChatID: "work", WakerID: "old-lead", ScopeKey: RoutedWorkScopeKey("original", "managed")}
+	if err := db.Create(&work).Error; err != nil {
+		t.Fatal(err)
+	}
+	routing, release := make(chan struct{}), make(chan struct{})
+	fake := &queueTestDispatch{receipts: make(map[string]models.Execution), calls: make(chan models.MainConversationInput, 2)}
+	q := NewInputQueue(store, InputQueueOptions{
+		ReadSubmission:        fake.read,
+		Dispatch:              fake.dispatch,
+		ReadRoutedPublication: func(context.Context, models.MainConversationInput) (bool, error) { return false, nil },
+		Route: func(ctx context.Context, input models.MainConversationInput, _ bool, mark func(context.Context) error, promote func(context.Context, models.MainConversationInput) error) error {
+			close(routing)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if err := mark(ctx); err != nil {
+				return err
+			}
+			input.WorkChatID, input.TicketReplyID = work.WorkChatID, "original"
+			return promote(ctx, input)
+		},
+	})
+	if err := q.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(q.Close)
+	first := mainInputTestRow(work, "followup")
+	first.WorkChatID, first.RouterWakerID = "", "new-lead"
+	firstReceipt := enqueueMainInput(t, q, first)
+	select {
+	case <-routing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("router did not start")
+	}
+	late := enqueueMainInput(t, q, mainInputTestRow(work, "source"))
+	lane := mainInputLane{chatID: work.WorkChatID}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		q.mu.Lock()
+		_, running := q.lanes[lane]
+		q.mu.Unlock()
+		if !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("source lane did not return while routing")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case input := <-fake.calls:
+		t.Fatalf("source dispatched ahead of the older Router input: %+v", input)
+	default:
+	}
+	close(release)
+	assertMainInputCall(t, fake.calls, "followup")
+	assertMainInputCall(t, fake.calls, "source")
+	waitMainInputStatus(t, q, firstReceipt, constants.MainConversationInputAccepted)
 	waitMainInputStatus(t, q, late, constants.MainConversationInputAccepted)
 }
 
@@ -433,6 +616,57 @@ func TestMainInputQueueRetriesTemporaryRestorePastInitialBackoff(t *testing.T) {
 	}
 }
 
+func TestMainInputQueueContinuesAfterPersistentRestoreFailureAcrossRestart(t *testing.T) {
+	ctx := t.Context()
+	store, work, _ := mainInputTestStore(t)
+	fake := &queueTestDispatch{receipts: make(map[string]models.Execution), calls: make(chan models.MainConversationInput, 10)}
+	fake.before = func(_ context.Context, row models.MainConversationInput) error {
+		if row.Input.SubmissionID == "dead-restore" {
+			return status_error.RuntimeSessionRestoreFailed
+		}
+		return nil
+	}
+	newQueue := func() *InputQueue {
+		return NewInputQueue(store, InputQueueOptions{ReadSubmission: fake.read, Dispatch: fake.dispatch})
+	}
+	firstQueue := newQueue()
+	first := enqueueMainInput(t, firstQueue, mainInputTestRow(work, "dead-restore"))
+	second := enqueueMainInput(t, firstQueue, mainInputTestRow(work, "healthy-next"))
+	if err := firstQueue.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(firstQueue.Close)
+	for range 3 {
+		assertMainInputCall(t, fake.calls, first.SubmissionID)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		row, found, err := store.Get(ctx, first.ConversationID, first.PublicMessageID)
+		if err != nil || !found {
+			t.Fatalf("failed input lookup: %+v, %v", row, err)
+		}
+		if row.RestoreFailures == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retry budget not persisted: %+v", row)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	firstQueue.Close()
+	secondQueue := newQueue()
+	if err := secondQueue.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(secondQueue.Close)
+	for range 3 {
+		assertMainInputCall(t, fake.calls, first.SubmissionID)
+	}
+	assertMainInputCall(t, fake.calls, second.SubmissionID)
+	waitMainInputStatus(t, secondQueue, first, constants.MainConversationInputFailed)
+	waitMainInputStatus(t, secondQueue, second, constants.MainConversationInputAccepted)
+}
+
 func TestMainInputQueueRetriesTemporaryReceiptReadsWithoutAnotherWake(t *testing.T) {
 	for _, name := range []string{"before-native-admission", "after-native-admission"} {
 		t.Run(name, func(t *testing.T) {
@@ -474,6 +708,29 @@ func TestMainInputQueueRetriesTemporaryReceiptReadsWithoutAnotherWake(t *testing
 			}
 		})
 	}
+}
+
+func TestMainInputQueueContinuesAfterConflictingReceipt(t *testing.T) {
+	store, work, _ := mainInputTestStore(t)
+	fake := &queueTestDispatch{receipts: make(map[string]models.Execution), calls: make(chan models.MainConversationInput, 10)}
+	q := NewInputQueue(store, InputQueueOptions{
+		ReadSubmission: func(ctx context.Context, chatID, submissionID string) (*models.Execution, error) {
+			if submissionID == "conflicting" {
+				return nil, status_error.ChatLogIdempotencyConflict
+			}
+			return fake.read(ctx, chatID, submissionID)
+		},
+		Dispatch: fake.dispatch,
+	})
+	first := enqueueMainInput(t, q, mainInputTestRow(work, "conflicting"))
+	second := enqueueMainInput(t, q, mainInputTestRow(work, "next"))
+	if err := q.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(q.Close)
+	assertMainInputCall(t, fake.calls, second.SubmissionID)
+	waitMainInputStatus(t, q, first, constants.MainConversationInputFailed)
+	waitMainInputStatus(t, q, second, constants.MainConversationInputAccepted)
 }
 
 func TestMainInputQueueStagesAttachmentForRestartAndTransfersOwnership(t *testing.T) {

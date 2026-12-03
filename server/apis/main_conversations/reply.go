@@ -12,9 +12,10 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 )
 
-// resolveReply 从原公开消息取回工作来源，把带作者角色的引用作为本轮的独立上下文交给 CLI。
+// resolveReply 从原消息取回工作来源，把带作者角色的引用作为本轮的独立上下文交给 CLI。
 func (op *SendMainConversationMessage) resolveReply(ctx context.Context, conversationID, messageID string) (models.MainConversationMessage, models.MainConversationWork, workinput.Instruction, error) {
 	var work models.MainConversationWork
 	var quote workinput.Instruction
@@ -26,7 +27,8 @@ func (op *SendMainConversationMessage) resolveReply(ctx context.Context, convers
 	if err != nil {
 		return quoted, work, quote, err
 	}
-	if quoted.AdmissionPending || quoted.RemovedAt != 0 {
+	if quoted.AdmissionPending || quoted.RemovedAt != 0 ||
+		(quoted.DefaultConversation && quoted.Role == string(constants.MessageRoleUser) && !op.Body.DefaultConversation) {
 		return quoted, work, quote, status_error.ChatReplyTargetUnavailable
 	}
 	if quoted.SourceChatID != "" {
@@ -37,6 +39,22 @@ func (op *SendMainConversationMessage) resolveReply(ctx context.Context, convers
 	}
 	quote, err = publicReplyInstruction(quoted)
 	return quoted, work, quote, err
+}
+
+// damagedCurrentDefaultQuote 判断本次引用是否命中需要换代的当前默认 Chat。
+func (op *SendMainConversationMessage) damagedCurrentDefaultQuote(ctx context.Context, conv models.MainConversation, work models.MainConversationWork, directed bool) (bool, error) {
+	if global.ChatService == nil {
+		return false, nil
+	}
+	_, err := global.ChatService.LoadExecutionChat(ctx, work.WorkChatID)
+	if !mainconversation.IsDefaultWorkCorruption(work.WorkChatID, err) {
+		return false, nil
+	}
+	if op.SubjectType == "waker" || directed {
+		return true, nil
+	}
+	current, err := global.MainConversationService.DefaultSource(ctx, conv)
+	return current.WorkChatID == work.WorkChatID, err
 }
 
 func publicReplyInstruction(quoted models.MainConversationMessage) (workinput.Instruction, error) {

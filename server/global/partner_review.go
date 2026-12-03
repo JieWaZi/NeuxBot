@@ -38,6 +38,10 @@ func loadPartnerReview(ctx context.Context, configuration *Configuration, skills
 		return err
 	}
 	ReviewWorker = reviewstate.New(store, reviewstate.Ports{
+		UseBuiltinMemory: func(ctx context.Context, id string) (bool, error) {
+			waker, err := WakerControllerManager.Get(ctx, id)
+			return !waker.BuiltinMemoryDisabled, err
+		},
 		Chat: func(ctx context.Context, id string) (reviewstate.ChatAccess, error) {
 			item, err := ChatService.LoadExecutionChat(ctx, id)
 			if err != nil {
@@ -244,8 +248,27 @@ func generateReviewText(ctx context.Context, selection reviewstate.Selection, sc
 		}
 		return identity, err
 	}
-	result, err := AgentThreads.GenerateText(ctx, agent.TextRequest{Connection: selection.Connection, ResolveAccount: resolve,
+	request := agent.TextRequest{Connection: selection.Connection, ResolveAccount: resolve,
 		Messages:    []agent.TextMessage{{Role: "system", Content: system}, {Role: "user", Content: input}},
-		UsageSource: source, UsageWakerID: waker, Ephemeral: true, BeforeSubmit: authorize, ScratchRoot: scratch})
+		UsageSource: source, UsageWakerID: waker, Ephemeral: true, BeforeSubmit: authorize, ScratchRoot: scratch}
+	if agent.SupportsDetachedPolicy(selection.Connection.Account.Provider) {
+		if binding, ok := reviewstate.ReviewSubmissionBinding(ctx); ok {
+			tools, beforeSubmit, err := restrictedTextCapability(ctx, binding, authorize)
+			if err != nil {
+				return "", err
+			}
+			request.RestrictedTools, request.BeforeSubmit = tools, beforeSubmit
+			schemaInstructions := strings.NewReplacer(
+				"Return one JSON object with the requested fields.", "",
+				"Output a single JSON object. ", "",
+				"Return {", "Submit {",
+				"Return \"", "Submit \"",
+			).Replace(system)
+			request.Messages[0].Content = schemaInstructions + "\nThe described JSON is the tool input. Submit it through " +
+				strings.ReplaceAll(binding.Operation, ".", "_") +
+				" using a stable requestId. Correct validation errors in this turn. If the outcome is unknown, use receipts_get with the original requestId. End after acceptance."
+		}
+	}
+	result, err := AgentThreads.GenerateText(ctx, request)
 	return result.Text, err
 }

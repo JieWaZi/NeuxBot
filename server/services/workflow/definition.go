@@ -53,11 +53,11 @@ func (s *Service) CreateDefinition(ctx context.Context, command CreateDefinition
 		if s.projects == nil {
 			return models.WorkflowDefinition{}, status_error.WorkflowResourceInvalid
 		}
-		project, err := s.projects.Get(ctx, command.ScopeBinding.ProjectID)
+		_, err := s.projects.Get(ctx, command.ScopeBinding.ProjectID)
 		if err != nil {
 			return models.WorkflowDefinition{}, err
 		}
-		if project.WakerID != command.CreationWakerID || command.ScopeBinding.WorkingDirectory != "" {
+		if command.ScopeBinding.WorkingDirectory != "" {
 			return models.WorkflowDefinition{}, status_error.WorkflowResourceInvalid
 		}
 	}

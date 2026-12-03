@@ -9,6 +9,8 @@ export function WakerDefaultModelField({
   value,
   onChange,
   disabled,
+  label: fieldLabel,
+  inheritLabel,
   layout = "stacked",
   saving,
   trigger,
@@ -16,6 +18,8 @@ export function WakerDefaultModelField({
   value: WakerDefaultModel | undefined;
   onChange: (value: WakerDefaultModel | undefined) => void;
   disabled?: boolean;
+  label?: string;
+  inheritLabel?: string;
   layout?: "row" | "stacked";
   saving?: boolean;
   trigger?: ReactElement;
@@ -24,7 +28,7 @@ export function WakerDefaultModelField({
   const [pickerOpen, setPickerOpen] = useState(false);
   const state = useExecutionSelection({
     value: value ? { ...value, reasoning: value.reasoning ?? "" } : {},
-    enabled: pickerOpen || (!trigger && Boolean(value)),
+    enabled: !disabled && (pickerOpen || (!trigger && Boolean(value))),
   });
   const { runtimeId, accountId, reasoning } = state.selection;
   const modelId = state.effectiveModel;
@@ -33,12 +37,13 @@ export function WakerDefaultModelField({
     !state.loading &&
     (!state.valid || state.catalogIssue === "catalogModelUnavailable"),
   );
+  const inherited = inheritLabel ?? t("form.inheritModel");
   const modelName = value
     ? state.models.find((item) => item.id === modelId)?.name ||
       value.model ||
-      t("form.inheritModel")
-    : t("form.inheritModel");
-  const label = t("form.defaultModel");
+      inherited
+    : inherited;
+  const label = fieldLabel ?? t("form.defaultModel");
 
   const picker = (
     <ExecutionPicker
@@ -69,7 +74,7 @@ export function WakerDefaultModelField({
         inherited: !value,
         reset: value
           ? {
-              label: t("form.inheritModel"),
+              label: inherited,
               onSelect: () => onChange(undefined),
             }
           : undefined,

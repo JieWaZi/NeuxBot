@@ -16,10 +16,10 @@ it.each([
   ).toBe(path + "?message=public%3Amessage");
 });
 
-it("团队请求携带真正的成员 Chat，而验收保留原任务围栏", () => {
+it("桌面团队普通会话请求保留实际 Chat 和团队归属", () => {
   expect(
     workspaceAttentionOpenHref({
-      work: { kind: "team_thread", id: "thread" },
+      work: { kind: "chat", id: "member-chat" },
       operation: "request_opened",
       channelId: "team",
       chatId: "member-chat",
@@ -27,8 +27,11 @@ it("团队请求携带真正的成员 Chat，而验收保留原任务围栏", ()
       requestId: "original:request",
     }),
   ).toBe(
-    "/teams/team/threads/thread?request=original%3Arequest&wakerId=member&requestChat=member-chat",
+    "/chats/member-chat?wakerId=member&teamId=team&request=original%3Arequest",
   );
+});
+
+it("已停用团队线程的待办落到看板", () => {
   expect(
     workspaceAttentionOpenHref({
       work: { kind: "team_thread", id: "thread" },
@@ -38,7 +41,7 @@ it("团队请求携带真正的成员 Chat，而验收保留原任务围栏", ()
       taskId: "task",
       requestFence: 7,
     }),
-  ).toBe("/teams/team/threads/thread?task=task&fence=7");
+  ).toBe("/work-board?mode=action");
 });
 
 it("桌面主会话待办保留公开主体和原工作来源", () => {

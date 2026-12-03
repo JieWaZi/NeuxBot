@@ -8,9 +8,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GlobalEventObserver } from "@/shared/api/global-events";
 import { i18n } from "@/shared/i18n";
 import type { ChatAttention } from "@/modules/workspaceattention";
+import { teamChatListKey } from "@/shared/api/chat-list-key";
 
 import type { PartnerNavigationPreferences } from "./partner-navigation-preferences";
-import { TeamChatTree, TeamMemberMenu } from "./team-context-sidebar";
+import { TeamMemberMenu } from "./team-context-sidebar";
+import { SidebarTaskList } from "./sidebar-task-list";
 import {
   useSceneWorkspace,
   WorkspaceProvider,
@@ -19,12 +21,10 @@ import {
 const fixture = vi.hoisted(() => ({
   activity: undefined as "running" | "waiting" | "idle" | undefined,
   observers: new Set<GlobalEventObserver>(),
-  remove: vi.fn(
-    async (request: { path: { channelId: string; threadId: string } }) => {
-      void request;
-      return {};
-    },
-  ),
+  remove: vi.fn(async (request: { path: { chatId: string } }) => {
+    void request;
+    return {};
+  }),
 }));
 
 vi.mock(import("@/shared/api/global-events"), async (importOriginal) => ({
@@ -40,10 +40,6 @@ vi.mock(import("@/shared/api/global-events"), async (importOriginal) => ({
 }));
 
 vi.mock("@/modules/team/api/channel-queries", () => ({
-  deleteChannelThreadMutation: () => ({
-    mutationFn: (request: { path: { channelId: string; threadId: string } }) =>
-      fixture.remove(request),
-  }),
   getChannelOptions: () => ({
     queryKey: ["channel", "team-1"],
     queryFn: async () => ({
@@ -115,43 +111,53 @@ vi.mock("@/modules/team/api/channel-queries", () => ({
       threadId,
     ],
   },
-  teamThreadsInfiniteOptions: () => ({
-    initialPageParam: 1,
-    queryKey: ["channel-threads", "team-1", "infinite"],
-    queryFn: async () => ({
-      resources: [
-        {
-          id: "thread-temp-a",
-          projectName: "workspace",
-          additionalWorkingDirectories: ["/managed/a/workspace"],
-          title: "临时团队甲",
-        },
-        {
-          id: "thread-temp-b",
-          additionalWorkingDirectories: ["C:\\managed\\b\\workspace"],
-          title: "临时团队乙",
-        },
-        { id: "thread-temp-empty", title: "无路径团队" },
-        {
-          id: "thread-1",
-          activityState: fixture.activity,
-          projectId: "project-1",
-          projectName: "NeuxBot",
-          title: "研发会话",
-          updatedAt: Date.now(),
-        },
-      ],
-    }),
-    getNextPageParam: () => undefined,
-  }),
 }));
+
+vi.mock(import("@/modules/chat/api/chat-queries"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  deleteChatMutation: () => ({ mutationFn: fixture.remove }),
+}));
+
+vi.mock(import("@/modules/chat"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    teamChatListInfiniteOptions: (teamId: string, query?: string) => ({
+      ...actual.teamChatListInfiniteOptions(teamId, query),
+      queryFn: async () => ({
+        resources: [
+          {
+            id: "thread-temp-a",
+            projectName: "workspace",
+            additionalWorkingDirectories: ["/managed/a/workspace"],
+            title: "临时团队甲",
+          },
+          {
+            id: "thread-temp-b",
+            additionalWorkingDirectories: ["C:\\managed\\b\\workspace"],
+            title: "临时团队乙",
+          },
+          { id: "thread-temp-empty", title: "无路径团队" },
+          {
+            id: "thread-1",
+            activeExecutionId: fixture.activity ? "execution-1" : undefined,
+            waitingElicitation: fixture.activity === "waiting",
+            projectId: "project-1",
+            projectName: "NeuxBot",
+            title: "研发会话",
+            updatedAt: Date.now(),
+          },
+        ].map((chat) => ({ ...chat, teamId, wakerId: "lead-1" })),
+      }),
+    }),
+  };
+});
 
 const initialPreferences: PartnerNavigationPreferences = {
   collapsedGroups: {},
   contextSidebarWidth: 240,
   currentPartnerId: "",
   currentRailKey: "team:team-1",
-  entityMode: "team",
   globalSidebarCollapsed: false,
   lastTeamThreads: {},
   railExpanded: false,
@@ -174,12 +180,19 @@ function SidebarHarness({
   return (
     <>
       {view === "chats" ? (
-        <TeamChatTree
-          attention={attention}
-          channelId="team-1"
+        <SidebarTaskList
+          owners={[
+            {
+              id: "team-1",
+              key: "team:team-1",
+              kind: "team",
+              team: { channel: { id: "team-1" } },
+              attention: { chats: attention },
+            },
+          ]}
           onPreferencesChange={setPreferences}
           preferences={preferences}
-          threadId={resolvedThreadId}
+          activeChatId={resolvedThreadId}
         />
       ) : (
         <TeamMemberMenu channelId="team-1" threadId={resolvedThreadId} />
@@ -204,9 +217,43 @@ function WorkspaceState({ scopeKey = "team:team-1:thread-1" }) {
 describe("团队导航菜单", () => {
   beforeEach(() => fixture.remove.mockClear());
 
+  it("团队任务打开独立团队时间线", async () => {
+    const conversationId = "c".repeat(32);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(teamChatListKey("team-1"), {
+      pageParams: [undefined],
+      pages: [
+        {
+          resources: [
+            {
+              id: conversationId,
+              teamId: "team-1",
+              teamConversation: true,
+              title: "独立团队会话",
+            },
+          ],
+        },
+      ],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/chat/main/team/team-1"]}>
+          <SidebarHarness view="chats" threadId={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const link = await screen.findByRole("link", { name: "独立团队会话" });
+    const href = `/chat/main/team/team-1/${conversationId}`;
+    expect(link).toHaveAttribute("href", href);
+    await userEvent.setup().click(link);
+    expect(screen.getByLabelText("location")).toHaveTextContent(href);
+  });
+
   it.each([
-    ["zh-CN", "默认"],
-    ["en-US", "Default"],
+    ["zh-CN", "无项目"],
+    ["en-US", "No project"],
   ])("%s 团队临时会话共用一个分组", async (language, label) => {
     await i18n.changeLanguage(language);
     try {
@@ -239,25 +286,11 @@ describe("团队导航菜单", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    queryClient.setQueryData(["channel-threads", "team-1", "infinite"], {
-      pageParams: [1],
-      pages: [
-        {
-          resources: [
-            {
-              id: "thread-1",
-              projectId: "project-1",
-              projectName: "NeuxBot",
-              title: "研发会话",
-              updatedAt: Date.now(),
-            },
-          ],
-        },
-      ],
-    });
     render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/teams/team-1/threads/thread-1"]}>
+        <MemoryRouter
+          initialEntries={["/chats/thread-1?wakerId=lead-1&teamId=team-1"]}
+        >
           <SidebarHarness view="chats" />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -271,32 +304,39 @@ describe("团队导航菜单", () => {
         { timeout: 5_000 },
       ),
     );
-    await user.click(screen.getByRole("menuitem", { name: "删除会话" }));
+    await user.click(screen.getByRole("menuitem", { name: "删除" }));
     expect(screen.getByRole("dialog")).toHaveTextContent(
-      "任务、成员消息和执行记录将被永久删除",
+      "将永久删除“研发会话”的消息、执行记录和受管文件。",
     );
-    await user.click(screen.getByRole("button", { name: "确认删除" }));
+    await user.click(
+      screen.getByRole("button", { name: i18n.t("chat:deleteTask") }),
+    );
 
     await waitFor(() =>
       expect(fixture.remove).toHaveBeenCalledWith(
         expect.objectContaining({
-          path: { channelId: "team-1", threadId: "thread-1" },
+          path: { chatId: "thread-1" },
         }),
+        expect.anything(),
       ),
     );
-    expect(screen.getByLabelText("location")).toHaveTextContent(
-      "/teams/team-1",
+    await waitFor(() =>
+      expect(screen.getByLabelText("location")).toHaveTextContent(
+        /^\/chat\/main\/team\/team-1\/[0-9a-f]{32}$/,
+      ),
     );
   });
 
-  it("团队历史按同一团队的活动变化刷新会话状态点", async () => {
+  it("团队历史按同一团队的活动变化刷新会话状态图标", async () => {
     fixture.activity = "running";
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     const view = render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/teams/team-1/threads/thread-1"]}>
+        <MemoryRouter
+          initialEntries={["/chats/thread-1?wakerId=lead-1&teamId=team-1"]}
+        >
           <SidebarHarness view="chats" />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -317,14 +357,10 @@ describe("团队导航菜单", () => {
             type: "entities.activity.changed",
             resource: { kind: "channel", id: "team-1" },
             eventId: "updated",
-            payload: { kind: "team_thread", id: "thread-1" },
+            payload: { kind: "chat", id: "thread-1" },
           });
       });
-      await waitFor(() =>
-        expect(dot()).toHaveAttribute("data-history-status", "waiting"),
-      );
-      expect(dot()).toHaveClass("bg-warning");
-      expect(link.querySelector("svg")).toBeNull();
+      expect(await screen.findByRole("img", { name: "待输入" })).toBeVisible();
     } finally {
       view.unmount();
       fixture.activity = undefined;
@@ -337,7 +373,9 @@ describe("团队导航菜单", () => {
     });
     const sidebar = (requestKinds: string[]) => (
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/teams/team-1/threads/thread-1"]}>
+        <MemoryRouter
+          initialEntries={["/chats/thread-1?wakerId=lead-1&teamId=team-1"]}
+        >
           <SidebarHarness
             view="chats"
             attention={[
@@ -347,10 +385,10 @@ describe("团队导航菜单", () => {
                 unreadMessageCount: 2,
                 requests: requestKinds.map((kind) => ({
                   kind,
-                  ownerKind: "team_thread" as const,
+                  ownerKind: "chat" as const,
                   ownerId: "thread-1",
                   channelId: "team-1",
-                  chatId: "lead-chat",
+                  chatId: "thread-1",
                   requestId: `request-${kind}`,
                   requestSequence: kind === "approval" ? 1 : 2,
                 })),

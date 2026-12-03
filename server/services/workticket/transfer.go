@@ -50,7 +50,7 @@ type TransferLaunch struct {
 // Transfer 在同一次事务里封存旧尝试、更换负责人并移交仍属于本单的直接回件。
 func (s *Service) Transfer(ctx context.Context, in TransferInput) (receipt models.WorkTicketTransfer, err error) {
 	in.RequestID, in.Content = strings.TrimSpace(in.RequestID), strings.TrimSpace(in.Content)
-	if !in.Address.valid() || in.TicketID == "" || in.ExpectedGeneration <= 0 || (in.OwnerKind != "waker" && in.OwnerKind != "team") ||
+	if !in.Address.valid() || in.TicketID == "" || in.ExpectedGeneration < 0 || (in.OwnerKind != "waker" && in.OwnerKind != "team") ||
 		in.OwnerID == "" || in.Content == "" || len(in.Content) > maximumDelegationText || !utf8.ValidString(in.Content) {
 		return receipt, status_error.BadRequest
 	}
@@ -82,7 +82,8 @@ func (s *Service) Transfer(ctx context.Context, in TransferInput) (receipt model
 			return nil
 		}
 		recovering := ticket.Transferred && ticket.Status == constants.WorkTicketStatusBlocked && ticket.CurrentExecutionID == ""
-		if ticket.Generation != in.ExpectedGeneration || ticket.PendingExecutionID != "" || (ticket.CurrentExecutionID == "" && !recovering) ||
+		unstarted := ticket.ParentTicketID != "" && ticket.Generation == 0
+		if ticket.Generation != in.ExpectedGeneration || ticket.PendingExecutionID != "" || (ticket.CurrentExecutionID == "" && !recovering && !unstarted) ||
 			ticket.Status == constants.WorkTicketStatusCompleted || ticket.Status == constants.WorkTicketStatusStopped ||
 			(!recovering && ticket.OwnerKind == in.OwnerKind && ticket.OwnerID == in.OwnerID) {
 			return status_error.WorkTicketCannotContinue
@@ -120,8 +121,10 @@ func (s *Service) Transfer(ctx context.Context, in TransferInput) (receipt model
 		if err := s.validateTransferDescendants(tx, ticket, next); err != nil {
 			return err
 		}
-		if err := s.endAttempt(tx, ticket.ID, ticket.Generation); err != nil {
-			return err
+		if !unstarted {
+			if err := s.endAttempt(tx, ticket.ID, ticket.Generation); err != nil {
+				return err
+			}
 		}
 		next.Generation, next.Status, next.UpdatedAt = ticket.Generation+1, constants.WorkTicketStatusActive, ticketTime(ticket)
 		next.PendingExecutionID, next.CurrentExecutionID = executionID, ""
@@ -207,6 +210,10 @@ func (s *Service) BlockTransfer(ctx context.Context, launch TransferLaunch, caus
 		if err != nil || ticket.Generation != launch.Ticket.Generation || !pendingTransferAdmission(ticket, launch.Receipt.ExecutionID) {
 			return err
 		}
+		if ticket.ParentTicketID != "" {
+			_, err = s.blockDelegation(tx, ticket, reason)
+			return err
+		}
 		if err := s.endAttempt(tx, ticket.ID, ticket.Generation); err != nil {
 			return err
 		}
@@ -229,7 +236,7 @@ func transferLaunchBlocker(err error) string {
 		}
 	}
 	for _, code := range []status_error.StatusError{status_error.RuntimeUnavailable, status_error.AIAccountNotFound,
-		status_error.AIAccountConfigurationInvalid, status_error.RuntimeAuthRequired, status_error.BadRequest} {
+		status_error.AIAccountConfigurationInvalid, status_error.RuntimeAuthRequired, status_error.RuntimeModelSelectionFailed, status_error.BadRequest} {
 		if util.HasStatusCode(err, code) {
 			return "The transfer recipient's runtime or account is unavailable. Reassign or stop this work ticket."
 		}

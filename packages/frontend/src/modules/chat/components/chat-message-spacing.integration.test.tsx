@@ -479,7 +479,7 @@ it("公开助手回复与普通回复都从正文起排，用户主动引用的�
         quoted={quoted}
         active={false}
         select={select}
-        openSource={() => {}}
+        navigateToSource={() => {}}
         openFile={() => {}}
       />
     );

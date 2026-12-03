@@ -23,10 +23,16 @@ import (
 type InputQueueOptions struct {
 	// ReadSubmission 只读取原来源 Chat 日志中的提交回执。
 	ReadSubmission func(context.Context, string, string) (*models.Execution, error)
+	// ReadSteeredInput 核对追加输入是否已由同一原生回合接纳并公开。
+	ReadSteeredInput func(context.Context, models.MainConversationInput) (bool, error)
 	// ConfirmBootAbsence 在确认原提交不存在后，进一步核对上一 Core 是否已写入原执行。
 	ConfirmBootAbsence func(context.Context, models.MainConversationInput) (bool, error)
 	// Dispatch 重建已授权工作意图，在实际写入来源日志前登记原生提交门。
 	Dispatch func(context.Context, models.MainConversationInput, func(context.Context) error) (models.Execution, error)
+	// PrepareOnboarding 等待伙伴建档完成，期间队列持有原输入与附件。
+	PrepareOnboarding func(context.Context, models.MainConversationInput) error
+	// PublishOnboardingInput 在队列接纳的事务内保存已发送的主会话消息。
+	PublishOnboardingInput func(context.Context, models.MainConversationInput) error
 	// ReadRoutedPublication 在重新判断前查验同一输入已提交的直接答复。
 	ReadRoutedPublication func(context.Context, models.MainConversationInput) (bool, error)
 	// Route 在原生输入提交前登记边界，随后发布直接答复或在事务中交给工作来源。
@@ -143,9 +149,12 @@ func (q *InputQueue) Close() {
 // Enqueue 持久接纳输入，在原生准备前返回稳定回执。
 func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationInput, claim func(*workinput.Input) (func(bool), error)) (models.MainConversationInputReceipt, error) {
 	submission := strings.TrimSpace(input.Input.SubmissionID)
+	directDefault := input.Options.PreviousDefaultChatID != ""
 	if submission == "" || len(submission) > constants.InputSubmissionIDMaximumLength ||
 		input.ConversationID == "" || input.ExecutionID == "" ||
-		(input.WorkChatID == "" && (input.RouterWakerID == "" || q.options.Route == nil || q.options.ReadRoutedPublication == nil || HasWorkResources(input.Input))) ||
+		(directDefault && (input.WorkChatID != "" || !input.DefaultConversation || input.StartWork || input.PrivateSource || input.PublicReplyID != "")) ||
+		(input.WorkChatID == "" && (input.RouterWakerID == "" || q.options.Route == nil || q.options.ReadRoutedPublication == nil ||
+			(!directDefault && HasWorkResources(input.Input)))) ||
 		input.PublicMessageID != UserMessageID(input.ConversationID, submission) || input.RequestHash == "" ||
 		input.Input.SteerExecutionID != "" {
 		return models.MainConversationInputReceipt{}, status_error.BadRequest
@@ -177,7 +186,7 @@ func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationI
 		}
 	}
 	if q.options.Layout != nil && len(input.Input.Attachments) != 0 {
-		release, err := chatstorage.AcquireReferences(q.options.Layout.Root(), input.WorkChatID)
+		release, err := chatstorage.AcquireReferences(q.options.Layout.Root(), input.AttachmentChatID())
 		if err != nil {
 			return models.MainConversationInputReceipt{}, err
 		}
@@ -187,7 +196,11 @@ func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationI
 	if err != nil {
 		return models.MainConversationInputReceipt{}, err
 	}
-	stored, err = q.store.Insert(ctx, input)
+	var publish func(context.Context, models.MainConversationInput) error
+	if input.Options.OnboardingLanguage != "" {
+		publish = q.options.PublishOnboardingInput
+	}
+	stored, err = q.store.InsertWithPublication(ctx, input, publish)
 	if err != nil {
 		if isMainInputRetryable(err) {
 			// A failed response can follow an applied transaction. Never remove the only staged
@@ -235,20 +248,20 @@ func (q *InputQueue) Receipt(ctx context.Context, conversationID, submissionID s
 }
 
 // List 按升序读取一页未交接输入，可按来源过滤。
-func (q *InputQueue) List(ctx context.Context, conversationID, workChatID string, after int64, limit int) ([]models.MainConversationInputReceipt, error) {
-	return q.list(ctx, conversationID, workChatID, after, limit, false)
+func (q *InputQueue) List(ctx context.Context, conversationID, workChatID string, after int64, limit int, defaultConversation bool) ([]models.MainConversationInputReceipt, error) {
+	return q.list(ctx, conversationID, workChatID, after, limit, false, defaultConversation)
 }
 
 // ListFailed 单独分页读取已失败的输入。
-func (q *InputQueue) ListFailed(ctx context.Context, conversationID, workChatID string, after int64, limit int) ([]models.MainConversationInputReceipt, error) {
-	return q.list(ctx, conversationID, workChatID, after, limit, true)
+func (q *InputQueue) ListFailed(ctx context.Context, conversationID, workChatID string, after int64, limit int, defaultConversation bool) ([]models.MainConversationInputReceipt, error) {
+	return q.list(ctx, conversationID, workChatID, after, limit, true, defaultConversation)
 }
 
-func (q *InputQueue) list(ctx context.Context, conversationID, workChatID string, after int64, limit int, failed bool) ([]models.MainConversationInputReceipt, error) {
+func (q *InputQueue) list(ctx context.Context, conversationID, workChatID string, after int64, limit int, failed, defaultConversation bool) ([]models.MainConversationInputReceipt, error) {
 	if conversationID == "" || after < 0 || limit < 1 || limit > 100 {
 		return nil, status_error.BadRequest
 	}
-	rows, err := q.store.List(ctx, conversationID, workChatID, after, limit, failed)
+	rows, err := q.store.List(ctx, conversationID, workChatID, after, limit, failed, defaultConversation)
 	if err != nil {
 		return nil, err
 	}
@@ -267,11 +280,6 @@ func (q *InputQueue) Wake(chatID string) {
 // WakeRouting 唤醒主会话的待路由输入。
 func (q *InputQueue) WakeRouting(conversationID string) {
 	q.wake(mainInputLane{conversationID: conversationID})
-}
-
-// DefaultSourceForRouting 查找路由可以继续的常驻来源。
-func (q *InputQueue) DefaultSourceForRouting(ctx context.Context, conversationID, wakerID string) (string, error) {
-	return q.store.DefaultSourceForRouting(ctx, conversationID, wakerID)
 }
 
 // WakeReceipt 按已接纳回执唤醒原路由或来源队列。
@@ -409,7 +417,8 @@ func (q *InputQueue) advanceRouting(ctx context.Context, input models.MainConver
 		input.Status = constants.MainConversationInputDispatching
 	}
 	start := time.Now()
-	var destination, defaultSource string
+	var destination string
+	var waitingSources []string
 	// 已到达提交门又缺少公开回执，重新派发时按公开历史生成新原生会话。
 	err = q.options.Route(ctx, input, recovering, func(submitCtx context.Context) error {
 		if input.CommitStarted {
@@ -432,7 +441,7 @@ func (q *InputQueue) advanceRouting(ctx context.Context, input models.MainConver
 		if !promoted {
 			return status_error.CreateRequestInProgress
 		}
-		defaultSource, err = q.store.DefaultSourceForRouting(tx, input.ConversationID, input.RouterWakerID)
+		waitingSources, err = q.store.SourcesWaitingForRouting(tx, input)
 		if err != nil {
 			return err
 		}
@@ -446,15 +455,19 @@ func (q *InputQueue) advanceRouting(ctx context.Context, input models.MainConver
 	switch {
 	case err == nil && destination != "":
 		q.Wake(destination)
-		if defaultSource != destination {
-			q.Wake(defaultSource)
+		for _, source := range waitingSources {
+			if source != destination {
+				q.Wake(source)
+			}
 		}
 		return mainInputDrainAdvance, nil
 	case err == nil:
 		return q.settle(ctx, input, constants.MainConversationInputAccepted, "")
 	case errors.Is(err, context.DeadlineExceeded):
-		return q.settle(ctx, input, constants.MainConversationInputFailed, util.ErrorCode(err, status_error.RuntimeExecutionFailed.Key()))
-	case isMainInputRetryable(err):
+		return q.settle(ctx, input, constants.MainConversationInputFailed, util.ErrorCode(err, status_error.OperationTimeout.Key()))
+	case util.HasStatusCode(err, status_error.RuntimeSessionRestoreFailed):
+		return q.retryRestore(ctx, input, err)
+	case isMainInputRetryable(err) || util.HasStatusCode(err, status_error.ChatLogError):
 		return mainInputDrainRetryDispatch, err
 	default:
 		return q.settle(ctx, input, constants.MainConversationInputFailed, util.ErrorCode(err, status_error.InternalServerError.Key()))
@@ -464,11 +477,15 @@ func (q *InputQueue) advanceRouting(ctx context.Context, input models.MainConver
 func (q *InputQueue) advance(ctx context.Context, input models.MainConversationInput) (mainInputDrainStep, error) {
 	receipt, err := q.readReceipt(ctx, input)
 	switch {
+	case util.HasStatusCode(err, status_error.RuntimePolicyUnsupported) && input.CommitStarted:
+		return q.settle(ctx, input, constants.MainConversationInputQueued, "")
+	case util.HasStatusCode(err, status_error.ConversationInputUnconfirmed):
+		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
 	case util.HasStatusCode(err, status_error.ChatNotFound):
 		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ChatNotFound.Key())
 	case err != nil:
 		return q.unreadableReceipt(ctx, input, err)
-	case receipt != nil:
+	case receipt:
 		return q.settle(ctx, input, constants.MainConversationInputAccepted, "")
 	}
 	if input.CommitStarted && q.isBootClaim(input.Sequence) {
@@ -482,10 +499,8 @@ func (q *InputQueue) advance(ctx context.Context, input models.MainConversationI
 		q.forgetBootClaim(input.Sequence)
 	}
 	switch {
-	case input.Status == constants.MainConversationInputUncertain:
-		return mainInputDrainStop, nil
-	case input.CommitStarted:
-		return q.markUncertain(ctx, input, "")
+	case input.Status == constants.MainConversationInputUncertain || input.CommitStarted:
+		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
 	case input.Status == constants.MainConversationInputDispatching:
 		// A previous process could prepare native resources before this marker.
 		// The original journal commit and actual prompt cannot run until it persists.
@@ -500,6 +515,21 @@ func (q *InputQueue) advance(ctx context.Context, input models.MainConversationI
 }
 
 func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversationInput) (mainInputDrainStep, error) {
+	if q.options.PrepareOnboarding != nil && input.Options.OnboardingLanguage != "" {
+		if err := q.options.PrepareOnboarding(ctx, input); err != nil {
+			if ctx.Err() != nil {
+				return mainInputDrainStop, ctx.Err()
+			}
+			if util.HasStatusCode(err, status_error.RuntimeSessionRestoreFailed) {
+				return q.retryRestore(ctx, input, err)
+			}
+			if isMainInputRetryable(err) {
+				return mainInputDrainRetryDispatch, err
+			}
+			// 建档终止后保留原消息和失败原因。后续输入可以用当前设置重新接纳建档。
+			return q.settle(ctx, input, constants.MainConversationInputFailed, util.ErrorCode(err, status_error.WakerOnboardingIncomplete.Key()))
+		}
+	}
 	_, dispatchErr := q.options.Dispatch(ctx, input, func(commitCtx context.Context) error {
 		claimed, err := q.store.MarkCommitting(commitCtx, input.Sequence)
 		if err != nil {
@@ -516,14 +546,18 @@ func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversation
 	}
 	receipt, readErr := q.readReceipt(ctx, input)
 	switch {
+	case util.HasStatusCode(readErr, status_error.RuntimePolicyUnsupported) && input.CommitStarted:
+		return q.settle(ctx, input, constants.MainConversationInputQueued, "")
+	case util.HasStatusCode(readErr, status_error.ConversationInputUnconfirmed):
+		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
 	case util.HasStatusCode(readErr, status_error.ChatNotFound):
 		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ChatNotFound.Key())
 	case readErr != nil:
 		return q.unreadableReceipt(ctx, input, readErr)
-	case receipt != nil:
+	case receipt:
 		return q.settle(ctx, input, constants.MainConversationInputAccepted, "")
 	case input.CommitStarted || dispatchErr == nil:
-		return q.markUncertain(ctx, input, "")
+		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
 	case util.HasStatusCode(dispatchErr, status_error.ChatHasActiveExecution):
 		if _, err := q.settle(ctx, input, constants.MainConversationInputQueued, ""); err != nil {
 			return mainInputDrainStop, err
@@ -531,7 +565,13 @@ func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversation
 		if q.options.WaitForIdle == nil {
 			return mainInputDrainStop, nil
 		}
-		return mainInputDrainAdvance, q.options.WaitForIdle(ctx, input.WorkChatID)
+		if err := q.options.WaitForIdle(ctx, input.WorkChatID); err != nil {
+			return mainInputDrainStop, err
+		}
+		// 恢复与删除也会短暂占用来源操作门，此时没有进程内执行可等待。
+		return mainInputDrainRetryDispatch, dispatchErr
+	case util.HasStatusCode(dispatchErr, status_error.RuntimeSessionRestoreFailed):
+		return q.retryRestore(ctx, input, dispatchErr)
 	case isMainInputRetryable(dispatchErr):
 		// 发送门前失败时保留原队列位置。重试前仍先核验原日志回执。
 		if _, err := q.settle(ctx, input, constants.MainConversationInputQueued, ""); err != nil {
@@ -543,29 +583,51 @@ func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversation
 	}
 }
 
+func (q *InputQueue) retryRestore(ctx context.Context, input models.MainConversationInput, restoreErr error) (mainInputDrainStep, error) {
+	const maxRestoreAttempts = 6
+	if input.RestoreFailures+1 >= maxRestoreAttempts {
+		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.RuntimeSessionRestoreFailed.Key())
+	}
+	applied, err := q.store.RetryRestoreFailure(ctx, input)
+	if err != nil || !applied {
+		return mainInputDrainStop, err
+	}
+	return mainInputDrainRetryDispatch, restoreErr
+}
+
 func isMainInputRetryable(err error) bool {
 	return errors.Is(err, agentapi.ErrTurnAdmissionBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		util.HasStatusCode(err, status_error.DatabaseBusy) || util.HasStatusCode(err, status_error.DatabaseError) ||
-		util.HasStatusCode(err, status_error.DatabaseOperationCancelled) || util.HasStatusCode(err, status_error.CreateRequestInProgress) ||
-		util.HasStatusCode(err, status_error.RuntimeSessionRestoreFailed)
+		util.HasStatusCode(err, status_error.DatabaseOperationCancelled) || util.HasStatusCode(err, status_error.CreateRequestInProgress)
 }
 
-func (q *InputQueue) readReceipt(ctx context.Context, input models.MainConversationInput) (*models.Execution, error) {
+func (q *InputQueue) readReceipt(ctx context.Context, input models.MainConversationInput) (bool, error) {
 	receipt, err := q.options.ReadSubmission(ctx, input.WorkChatID, input.Input.SubmissionID)
 	if input.RoutedSource != nil && !input.CommitStarted && util.HasStatusCode(err, status_error.ChatNotFound) {
-		return nil, nil
+		return false, nil
 	}
-	if err != nil || receipt == nil {
-		return receipt, err
+	if err != nil {
+		return false, err
+	}
+	if receipt == nil {
+		if input.CommitStarted && q.options.ReadSteeredInput != nil {
+			return q.options.ReadSteeredInput(ctx, input)
+		}
+		return false, nil
 	}
 	if receipt.ID != input.ExecutionID || receipt.ChatID != input.WorkChatID || receipt.SubmissionID != input.Input.SubmissionID ||
 		(input.SourceMessageID != "" && receipt.UserMessageID != input.SourceMessageID) || receipt.IMReplyLinkID != input.Input.IMReplyLinkID {
-		return nil, status_error.ChatLogCorrupted
+		return false, status_error.ChatLogCorrupted
 	}
-	return receipt, nil
+	return true, nil
 }
 
 func (q *InputQueue) unreadableReceipt(ctx context.Context, input models.MainConversationInput, err error) (mainInputDrainStep, error) {
+	if util.HasStatusCode(err, status_error.ChatLogCorrupted) || util.HasStatusCode(err, status_error.ChatLogIndexCorrupted) ||
+		util.HasStatusCode(err, status_error.ChatLogRecordInvalid) || util.HasStatusCode(err, status_error.ChatLogIdempotencyConflict) ||
+		util.HasStatusCode(err, status_error.CreateRequestConflict) || util.HasStatusCode(err, status_error.AgentOperationForbidden) {
+		return q.settle(ctx, input, constants.MainConversationInputFailed, util.ErrorCode(err, status_error.ChatLogError.Key()))
+	}
 	if input.CommitStarted && input.Status != constants.MainConversationInputUncertain && ctx.Err() == nil {
 		if _, markErr := q.markUncertain(ctx, input, util.ErrorCode(err, status_error.ChatLogError.Key())); markErr != nil {
 			return mainInputDrainStop, markErr
@@ -583,10 +645,12 @@ func (q *InputQueue) settle(ctx context.Context, input models.MainConversationIn
 	var applied bool
 	var err error
 	if input.WorkChatID == "" {
-		var defaultSource string
-		applied, defaultSource, err = q.store.SettleRouting(ctx, input, status, code)
+		var waitingSources []string
+		applied, waitingSources, err = q.store.SettleRouting(ctx, input, status, code)
 		if applied && err == nil {
-			q.Wake(defaultSource)
+			for _, source := range waitingSources {
+				q.Wake(source)
+			}
 		}
 	} else {
 		applied, err = q.store.Settle(ctx, input, status, code)

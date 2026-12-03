@@ -33,30 +33,45 @@ export function mainConversationMessageGroups(
   pendingMainInputs?: ReadonlySet<string>,
 ) {
   const lastReplyByExecution = new Map<string, PublicMessage>();
+  const firstInputByExecution = new Map<string, string>();
   const lastReplyByInput = new Map<string, PublicMessage>();
   const lastLegacyReplyByInput = new Map<string, PublicMessage>();
   const inputsById = new Map<string, PublicMessage>();
   const answeredInputs = new Set<string>();
+  for (const row of messages) {
+    if (row.role === "user" && row.id && row.sourceChatId) {
+      inputsById.set(row.id, row);
+    }
+  }
   const turns = messages.map((row) => {
+    const originalInput =
+      row.forkExecutionId && inputsById.get(row.forkExecutionId);
+    // 旧结案曾只存根工单。普通主会话的输入与执行使用同一身份，可校验真实归属。
+    const replyTo =
+      originalInput && originalInput.sourceChatId === row.sourceChatId
+        ? originalInput.id
+        : row.replyToMessageId;
     const turn =
       row.role === "assistant" && row.id
         ? turnKeys(
             row.sourceChatId,
             row.sourceWakerId,
             row.forkExecutionId,
-            row.replyToMessageId,
+            replyTo,
           )
         : undefined;
-    if (turn?.execution) lastReplyByExecution.set(turn.execution, row);
+    if (turn?.execution) {
+      lastReplyByExecution.set(turn.execution, row);
+      if (turn.input && !firstInputByExecution.has(turn.execution)) {
+        firstInputByExecution.set(turn.execution, turn.input);
+      }
+    }
     if (turn?.input) {
       lastReplyByInput.set(turn.input, row);
       if (!turn.execution) lastLegacyReplyByInput.set(turn.input, row);
     }
-    if (row.role === "user" && row.id && row.sourceChatId) {
-      inputsById.set(row.id, row);
-    }
-    if (row.role === "assistant" && row.replyToMessageId) {
-      answeredInputs.add(row.replyToMessageId);
+    if (row.role === "assistant" && replyTo) {
+      answeredInputs.add(replyTo);
     }
     return turn;
   });
@@ -98,7 +113,23 @@ export function mainConversationMessageGroups(
     if (input) inputsWithWork.add(input);
   }
 
+  const canAwaitReply = (row: PublicMessage) =>
+    row.role === "user" &&
+    row.id &&
+    !row.failureCode &&
+    !answeredInputs.has(row.id) &&
+    !inputsWithWork.has(row);
+  // 待派发的气泡共用一条临时提示，已有工作等待时优先保留可定位的提示。
+  const pendingWait = [...waitingWork.keys()].some(canAwaitReply)
+    ? undefined
+    : messages.findLast(
+        (row) => row.id && canAwaitReply(row) && pendingMainInputs?.has(row.id),
+      );
+
   let previousTime: Date | undefined;
+  const groupInput = (turn: (typeof turns)[number]) =>
+    (turn?.execution && firstInputByExecution.get(turn.execution)) ||
+    turn?.input;
   return {
     rows: messages.map((row, index) => {
       const time = new Date(row.createdAt ?? 0);
@@ -113,35 +144,40 @@ export function mainConversationMessageGroups(
       if (validTime) previousTime = time;
       const turn = turns[index];
       const previous = turns[index - 1];
-      const continued =
-        turn?.execution && previous?.execution
-          ? turn.execution === previous.execution
-          : Boolean(turn?.input && turn.input === previous?.input);
+      const input = groupInput(turn);
+      const sameExecution =
+        turn?.execution && turn.execution === previous?.execution;
+      // 自动续跑沿用交办。显式续办的报告可能回投原工单，身份仍沿用该执行先回应的输入。
+      const continued = Boolean(
+        sameExecution || (input && input === groupInput(previous)),
+      );
+      const workRecordFromMenu = Boolean(
+        continued &&
+        !startsTimeGroup &&
+        turn?.execution &&
+        previous?.execution &&
+        !sameExecution,
+      );
       const waiting = waitingWork.get(row);
       return {
         row,
         timeDivider: startsTimeGroup ? time : undefined,
         continued,
         showWorkRecord:
-          row.role === "user" &&
-          Boolean(
-            row.id &&
-            row.sequence &&
-            row.sourceChatId &&
-            !answeredInputs.has(row.id) &&
-            !inputsWithWork.has(row),
-          ),
+          workRecordFromMenu ||
+          (row.role === "user" &&
+            Boolean(
+              row.id &&
+              row.sequence &&
+              row.sourceChatId &&
+              !answeredInputs.has(row.id) &&
+              !inputsWithWork.has(row),
+            )),
         work: inlineWork.get(row),
         waitingWork: waiting,
-        awaitingReply:
-          row.role === "user" &&
-          Boolean(
-            row.id &&
-            !row.failureCode &&
-            !answeredInputs.has(row.id) &&
-            !inputsWithWork.has(row) &&
-            (waiting || pendingMainInputs?.has(row.id)),
-          ),
+        awaitingReply: Boolean(
+          (waiting && canAwaitReply(row)) || row === pendingWait,
+        ),
       };
     }),
     trailingWork,

@@ -10,11 +10,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agent "github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"gorm.io/gorm"
 )
 
@@ -24,8 +26,6 @@ type streamSlot struct {
 	mu sync.Mutex
 	// indexes is the shared disk-backed positioning owner.
 	indexes *indexDB
-	// store resolves native dependencies before rebuilding a public stream.
-	store *Store
 }
 
 // diskRow is one version-2 semantic operation.
@@ -45,9 +45,9 @@ type diskRow struct {
 // rowIndex 保存精确读取所需的定位信息。
 type rowIndex struct {
 	// Stream 是紧凑的日志流引用。
-	Stream int64 `gorm:"primaryKey;autoIncrement:false;index:conversation_row_message,priority:1,where:message_ref <> 0 AND NOT display_link;index:conversation_row_execution,priority:1,where:execution_ref <> 0;index:conversation_row_host,priority:1,where:host <> '';index:conversation_row_native,priority:1,where:native_ref <> 0"`
+	Stream int64 `gorm:"primaryKey;autoIncrement:false;index:conversation_row_message,priority:1,where:message_ref <> 0 AND NOT display_link;index:conversation_row_display_link,priority:1,where:display_link;index:conversation_row_execution,priority:1,where:execution_ref <> 0;index:conversation_row_host,priority:1,where:host <> '';index:conversation_row_native,priority:1,where:native_ref <> 0"`
 	// Cursor 是权威日志内的逻辑位置。
-	Cursor int64 `gorm:"primaryKey;autoIncrement:false;index:conversation_row_message,priority:3;index:conversation_row_execution,priority:3;index:conversation_row_host,priority:4;index:conversation_row_native,priority:5"`
+	Cursor int64 `gorm:"primaryKey;autoIncrement:false;index:conversation_row_message,priority:3;index:conversation_row_display_link,priority:3;index:conversation_row_execution,priority:3;index:conversation_row_host,priority:4;index:conversation_row_native,priority:5"`
 	// Where 定位日志流中的原始 JSON 记录。
 	Where location `gorm:"embedded;embeddedPrefix:loc_"`
 	// At 是原始提交时间。
@@ -55,7 +55,7 @@ type rowIndex struct {
 	// Message 是索引写入前由权威日志提供的原消息标识。
 	Message string `gorm:"-"`
 	// MessageRef 紧凑引用公开消息锚点。
-	MessageRef int64 `gorm:"index:conversation_row_message,priority:2"`
+	MessageRef int64 `gorm:"index:conversation_row_message,priority:2;index:conversation_row_display_link,priority:2"`
 	// Execution 是提供给索引写入的权威执行标识。
 	Execution string `gorm:"-"`
 	// ExecutionRef 紧凑引用执行定位点。
@@ -68,8 +68,6 @@ type rowIndex struct {
 	NativeRef int64 `gorm:"index:conversation_row_native,priority:2"`
 	// LaneRef 是这条原生消息的首个游标。
 	LaneRef int64 `gorm:"index:conversation_row_native,priority:4"`
-	// Project 保留原始已提交引用，仅用于派生有效展示。
-	Project *agent.MessageChange `gorm:"-"`
 	// Revision 是生产者分配的原生变更版本。
 	Revision int64
 	// DisplayLink 标记应从普通消息定位中排除的原生引用记录。
@@ -84,8 +82,8 @@ type rowIndex struct {
 	Content constants.RuntimeEventType
 	// Adapter 以冻结会话和适配器标识定位持久输入。
 	Adapter []byte `gorm:"index:conversation_row_adapter,where:adapter IS NOT NULL"`
-	// ConsumedAdapter 定位已完成的原生终态，不改变宿主输入索引的唯一性。
-	ConsumedAdapter []byte `gorm:"index:conversation_row_consumed_adapter,where:consumed_adapter IS NOT NULL"`
+	// ConsumedAdapters 提供此终态权威消费的输入，用于构建反向定位。
+	ConsumedAdapters [][]byte `gorm:"-"`
 	// PatchBase 定位前一个完整或增量工具快照。
 	PatchBase int64
 }
@@ -119,6 +117,7 @@ const (
 	indexQuestionResolved
 	indexManagedResourceChange
 	indexSourceModelChanged
+	indexSteeringDecision
 )
 
 func contextError(ctx context.Context) error {
@@ -146,8 +145,11 @@ func (s *streamSlot) load(ctx context.Context, path string, public bool) (*strea
 		s.indexes.markDirty(rel, false)
 		return idx, nil
 	}
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, status_error.ChatLogError
+	if err != nil {
+		return nil, streamReadError(path, public, status_error.ChatLogError)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, streamReadError(path, public, status_error.ChatLogCorrupted)
 	}
 	if err := idx.loadCoverage(); err != nil {
 		return nil, err
@@ -157,20 +159,27 @@ func (s *streamSlot) load(ctx context.Context, path string, public bool) (*strea
 		s.indexes.markDirty(rel, false)
 		return idx, nil
 	}
-	if public {
-		// Native authority precedes a public link. Resolve its locator before taking SQLite's transaction lock.
-		if err := s.store.prepareNativeCoverage(ctx); err != nil {
-			return nil, err
-		}
-		if err := idx.loadCoverage(); err != nil {
-			return nil, err
-		}
-	}
 	if err := idx.rebuild(path, public); err != nil {
-		return nil, err
+		return nil, scopedStreamReadError(path, public, err)
 	}
 	s.indexes.markDirty(rel, false)
 	return idx, nil
+}
+
+func scopedStreamReadError(path string, public bool, err error) error {
+	if errors.Is(err, status_error.ChatLogError) || errors.Is(err, status_error.ChatLogCorrupted) {
+		return streamReadError(path, public, err)
+	}
+	return err
+}
+
+// streamReadError limits the failure to the stream that actually failed to read.
+func streamReadError(path string, public bool, err error) error {
+	var chatID string
+	if public {
+		chatID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	}
+	return &chatstorage.LogReadError{ChatID: chatID, Cause: err}
 }
 
 func (i *streamIndex) rebuild(path string, public bool) error {
@@ -183,7 +192,7 @@ func (i *streamIndex) rebuild(path string, public bool) error {
 	var scanError error
 	err = i.query(func(db *gorm.DB) error {
 		return db.Transaction(func(tx *gorm.DB) error {
-			coverage := streamCoverage{Path: i.coverage.Path, QuestionsIndexed: public, NativeConsumptionIndexed: !public}
+			coverage := streamCoverage{Path: i.coverage.Path, QuestionsIndexed: public, NativeInputsIndexed: !public}
 			if i.coverage.Stream != 0 {
 				if err := clearIndexStream(tx, i.coverage.Stream); err != nil {
 					return err
@@ -375,7 +384,13 @@ func readRaw(file io.ReaderAt, at location) ([]byte, error) {
 		return nil, status_error.ChatLogIndexCorrupted
 	}
 	body := make([]byte, at.Length)
-	if _, err := file.ReadAt(body, at.Offset); err != nil || crc32.ChecksumIEEE(body) != at.Checksum {
+	if _, err := file.ReadAt(body, at.Offset); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, status_error.ChatLogCorrupted
+		}
+		return nil, status_error.ChatLogError
+	}
+	if crc32.ChecksumIEEE(body) != at.Checksum {
 		return nil, status_error.ChatLogCorrupted
 	}
 	return body, nil

@@ -4,8 +4,22 @@ import (
 	"context"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
+
+// projectChatCursor 先窄更新本批事实，遇到并发写入时按权威日志补齐到同一边界。
+func (m *service) projectChatCursor(chatID string, records []eventlog.Record) {
+	ctx := context.Background()
+	err := m.queryIndexes.indexChatCursor(ctx, chatID, records)
+	if hasStatusErrorCode(err, status_error.Conflict.Code()) {
+		err = m.catchUpProjectionThrough(ctx, chatID, records[len(records)-1].Sequence)
+	}
+	if err != nil {
+		m.queryIndexes.reportProjectionFailure(chatID, err)
+	}
+}
 
 // catchUpLiveProjection 只追平权威日志尾部，不执行启动恢复的中断取消。
 // Runtime 消息与原生提问可以同时提交；晚到的查询投影不能隐藏已持久化的待答请求。
@@ -31,8 +45,10 @@ func (m *service) catchUpProjectionThrough(ctx context.Context, chatID string, t
 	}
 	tail, err := m.eventCommitter.store.ReadAfter(chatID, indexed.LatestSequence, limit)
 	if err != nil {
-		if hasStatusErrorCode(err, status_error.ChatEventCursorInvalid.Code()) {
-			return status_error.ChatLogCorrupted
+		if hasStatusErrorCode(err, status_error.ChatEventCursorInvalid.Code()) ||
+			(indexed.LatestSequence > 0 && hasStatusErrorCode(err, status_error.ChatNotFound.Code())) {
+			// 既有物化游标证明这个地址曾拥有日志，不能当作从未物化的预留来源。
+			return &chatstorage.LogReadError{ChatID: chatID, Cause: status_error.ChatLogCorrupted}
 		}
 		return err
 	}

@@ -23,6 +23,8 @@ type GetMainConversationSource struct {
 	SubjectType string `in:"path" name:"subjectType" validate:"required,oneof=waker team"`
 	// 主体标识
 	SubjectID string `in:"path" name:"subjectId" validate:"required,max=32"`
+	// 独立团队会话
+	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 	// 来源对话
 	WorkChatID string `in:"path" name:"workChatId" validate:"required,max=32"`
 	// 只读回件
@@ -82,7 +84,7 @@ func (*GetMainConversationSource) Path() string {
 // @err[ChatNotFound][40400000005][工作对话不存在]
 // @err[ChatLogError][50000000004][工作记录不可读]
 func (g *GetMainConversationSource) Output(ctx *gin.Context) (interface{}, error) {
-	request := ctx.Request.Context()
+	request := selectConversation(ctx.Request.Context(), g.SubjectType, g.SubjectID, g.ConversationID)
 	if g.PublicationID != "" {
 		response, err := g.readReportSource(request)
 		if err != nil {
@@ -129,7 +131,7 @@ func (g *GetMainConversationSource) Output(ctx *gin.Context) (interface{}, error
 		return nil, ginx.WithStack(err)
 	}
 	if g.BeforeSequence == 0 && global.MainConversationInputQueue != nil {
-		response.PendingInputs, err = readPendingMainInputs(request, work.ConversationID, work.WorkChatID, nil)
+		response.PendingInputs, err = readPendingMainInputs(request, work.ConversationID, work.WorkChatID, nil, work.IsDefaultSource())
 		if err != nil {
 			return nil, ginx.WithStack(err)
 		}
@@ -187,6 +189,9 @@ func readSourceInputTriggers(ctx context.Context, work models.MainConversationWo
 			continue
 		}
 		row := byPublic[id]
+		if row.DefaultConversation {
+			continue
+		}
 		// 旧记录没有入口标记。公开输入必须仍与当前来源输入身份或接纳身份相符。
 		linked := row.ID != "" && (row.SourceMessageID == message.ID ||
 			(row.SourceMessageID == "" && (row.ID == message.ID ||

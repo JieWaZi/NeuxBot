@@ -1,74 +1,361 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/shared/ui/tooltip";
+import { useSidebarWorkMotion } from "./sidebar-work-motion";
 import { SidebarWorkTree } from "./sidebar-work-tree";
 
-const { activity } = vi.hoisted(() => ({
-  activity: {
-    data: [
-      {
-        ticketId: "child",
-        parentTicketId: "root",
-        title: "Review",
-        state: "running",
-        workChatId: "private" as string | undefined,
-        workSubjectType: "waker",
-        workSubjectId: "recipient",
-        received: true,
-      },
-      {
-        ticketId: "root",
-        title: "Release",
-        state: "active",
-        sourceSubjectType: "team",
-        sourceSubjectId: "team",
-        sourceMessageId: "origin",
-      },
-    ],
+const { arriving, child, parent, ticketActivity } = vi.hoisted(() => ({
+  arriving: { visible: false, createdAt: 2 },
+  ticketActivity: vi.fn(),
+  child: {
+    ticketId: "child",
+    parentTicketId: "root",
+    title: "Review",
+    state: "running",
+    workChatId: "private" as string | undefined,
+    workSubjectType: "waker",
+    workSubjectId: "recipient",
+    received: true,
+    senderWakerId: "requester",
+    sourceSubjectType: "team",
+    sourceSubjectId: "team",
+  },
+  parent: {
+    ticketId: "root",
+    title: "Release",
+    state: "running",
+    sourceSubjectType: "team",
+    sourceSubjectId: "team",
+    sourceConversationId: "a".repeat(32),
+    sourceMessageId: "origin",
+    workChatId: "independent-work",
+    workSubjectType: "team",
+    workSubjectId: "team",
+    workConversationId: "a".repeat(32),
   },
 }));
 vi.mock("@/modules/chat/api/work-ticket-activity", () => ({
-  useWorkTicketActivity: () => activity,
+  useWorkTicketActivity: (...args: [string, string, boolean, unknown]) => {
+    ticketActivity(...args);
+    return {
+      data:
+        args[1] === "team"
+          ? [parent, { ...child, received: false }]
+          : [
+              child,
+              ...(arriving.visible
+                ? [
+                    {
+                      ...child,
+                      ticketId: "new",
+                      title: "Follow up",
+                      createdAt: arriving.createdAt,
+                    },
+                  ]
+                : []),
+            ],
+    };
+  },
 }));
+
+const workList = (
+  kind: "team" | "waker",
+  id: string,
+  search = "",
+  captureLayout?: ReturnType<typeof useSidebarWorkMotion>["capture"],
+) => (
+  <section aria-label={id}>
+    <SidebarWorkTree
+      id={id}
+      kind={kind}
+      search={search}
+      captureLayout={captureLayout}
+      sourceName={(key) =>
+        key === "waker:requester"
+          ? "直接发起人"
+          : key === "team:team"
+            ? "原始团队"
+            : undefined
+      }
+      renderOwner={search ? undefined : (disclosure) => <div>{disclosure}</div>}
+    />
+  </section>
+);
+
+function WorkMotionFixture({ active = true }: { active?: boolean }) {
+  const { viewport, capture } = useSidebarWorkMotion(active);
+  return (
+    <MemoryRouter>
+      <TooltipProvider>
+        <div ref={viewport} data-testid="work-viewport">
+          {workList("waker", "recipient", "", capture)}
+          {workList("team", "team", "", capture)}
+        </div>
+      </TooltipProvider>
+    </MemoryRouter>
+  );
+}
 
 const tree = (search = "") => (
   <MemoryRouter>
-    <SidebarWorkTree id="scope" kind="team" search={search} />
+    <TooltipProvider>
+      {workList("team", "team", search)}
+      {workList("waker", "recipient", search)}
+    </TooltipProvider>
   </MemoryRouter>
 );
 
 describe("sidebar delegated work", () => {
-  it("retains the same visible row after completion, ordered under its parent", () => {
+  it("shows the delegated row only under the recipient until it settles", () => {
     const { rerender } = render(tree());
-    expect(screen.queryByText("Review")).toBeNull();
-    fireEvent.click(screen.getByRole("button"));
-    const links = screen.getAllByRole("link");
-    expect(
-      links.map(
-        (link) => link.textContent?.split(/Run|In progress|进行|运行/)[0],
-      ),
-    ).toHaveLength(2);
-    expect(links[0]).toHaveAttribute(
+    expect(ticketActivity).toHaveBeenCalledWith("team", "team", true, {
+      sidebar: true,
+    });
+    const sender = within(screen.getByRole("region", { name: "team" }));
+    const receiver = within(screen.getByRole("region", { name: "recipient" }));
+    for (const scope of [sender, receiver]) {
+      const disclosure = scope.getByRole("button", {
+        name: /收起委派工作|Collapse delegated work/,
+      });
+      expect(disclosure).toHaveTextContent("");
+      const panel = document.getElementById(
+        disclosure.getAttribute("aria-controls") ?? "",
+      );
+      expect(disclosure).toHaveAttribute("aria-expanded", "true");
+      expect(panel).toHaveAttribute("data-state", "open");
+      expect(panel).not.toHaveAttribute("inert");
+    }
+    expect(sender.queryByText("Review")).toBeNull();
+    expect(sender.getByRole("link")).toHaveAttribute(
       "href",
-      "/chat/main/team/team?message=origin",
+      `/chat/main/team/team/${parent.workConversationId}?source=independent-work`,
     );
-    expect(links[1]).toHaveAttribute(
+    const assigned = receiver.getByRole("link");
+    expect(receiver.getByRole("img", { name: /运行中|Running/ })).toHaveClass(
+      "motion-safe:animate-spin",
+    );
+    expect(assigned).toHaveAttribute(
       "href",
       "/chat/main/waker/recipient?source=private",
     );
-    activity.data[0]!.state = "completed";
+    child.state = "waiting_approval";
     rerender(tree());
-    expect(screen.getAllByRole("link")[1]).toBe(links[1]);
+    expect(receiver.getByRole("link")).toBe(assigned);
+    expect(
+      receiver.getByRole("img", { name: /待审批|Needs approval/ }),
+    ).toBeVisible();
+    child.state = "waiting_input";
+    rerender(tree());
+    expect(receiver.getByRole("link")).toBe(assigned);
+    expect(
+      receiver.getByRole("img", { name: /待回答|Needs reply/ }),
+    ).toBeVisible();
+    const fold = receiver.getByRole("button", {
+      name: /收起委派工作|Collapse delegated work/,
+    });
+    const panel = document.getElementById(
+      fold.getAttribute("aria-controls") ?? "",
+    );
+    fireEvent.click(fold);
+    expect(receiver.queryByRole("link")).toBeNull();
+    expect(panel).toHaveAttribute("inert");
+    expect(assigned).toBeInTheDocument();
+    const expand = receiver.getByRole("button", {
+      name: /展开委派工作|Expand delegated work/,
+    });
+    fireEvent.click(expand);
+    child.state = "completed";
+    rerender(tree());
+    expect(receiver.queryByRole("button")).toBeNull();
+    expect(receiver.queryByRole("link")).toBeNull();
+    child.state = "running";
   });
 
-  it("search presents work directly without revealing the source of a received task", () => {
-    const record = activity.data[0]!;
-    const before = record.workChatId;
-    record.workChatId = undefined;
-    render(tree("review"));
+  it("opens again for new work after a manual collapse", () => {
+    const { rerender } = render(tree());
+    const receiver = within(screen.getByRole("region", { name: "recipient" }));
+    const original = receiver.getByRole("link", { name: /Review/ });
+    const disclosure = receiver.getByRole("button");
+    fireEvent.click(disclosure);
+    rerender(tree());
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(receiver.queryByRole("link")).toBeNull();
+
+    arriving.visible = true;
+    try {
+      rerender(tree());
+      expect(disclosure).toHaveAttribute("aria-expanded", "true");
+      expect(receiver.getAllByRole("link")[0]).toHaveTextContent("Follow up");
+      expect(receiver.getByRole("link", { name: /Review/ })).toBe(original);
+    } finally {
+      arriving.visible = false;
+    }
+    rerender(tree());
+    expect(receiver.getByRole("link", { name: /Review/ })).toBe(original);
+  });
+
+  it("moves surviving task and owner rows from their visible positions", () => {
+    const rowSelector = "[data-sidebar-work-motion-row]";
+    const zoom = 1.25;
+    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    bounds.mockImplementation(function (this: HTMLElement) {
+      const viewport = this.closest('[data-testid="work-viewport"]');
+      if (!viewport) return new DOMRect();
+      if (viewport === this) return new DOMRect(0, 0, 220, 400);
+      const rows = [...viewport.querySelectorAll(rowSelector)];
+      const shift =
+        Number.parseFloat(this.style.translate.split(" ")[1] ?? "") || 0;
+      return new DOMRect(
+        0,
+        (rows.indexOf(this) * 32 + shift) * zoom,
+        220,
+        32 * zoom,
+      );
+    });
+    const slides: {
+      row: HTMLElement;
+      start: Keyframe["translate"];
+      cancel: () => void;
+    }[] = [];
+    const animate = vi.fn(function (this: HTMLElement, frames: Keyframe[]) {
+      const slide = {
+        row: this,
+        start: frames[0]?.translate,
+        cancel: vi.fn(() => {
+          this.style.removeProperty("translate");
+        }),
+      };
+      slides.push(slide);
+      return slide;
+    });
+    const originalAnimate = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "animate",
+    );
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      value: animate,
+    });
+    const style = document.documentElement.style;
+    const previousDuration = style.getPropertyValue("--duration-standard");
+    style.setProperty("--duration-standard", "220ms");
+    const preference = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => preference);
+    try {
+      const { rerender, unmount } = render(<WorkMotionFixture />);
+      Object.defineProperty(
+        screen.getByTestId("work-viewport"),
+        "currentCSSZoom",
+        {
+          value: zoom,
+        },
+      );
+      const review = screen.getByRole("link", { name: /Review/ });
+      const reviewRow = review.closest<HTMLLIElement>("li");
+      const teamRow = screen
+        .getByRole("region", { name: "team" })
+        .querySelector(rowSelector);
+      if (!reviewRow || !teamRow) throw new Error("Missing motion rows");
+      review.focus();
+      expect(animate).not.toHaveBeenCalled();
+
+      arriving.visible = true;
+      rerender(<WorkMotionFixture />);
+      expect(animate).not.toHaveBeenCalled();
+
+      arriving.createdAt = -1;
+      rerender(<WorkMotionFixture />);
+      const firstSlide = slides.find(({ row }) => row === reviewRow);
+      expect(firstSlide?.start).toBe("0px 32px");
+      expect(review).toHaveFocus();
+
+      child.state = "waiting_approval";
+      rerender(<WorkMotionFixture />);
+      expect(animate).toHaveBeenCalledTimes(2);
+      expect(firstSlide?.cancel).not.toHaveBeenCalled();
+
+      reviewRow.style.translate = "0px 16px";
+      arriving.createdAt = 2;
+      rerender(<WorkMotionFixture />);
+      expect(firstSlide?.cancel).toHaveBeenCalledOnce();
+      expect(slides.findLast(({ row }) => row === reviewRow)?.start).toBe(
+        "0px -16px",
+      );
+      expect(review).toHaveFocus();
+
+      arriving.visible = false;
+      child.state = "completed";
+      rerender(<WorkMotionFixture />);
+      expect(screen.queryByRole("link", { name: /Review/ })).toBeNull();
+      const teamSlide = slides.findLast(({ row }) => row === teamRow);
+      expect(teamSlide?.start).toBe("0px 64px");
+
+      preference.matches = true;
+      preference.dispatchEvent(new Event("change"));
+      expect(teamSlide?.cancel).toHaveBeenCalledOnce();
+      const moveCount = slides.length;
+      child.state = "running";
+      arriving.visible = true;
+      rerender(<WorkMotionFixture />);
+      arriving.createdAt = -1;
+      rerender(<WorkMotionFixture />);
+      expect(slides).toHaveLength(moveCount);
+
+      preference.matches = false;
+      preference.dispatchEvent(new Event("change"));
+      arriving.visible = false;
+      child.state = "completed";
+      rerender(<WorkMotionFixture />);
+      const finalSlide = slides.findLast(({ row }) => row === teamRow);
+      expect(finalSlide).not.toBe(teamSlide);
+      rerender(<WorkMotionFixture active={false} />);
+      expect(finalSlide?.cancel).toHaveBeenCalledOnce();
+      unmount();
+    } finally {
+      child.state = "running";
+      arriving.visible = false;
+      arriving.createdAt = 2;
+      vi.unstubAllGlobals();
+      bounds.mockRestore();
+      if (originalAnimate)
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "animate",
+          originalAnimate,
+        );
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+      style.setProperty("--duration-standard", previousDuration);
+    }
+  });
+
+  it.each(["active", "pending", "queued", "waiting", "waiting_delegation"])(
+    "hides %s work and its disclosure when no visible work remains",
+    (state) => {
+      const { rerender } = render(tree());
+      const sender = within(screen.getByRole("region", { name: "team" }));
+      expect(sender.getByRole("link", { name: /Release/ })).toBeVisible();
+
+      parent.state = state;
+      try {
+        rerender(tree());
+        expect(sender.queryByText("Release")).toBeNull();
+        expect(sender.queryByRole("button")).toBeNull();
+      } finally {
+        parent.state = "running";
+      }
+    },
+  );
+
+  it("search shows the direct requester and preserves the received task link permissions", () => {
+    const before = child.workChatId;
+    child.workChatId = undefined;
+    render(tree("直接发起人"));
     expect(screen.getByText("Review")).toBeVisible();
+    expect(screen.getByTitle(/Review\s+来自 直接发起人/)).toBeVisible();
+    expect(screen.queryByTitle(/来自 原始团队/)).toBeNull();
     expect(screen.queryByText("Release")).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
-    record.workChatId = before;
+    child.workChatId = before;
   });
 });

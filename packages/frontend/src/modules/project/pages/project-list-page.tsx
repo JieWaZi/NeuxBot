@@ -35,8 +35,16 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import { Skeleton } from "@/shared/ui/skeleton";
 
 export function ProjectListPage() {
-  const { t } = useTranslation("project");
   const { wakerId = "" } = useParams();
+  return (
+    <WakerDetailLayout active="projects">
+      <WakerProjectList wakerId={wakerId} />
+    </WakerDetailLayout>
+  );
+}
+
+function WakerProjectList({ wakerId }: { wakerId: string }) {
+  const { t } = useTranslation("project");
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const search = searchParams.get("search") ?? "";
@@ -48,7 +56,6 @@ export function ProjectListPage() {
   const [creating, setCreating] = useState(false);
   const query = useQuery(
     listProjectsOptions({
-      path: { wakerId },
       query: { pageNum: 1, pageSize: 50, search: search || undefined },
     }),
   );
@@ -57,11 +64,47 @@ export function ProjectListPage() {
     projects.flatMap((project) =>
       project.id ? [{ ...project, id: project.id }] : [],
     ),
-    JSON.stringify([wakerId, search]),
+    search,
   );
 
+  const changeSearch = (value: string) =>
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (value) next.set("search", value);
+        else next.delete("search");
+        return next;
+      },
+      { replace: true },
+    );
+  const selectionControl = (
+    <ResourceSelection
+      checked={selection.checked}
+      disabled={selection.disabled}
+      onChange={selection.selectAll}
+    />
+  );
+  const selectionActions = (
+    <ResourceSelectionActions
+      count={selection.selected.length}
+      onClear={selection.clear}
+      onDelete={() =>
+        setBatchTargets(
+          selection.selected.map((project) => ({
+            id: project.id,
+            name: project.name ?? "",
+          })),
+        )
+      }
+    />
+  );
+
+  const onCreated = (projectId: string) => {
+    if (projectId) navigate(`/wakers/${wakerId}/projects/${projectId}`);
+  };
+
   return (
-    <WakerDetailLayout active="projects">
+    <>
       <ResourcePageSurface appearance="catalog">
         <ResourcePageHeader
           appearance="catalog"
@@ -77,13 +120,7 @@ export function ProjectListPage() {
                 aria-label={t("search")}
                 placeholder={t("search")}
                 value={search}
-                onChange={(event) => {
-                  const next = new URLSearchParams(searchParams);
-                  if (event.target.value)
-                    next.set("search", event.target.value);
-                  else next.delete("search");
-                  setSearchParams(next, { replace: true });
-                }}
+                onChange={(event) => changeSearch(event.target.value)}
               />
               <PageAction
                 appearance="catalog"
@@ -102,24 +139,9 @@ export function ProjectListPage() {
           <span className="text-muted-foreground type-caption">
             {t("count", { count: query.data?.totalSize ?? 0 })}
           </span>
-          <ResourceSelection
-            checked={selection.checked}
-            disabled={selection.disabled}
-            onChange={selection.selectAll}
-          />
+          {selectionControl}
         </ResourcePageToolbar>
-        <ResourceSelectionActions
-          count={selection.selected.length}
-          onClear={selection.clear}
-          onDelete={() =>
-            setBatchTargets(
-              selection.selected.map((project) => ({
-                id: project.id,
-                name: project.name ?? "",
-              })),
-            )
-          }
-        />
+        {selectionActions}
         <div className="mt-5">
           {query.isPending ? (
             <ResourceCardGrid>
@@ -167,7 +189,12 @@ export function ProjectListPage() {
         </div>
       </ResourcePageSurface>
 
-      {batchTargets.length ? (
+      <ProjectFormDialog
+        open={creating}
+        onOpenChange={setCreating}
+        onSaved={onCreated}
+      />
+      {batchTargets.length > 0 ? (
         <ResourceBatchDeleteDialog
           key={batchTargets.map((item) => item.id).join(":")}
           items={batchTargets}
@@ -175,12 +202,12 @@ export function ProjectListPage() {
           description={t("delete.description")}
           warning={t("delete.batchWarning")}
           onDelete={(projectId) =>
-            deleteProject.mutateAsync({ path: { projectId, wakerId } })
+            deleteProject.mutateAsync({ path: { projectId } })
           }
           onDeleted={async (ids) => {
             selection.remove(ids);
             await queryClient.invalidateQueries({
-              queryKey: listProjectsQueryKey({ path: { wakerId } }),
+              queryKey: listProjectsQueryKey(),
             });
           }}
           onOpenChange={(open) => {
@@ -188,16 +215,6 @@ export function ProjectListPage() {
           }}
         />
       ) : null}
-      <ProjectFormDialog
-        open={creating}
-        onOpenChange={setCreating}
-        wakerId={wakerId}
-        onSaved={(projectId) => {
-          if (projectId) {
-            navigate(`/wakers/${wakerId}/projects/${projectId}`);
-          }
-        }}
-      />
-    </WakerDetailLayout>
+    </>
   );
 }

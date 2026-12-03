@@ -1,11 +1,18 @@
+import { conversationKeyParts } from "@/shared/lib/main-conversation-navigation";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useOutletContext } from "react-router-dom";
+import { useOutletContext, useSearchParams } from "react-router-dom";
+import {
+  partnerSettingsSection,
+  withPartnerSettingsSection,
+  type PartnerSettingsSection,
+} from "@/shared/lib/partner-settings-navigation";
 import type { GetMainConversationResponse } from "@/shared/api/generated/types.gen";
 import { useSceneWorkspace } from "@/shared/workspace/workspace-context";
 import {
   authorizedSourceChat,
+  conversationAccessError,
   sourceHistoryOptions,
   type ConversationSubject,
   type PublicMessage,
@@ -23,12 +30,16 @@ import type { ChatOutletContext } from "./chat-page-shared";
 export function useMainConversationWorkspace({
   subject,
   source,
+  recordId,
+  defaultConversation = false,
   active,
   messages,
   activeWork,
 }: {
   subject: ConversationSubject;
   source?: string;
+  recordId?: string;
+  defaultConversation?: boolean;
   active: boolean;
   messages: readonly PublicMessage[];
   activeWork: GetMainConversationResponse["activeWork"];
@@ -36,16 +47,38 @@ export function useMainConversationWorkspace({
   const { t } = useTranslation("chat");
   const outlet = useOutletContext<ChatOutletContext | null>();
   const [localPanel, setLocalPanel] = useState<ChatRightPanel>();
-  const rightPanel = outlet ? outlet.chatRightPanel : localPanel;
+  const storedPanel = outlet ? outlet.chatRightPanel : localPanel;
   const setRightPanel = outlet?.setChatRightPanel ?? setLocalPanel;
-  const openWorkbench = useCallback(
-    () => setRightPanel("workspace"),
-    [setRightPanel],
-  );
-  const dismissWorkbench = useCallback(
-    () => setRightPanel(undefined),
-    [setRightPanel],
-  );
+  const mainScopeKey = `main:${conversationKeyParts(subject).join(":")}`;
+  const settingsAvailable = !source && !recordId && !defaultConversation;
+  const [search, setSearch] = useSearchParams();
+  const settingsSection =
+    settingsAvailable && subject.subjectType === "waker"
+      ? partnerSettingsSection(search)
+      : undefined;
+  const rightPanel: ChatRightPanel | undefined = settingsSection
+    ? { kind: "settings", scopeKey: mainScopeKey }
+    : storedPanel;
+  const openSettingsPanel = () =>
+    setRightPanel({ kind: "settings", scopeKey: mainScopeKey });
+  const selectSettingsSection = (section?: PartnerSettingsSection) => {
+    openSettingsPanel();
+    setSearch((current) => withPartnerSettingsSection(current, section));
+  };
+  const openWorkbench = useCallback(() => {
+    if (settingsSection)
+      setSearch((current) => withPartnerSettingsSection(current), {
+        replace: true,
+      });
+    setRightPanel("workspace");
+  }, [settingsSection, setRightPanel, setSearch]);
+  const dismissWorkbench = useCallback(() => {
+    if (settingsSection)
+      setSearch((current) => withPartnerSettingsSection(current), {
+        replace: true,
+      });
+    setRightPanel(undefined);
+  }, [settingsSection, setRightPanel, setSearch]);
 
   // 来源视图负责请求，工作台消费同一份已通过主体核验的快照。
   const workHistory = useInfiniteQuery({
@@ -56,15 +89,18 @@ export function useMainConversationWorkspace({
     ? authorizedSourceChat(
         source,
         workHistory.data?.pages[0]?.chat,
-        workHistory.error,
+        conversationAccessError(workHistory.data?.pages[0], workHistory.error),
       )
     : undefined;
-  const mainScopeKey = `main:${subject.subjectType}:${subject.subjectId}`;
   const scopeKey = sourceChat?.id
     ? `source:${sourceChat.id}`
     : source
       ? `${mainScopeKey}:source-pending`
-      : mainScopeKey;
+      : defaultConversation
+        ? `${mainScopeKey}:default`
+        : recordId
+          ? `${mainScopeKey}:record:${recordId}`
+          : mainScopeKey;
   const workspace = useSceneWorkspace(scopeKey);
   const { state, update } = useChatViewState(scopeKey);
   const workspaceDirectory = sourceChat?.workspaceDirectory ?? "";
@@ -94,7 +130,10 @@ export function useMainConversationWorkspace({
     updateViewState: update,
     workspaceDirectory,
     workspaceFiles,
-    workspacePanelOpen: active && rightPanel === "workspace",
+    workspacePanelOpen:
+      active &&
+      (rightPanel === "workspace" ||
+        (settingsAvailable && rightPanel?.scopeKey === scopeKey)),
     workspaceScopeKey: scopeKey,
     onOpenWorkbench: openWorkbench,
   });
@@ -111,11 +150,15 @@ export function useMainConversationWorkspace({
   };
   return {
     bindings,
+    settingsSection,
+    selectSettingsSection,
+    renderPartnerSettings: outlet?.renderPartnerSettings,
     codeReferenceRequest: state.codeReferenceRequest,
     surface: {
       active,
       chatHistory: null,
-      activeRightPanel: rightPanel,
+      activeRightPanel: source && !sourceChat ? undefined : rightPanel,
+      onOpenSettingsPanel: settingsAvailable ? openSettingsPanel : undefined,
       onOpenRightPanel: openWorkbench,
       onDismissRightPanel: dismissWorkbench,
       onAddCodeReference: sourceChat ? bindings.addCodeReference : undefined,

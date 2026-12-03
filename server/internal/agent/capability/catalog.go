@@ -206,7 +206,9 @@ func catalog() []Operation {
 		operation("interaction.questions.get", "Read the actual answer state of the current execution's question.", read, immediate, "interaction.questions", text("questionId", true)),
 	}
 	result = append(mainConversationOperations(), result...)
+	result = append(result, projectRouteOperation())
 	result = append(result, automaticRuleOperations()...)
+	result = append(result, reviewOperations()...)
 	result = append(result, workTicketReportOperation())
 	result = append(result, workTicketCollaborationOperations()...)
 	result = append(result, resourceManagementOperations()...)
@@ -537,6 +539,9 @@ func (o Operation) DisplayLabel() string {
 	labels := map[string]string{
 		RuleList: "查看自动规则", RuleGet: "读取自动规则",
 		RuleCreate: "保存自动规则", RuleUpdate: "修改自动规则", RuleDelete: "删除自动规则",
+		constants.AutomaticReportSubmitOperation: "提交自动任务结果",
+		ReviewDecisionSubmit:                     "提交复盘建议", ReviewDraftSubmit: "提交技能草稿",
+		ProjectRouteSubmit:                          "提交路由决定",
 		constants.WorkTicketReportOperation:         "提交工单报告",
 		constants.WorkTicketDelegateOperation:       "委派子工单",
 		constants.WorkTicketResultsOperation:        "读取子工单回报",

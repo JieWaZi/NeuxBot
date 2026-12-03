@@ -1,45 +1,38 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Pencil } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { FileText, Pencil } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
-import {
-  localApiErrorMessage,
-  withLocalErrorMutation,
-  withLocalErrorSurface,
-} from "@/shared/api/local-error-surface";
+import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useQueryEvents } from "@/shared/api/use-query-events";
-import {
-  chatHref,
-  wakerProfileOptimizationHref,
-} from "@/shared/lib/chat-navigation";
+import { wakerProfileOptimizationHref } from "@/shared/lib/chat-navigation";
 import { cn } from "@/shared/lib/cn";
+import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 import { Button } from "@/shared/ui/button";
 import { PageAction } from "@/shared/ui/resource-page";
+import { SettingsPaneHeader } from "@/shared/ui/settings-pane";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { StaticMarkdown } from "@/shared/ui/static-markdown";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
-import {
-  getWakerDocumentOptions,
-  getWakerQueryKey,
-  startWakerOnboardingMutation,
-} from "../api/waker-queries";
+import { getWakerDocumentOptions } from "../api/waker-queries";
 import type { Waker } from "../model/types";
 import { ProfileDocumentEditorDialog } from "./profile-document-editor-dialog";
 
 export function WakerProfileSection({
   waker,
   fillAvailableHeight = false,
+  onBack,
+  visible = true,
 }: {
   waker: Waker;
   fillAvailableHeight?: boolean;
+  onBack?: () => void;
+  visible?: boolean;
 }) {
   const { t } = useTranslation("waker");
   const navigate = useNavigate();
-  const { state } = useLocation();
-  const client = useQueryClient();
-  const active = useRouteSceneActive();
+  const active = useRouteSceneActive() && visible;
   const canNavigate = useRef(false);
   useLayoutEffect(() => {
     canNavigate.current = active;
@@ -51,22 +44,12 @@ export function WakerProfileSection({
   const options = getWakerDocumentOptions(
     withLocalErrorSurface({ path: { wakerId, kind: "agents" } }),
   );
-  const query = useQuery({ ...options, enabled: Boolean(wakerId) });
+  const query = useQuery({ ...options, enabled: Boolean(wakerId) && visible });
   const content = query.data?.content ?? "";
-  const start = useMutation(
-    withLocalErrorMutation(startWakerOnboardingMutation()),
-  );
   const [editing, setEditing] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
-  const [startError, setStartError] = useState<string>();
-  const initialError =
-    typeof state?.onboardingStartError === "string"
-      ? state.onboardingStartError
-      : "";
-  const launchError = start.error
-    ? localApiErrorMessage(start.error, t("profile.startError"))
-    : (startError ?? initialError);
   const pending = waker.onboardingStatus === "pending";
+  const canEdit = !pending && query.data?.editable;
 
   useQueryEvents({
     topic: "resources",
@@ -77,125 +60,145 @@ export function WakerProfileSection({
     active,
   });
 
-  const continueOnboarding = async () => {
-    setStartError("");
-    try {
-      const { chatId, startError } = await start.mutateAsync({
-        path: { wakerId },
-      });
-      if (chatId) {
-        void client.invalidateQueries({
-          queryKey: getWakerQueryKey({ path: { wakerId } }),
-        });
-        if (!startError && canNavigate.current)
-          navigate(chatHref(chatId, wakerId));
-      }
-      if (startError || !chatId)
-        setStartError(startError || t("profile.startError"));
-    } catch {
-      // Mutation 在档案区显示启动错误。
-    }
+  const openEditor = (event: MouseEvent<HTMLButtonElement>) => {
+    editButton.current = event.currentTarget;
+    setEditing(true);
   };
+  const onboardingActions = pending && (
+    <Button asChild>
+      <Link to={mainConversationHref({ kind: "waker", id: wakerId })}>
+        {t("profile.continue")}
+      </Link>
+    </Button>
+  );
 
+  const editorOpen = editing && !pending && query.data?.editable;
+  const focusEditButton = () => {
+    if (canNavigate.current) editButton.current?.focus({ preventScroll: true });
+  };
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <h2 className="type-label font-semibold">{t("profile.title")}</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          {!pending && query.data?.editable ? (
-            <PageAction
-              intent="edit"
-              label={t("profile.edit")}
-              onClick={(event) => {
-                editButton.current = event.currentTarget;
-                setEditing(true);
-              }}
-            >
-              <Pencil />
-            </PageAction>
-          ) : null}
-          {pending && start.data?.chatId && !start.isPending ? (
-            <Button asChild variant="secondary">
-              <Link to={chatHref(start.data.chatId, wakerId)}>
-                {t("profile.openChat")}
-              </Link>
-            </Button>
-          ) : null}
-          {pending ? (
-            <Button
-              type="button"
-              disabled={start.isPending}
-              onClick={() => void continueOnboarding()}
-            >
-              {start.isPending ? (
-                <LoaderCircle className="animate-spin" />
-              ) : null}
-              {t("profile.continue")}
-            </Button>
-          ) : null}
-        </div>
-      </header>
-
-      {pending && launchError ? (
-        <p role="alert" className="text-destructive type-body mb-3">
-          {launchError}
-        </p>
-      ) : null}
-      {query.isPending ? (
-        <div
-          role="status"
-          aria-busy="true"
-          aria-label={t("profile.loading")}
-          className="grid gap-3"
-        >
-          <Skeleton className="h-4 w-48 max-w-full" />
-          <Skeleton className="h-3 w-full" />
-          <Skeleton className="h-3 w-3/4" />
-        </div>
-      ) : null}
-      {query.isError ? (
-        <div role="alert" className="flex flex-wrap items-center gap-3">
-          <p className="text-destructive type-body">{t("profile.loadError")}</p>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => void query.refetch()}
-          >
-            {t("profile.retry")}
-          </Button>
-        </div>
-      ) : null}
-      {content.trim() ? (
+    <>
+      <section
+        hidden={Boolean(onBack && editorOpen)}
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
+      >
+        {onBack ? (
+          <SettingsPaneHeader
+            title={t("profile.title")}
+            onBack={onBack}
+            autoFocus
+            action={
+              canEdit
+                ? {
+                    label: t("profile.edit"),
+                    icon: Pencil,
+                    onClick: openEditor,
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          <header className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
+            <h2 className="type-label font-semibold">{t("profile.title")}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {canEdit && (
+                <PageAction
+                  intent="edit"
+                  label={t("profile.edit")}
+                  onClick={openEditor}
+                >
+                  <Pencil />
+                </PageAction>
+              )}
+              {onboardingActions}
+            </div>
+          </header>
+        )}
         <div
           className={cn(
-            "max-h-96 min-h-0 min-w-0 overflow-hidden",
-            fillAvailableHeight &&
-              "flex-1 @[60rem]/resource-page:max-h-none @[60rem]/resource-page:[contain:size]",
+            "min-h-0 min-w-0 flex-1",
+            onBack
+              ? "overflow-y-auto overscroll-contain px-4 pt-4 pb-6"
+              : "flex flex-col",
           )}
         >
-          <StaticMarkdown source={content} />
+          {onBack && (
+            <div className="bg-resource-surface mb-4 flex min-w-0 items-center gap-3 rounded-lg px-3 py-2">
+              <FileText className="text-content-secondary size-icon-md shrink-0" />
+              <span className="type-label font-medium">AGENTS.md</span>
+            </div>
+          )}
+          {onBack && onboardingActions && (
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              {onboardingActions}
+            </div>
+          )}
+          {query.isPending ? (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t("profile.loading")}
+              className="grid gap-3"
+            >
+              <Skeleton className="h-4 w-48 max-w-full" />
+              <Skeleton className="h-3 w-full" />
+              <Skeleton className="h-3 w-3/4" />
+            </div>
+          ) : null}
+          {query.isError ? (
+            <div role="alert" className="flex flex-wrap items-center gap-3">
+              <p className="text-destructive type-body">
+                {t("profile.loadError")}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void query.refetch()}
+              >
+                {t("profile.retry")}
+              </Button>
+            </div>
+          ) : null}
+          {content.trim() ? (
+            <div
+              className={cn(
+                "min-w-0",
+                !onBack && "max-h-96 min-h-0 overflow-hidden",
+                !onBack &&
+                  fillAvailableHeight &&
+                  "flex-1 @[60rem]/resource-page:max-h-none @[60rem]/resource-page:[contain:size]",
+              )}
+            >
+              <StaticMarkdown source={content} />
+            </div>
+          ) : query.isSuccess && !pending ? (
+            <p className="text-muted-foreground type-body">
+              {t("profile.empty")}
+            </p>
+          ) : null}
         </div>
-      ) : query.isSuccess && !pending ? (
-        <p className="text-muted-foreground type-body">{t("profile.empty")}</p>
-      ) : null}
-
-      {editing && !pending && query.data?.editable ? (
+      </section>
+      {editorOpen ? (
         <ProfileDocumentEditorDialog
           content={content}
-          revision={query.data.revision}
-          maxTokens={query.data.maxTokens}
+          revision={query.data?.revision}
+          maxTokens={query.data?.maxTokens}
           wakerId={wakerId}
-          onClose={() => setEditing(false)}
+          pane={Boolean(onBack)}
+          onClose={() => {
+            setEditing(false);
+            if (onBack) requestAnimationFrame(focusEditButton);
+          }}
           onOptimize={() => {
             setEditing(false);
             navigate(wakerProfileOptimizationHref(wakerId));
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (canNavigate.current) editButton.current?.focus();
+            focusEditButton();
           }}
         />
       ) : null}
-    </section>
+    </>
   );
 }

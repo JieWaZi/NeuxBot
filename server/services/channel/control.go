@@ -60,6 +60,9 @@ func (s *service) followUpTask(ctx context.Context, taskID string, input executi
 	if err != nil {
 		return err
 	}
+	if thread.WorkflowWorker != nil && input.Actor == string(constants.ChannelMessageActorUser) {
+		return status_error.ChannelTaskStateConflict
+	}
 	if _, err := s.channels.Get(ctx, thread.ChannelID); err != nil {
 		return err
 	}

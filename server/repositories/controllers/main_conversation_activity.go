@@ -26,22 +26,80 @@ func (c *MainConversationController) ActiveWork(ctx context.Context, conversatio
 	}
 	encoded, _ := json.Marshal(executions)
 	var public []models.MainConversationActivity
-	// 区分本轮交办的原归属与仍可见的发言，移除公开发言不会停止来源执行。
+	// 已预留输入可确定来源范围。输入标识和发言状态只取已确认记录。
 	if err := db.Table("main_conversation_messages INDEXED BY idx_main_conversation_messages_source_execution_id").
 		Select("source_chat_id AS work_chat_id, source_execution_id AS execution_id, "+
-			"MAX(role = ? AND id = source_execution_id) AS from_main, "+
-			"MAX(CASE WHEN role = ? AND removed_at = 0 THEN id ELSE '' END) AS input_message_id, MAX(role = ? AND removed_at = 0) AS has_public_reply",
-			constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleAssistant).
-		Where("conversation_id = ? AND admission_pending = 0 AND source_execution_id IN (SELECT value FROM json_each(?))", conversationID, string(encoded)).
+			"MAX(role = ? AND id = source_execution_id AND admission_pending = 0) AS from_main, "+
+			"MAX(role = ? AND default_conversation = 1) AS default_conversation, "+
+			"COALESCE(MAX(CASE WHEN role = ? AND admission_pending = 0 AND removed_at = 0 AND id = source_execution_id THEN id END), "+
+			"MAX(CASE WHEN role = ? AND admission_pending = 0 AND removed_at = 0 THEN id ELSE '' END)) AS input_message_id, "+
+			"MAX(role = ? AND admission_pending = 0 AND removed_at = 0) AS has_public_reply",
+			constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleAssistant).
+		Where("conversation_id = ? AND source_execution_id IN (SELECT value FROM json_each(?))", conversationID, string(encoded)).
 		Group("source_chat_id, source_execution_id").Find(&public).Error; err != nil {
 		return nil, databaseError("active_main_work_publications", conversationID, err)
 	}
 	for _, row := range public {
 		if i, ok := bySourceExecution[[2]string{row.WorkChatID, row.ExecutionID}]; ok {
 			active[i].FromMain, active[i].InputMessageID, active[i].HasPublicReply = row.FromMain, row.InputMessageID, row.HasPublicReply
+			active[i].DefaultConversation = row.DefaultConversation
 		}
 	}
+	if err := applyMainWorkInputAnchors(db, conversationID, active); err != nil {
+		return nil, err
+	}
 	return active, nil
+}
+
+func applyMainWorkInputAnchors(db *gorm.DB, conversationID string, active []models.MainConversationActivity) error {
+	var executions []string
+	for _, work := range active {
+		if work.InputMessageID == "" && !work.FromMain {
+			executions = append(executions, work.ExecutionID)
+		}
+	}
+	if len(executions) == 0 {
+		return nil
+	}
+	encoded, _ := json.Marshal(executions)
+	var inputs []models.WorkTicketInput
+	if err := db.Select("execution_id", "work_chat_id", "main_reply_message_id").
+		Where("origin_kind = ? AND origin_id = ? AND confirmed_at IS NOT NULL AND main_reply_message_id <> ''", constants.WorkTicketOriginMain, conversationID).
+		Where("execution_id IN (SELECT value FROM json_each(?))", string(encoded)).Find(&inputs).Error; err != nil {
+		return databaseError("read_active_main_work_anchors", conversationID, err)
+	}
+	if len(inputs) == 0 {
+		return nil
+	}
+	byExecution := make(map[[2]string]string, len(inputs))
+	anchorIDs := make([]string, 0, len(inputs))
+	for _, input := range inputs {
+		byExecution[[2]string{input.WorkChatID, input.ExecutionID}] = input.MainReplyMessageID
+		anchorIDs = append(anchorIDs, input.MainReplyMessageID)
+	}
+	encoded, _ = json.Marshal(anchorIDs)
+	var anchors []models.MainConversationMessage
+	if err := db.Select("id", "source_chat_id", "default_conversation", "removed_at").
+		Where("conversation_id = ? AND role = ? AND admission_pending = 0", conversationID, constants.MessageRoleUser).
+		Where("id IN (SELECT value FROM json_each(?))", string(encoded)).Find(&anchors).Error; err != nil {
+		return databaseError("read_active_main_work_anchor_messages", conversationID, err)
+	}
+	byID := make(map[string]models.MainConversationMessage, len(anchors))
+	for _, row := range anchors {
+		byID[row.ID] = row
+	}
+	for i := range active {
+		work := &active[i]
+		row := byID[byExecution[[2]string{work.WorkChatID, work.ExecutionID}]]
+		if row.ID == "" || row.SourceChatID != work.WorkChatID {
+			continue
+		}
+		work.DefaultConversation = row.DefaultConversation
+		if row.RemovedAt == 0 {
+			work.InputMessageID = row.ID
+		}
+	}
+	return nil
 }
 
 // activeMainWork 一次读取当前范围内活动的来源；尚未物化或已结束的工作不形成状态。
@@ -97,10 +155,10 @@ func activeMainWork(db *gorm.DB, conversationIDs []string) (map[string][]models.
 	return result, nil
 }
 
-// mainWorkCounts 为侧栏提供正在运行的来源数，待答请求通过看板的统一查询统计。
+// mainWorkCounts 为侧栏提供正在运行的来源数和待交接工作，待答请求由看板统一统计。
 func mainWorkCounts(db *gorm.DB, subjects []string) (map[string]MainConversationSubjectActivity, error) {
 	var convs []models.MainConversation
-	if err := db.Select("id", "subject_id", "subject_type").Where("subject_type IN ? AND subject_id IN ?", []string{"waker", "team"}, subjects).Find(&convs).Error; err != nil {
+	if err := db.Select("id", "subject_id", "subject_type").Where("subject_type IN ? AND subject_id IN ? AND scope_id = ''", []string{"waker", "team"}, subjects).Find(&convs).Error; err != nil {
 		return nil, databaseError("main_work_subjects", "", err)
 	}
 	ids := make([]string, 0, len(convs))
@@ -111,16 +169,28 @@ func mainWorkCounts(db *gorm.DB, subjects []string) (map[string]MainConversation
 	if err != nil {
 		return nil, err
 	}
-	var queued []string
+	pending := make(map[string]bool, len(ids))
 	if len(ids) != 0 {
+		var queued []string
 		if err := db.Model(&models.MainConversationInput{}).Where("conversation_id IN ?", ids).
 			Where(openMainInputs).Distinct("conversation_id").Pluck("conversation_id", &queued).Error; err != nil {
 			return nil, databaseError("main_work_pending_inputs", "", err)
 		}
-	}
-	pending := make(map[string]bool, len(queued))
-	for _, id := range queued {
-		pending[id] = true
+		for _, id := range queued {
+			pending[id] = true
+		}
+		delegations := db.Model(&models.WorkTicket{}).Select("1").
+			Where("work_chat_id = main_conversation_work.work_chat_id AND owner_waker_id = main_conversation_work.waker_id").
+			Where("(parent_ticket_id <> '' AND current_execution_id = '' AND status = ?) OR (awaiting_delegation_returns AND status = ?)",
+				constants.WorkTicketStatusActive, constants.WorkTicketStatusWaiting)
+		var pendingDelegations []string
+		if err := db.Model(&models.MainConversationWork{}).Where("conversation_id IN ? AND EXISTS (?)", ids, delegations).
+			Distinct("conversation_id").Pluck("conversation_id", &pendingDelegations).Error; err != nil {
+			return nil, databaseError("main_work_pending_delegations", "", err)
+		}
+		for _, id := range pendingDelegations {
+			pending[id] = true
+		}
 	}
 	counts := make(map[string]MainConversationSubjectActivity, len(convs))
 	for _, conv := range convs {

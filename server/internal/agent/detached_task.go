@@ -57,6 +57,8 @@ type TextRequest struct {
 	Messages []TextMessage
 	// Settings passes native options explicitly specified by the caller.
 	Settings []SessionSetting
+	// RestrictedTools grants one verified system bridge to a private, one-shot invocation.
+	RestrictedTools *RestrictedTextTools
 	// Selection specifies reasoning options.
 	Selection *TurnSelection
 	// UsageSource records the invocation's business source.
@@ -65,6 +67,14 @@ type TextRequest struct {
 	MaxTokens int
 	// Temperature is reported as an unsupported generation limit when nonzero.
 	Temperature float64
+}
+
+// RestrictedTextTools serves a single authorized system tool bridge in a private turn.
+type RestrictedTextTools struct {
+	// AcquireResources materializes the bridge into the isolated native launch.
+	AcquireResources func(context.Context, ResourceSelection) (ResourceLease, error)
+	// Approve permits only explicitly named bridge tools for the admitted invocation.
+	Approve func(context.Context, AgentScope, AgentApproval) (string, error)
 }
 
 // TextTimings measures phases of a detached generation using the host's monotonic clock.
@@ -114,7 +124,7 @@ func SupportsDetachedPolicy(provider string) bool {
 
 // SupportsContinuedText reports whether detached restrictions can be preserved across native resume.
 func SupportsContinuedText(provider string) bool {
-	return provider == constants.RuntimeIDCodex || SupportsDetachedPolicy(provider)
+	return provider == constants.RuntimeIDCodex || provider == constants.RuntimeIDCursor || SupportsDetachedPolicy(provider)
 }
 
 // GenerateText runs detached generation through the regular Turn lifecycle.
@@ -138,9 +148,12 @@ func (l *ThreadLifecycle) GenerateText(ctx context.Context, request TextRequest)
 	provider := request.Connection.Account.Provider
 	resources := request.Connection.Resources
 	continuedText := request.ConversationKey != ""
+	restricted := request.RestrictedTools
 	if resources.Skills != nil || len(resources.Plugins) != 0 || len(resources.ConnectorIDs) != 0 ||
 		!SupportsProvider(provider) || (!request.Ephemeral && !continuedText && !SupportsDetachedPolicy(provider)) ||
-		continuedText && (request.Ephemeral || !SupportsContinuedText(provider)) {
+		continuedText && (request.Ephemeral || !SupportsContinuedText(provider)) ||
+		restricted != nil && (!request.Ephemeral || !SupportsDetachedPolicy(provider) || request.BeforeSubmit == nil ||
+			restricted.AcquireResources == nil || restricted.Approve == nil) {
 		return result, status_error.RuntimePolicyUnsupported
 	}
 	source := request.UsageSource
@@ -150,7 +163,11 @@ func (l *ThreadLifecycle) GenerateText(ctx context.Context, request TextRequest)
 	input.UsageSource = source
 	input.UsageWakerID = request.UsageWakerID
 	launch := &request.Connection.Launch
-	launch.RequireNoTools = SupportsDetachedPolicy(provider)
+	launch.RequireNoTools = SupportsDetachedPolicy(provider) && restricted == nil
+	if restricted != nil {
+		launch.RequireVerifiedMCP = true
+		launch.Claude = ClaudeLaunch{Tools: []string{}, SettingSources: []string{}}
+	}
 	var mode string
 	lifecycle := l
 	var privateStore *ephemeralTextStore
@@ -167,7 +184,7 @@ func (l *ThreadLifecycle) GenerateText(ctx context.Context, request TextRequest)
 		if request.Ephemeral && provider != constants.RuntimeIDCodex && !launch.usesEphemeralClaude(provider) {
 			result.Limitations = append(result.Limitations, "native_history_not_disabled")
 		}
-		if !launch.RequireNoTools {
+		if !launch.RequireNoTools && restricted == nil {
 			result.Limitations = append(result.Limitations, "native_tools_not_disabled")
 			rule := "Use only the supplied text. Return the requested output without tools, file access, or network access."
 			if instructions != nil {
@@ -188,6 +205,17 @@ func (l *ThreadLifecycle) GenerateText(ctx context.Context, request TextRequest)
 		}
 	}
 	ports := TurnPorts{}
+	if restricted != nil {
+		ports.AcquireResources = func(ctx context.Context, selection ResourceSelection) (ResourceLease, error) {
+			lease, err := restricted.AcquireResources(ctx, selection)
+			if err == nil && (len(lease.MCPServers) != 1 || lease.MCPServers[0].Name != constants.AgentCLIMCPServerName ||
+				lease.MCPServers[0].Transport != "stdio" || len(lease.NativePlugins) != 0 || len(lease.Environment) != 0 || lease.Skills != nil) {
+				err = status_error.RuntimePolicyUnsupported
+			}
+			return lease, err
+		}
+		ports.Approve = restricted.Approve
+	}
 	if request.BeforeSubmit != nil && !continuedText {
 		ports.Authorize = func(ctx context.Context, _ TurnAdmission, _ CommitReceipt) (func(), error) {
 			return nil, request.BeforeSubmit(ctx)
@@ -259,7 +287,7 @@ func (l *ThreadLifecycle) GenerateText(ctx context.Context, request TextRequest)
 	if err = turnExecutionError(result.Turn); err != nil {
 		return result, err
 	}
-	if outcome != nil && outcome.FinalMessage != nil {
+	if outcome != nil && (outcome.FinalMessage != nil || restricted != nil) {
 		return result, nil
 	}
 	if outcome != nil && privateStore != nil {

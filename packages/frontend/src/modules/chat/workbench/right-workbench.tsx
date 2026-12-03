@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEventHandler,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -19,6 +20,7 @@ import {
   PanelRight,
   Plus,
   TerminalSquare,
+  type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -89,6 +91,7 @@ const SideChatWorkbenchView = lazy(async () => ({
 export type WorkbenchContentTab = {
   contentId: string;
   title: string;
+  icon?: LucideIcon;
   content:
     | ReactNode
     | ((active: boolean, context?: { scopeKey: string }) => ReactNode);
@@ -98,6 +101,8 @@ type RightWorkbenchProps = {
   parentBusy: boolean;
   chatHistory?: ReactNode;
   contentTab?: WorkbenchContentTab;
+  additionalContentTab?: WorkbenchContentTab;
+  onAdditionalContentClosed?: () => void;
   displayWidth?: number;
   animateLayout?: boolean;
   onAddCodeReference?: (reference: ChatCodeReference) => void;
@@ -118,12 +123,17 @@ type RightWorkbenchProps = {
     "active" | "file" | "onSelectFile"
   >;
   changesProps?: Omit<ScopedGitChangesProps, "active" | "onOpenFile">;
+  dismissLabel?: string;
+  onHeaderKeyDown?: KeyboardEventHandler<HTMLElement>;
+  side?: "left" | "right";
   visible: boolean;
 };
 
 export function RightWorkbench({
   chatHistory,
   contentTab,
+  additionalContentTab,
+  onAdditionalContentClosed,
   displayWidth,
   animateLayout = false,
   onAddCodeReference,
@@ -142,27 +152,32 @@ export function RightWorkbench({
   workspaceDirectory,
   fileWorkspaceProps,
   changesProps,
+  dismissLabel,
+  onHeaderKeyDown,
+  side,
   visible,
 }: RightWorkbenchProps) {
   const { t } = useTranslation("chat");
+  const closeLabel = dismissLabel ?? t("closeRightPanel");
   const chromeAccessoryTarget = useSceneChromeAccessoryTarget();
   const setChromeAccessoryWidth = useSceneChromeAccessoryWidthSetter();
   const { snapshot, getSnapshot, retainScope, dispatch } =
     useWorkbench(scopeKey);
+  const panelSide = side ?? snapshot.side;
   useLayoutEffect(() => {
     if (!setChromeAccessoryWidth || !visible) return;
     setChromeAccessoryWidth(
       scopeKey,
       displayWidth ?? snapshot.width,
       snapshot.fullscreen,
-      snapshot.side,
+      panelSide,
     );
     return () => setChromeAccessoryWidth(scopeKey, null);
   }, [
     scopeKey,
     setChromeAccessoryWidth,
     snapshot.fullscreen,
-    snapshot.side,
+    panelSide,
     snapshot.width,
     displayWidth,
     visible,
@@ -212,6 +227,10 @@ export function RightWorkbench({
     if (tab.kind === "files")
       workbenchDocumentBuffers.discardPrefix(`${draftKey}:file:`);
     dispatch({ type: "close", tabId: tab.id });
+    if (tab.contentId === additionalContentTab?.contentId) {
+      onAdditionalContentClosed?.();
+      return;
+    }
     if (current.tabs.length === 1 && scopeRef.current === scopeKey) onEmpty();
   };
   const closeTabs = (
@@ -412,6 +431,8 @@ export function RightWorkbench({
       scopeKey={scopeKey}
       pane={pane}
       tabs={snapshot.tabs}
+      contentTab={contentTab}
+      additionalContentTab={additionalContentTab}
       draggedTabId={draggedTabId}
       onClose={(tab) => closeTabs([tab])}
       onCloseOthers={(tab) => {
@@ -509,6 +530,7 @@ export function RightWorkbench({
       )}
       data-workbench-chrome
       data-workbench-layout-motion={animateLayout || undefined}
+      onKeyDown={onHeaderKeyDown}
     >
       {chromePanes.map(({ pane, left, width }, index) => (
         <div
@@ -519,9 +541,7 @@ export function RightWorkbench({
             left: `${left}%`,
             width: `${width}%`,
             ...(index === chromePanes.length - 1
-              ? {
-                  paddingRight: "calc(2 * var(--spacing-control-md) + 12px)",
-                }
+              ? { paddingRight: "calc(2 * var(--spacing-control-md) + 12px)" }
               : {}),
           }}
         >
@@ -562,10 +582,10 @@ export function RightWorkbench({
           {snapshot.fullscreen ? <Minimize2 /> : <Maximize2 />}
         </Button>
         <Button
-          aria-label={t("closeRightPanel")}
+          aria-label={closeLabel}
           onClick={onDismiss}
           size="icon"
-          title={t("closeRightPanel")}
+          title={closeLabel}
           type="button"
           variant="ghost"
         >
@@ -589,10 +609,15 @@ export function RightWorkbench({
             title={tab.title}
           />
         );
-      if (tab.contentId !== contentTab?.contentId) return null;
-      return typeof contentTab.content === "function"
-        ? contentTab.content(active && visible, { scopeKey })
-        : contentTab.content;
+      const panel =
+        tab.contentId === contentTab?.contentId
+          ? contentTab
+          : tab.contentId === additionalContentTab?.contentId
+            ? additionalContentTab
+            : undefined;
+      return typeof panel?.content === "function"
+        ? panel.content(active && visible, { scopeKey })
+        : panel?.content;
     }
     if (tab.kind === "files") {
       const fileSource = tab.fileSource ?? fileWorkspaceProps?.fileSource;
@@ -784,7 +809,7 @@ export function RightWorkbench({
       className={cn(
         "border-shell-separator bg-surface-scene flex h-full min-h-0 w-full flex-col",
         !snapshot.fullscreen &&
-          (snapshot.side === "left" ? "border-r" : "border-l"),
+          (panelSide === "left" ? "border-r" : "border-l"),
       )}
       data-right-workbench
     >

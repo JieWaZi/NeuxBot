@@ -29,6 +29,20 @@ type Waker struct {
 	Bio string `gorm:"column:bio;type:text;not null;default:''" json:"bio"`
 	// DefaultModel 是此伙伴为新对话选定的模型；缺省跟随全局默认。
 	DefaultModel *WakerDefaultModel `gorm:"column:default_model;type:text;serializer:json" json:"defaultModel,omitempty"`
+	// DelegationModels 保存受托工作使用的各难度模型；空档位继承伙伴默认模型。
+	DelegationModels *WakerDelegationModels `gorm:"type:text;serializer:json" json:"delegationModels,omitempty"`
+	// DefaultPermissionLevel 是新伙伴会话采用的默认执行权限。
+	DefaultPermissionLevel constants.PermissionLevel `gorm:"size:24;not null;default:''" json:"defaultPermissionLevel,omitempty"`
+	// BusyInputMode 控制伙伴主会话在忙碌时沿用默认行为、排队或引导。
+	BusyInputMode string `gorm:"size:8;not null;default:''" json:"busyInputMode,omitempty"`
+	// AutoRenewDefaultConversation 允许默认会话在历史过长后自动接力。
+	AutoRenewDefaultConversation bool `gorm:"not null;default:false" json:"autoRenewDefaultConversation,omitempty"`
+	// PlanBeforeLongWork 要求长任务派发前先把执行计划写入主会话。
+	PlanBeforeLongWork bool `gorm:"not null;default:false" json:"planBeforeLongWork,omitempty"`
+	// BuiltinMemoryDisabled 关闭内置记忆的运行时使用，旧伙伴默认开启。
+	BuiltinMemoryDisabled bool `gorm:"not null;default:false" json:"builtinMemoryDisabled,omitempty"`
+	// WorkspaceDirectory 是详情查询展示的伙伴空间目录。
+	WorkspaceDirectory string `gorm:"-" json:"workspaceDirectory,omitempty"`
 	// OnboardingStatus 是伙伴建档状态；旧伙伴保持空值。
 	OnboardingStatus constants.WakerOnboardingStatus `gorm:"column:onboarding_status;type:varchar(16);not null;default:''" json:"onboardingStatus,omitempty"`
 	// OnboardingChatID 是唯一允许建档的普通 Chat 身份，先于接纳首轮保存。
@@ -79,10 +93,41 @@ type WakerDefaultModel struct {
 	Reasoning string `json:"reasoning,omitempty" validate:"max=80"`
 }
 
+// WakerDelegationModels 保存伙伴的三个委派模型档位。
+type WakerDelegationModels struct {
+	// 简单任务
+	Simple *WakerDefaultModel `json:"simple,omitempty"`
+	// 复杂任务
+	Complex *WakerDefaultModel `json:"complex,omitempty"`
+	// 极难任务
+	Extreme *WakerDefaultModel `json:"extreme,omitempty"`
+}
+
+// EffectiveDelegationModel 读取相应档位，空档位继承伙伴默认模型。
+func (w Waker) EffectiveDelegationModel(difficulty string) *WakerDefaultModel {
+	if w.DelegationModels != nil {
+		var model *WakerDefaultModel
+		switch difficulty {
+		case "simple":
+			model = w.DelegationModels.Simple
+		case "complex":
+			model = w.DelegationModels.Complex
+		case "extreme":
+			model = w.DelegationModels.Extreme
+		}
+		if model != nil {
+			return model
+		}
+	}
+	return w.DefaultModel
+}
+
 // WakerOnboardingInterview 定位用户填写的结构化建档问答。
 type WakerOnboardingInterview struct {
 	// ID 是问答的稳定标识。
 	ID string `json:"id"`
 	// ExecutionID 是问答所属的原执行。
 	ExecutionID string `json:"executionId"`
+	// ChatID 保留问答最初所在的 Chat，旧记录缺省使用伙伴当前的建档来源。
+	ChatID string `json:"chatId,omitempty"`
 }

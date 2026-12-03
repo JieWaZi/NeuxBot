@@ -3,43 +3,53 @@ package controllers
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/shrewx/ginx/pkg/dbhelper"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-// ProjectController 定义伙伴项目及其目录关联的持久化操作。
+// ProjectController 定义工作区项目、目录和伙伴选用关系的持久化操作。
 type ProjectController interface {
 	// Create 创建项目主体。
 	Create(ctx context.Context, project models.Project) error
 	// Get 按标识返回项目主体。
 	Get(ctx context.Context, id string) (models.Project, error)
-	// ListByWaker 按名称或简介搜索并分页返回伙伴拥有的项目。
-	ListByWaker(ctx context.Context, wakerID string, search string, limit int, offset int) ([]models.Project, error)
-	// CountByWaker 返回伙伴范围内符合搜索条件的项目数量。
-	CountByWaker(ctx context.Context, wakerID string, search string) (int64, error)
+	// List 按名称或简介搜索并分页返回工作区项目。
+	List(ctx context.Context, search string, ids []string, limit int, offset int) ([]models.Project, error)
+	// Count 返回工作区内符合搜索条件的项目数量。
+	Count(ctx context.Context, search string, ids []string) (int64, error)
+	// ListSelected 按名称分页读取指定伙伴显式选用的项目。
+	ListSelected(ctx context.Context, wakerID, search string, ids []string, limit, offset int) ([]models.Project, error)
+	// CountSelected 返回指定伙伴符合筛选条件的已选项目数。
+	CountSelected(ctx context.Context, wakerID, search string, ids []string) (int64, error)
+	// SelectedIDs 返回给定的项目中指定伙伴已经选用的标识。
+	SelectedIDs(ctx context.Context, wakerID string, ids []string) ([]string, error)
+	// SetSelected 设置指定伙伴和项目的选用关系。
+	SetSelected(ctx context.Context, wakerID, projectID string, selected bool) error
 	// Update 更新项目可编辑配置。
 	Update(ctx context.Context, project models.Project) error
 	// ListDirectories 按配置顺序返回项目目录及其项目级配置。
 	ListDirectories(ctx context.Context, projectID string) ([]models.ProjectDirectory, error)
+	// ListDirectoriesByProject 批量读取指定项目的有序目录及配置。
+	ListDirectoriesByProject(ctx context.Context, projectIDs []string) (map[string][]models.ProjectDirectory, error)
 	// ReplaceDirectories 完整替换项目的有序目录关联及其配置。
 	ReplaceDirectories(ctx context.Context, projectID string, directories []models.ProjectDirectory) error
-	// Delete 删除项目及其目录关联配置。
+	// Delete 删除项目、目录关联和伙伴选用关系。
 	Delete(ctx context.Context, id string) error
-	// DeleteByWaker 删除伙伴拥有的全部项目及目录关联配置。
-	DeleteByWaker(ctx context.Context, wakerID string) error
 }
 
-// projectController 使用 GORM 实现伙伴项目持久化。
+// projectController 使用 GORM 实现工作区项目持久化。
 type projectController struct {
 	// db 是未进入事务时使用的默认数据库连接。
 	db *gorm.DB
 }
 
-// NewProjectController 创建伙伴项目 Repository Controller。
+// NewProjectController 创建工作区项目 Repository Controller。
 func NewProjectController(db *gorm.DB) ProjectController {
 	return &projectController{db: db}
 }
@@ -71,40 +81,88 @@ func (c *projectController) Get(ctx context.Context, id string) (models.Project,
 	return models.Project{}, databaseError("get_project", "project_id="+id, err)
 }
 
-// ListByWaker 按名称或简介搜索并分页返回伙伴拥有的项目。
-func (c *projectController) ListByWaker(
+// List 按名称或简介搜索并分页返回工作区项目。
+func (c *projectController) List(
 	ctx context.Context,
-	wakerID string,
 	search string,
+	ids []string,
 	limit int,
 	offset int,
 ) ([]models.Project, error) {
+	return c.list(controllerDB(ctx, c.db), search, ids, limit, offset)
+}
+
+func (c *projectController) ListSelected(ctx context.Context, wakerID, search string, ids []string, limit, offset int) ([]models.Project, error) {
+	return c.list(selectedProjectQuery(controllerDB(ctx, c.db), wakerID), search, ids, limit, offset)
+}
+
+func (c *projectController) list(db *gorm.DB, search string, ids []string, limit, offset int) ([]models.Project, error) {
 	var projects []models.Project
-	err := controllerDB(ctx, c.db).
-		Where("waker_id = ?", wakerID).
-		Scopes(projectSearch(search)).
-		Order("updated_at DESC, id ASC").
+	err := db.
+		Scopes(projectSearch(search, ids)).
+		Order("name COLLATE NOCASE ASC, id ASC").
 		Limit(limit).
 		Offset(offset).
 		Find(&projects).Error
 	if err != nil {
-		return nil, databaseError("list_projects", "waker_id="+wakerID, err)
+		return nil, databaseError("list_projects", "", err)
 	}
 	return projects, nil
 }
 
-// CountByWaker 返回伙伴范围内符合搜索条件的项目数量。
-func (c *projectController) CountByWaker(ctx context.Context, wakerID string, search string) (int64, error) {
+// Count 返回工作区内符合搜索条件的项目数量。
+func (c *projectController) Count(ctx context.Context, search string, ids []string) (int64, error) {
+	return c.count(controllerDB(ctx, c.db), search, ids)
+}
+
+func (c *projectController) CountSelected(ctx context.Context, wakerID, search string, ids []string) (int64, error) {
+	return c.count(selectedProjectQuery(controllerDB(ctx, c.db), wakerID), search, ids)
+}
+
+func (c *projectController) count(db *gorm.DB, search string, ids []string) (int64, error) {
 	var count int64
-	err := controllerDB(ctx, c.db).
+	err := db.
 		Model(&models.Project{}).
-		Where("waker_id = ?", wakerID).
-		Scopes(projectSearch(search)).
+		Scopes(projectSearch(search, ids)).
 		Count(&count).Error
 	if err != nil {
-		return 0, databaseError("count_projects", "waker_id="+wakerID, err)
+		return 0, databaseError("count_projects", "", err)
 	}
 	return count, nil
+}
+
+func selectedProjectQuery(db *gorm.DB, wakerID string) *gorm.DB {
+	selections := db.Session(&gorm.Session{}).Model(&models.PartnerProjectSelection{}).
+		Select("project_id").Where("waker_id = ?", wakerID)
+	return db.Where("id IN (?)", selections)
+}
+
+func (c *projectController) SelectedIDs(ctx context.Context, wakerID string, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var selectedIDs []string
+	err := controllerDB(ctx, c.db).Model(&models.PartnerProjectSelection{}).
+		Where("waker_id = ? AND project_id IN ?", wakerID, ids).Pluck("project_id", &selectedIDs).Error
+	if err != nil {
+		return nil, databaseError("list_partner_project_selections", "waker_id="+wakerID, err)
+	}
+	return selectedIDs, nil
+}
+
+func (c *projectController) SetSelected(ctx context.Context, wakerID, projectID string, selected bool) error {
+	db := controllerDB(ctx, c.db)
+	var err error
+	if selected {
+		selection := models.PartnerProjectSelection{WakerID: wakerID, ProjectID: projectID}
+		err = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&selection).Error
+	} else {
+		err = db.Where("waker_id = ? AND project_id = ?", wakerID, projectID).Delete(&models.PartnerProjectSelection{}).Error
+	}
+	if err != nil {
+		return databaseError("set_partner_project_selection", "waker_id="+wakerID+" project_id="+projectID, err)
+	}
+	return nil
 }
 
 // Update 更新项目可编辑配置。
@@ -114,6 +172,7 @@ func (c *projectController) Update(ctx context.Context, project models.Project) 
 		Where("id = ?", project.ID).
 		Updates(map[string]any{
 			"name":       project.Name,
+			"shared":     project.Shared,
 			"brief":      project.Brief,
 			"updated_at": project.UpdatedAt,
 		})
@@ -131,11 +190,23 @@ func (c *projectController) ListDirectories(
 	ctx context.Context,
 	projectID string,
 ) ([]models.ProjectDirectory, error) {
+	directories, err := c.ListDirectoriesByProject(ctx, []string{projectID})
+	return directories[projectID], err
+}
+
+// ListDirectoriesByProject 先批量读取关系，再补齐对应的真实目录索引。
+func (c *projectController) ListDirectoriesByProject(
+	ctx context.Context,
+	projectIDs []string,
+) (map[string][]models.ProjectDirectory, error) {
 	db := controllerDB(ctx, c.db)
-	var bindings []models.ProjectSourceBinding
-	if err := db.Where("project_id = ?", projectID).Order("position ASC").Find(&bindings).Error; err != nil {
-		return nil, databaseError("list_project_directories", projectID, err)
+	bindings, err := readRelatedRows[models.ProjectSourceBinding](db, "project_id", "*", projectIDs)
+	if err != nil {
+		return nil, err
 	}
+	slices.SortStableFunc(bindings, func(a, b models.ProjectSourceBinding) int {
+		return a.Position - b.Position
+	})
 	ids := make([]string, 0, len(bindings))
 	for _, binding := range bindings {
 		ids = append(ids, binding.ProjectSourceID)
@@ -148,10 +219,10 @@ func (c *projectController) ListDirectories(
 	for _, source := range sources {
 		byID[source.ID] = source
 	}
-	directories := make([]models.ProjectDirectory, 0, len(bindings))
+	directories := make(map[string][]models.ProjectDirectory, len(projectIDs))
 	for _, binding := range bindings {
 		if source, ok := byID[binding.ProjectSourceID]; ok {
-			directories = append(directories, models.ProjectDirectory{Source: source, LoadInstructions: binding.LoadInstructions, IsDefault: binding.IsDefault})
+			directories[binding.ProjectID] = append(directories[binding.ProjectID], models.ProjectDirectory{Source: source, LoadInstructions: binding.LoadInstructions, IsDefault: binding.IsDefault})
 		}
 	}
 	return directories, nil
@@ -198,9 +269,12 @@ func (c *projectController) ReplaceDirectories(
 	return nil
 }
 
-// Delete 删除项目及其目录关联配置。
+// Delete 删除项目、目录关联和伙伴选用关系。
 func (c *projectController) Delete(ctx context.Context, id string) error {
 	db := controllerDB(ctx, c.db)
+	if err := db.Where("project_id = ?", id).Delete(&models.PartnerProjectSelection{}).Error; err != nil {
+		return databaseError("delete_project_selections", "project_id="+id, err)
+	}
 	if err := db.Where("project_id = ?", id).Delete(&models.ProjectSourceBinding{}).Error; err != nil {
 		return databaseError("delete_project_source_bindings", "project_id="+id, err)
 	}
@@ -210,28 +284,13 @@ func (c *projectController) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// DeleteByWaker 删除伙伴拥有的全部项目及目录关联配置。
-func (c *projectController) DeleteByWaker(ctx context.Context, wakerID string) error {
-	db := controllerDB(ctx, c.db)
-	var projectIDs []string
-	if err := db.Model(&models.Project{}).Where("waker_id = ?", wakerID).Pluck("id", &projectIDs).Error; err != nil {
-		return databaseError("list_waker_projects_for_delete", "waker_id="+wakerID, err)
-	}
-	if len(projectIDs) > 0 {
-		if err := db.Where("project_id IN ?", projectIDs).Delete(&models.ProjectSourceBinding{}).Error; err != nil {
-			return databaseError("delete_waker_project_source_bindings", "waker_id="+wakerID, err)
-		}
-	}
-	if err := db.Where("waker_id = ?", wakerID).Delete(&models.Project{}).Error; err != nil {
-		return databaseError("delete_waker_projects", "waker_id="+wakerID, err)
-	}
-	return nil
-}
-
 // projectSearch 按名称或简介进行字面子串查询，避免通配符扩大匹配。
-func projectSearch(search string) func(*gorm.DB) *gorm.DB {
+func projectSearch(search string, ids []string) func(*gorm.DB) *gorm.DB {
 	search = strings.ToLower(strings.TrimSpace(search))
 	return func(db *gorm.DB) *gorm.DB {
+		if len(ids) > 0 {
+			db = db.Where("id IN ?", ids)
+		}
 		if search == "" {
 			return db
 		}

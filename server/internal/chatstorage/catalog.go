@@ -1,10 +1,10 @@
 package chatstorage
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
@@ -18,6 +18,20 @@ type LogAddress struct {
 	// LogPath 是 JSONL 权威日志文件路径。
 	LogPath string
 }
+
+// LogReadError 保留日志读失败的实际归属和稳定业务错误。
+type LogReadError struct {
+	// ChatID 标识发生故障的公开 Chat，共享原生日志的该字段为空。
+	ChatID string
+	// Cause 保存原始状态错误。
+	Cause error
+}
+
+// Error 返回原稳定状态的错误表示。
+func (e *LogReadError) Error() string { return e.Cause.Error() }
+
+// Unwrap 保留状态错误的匹配与展示。
+func (e *LogReadError) Unwrap() error { return e.Cause }
 
 // Catalog 只维护 Chat ID 到 Conversation 日志地址的映射，团队归属读取原创建事实。
 type Catalog struct {
@@ -118,27 +132,12 @@ func (c *Catalog) discoverAggregateRoot(root string) error {
 		if !entry.IsDir() || !safeSegment(entry.Name()) {
 			continue
 		}
-		logRoot := filepath.Join(root, entry.Name(), logDirectoryName)
-		logs, readErr := os.ReadDir(logRoot)
-		if os.IsNotExist(readErr) {
-			continue
+		address, err := c.address(entry.Name())
+		if err != nil {
+			return err
 		}
-		if readErr != nil {
-			logx.Errorf("scan aggregate chat logs failed: root=%s error=%v", logRoot, readErr)
-			return status_error.ChatLogError
-		}
-		for _, logEntry := range logs {
-			if logEntry.IsDir() || filepath.Ext(logEntry.Name()) != ".jsonl" {
-				continue
-			}
-			chatID := strings.TrimSuffix(logEntry.Name(), ".jsonl")
-			if !safeSegment(chatID) || chatID != entry.Name() {
-				continue
-			}
-			address, err := c.address(chatID)
-			if err != nil {
-				return err
-			}
+		// 保留不可读的日志地址，交给 Chat 恢复逐个诊断。
+		if _, err := os.Stat(address.LogPath); !errors.Is(err, os.ErrNotExist) {
 			c.Remember(address)
 		}
 	}

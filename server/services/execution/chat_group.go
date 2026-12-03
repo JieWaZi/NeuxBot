@@ -109,6 +109,11 @@ func (m *service) PrepareChatGroup(
 	if !slices.Contains(resolved.additionalDirectories, sharedDirectory) {
 		resolved.additionalDirectories = append(resolved.additionalDirectories, sharedDirectory)
 	}
+	for _, directory := range intent.Scope.AdditionalWorkingDirectories {
+		if !slices.Contains(resolved.additionalDirectories, directory) {
+			resolved.additionalDirectories = append(resolved.additionalDirectories, directory)
+		}
+	}
 	plannedChatIDs := make([]string, 0, len(intent.Members))
 	for _, member := range intent.Members {
 		plannedChatIDs = append(plannedChatIDs, member.ChatID)

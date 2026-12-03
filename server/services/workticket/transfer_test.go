@@ -259,7 +259,7 @@ func TestTransferKeepsDirectReturnsAndDoesNotUnblockEarly(t *testing.T) {
 	secondChild = admit(t, service, workticket.Admission{Address: secondInput.Target, TicketID: secondChild.Ticket.ID,
 		WorkChatID: secondChild.WorkChatID, MessageID: answer.ID, SourceMessageID: "child-answer", ExecutionID: answer.ID,
 		SubmissionID: answer.ID, SubmissionHash: "child-answer", OwnerKind: secondInput.OwnerKind, OwnerID: secondInput.OwnerID,
-		OwnerWakerID: secondInput.OwnerWakerID, PermissionLevel: constants.PermissionLevelAuto,
+		OwnerWakerID: secondInput.OwnerWakerID, PermissionLevel: secondChild.Ticket.PermissionLevel,
 		ResumeAfterExecutionID: secondChild.ExecutionID, DelegationReplyID: answer.ID})
 	if _, err := service.Report(ctx, secondChild, result, nil); err != nil {
 		t.Fatalf("second child lost its original return: %v", err)

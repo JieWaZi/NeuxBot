@@ -139,7 +139,7 @@ func publishAutomaticTaskReport(ctx context.Context, run models.AutomaticRun, co
 	}
 	var message models.MainConversationMessage
 	var err error
-	if run.Source == constants.AutomaticRunSourceEvent && run.Configuration.Event != nil && run.Configuration.Event.TrackDiscussion && kind == "waker" {
+	if run.Source == constants.AutomaticRunSourceEvent && run.Configuration.Event != nil && run.Configuration.Event.TrackDiscussion && run.ThreadID == "" {
 		// A fallback run keeps the default standalone report if the original work was unavailable.
 		if _, sourceErr := MainConversationService.Source(ctx, kind, subject, run.ChatID); sourceErr == nil {
 			message, err = MainConversationService.PublishTrackedEventReport(ctx, run, content)

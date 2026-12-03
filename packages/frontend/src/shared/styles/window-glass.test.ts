@@ -27,6 +27,14 @@ describe("透明窗口表面", () => {
       const floatingRule = rules.find((match) =>
         match[1]?.includes('[role="dialog"]'),
       );
+      const mainTabs = rules.find((match) =>
+        match[1]
+          ?.replace(/\s+/g, " ")
+          .trim()
+          .endsWith(
+            ':root[data-window-transparent="true"] .app-content-header .shell-header-tab-list',
+          ),
+      );
       expect(rootRule).toBeDefined();
       expect(windowRule).toBeDefined();
       expect(floatingRule?.[1]).toContain('[role="listbox"]');
@@ -67,6 +75,12 @@ describe("透明窗口表面", () => {
       const frameAlpha = resolveColor("--shell-surface-frame", window).a;
       const sidebarAlpha = resolveColor("--window-glass-sidebar", window).a;
       const contentAlpha = resolveColor("--window-glass-card", window).a;
+      expect(
+        resolveColor("--scene-tab-fill", {
+          ...window,
+          ...declarations(mainTabs?.[2] ?? ""),
+        }),
+      ).toEqual(resolveColor("--window-glass-card", window));
       expect(1 - (1 - frameAlpha) * (1 - sidebarAlpha)).toBeCloseTo(0.312);
       expect(1 - (1 - frameAlpha) * (1 - contentAlpha)).toBeCloseTo(0.7936);
       expect(resolveColor("--content-primary", window)).toEqual(

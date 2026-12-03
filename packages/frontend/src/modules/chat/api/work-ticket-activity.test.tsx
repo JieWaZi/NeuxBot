@@ -21,15 +21,22 @@ vi.mock("@/shared/api/use-query-events", () => ({
   useQueryEvents: mocks.events,
 }));
 
-function renderActivity(subjectType: "waker" | "team", subjectId?: string) {
+function renderActivity(
+  subjectType: "waker" | "team",
+  subjectId?: string,
+  selection?: { conversationId: string; ticketId: string },
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return renderHook(() => useWorkTicketActivity(subjectType, subjectId), {
-    wrapper: ({ children }: PropsWithChildren) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  return renderHook(
+    () => useWorkTicketActivity(subjectType, subjectId, true, selection),
+    {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
 }
 
 afterEach(() => vi.clearAllMocks());
@@ -62,5 +69,19 @@ describe("work ticket activity", () => {
     expect(mocks.events).toHaveBeenLastCalledWith(
       expect.objectContaining({ enabled: false }),
     );
+  });
+
+  it("keeps an independent team's address on a delegation detail lookup", async () => {
+    mocks.request.mockResolvedValue([{ ticketId: "child" }]);
+    const selection = { conversationId: "b".repeat(32), ticketId: "child" };
+    const { result } = renderActivity("team", "team-1", selection);
+    await waitFor(() =>
+      expect(result.current.data).toEqual([{ ticketId: "child" }]),
+    );
+    expect(mocks.request).toHaveBeenCalledWith({
+      subjectType: "team",
+      subjectId: "team-1",
+      ...selection,
+    });
   });
 });

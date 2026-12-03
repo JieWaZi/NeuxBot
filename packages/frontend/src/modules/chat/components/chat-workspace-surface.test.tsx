@@ -112,6 +112,7 @@ function Harness({
   chatFiles = [],
   onOpenFile,
   allowTerminal = true,
+  settings = false,
 }: {
   variant?: "partner" | "team";
   isRunning?: boolean;
@@ -119,11 +120,14 @@ function Harness({
   chatFiles?: WorkspaceFile[];
   onOpenFile?: ChatWorkspaceAdapter["thread"]["onOpenFile"];
   allowTerminal?: boolean;
+  settings?: boolean;
 }) {
   const scopeKey = requestedScopeKey ?? `${variant}:surface`;
   const workspace = useSceneWorkspace(scopeKey);
   const workbench = useWorkbench(scopeKey);
-  const [panel, setPanel] = useState<ChatRightPanel | undefined>("workspace");
+  const [panel, setPanel] = useState<ChatRightPanel | undefined>(
+    settings ? undefined : "workspace",
+  );
   const adapter: ChatWorkspaceAdapter = {
     identity: {
       chatId: `${variant}-chat`,
@@ -220,6 +224,18 @@ function Harness({
       <ChatWorkspaceSurface
         activeRightPanel={panel}
         adapter={adapter}
+        settingsTab={
+          settings
+            ? {
+                contentId: "settings",
+                title: "伙伴设置",
+                content: <div>伙伴设置内容</div>,
+              }
+            : undefined
+        }
+        onOpenSettingsPanel={
+          settings ? () => setPanel({ kind: "settings", scopeKey }) : undefined
+        }
         onAddCodeReference={() => {}}
         onDismissRightPanel={() => setPanel(undefined)}
         onOpenRightPanel={() => setPanel("workspace")}
@@ -264,6 +280,66 @@ describe("ChatWorkspaceSurface right workbench", () => {
       terminalMounts: 0,
       terminalUnmounts: 0,
     });
+  });
+
+  it.each([900, 430])("容器宽度 %spx 时，设置沿用右侧工作台的布局", (width) => {
+    const measure = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, width, 800));
+    try {
+      renderHarness({ settings: true });
+      fireEvent.click(screen.getByRole("button", { name: "展开伙伴设置" }));
+      const host = screen.getByTestId("chat-right-panel-host");
+      const layout = screen.getByTestId("chat-page-layout");
+      const chat = screen.getByTestId("contract-chat-thread");
+      expect(host).toContainElement(screen.getByText("伙伴设置内容"));
+      expect(host).toHaveAttribute("aria-hidden", "false");
+      expect(layout).toHaveAttribute("data-workbench-side", "right");
+      const fullView = screen.getByRole("button", { name: "完整视图" });
+      const dismiss = screen.getByRole("button", { name: "收起伙伴设置" });
+      expect(dismiss.closest("[data-workbench-chrome]")).toBe(
+        fullView.closest("[data-workbench-chrome]"),
+      );
+      expect(fullView.nextElementSibling).toBe(dismiss);
+      expect(screen.queryByRole("button", { name: "展开伙伴设置" })).toBeNull();
+      if (width === 900) {
+        expect(host).toHaveClass("shrink-0");
+        expect(layout.style.getPropertyValue("--chat-right-panel-width")).toBe(
+          "320px",
+        );
+        expect(chat.closest("[inert]")).toBeNull();
+      } else {
+        expect(host).toHaveClass("absolute", "right-0");
+        expect(host).toContainElement(
+          screen.getByRole("button", { name: "关闭工作台" }),
+        );
+        expect(chat.closest("[inert]")).toBe(
+          chat.closest("[data-workspace-detail-split]"),
+        );
+        expect(
+          host.querySelector('[class*="--window-solid-surface-panel"]'),
+        ).not.toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "显示工作台" }));
+        expect(host).toHaveClass("absolute", "right-0");
+        expect(
+          host.querySelector('[class*="--window-solid-surface-panel"]'),
+        ).not.toBeNull();
+        expect(chat.closest("[inert]")).toBe(
+          chat.closest("[data-workspace-detail-split]"),
+        );
+      }
+      fireEvent.click(fullView);
+      expect(
+        screen.getByRole("button", { name: "退出完整视图" }).nextElementSibling,
+      ).toBe(dismiss);
+      fireEvent.click(dismiss);
+      expect(host).toHaveAttribute("aria-hidden", "true");
+      expect(
+        screen.getByRole("button", { name: "展开伙伴设置" }),
+      ).toHaveFocus();
+    } finally {
+      measure.mockRestore();
+    }
   });
 
   it("摘要附件预览沿用会话路径，不指定空间目录", async () => {

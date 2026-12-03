@@ -85,10 +85,20 @@ func TestMainConversationRouterUsesSelectedCLIInPrivateScratch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	cursorDefinition := agent.RuntimeSummary{
+		ID: "router-cursor", BaseRuntimeID: constants.RuntimeIDCursor, InstructionFileName: "AGENTS.md", SkillDirectoryName: ".cursor",
+		PrefixArgs: []string{"-test.run=^TestMainConversationRouterCursorChild$", "--"}, ConfigHome: t.TempDir(),
+	}
+	if err := RuntimeEnvironmentControllerManager.Ensure(ctx, models.RuntimeEnvironment{
+		ID: cursorDefinition.ID, RuntimeID: cursorDefinition.ID, Enabled: true,
+		Detection: agent.DetectionResult{Runtime: cursorDefinition, ResolvedBinary: executable},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	ExecutionService, err = execution.New(execution.Config{
 		Journal: routerTestJournal{}, StorageDirectory: Config.ManagedFilesDirectory,
 		Threads: AgentThreads, ResolveAccount: AIAccountService.ResolveAccount, Accounts: AIAccountService,
-		RuntimeEnvironments: RuntimeEnvironmentControllerManager, RuntimeSummaries: []agent.RuntimeSummary{definition},
+		RuntimeEnvironments: RuntimeEnvironmentControllerManager, RuntimeSummaries: []agent.RuntimeSummary{definition, cursorDefinition},
 		Wakers: controllers.NewWakerController(database.DB), Profiles: controllers.NewProfileDocumentController(database.DB),
 		Projects: controllers.NewProjectController(database.DB),
 	})
@@ -193,6 +203,147 @@ func TestMainConversationRouterUsesSelectedCLIInPrivateScratch(t *testing.T) {
 		strings.Contains(logs, "canonical-history-after-interruption") {
 		t.Fatalf("Router timing or decision reports are incomplete or contain the prompt: %s", logs)
 	}
+	AgentThreads = agent.NewThreadLifecycle(providers, reopened)
+	latestLifecycle := AgentThreads
+	t.Cleanup(func() { _ = latestLifecycle.Close(context.WithoutCancel(ctx)) })
+	t.Run("uses an advertised model when the implicit Codex model disappeared", func(t *testing.T) {
+		implicit := options
+		implicit.ConfigurationResolved = true
+		implicit.Reasoning = "high"
+		answer, err := GenerateMainConversationRoute(ctx, "implicit-model", "owner-waker", implicit,
+			"router-implicit-model-fixture", input, false, nil)
+		if err != nil || answer != decision {
+			t.Fatalf("Router did not use an advertised model for its implicit selection: answer=%q error=%v", answer, err)
+		}
+		frames, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		openedRetiredModel := false
+		for _, frame := range strings.Split(string(frames), "\n") {
+			if strings.Contains(frame, `"method":"thread/start"`) && strings.Contains(frame, "router-implicit-model-fixture") {
+				openedRetiredModel = true
+			}
+			if openedRetiredModel && strings.Contains(frame, `"method":"turn/start"`) && strings.Contains(frame, `"model":"selected-model"`) {
+				return
+			}
+		}
+		t.Fatal("expected the implicit-model fixture to send its turn using the advertised replacement")
+	})
+	t.Run("reports an unavailable explicit model without switching it", func(t *testing.T) {
+		explicit := options
+		explicit.Model = "unavailable-explicit-model"
+		_, err := GenerateMainConversationRoute(ctx, "explicit-model", "owner-waker", explicit, instruction, input, false, nil)
+		if !errors.Is(err, status_error.RuntimeModelSelectionFailed) {
+			t.Fatalf("Router must keep an explicit model rejection: %v", err)
+		}
+	})
+	t.Run("reports a native deadline as timeout", func(t *testing.T) {
+		_, err := GenerateMainConversationRoute(ctx, "native-timeout", "owner-waker", options, instruction, input, false,
+			func(context.Context) error { return context.DeadlineExceeded })
+		if !errors.Is(err, status_error.OperationTimeout) {
+			t.Fatalf("Router deadline lost its timeout status: %v", err)
+		}
+		if !strings.Contains(timingLogs.String(), "error_code=OperationTimeout") {
+			t.Fatal("Router timing did not retain the timeout status")
+		}
+	})
+	t.Run("Cursor retains and restores its private session", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cursorTrace := filepath.Join(root, "cursor-wire")
+		t.Setenv("NEUX_ROUTER_TEST_NATIVE_WIRE", cursorTrace)
+		t.Setenv("AGENT_CLI_CREDENTIAL_STORE", "file")
+		cursorOptions := execution.WorkOptions{RuntimeID: cursorDefinition.ID, PermissionLevel: constants.PermissionLevelDefault}
+		send := func(owner, payload string, forceNew bool) {
+			t.Helper()
+			if answer, err := GenerateMainConversationRoute(ctx, "cursor-conversation", owner, cursorOptions, instruction, payload, forceNew, nil); err != nil || answer != decision {
+				t.Fatalf("Cursor Router result = %q, %v", answer, err)
+			}
+		}
+		send("cursor-owner", input, false)
+		send("cursor-owner", followUp, false)
+		if err := AgentThreads.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		AgentThreads = agent.NewThreadLifecycle(providers, reopened)
+		current := AgentThreads
+		t.Cleanup(func() { _ = current.Close(context.WithoutCancel(ctx)) })
+		send("cursor-owner", `{"content":"resume-cursor","history":[{"content":"do-not-replay-cursor-history"}]}`, false)
+		send("cursor-owner", `{"content":"reset-cursor","history":[{"content":"cursor-reset-history"}]}`, true)
+		send("other-owner", `{"content":"cursor-isolated-owner","history":[{"content":"cursor-owner-history"}]}`, false)
+		wire, err := os.ReadFile(cursorTrace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := string(wire)
+		for operation, count := range map[string]int{"initialize": 4, "session/new": 3, "session/resume": 1, "session/prompt": 5} {
+			if got := strings.Count(log, `"method":"`+operation+`"`); got != count {
+				t.Fatalf("Cursor %s count = %d, want %d:\n%s", operation, got, count, log)
+			}
+		}
+		for _, history := range []string{"cold-bootstrap-history", "cursor-reset-history", "cursor-owner-history"} {
+			if !strings.Contains(log, history) {
+				t.Fatalf("new Cursor session lost bounded history %s: %s", history, log)
+			}
+		}
+		for _, forbidden := range []string{"do-not-replay-hot-history", "do-not-replay-cursor-history", "--version", "--force", "status --format", "cursor/list_available_models"} {
+			if strings.Contains(log, forbidden) {
+				t.Fatalf("unexpected Cursor Router launch or input %s: %s", forbidden, log)
+			}
+		}
+	})
+}
+
+func TestMainConversationRouterCursorChild(t *testing.T) {
+	path := os.Getenv("NEUX_ROUTER_TEST_NATIVE_WIRE")
+	if path == "" {
+		return
+	}
+	trace, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		os.Exit(2)
+	}
+	fmt.Fprintln(trace, strings.Join(os.Args, " "))
+	wire := bufio.NewScanner(os.Stdin)
+	out := json.NewEncoder(os.Stdout)
+	session := fmt.Sprintf("router-cursor-%d", os.Getpid())
+	for wire.Scan() {
+		fmt.Fprintln(trace, wire.Text())
+		var message struct {
+			// ID 是原生 RPC 请求标识。
+			ID json.RawMessage `json:"id"`
+			// Method 标识原生操作。
+			Method string `json:"method"`
+			// Params 携带恢复会话标识。
+			Params map[string]any `json:"params"`
+		}
+		if json.Unmarshal(wire.Bytes(), &message) != nil {
+			os.Exit(3)
+		}
+		result := map[string]any{}
+		switch message.Method {
+		case "initialize":
+			result["protocolVersion"] = 1
+			result["agentCapabilities"] = map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}, "close": map[string]any{}}}
+		case "session/resume":
+			session, _ = message.Params["sessionId"].(string)
+			result["sessionId"] = session
+		case "session/new":
+			result["sessionId"] = session
+		case "session/prompt":
+			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+				"sessionId": session, "update": map[string]any{"sessionUpdate": "agent_message_chunk",
+					"content": map[string]string{"type": "text", "text": `{"action":"answer","content":"ready"}`}},
+			}})
+			result["stopReason"] = "end_turn"
+		}
+		if len(message.ID) != 0 {
+			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": message.ID, "result": result})
+		}
+	}
+	_ = trace.Close()
+	os.Exit(0)
 }
 
 func TestMainConversationRouterNativeChild(t *testing.T) {
@@ -242,7 +393,11 @@ func TestMainConversationRouterNativeChild(t *testing.T) {
 			if restored, ok := params["threadId"].(string); ok {
 				threadID = restored
 			}
-			respond(map[string]any{"thread": map[string]any{"id": threadID, "ephemeral": params["ephemeral"]}, "model": "selected-model"})
+			model := "selected-model"
+			if strings.Contains(input.Text(), "router-implicit-model-fixture") {
+				model = "retired-native-model"
+			}
+			respond(map[string]any{"thread": map[string]any{"id": threadID, "ephemeral": params["ephemeral"]}, "model": model})
 		case "turn/start":
 			turnNumber++
 			turnID = fmt.Sprintf("router-turn-%d-%d", os.Getpid(), turnNumber)

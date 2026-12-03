@@ -8,6 +8,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	native "github.com/JieWaZi/acp-go/pkg/agentclient"
 )
 
@@ -19,6 +20,8 @@ type TurnRequest struct {
 	UsageWakerID string
 	// HostInvocationID identifies this invocation before native submission.
 	HostInvocationID string
+	// SubmissionHash freezes the request identity of an explicitly targeted input.
+	SubmissionHash string
 	// ExecutionID names the public execution. Detached work leaves it empty.
 	ExecutionID string
 	// AssistantMessageID names the public assistant message throughout the turn.
@@ -66,6 +69,8 @@ type TurnPorts struct {
 	CommitAdmission func(context.Context, func(context.Context) error) error
 	// Authorize enables input authorization after admission is persisted and returns a revocation function.
 	Authorize func(context.Context, TurnAdmission, CommitReceipt) (func(), error)
+	// Steered publishes a confirmed additional input before the shared turn settles.
+	Steered func(context.Context) error
 	// Committed delivers committed chat versions; the callback must enqueue without blocking.
 	Committed func(CommitReceipt)
 	// Observe consumes this turn's native events in order.
@@ -129,6 +134,8 @@ const (
 type Turn struct {
 	// requestedFast is the per-turn selection accepted by the native settings boundary.
 	requestedFast *bool
+	// resolvedDefaultModel records a model explicitly selected from the native session catalog.
+	resolvedDefaultModel string
 	// lifecycle owns the thread seat and shared process and store dependencies.
 	lifecycle *ThreadLifecycle
 	// thread is the state holding this Turn's seat.
@@ -165,6 +172,8 @@ type Turn struct {
 	adapterInputID string
 	// nativeInvocationID is the first proven native scope for this input.
 	nativeInvocationID string
+	// steeringReady closes when the adapter confirms the exact current invocation.
+	steeringReady chan struct{}
 	// handoffClaim retains this exact delivery attempt through an uncertain commit.
 	handoffClaim *HandoffClaim
 	// gateStorageErr records durable admission failure separately from native transport.
@@ -185,6 +194,8 @@ type Turn struct {
 	summary *Turn
 	// buffer owns pending native message changes for this invocation.
 	buffer DeltaBuffer
+	// observations drains stream-only adapter frames before native settlement.
+	observations *turnObservations
 	// live owns ordered transient observation and its delivery failure.
 	live liveTurnObserver
 	// cleanupErr is published before done closes.
@@ -193,7 +204,8 @@ type Turn struct {
 
 func newTurn(ctx context.Context, lifecycle *ThreadLifecycle, thread *threadState, input TurnRequest, ports TurnPorts) *Turn {
 	ctx, cancel := context.WithCancel(ctx)
-	t := &Turn{lifecycle: lifecycle, thread: thread, ctx: ctx, cancel: cancel, done: make(chan struct{}), input: input, ports: ports}
+	t := &Turn{lifecycle: lifecycle, thread: thread, ctx: ctx, cancel: cancel, done: make(chan struct{}),
+		steeringReady: make(chan struct{}), input: input, ports: ports}
 	context.AfterFunc(ctx, t.cancelPrepared)
 	return t
 }
@@ -264,6 +276,9 @@ func (t *Turn) runPrompt() TurnResult {
 		return res
 	}
 	t.live.start(t.ctx, t.ports.Observe)
+	if adapter, ok := client.(*directAgentClient); ok && adapter.usesACPDeliveryDeadline() {
+		t.observations = startTurnObservations(t.ctx, t.persistObservation)
+	}
 	prompt, coreMemory := t.promptRequest()
 	submissionStarted := time.Now()
 	run, err := client.ReservePrompt(t.ctx, prompt)
@@ -276,6 +291,12 @@ func (t *Turn) runPrompt() TurnResult {
 		if out.Outcome != nil {
 			res.OperationError = errors.Join(res.OperationError, out.Outcome.OperationError)
 			res.DeliveryError = out.Outcome.DeliveryError
+		}
+		if t.thread.chatID != "" {
+			res.OperationError = nativeResponseFailure(res.Admission, res.OperationError)
+			if res.Outcome != nil {
+				res.Outcome.NativeFailure = nativeResponseFailure(res.Admission, res.Outcome.NativeFailure)
+			}
 		}
 	}
 	returnedAt := time.Now()
@@ -308,7 +329,11 @@ func (t *Turn) runPrompt() TurnResult {
 	// Settling observed evidence uses its own bounded context even after cancellation.
 	finalize, cancel := context.WithTimeout(context.WithoutCancel(t.ctx), turnSettlementTimeout)
 	defer cancel()
-	res.StorageError = errors.Join(t.gateStorageErr, t.buffer.finish(finalize, t.deltaTarget()))
+	var observationErr error
+	if t.observations != nil {
+		observationErr = t.observations.finish(finalize)
+	}
+	res.StorageError = errors.Join(t.gateStorageErr, observationErr, t.buffer.finish(finalize, t.deltaTarget()))
 	if t.handoffClaim != nil && (res.Submission == "not_sent" || res.Admission == "not_accepted" && res.Outcome == nil) {
 		res.StorageError = errors.Join(res.StorageError, t.restoreHandoff(finalize))
 	}
@@ -318,9 +343,7 @@ func (t *Turn) runPrompt() TurnResult {
 		l := t.lifecycle
 		reader := l.sessionReader(t.thread)
 		outcome := *res.Outcome
-		outcome.streamAnswerEligible = t.binding.Session.Provider == constants.RuntimeIDWorkBuddy &&
-			outcome.FinalMessage == nil && outcome.StopReason == "end_turn" && res.BusinessAdmitted &&
-			!res.InteractionRequested && res.StorageError == nil && res.OperationError == nil && res.DeliveryError == nil
+		outcome.streamAnswerEligible = res.canUseStreamedAnswer()
 		var err error
 		if reader != nil && reader.session == t.binding.Session {
 			err = l.persistReceipt(finalize, reader, outcome, t.ports.Committed)
@@ -335,6 +358,18 @@ func (t *Turn) runPrompt() TurnResult {
 	}
 	res.timing.Settlement = time.Since(returnedAt)
 	return res
+}
+
+func nativeResponseFailure(admission string, err error) error {
+	if err == nil || admission != string(native.AdmissionConfirmed) {
+		return err
+	}
+	public := status_error.PublicError(err)
+	if util.HasStatusCode(public, status_error.OperationTimeout) ||
+		(public == nil && errors.Is(err, context.DeadlineExceeded)) {
+		return status_error.RuntimeResponseTimeout
+	}
+	return err
 }
 
 func (t *Turn) beforeSubmit(ctx context.Context, submission AgentPromptSubmission) error {
@@ -401,6 +436,7 @@ func (t *Turn) recordInput(ctx context.Context, input TurnRequest, ports TurnPor
 	}
 	admission := TurnAdmission{Binding: cloneBinding(t.binding), Input: HostInput{
 		Session: t.binding.Session, HostInvocationID: submission.HostInvocationID,
+		SubmissionHash: input.SubmissionHash,
 		AdapterInputID: submission.InputID, NativeInputID: stringValue(submission.NativeInputID),
 		ExecutionID: input.ExecutionID, AssistantMessageID: input.AssistantMessageID,
 	}}
@@ -424,10 +460,17 @@ func (t *Turn) recordInput(ctx context.Context, input TurnRequest, ports TurnPor
 		}
 		changes := make([]ConversationChange, 0, len(batch.Changes)+2)
 		for _, change := range batch.Changes {
-			if change.Fact == nil || change.Binding != nil || change.Input != nil || change.Message != nil || change.Consumption != nil {
+			if change.Fact == nil || change.Binding != nil || change.Input != nil || change.Message != nil || change.Consumption != nil || change.Steering != nil {
 				return admission, receipt, status_error.ChatLogRecordInvalid
 			}
 			changes = append(changes, change)
+		}
+		if input.HostInvocationID != t.input.HostInvocationID {
+			if len(changes) != 1 || changes[0].Fact.Type != constants.ChatEventTypeUserMessageCreated {
+				return admission, receipt, status_error.ChatLogRecordInvalid
+			}
+			admission.Input.SteeredMessage = changes[0].Fact
+			changes = changes[:0]
 		}
 		batch.Changes = append(changes, ConversationChange{Binding: &t.binding}, ConversationChange{Input: &admission.Input})
 		commit := func(ctx context.Context) error {
@@ -474,9 +517,27 @@ func authorizeInput(ctx context.Context, ports TurnPorts, admission TurnAdmissio
 // Its receipt describes only the new input; the shared native outcome remains owned by Run.
 func (t *Turn) Steer(ctx context.Context, input TurnRequest, ports TurnPorts) (AgentSteerResult, error) {
 	if t.thread.chatID == "" || input.HostInvocationID == "" || input.HostInvocationID == t.input.HostInvocationID ||
-		input.ExecutionID == "" || input.AssistantMessageID == "" || ports.Admit == nil ||
+		input.ExecutionID == "" || input.ExecutionID != t.input.ExecutionID || input.AssistantMessageID != "" || ports.Admit == nil ||
 		!validTurnInput(input) {
 		return AgentSteerResult{}, status_error.AgentInputInvalid
+	}
+	client, err := t.conn.Client()
+	if err != nil {
+		return AgentSteerResult{}, err
+	}
+	if !client.Capabilities().Steer {
+		return AgentSteerResult{}, status_error.RuntimePolicyUnsupported
+	}
+	// The queue can arrive before the adapter observes a native invocation.
+	// Keep the exact Turn as the target while its identity is being established.
+	ready, stopWaiting := context.WithTimeout(ctx, 10*time.Second)
+	defer stopWaiting()
+	select {
+	case <-t.steeringReady:
+	case <-t.done:
+		return AgentSteerResult{}, status_error.RuntimeUnavailable
+	case <-ready.Done():
+		return AgentSteerResult{}, ready.Err()
 	}
 	t.mu.Lock()
 	if t.phase != turnRunning || !t.authorized || t.nativeInvocationID == "" {
@@ -488,11 +549,7 @@ func (t *Turn) Steer(ctx context.Context, input TurnRequest, ports TurnPorts) (A
 	t.controls.Add(1)
 	t.mu.Unlock()
 	defer t.controls.Done()
-	client, err := t.conn.Client()
-	if err != nil {
-		return AgentSteerResult{}, err
-	}
-	control, cancel := context.WithCancel(ctx)
+	control, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if runCtx.Err() != nil {
 		cancel()
@@ -500,6 +557,7 @@ func (t *Turn) Steer(ctx context.Context, input TurnRequest, ports TurnPorts) (A
 	stop := context.AfterFunc(runCtx, cancel)
 	defer stop()
 	var revoke func()
+	var admitted HostInput
 	result, steerErr := client.Steer(control, AgentSteerRequest{
 		SessionID: scope.SessionID, Target: scope, HostInvocationID: input.HostInvocationID,
 		Text: input.Text, Content: input.Content, Context: input.Context,
@@ -516,6 +574,7 @@ func (t *Turn) Steer(ctx context.Context, input TurnRequest, ports TurnPorts) (A
 			if err != nil {
 				return err
 			}
+			admitted = admission.Input
 			revoke, err = authorizeInput(ctx, ports, admission, receipt)
 			if err == nil && !t.matches(scope) {
 				err = status_error.RuntimeUnavailable
@@ -531,12 +590,26 @@ func (t *Turn) Steer(ctx context.Context, input TurnRequest, ports TurnPorts) (A
 		},
 	})
 	if revoke != nil {
-		if result.Receipt != nil && result.Receipt.Submission == "not_sent" {
+		if result.Rejected() {
 			revoke()
 		} else {
 			t.mu.Lock()
 			t.steerRevokes = append(t.steerRevokes, revoke)
 			t.mu.Unlock()
+		}
+	}
+	if admitted.HostInvocationID != "" && (result.Accepted() || result.Rejected()) {
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), turnSettlementTimeout)
+		defer cancel()
+		receipt, err := resolveSteeredInput(settleCtx, t.lifecycle.store, t.thread.chatID, admitted, result.Accepted())
+		if err != nil {
+			return result, errors.Join(steerErr, err)
+		}
+		if ports.Committed != nil {
+			ports.Committed(receipt)
+		}
+		if result.Accepted() && ports.Steered != nil {
+			steerErr = errors.Join(steerErr, ports.Steered(settleCtx))
 		}
 	}
 	return result, steerErr
@@ -659,6 +732,7 @@ func (t *Turn) matches(scope AgentScope) bool {
 	}
 	if t.nativeInvocationID == "" {
 		t.nativeInvocationID = scope.NativeInvocationID
+		close(t.steeringReady)
 	}
 	return t.nativeInvocationID == scope.NativeInvocationID
 }
@@ -708,6 +782,9 @@ func (l *ThreadLifecycle) matchingInteraction(state *threadState, generation uin
 
 func (l *ThreadLifecycle) callbacks(state *threadState, generation uint64) AgentClientCallbacks {
 	return AgentClientCallbacks{
+		TurnReady: func(_ context.Context, scope AgentScope) {
+			l.matchingTurn(state, generation, scope)
+		},
 		Observe: func(ctx context.Context, scope AgentScope, event AgentEvent) error {
 			l.applySessionNotification(state, generation, scope, event)
 			// The public user input is the business fact. Native echoes can include
@@ -719,18 +796,10 @@ func (l *ThreadLifecycle) callbacks(state *threadState, generation uint64) Agent
 				l.rejectHandoffTool(state, generation, scope)
 			}
 			if t := l.matchingTurn(state, generation, scope); t != nil {
-				if reader := l.sessionReader(state); reader != nil && reader.session == t.binding.Session {
-					// An invocation can prove its host input after native-only
-					// observations. Preserve the earlier native fragment order.
-					if err := reader.flushBeforeHost(ctx, scope.NativeInvocationID); err != nil {
-						return err
-					}
+				if t.observations != nil {
+					return t.observations.offer(scope, event)
 				}
-				if err := t.buffer.observe(ctx, t.deltaTarget(), scope, event); err != nil {
-					return err
-				}
-				t.live.offer(scope, event)
-				return nil
+				return t.persistObservation(ctx, scope, event)
 			}
 			if state.textSession == "" && scope.HostInvocationID == "" && scope.NativeInvocationID != "" {
 				l.mu.Lock()
@@ -779,6 +848,20 @@ func (l *ThreadLifecycle) callbacks(state *threadState, generation uint64) Agent
 			return t.ports.CompleteInput(t.ctx, scope, id)
 		},
 	}
+}
+
+func (t *Turn) persistObservation(ctx context.Context, scope AgentScope, event AgentEvent) error {
+	if reader := t.lifecycle.sessionReader(t.thread); reader != nil && reader.session == t.binding.Session {
+		// An invocation can prove its host input after native-only observations.
+		if err := reader.flushBeforeHost(ctx, scope.NativeInvocationID); err != nil {
+			return err
+		}
+	}
+	if err := t.buffer.observe(ctx, t.deltaTarget(), scope, event); err != nil {
+		return err
+	}
+	t.live.offer(scope, event)
+	return nil
 }
 
 // Compact runs a native control on the idle bound connection under the same thread seat.

@@ -1,12 +1,14 @@
 package conversation
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -43,75 +45,152 @@ func nativeBucketPath(bucket int) string {
 	return filepath.Join(nativeDirectory, fmt.Sprintf("%02x.jsonl", bucket))
 }
 
-func indexDisplay(db *gorm.DB, stream int64, rows []rowIndex) error {
-	for _, row := range rows {
-		if row.Project == nil {
-			continue
+func displayBucket(message *agent.MessageChange) int {
+	if message.Fragments != nil {
+		return nativeShard(message.Fragments.Key.Session)
+	}
+	return nativeShard(message.Result.Session)
+}
+
+// refreshDisplay folds only the unread native links for the selected public messages.
+func (s *Store) refreshDisplay(ctx context.Context, reader chatReader, anchors []messageAnchor) error {
+	if len(anchors) == 0 {
+		return nil
+	}
+	index := reader.index
+	var positions []rowIndex
+	err := index.query(func(db *gorm.DB) error {
+		const batch = 64
+		for start := 0; start < len(anchors); start += batch {
+			end := min(start+batch, len(anchors))
+			var query strings.Builder
+			args := make([]any, 0, (end-start)*3)
+			for j, anchor := range anchors[start:end] {
+				if j != 0 {
+					query.WriteString(" UNION ALL ")
+				}
+				query.WriteString("SELECT * FROM conversation_positions INDEXED BY conversation_row_display_link WHERE stream = ? AND display_link AND message_ref = ? AND cursor > ?")
+				args = append(args, index.coverage.Stream, anchor.Ref, anchor.DisplayThrough)
+			}
+			query.WriteString(" ORDER BY cursor")
+			var rows []rowIndex
+			if err := db.Raw(query.String(), args...).Scan(&rows).Error; err != nil {
+				return err
+			}
+			positions = append(positions, rows...)
 		}
-		m := row.Project
-		var bucket int
-		if m.Fragments != nil {
-			bucket = nativeShard(m.Fragments.Key.Session)
-		} else {
-			bucket = nativeShard(m.Result.Session)
-		}
-		var coverage streamCoverage
-		if err := db.Where("path = ?", nativeBucketPath(bucket)).Limit(1).Find(&coverage).Error; err != nil {
+		return nil
+	})
+	if err != nil || len(positions) == 0 {
+		return err
+	}
+
+	var buckets [streamShards]bool
+	changes := make([]*agent.MessageChange, len(positions))
+	for j, position := range positions {
+		record, err := reader.record(ctx, position)
+		if err != nil {
 			return err
 		}
-		if coverage.Stream == 0 {
-			return status_error.ChatLogIndexCorrupted
+		change := record.Change.Message
+		if change == nil || (change.Fragments == nil && change.Result == nil) {
+			return status_error.ChatLogCorrupted
 		}
-		var positions []rowIndex
-		if m.Fragments != nil {
-			r := m.Fragments
-			identity, lane, err := findNativeRefs(db, coverage.Stream, nativeRowID(r.Key), r.MessageID)
-			if err != nil {
-				return err
-			}
-			if err := db.Where("stream = ? AND cursor BETWEEN ? AND ?", coverage.Stream, r.First, r.Last).
-				Order("cursor").Find(&positions).Error; err != nil {
-				return err
-			}
-			if int64(len(positions)) != r.Last-r.First+1 {
-				return status_error.ChatLogIndexCorrupted
-			}
-			for _, pos := range positions {
-				if pos.NativeRef != identity || pos.LaneRef != lane {
+		changes[j] = change
+		buckets[displayBucket(change)] = true
+	}
+	// Resolve the selected native dependencies before entering the SQLite transaction.
+	if err := s.loadNativeBuckets(ctx, buckets); err != nil {
+		return err
+	}
+
+	selected := make(map[int64]*messageAnchor, len(anchors))
+	for j := range anchors {
+		selected[anchors[j].Ref] = &anchors[j]
+	}
+	return index.query(func(db *gorm.DB) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			updated := make(map[int64]*messageAnchor)
+			for j, position := range positions {
+				anchor := selected[position.MessageRef]
+				change := changes[j]
+				if anchor == nil || change.MessageID != string(anchor.Message) {
 					return status_error.ChatLogIndexCorrupted
 				}
+				if anchor.DisplayThrough == 0 {
+					if err := tx.Where("stream = ? AND message_ref = ?", anchor.Stream, anchor.Ref).Delete(&displayPosition{}).Error; err != nil {
+						return err
+					}
+				}
+				if err := indexDisplay(tx, anchor, position.Cursor, change); err != nil {
+					return err
+				}
+				updated[anchor.Ref] = anchor
 			}
-		} else {
-			identity, _, err := findNativeRefs(db, coverage.Stream, nativeRowID(*m.Result), "")
-			if err != nil {
-				return err
+			for _, anchor := range updated {
+				if err := tx.Model(&messageAnchor{}).Where("stream = ? AND message = ?", anchor.Stream, anchor.Message).
+					Updates(map[string]any{"revision": anchor.Revision, "display_through": anchor.DisplayThrough}).Error; err != nil {
+					return err
+				}
 			}
-			if err := db.Table("conversation_positions INDEXED BY conversation_row_native").
-				Where("stream = ? AND native_ref <> 0 AND native_ref = ? AND kind = ?", coverage.Stream, identity, indexNativeTerminal).
-				Limit(1).Find(&positions).Error; err != nil {
-				return err
-			}
-			if len(positions) != 1 || positions[0].LaneRef == 0 {
+			return nil
+		})
+	})
+}
+
+func indexDisplay(db *gorm.DB, anchor *messageAnchor, cursor int64, m *agent.MessageChange) error {
+	bucket := displayBucket(m)
+	var coverage streamCoverage
+	if err := db.Where("path = ?", nativeBucketPath(bucket)).Limit(1).Find(&coverage).Error; err != nil {
+		return err
+	}
+	if coverage.Stream == 0 {
+		return status_error.ChatLogIndexCorrupted
+	}
+	var positions []rowIndex
+	if m.Fragments != nil {
+		r := m.Fragments
+		identity, lane, err := findNativeRefs(db, coverage.Stream, nativeRowID(r.Key), r.MessageID)
+		if err != nil {
+			return err
+		}
+		if err := db.Where("stream = ? AND cursor BETWEEN ? AND ?", coverage.Stream, r.First, r.Last).
+			Order("cursor").Find(&positions).Error; err != nil {
+			return err
+		}
+		if int64(len(positions)) != r.Last-r.First+1 {
+			return status_error.ChatLogIndexCorrupted
+		}
+		for _, pos := range positions {
+			if pos.NativeRef != identity || pos.LaneRef != lane {
 				return status_error.ChatLogIndexCorrupted
 			}
 		}
-		revision := m.Revision
-		for _, pos := range positions {
-			revision = max(revision, pos.Revision)
-			d := displayPosition{Stream: stream, MessageRef: row.MessageRef, Bucket: bucket, NativeCursor: pos.Cursor, Lane: pos.LaneRef,
-				Order: row.Cursor, SubOrder: pos.Cursor, Kind: pos.Kind, Content: pos.Content, Tool: pos.Tool,
-				LaneText: pos.Kind == indexNativeTerminal || (pos.Kind == indexNativeTextAppend || pos.Kind == indexNativeTextReplace) && isClassifiableText(pos.Content)}
-			if err := publishDisplayPosition(db, d); err != nil {
-				return err
-			}
+	} else {
+		identity, _, err := findNativeRefs(db, coverage.Stream, nativeRowID(*m.Result), "")
+		if err != nil {
+			return err
 		}
-		if revision > 0 {
-			if err := db.Model(&messageAnchor{}).Where("stream = ? AND message = ? AND revision < ?", stream, indexIdentity(m.MessageID), revision).
-				Update("revision", revision).Error; err != nil {
-				return err
-			}
+		if err := db.Table("conversation_positions INDEXED BY conversation_row_native").
+			Where("stream = ? AND native_ref <> 0 AND native_ref = ? AND kind = ?", coverage.Stream, identity, indexNativeTerminal).
+			Limit(1).Find(&positions).Error; err != nil {
+			return err
+		}
+		if len(positions) != 1 || positions[0].LaneRef == 0 {
+			return status_error.ChatLogIndexCorrupted
 		}
 	}
+	anchor.Revision = max(anchor.Revision, m.Revision)
+	for _, pos := range positions {
+		anchor.Revision = max(anchor.Revision, pos.Revision)
+		d := displayPosition{Stream: anchor.Stream, MessageRef: anchor.Ref, Bucket: bucket, NativeCursor: pos.Cursor, Lane: pos.LaneRef,
+			Order: cursor, SubOrder: pos.Cursor, Kind: pos.Kind, Content: pos.Content, Tool: pos.Tool,
+			LaneText: pos.Kind == indexNativeTerminal || (pos.Kind == indexNativeTextAppend || pos.Kind == indexNativeTextReplace) && isClassifiableText(pos.Content)}
+		if err := publishDisplayPosition(db, d); err != nil {
+			return err
+		}
+	}
+	anchor.DisplayThrough = cursor
 	return nil
 }
 

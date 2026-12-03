@@ -2,6 +2,7 @@ import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import {
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -12,6 +13,7 @@ import {
   ArrowLeftRight,
   MessageSquare,
   MessageSquareText,
+  PanelRight,
   Plus,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -46,8 +48,14 @@ import { FloatingChat } from "./floating-chat";
 import type { ChatScopeKey } from "../model/conversation-identity";
 import type { ChatCodeReference } from "../runtime/chat-queue-store";
 import { WorkspaceDetailSplit } from "./workspace-detail-split";
-import { WorkbenchOpeningProvider } from "./chat-workspace-host";
-import { RightWorkbench } from "../workbench/right-workbench";
+import {
+  WorkbenchOpeningProvider,
+  WorkspaceProjectWorkbench,
+} from "./chat-workspace-host";
+import {
+  RightWorkbench,
+  type WorkbenchContentTab,
+} from "../workbench/right-workbench";
 import { useWorkbench } from "../workbench/workbench-store";
 import type { WorkbenchFileWorkspaceProps } from "../workbench/file/workbench-file-workspace";
 import type { ScopedGitChangesProps } from "./scoped-git-changes";
@@ -114,8 +122,9 @@ type ChatWorkspaceSurfaceProps = {
   allowSideChat?: boolean;
   gitRoots?: readonly string[];
   renderTeamMembers?: (onMemberOpened: () => void) => ReactNode;
-  conversationActions?: ReactNode;
-  conversationPanel?: ReactNode;
+  settingsTab?: WorkbenchContentTab;
+  requestedSettingsSection?: string;
+  onOpenSettingsPanel?: () => void;
   showActivityIndicator?: boolean;
   taskBoard?: ReactNode;
   workspace: SceneWorkspace;
@@ -125,6 +134,8 @@ type ChatWorkspaceSurfaceProps = {
   >;
   changesProps?: Omit<ScopedGitChangesProps, "active">;
 };
+
+const projectCatalogContentId = "workspace-project-catalog";
 
 // 分屏为消息和输入区保留可读宽度；放不下两个窗格时沿用浮层布局。
 const chatMinWidth = 320;
@@ -155,8 +166,9 @@ export function ChatWorkspaceSurface({
   allowSideChat,
   gitRoots = [],
   renderTeamMembers,
-  conversationActions,
-  conversationPanel,
+  settingsTab,
+  requestedSettingsSection,
+  onOpenSettingsPanel,
   // showActivityIndicator = true,
   taskBoard,
   workspace,
@@ -169,11 +181,116 @@ export function ChatWorkspaceSurface({
   const sceneActive = active && routeActive;
   const { identity, snapshot } = adapter;
   const gitScopeKey = JSON.stringify([identity.scopeKey, identity.chatId]);
-  const { snapshot: workbench, dispatch } = useWorkbench(identity.scopeKey);
+  const {
+    snapshot: workbench,
+    dispatch,
+    getSnapshot,
+  } = useWorkbench(identity.scopeKey);
+  const projectCatalog = useContext(WorkspaceProjectWorkbench);
+  const projectCatalogRequested = Boolean(
+    sceneActive && !canvasInput && projectCatalog?.requested,
+  );
+  const projectTitle = projectCatalog?.title;
+  const closeProjectCatalog = () => {
+    const tab = getSnapshot().tabs.find(
+      (item) => item.contentId === projectCatalogContentId,
+    );
+    if (tab) dispatch({ type: "close", tabId: tab.id });
+    projectCatalog?.close();
+  };
+  useLayoutEffect(() => {
+    if (!projectCatalogRequested || !projectTitle) return;
+    dispatch({
+      type: "open-content",
+      contentId: projectCatalogContentId,
+      title: projectTitle,
+      reference: { type: projectCatalogContentId, ids: {} },
+    });
+    return () => {
+      const tab = getSnapshot().tabs.find(
+        (item) => item.contentId === projectCatalogContentId,
+      );
+      if (tab) dispatch({ type: "close", tabId: tab.id });
+    };
+  }, [dispatch, getSnapshot, projectCatalogRequested, projectTitle]);
   const defaultChatHistory = useContext(ChatHistoryContentContext);
   const history = chatHistory === undefined ? defaultChatHistory : chatHistory;
-  const workbenchVisible = !canvasInput && activeRightPanel === "workspace";
+  const settingsOpen = Boolean(
+    settingsTab &&
+    onOpenSettingsPanel &&
+    activeRightPanel !== "workspace" &&
+    activeRightPanel?.scopeKey === identity.scopeKey,
+  );
+  const settingsContentId = settingsTab?.contentId;
+  const settingsTitle = settingsTab?.title;
+  const settingsWorkbenchTabId = workbench.tabs.find(
+    (tab) => tab.contentId === settingsContentId && tab.kind === "content",
+  )?.id;
+  useLayoutEffect(() => {
+    if (
+      !sceneActive ||
+      !settingsOpen ||
+      !requestedSettingsSection ||
+      !settingsContentId ||
+      !settingsTitle
+    )
+      return;
+    dispatch({
+      type: "register-content",
+      contentId: settingsContentId,
+      title: settingsTitle,
+    });
+    if (settingsWorkbenchTabId)
+      dispatch({ type: "focus", tabId: settingsWorkbenchTabId });
+  }, [
+    sceneActive,
+    settingsOpen,
+    requestedSettingsSection,
+    settingsContentId,
+    settingsTitle,
+    settingsWorkbenchTabId,
+    dispatch,
+  ]);
+  const workbenchVisible =
+    !canvasInput &&
+    (activeRightPanel === "workspace" ||
+      settingsOpen ||
+      projectCatalogRequested);
   const fullView = workbenchVisible && workbench.fullscreen;
+  const settingsDock = Boolean(
+    (settingsTab && onOpenSettingsPanel) || projectCatalogRequested,
+  );
+  const panelSide = settingsDock ? "right" : workbench.side;
+  const panelId = useId();
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
+  const restoreSettingsFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (workbenchVisible || !restoreSettingsFocus.current) return;
+    restoreSettingsFocus.current = false;
+    settingsTrigger.current?.focus({ preventScroll: true });
+  }, [workbenchVisible]);
+  const dismissRightPanel = () => {
+    if (projectCatalogRequested) {
+      closeProjectCatalog();
+      return;
+    }
+    restoreSettingsFocus.current = Boolean(settingsTab && onOpenSettingsPanel);
+    onDismissRightPanel();
+  };
+  const handleSettingsEscape = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (
+      !workbenchVisible ||
+      !(projectCatalogRequested || (settingsTab && onOpenSettingsPanel)) ||
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      !(event.target instanceof Node) ||
+      !event.currentTarget.contains(event.target)
+    )
+      return;
+    event.preventDefault();
+    dismissRightPanel();
+  };
   const historyTab = workbench.tabs.find((tab) => tab.kind === "chat-history");
   const historyVisible =
     workbenchVisible &&
@@ -201,7 +318,6 @@ export function ChatWorkspaceSurface({
     historyFocus.current = null;
     target.focus({ preventScroll: true });
   }, [historyTabId, historyVisible, sceneActive, showHistoryLauncher]);
-  const rightPanelOpen = Boolean(activeRightPanel);
   const layoutRef = useRef<HTMLDivElement>(null);
   const [summaryPane, setSummaryPane] = useState<HTMLDivElement | null>(null);
   const [layoutWidth, setLayoutWidth] = useState(0);
@@ -260,8 +376,9 @@ export function ChatWorkspaceSurface({
     }
     if (
       workbenchVisible &&
+      !projectCatalogRequested &&
       lastVisibleWorkbenchScope.current !== identity.scopeKey &&
-      workbench.tabs.length === staleTerminalTabs.length
+      getSnapshot().tabs.length === 0
     ) {
       dispatch({
         type: "open-browser",
@@ -275,9 +392,11 @@ export function ChatWorkspaceSurface({
       : null;
   }, [
     dispatch,
+    getSnapshot,
     identity.scopeKey,
     identity.terminalWorkingDirectory,
     identity.workspaceDirectory,
+    projectCatalogRequested,
     t,
     workbench.tabs,
     workbenchVisible,
@@ -302,8 +421,7 @@ export function ChatWorkspaceSurface({
           maximumWorkbenchWidth(layoutWidth),
           Math.max(
             workbenchMinWidth,
-            startWidth +
-              (clientX - startX) * (workbench.side === "left" ? 1 : -1),
+            startWidth + (clientX - startX) * (panelSide === "left" ? 1 : -1),
           ),
         ),
       onChange: (width) => dispatch({ type: "set-width", width }),
@@ -318,7 +436,7 @@ export function ChatWorkspaceSurface({
       layoutRef.current?.offsetWidth ||
       layoutRef.current?.clientWidth ||
       0;
-    const direction = workbench.side === "left" ? 1 : -1;
+    const direction = panelSide === "left" ? 1 : -1;
     const width =
       event.key === "Home"
         ? workbenchMinWidth
@@ -395,6 +513,37 @@ export function ChatWorkspaceSurface({
 
   const chatPaneOpen =
     !mainContent || Boolean(canvasInput) || mainContent.chatExpanded !== false;
+  const settingsLabel =
+    settingsTab && t("expandConversationSettings", { name: settingsTab.title });
+  const settingsAction =
+    settingsTab && onOpenSettingsPanel && sceneActive && !workbenchVisible ? (
+      <Button
+        asChild
+        type="button"
+        size="icon"
+        variant="ghost"
+        aria-expanded={false}
+        aria-controls={panelId}
+        aria-label={settingsLabel}
+        title={settingsLabel}
+        onClick={() => {
+          const existing = workbench.tabs.find(
+            (tab) => tab.contentId === settingsTab.contentId,
+          );
+          dispatch({
+            type: "register-content",
+            contentId: settingsTab.contentId,
+            title: settingsTab.title,
+          });
+          if (existing) dispatch({ type: "focus", tabId: existing.id });
+          onOpenSettingsPanel();
+        }}
+      >
+        <button ref={settingsTrigger}>
+          <PanelRight aria-hidden="true" strokeWidth={1.5} />
+        </button>
+      </Button>
+    ) : undefined;
   const summary =
     showSummary && chatPaneOpen && summaryPane ? (
       <ChatSummary
@@ -437,6 +586,7 @@ export function ChatWorkspaceSurface({
         }}
       />
     ) : undefined;
+  const paneActions = settingsDock ? settingsAction : summary;
 
   return (
     <WorkbenchOpeningProvider
@@ -445,7 +595,7 @@ export function ChatWorkspaceSurface({
       <div
         className={cn(
           "relative flex h-full min-h-0 min-w-0 overflow-hidden",
-          workbench.side === "left" &&
+          panelSide === "left" &&
             (workbenchOverlay === undefined
               ? "lg:flex-row-reverse"
               : "flex-row-reverse"),
@@ -453,9 +603,7 @@ export function ChatWorkspaceSurface({
         style={
           {
             "--chat-right-panel-width":
-              rightPanelOpen && !fullView && !canvasInput
-                ? `${displayWidth}px`
-                : "0px",
+              workbenchVisible && !fullView ? `${displayWidth}px` : "0px",
           } as CSSProperties
         }
         ref={layoutRef}
@@ -464,7 +612,7 @@ export function ChatWorkspaceSurface({
         data-chat-canvas-input={canvasInput || undefined}
         data-chat-full-view={fullView || undefined}
         data-chat-corner-launcher={showHistoryLauncher || undefined}
-        data-workbench-side={workbench.side}
+        data-workbench-side={panelSide}
         data-testid="chat-page-layout"
       >
         <main
@@ -483,18 +631,14 @@ export function ChatWorkspaceSurface({
           ) : null}
           {appSceneWorkspace && sceneActive && !fullView ? (
             <SceneChromePaneActionsPortal>
-              {conversationActions ?? summary}
+              {paneActions}
             </SceneChromePaneActionsPortal>
           ) : null}
           {!appSceneWorkspace && sceneActive ? (
             <SceneChromePortal>
               <SceneTabStrip
                 activeTabId={activeTab?.id ?? ""}
-                paneActions={
-                  sceneActive && !fullView
-                    ? (conversationActions ?? summary)
-                    : undefined
-                }
+                paneActions={sceneActive && !fullView ? paneActions : undefined}
                 ariaLabel={t("workspace.content")}
                 onClose={(tabId) =>
                   workspace.dispatch({ type: "close-tab", tabId })
@@ -533,6 +677,9 @@ export function ChatWorkspaceSurface({
           ) : null}
           <WorkspaceDetailSplit
             side="left"
+            inert={
+              settingsDock && workbenchVisible && workbenchOverlay === true
+            }
             sidebarOnly={!mainContent || Boolean(canvasInput)}
             sidebarOpen={chatPaneOpen}
             defaultSidebarRatio={1 / 3}
@@ -618,22 +765,24 @@ export function ChatWorkspaceSurface({
             }
           />
         </main>
-        {conversationPanel}
         <ChatRightPanelHost
+          id={panelId}
           hidden={canvasInput}
-          activePanel={activeRightPanel}
+          activePanel={workbenchVisible ? "workspace" : undefined}
           fullscreen={fullView}
           overlay={workbenchOverlay}
-          side={workbench.side}
+          side={panelSide}
           resizing={isResizing}
-          onDismiss={onDismissRightPanel}
+          solidOverlay={settingsDock && workbenchOverlay !== false}
+          onDismiss={dismissRightPanel}
+          onKeyDown={handleSettingsEscape}
           workspaceLeading={
             workbenchOverlay ? undefined : (
               <div
                 className={cn(
                   "group/outer-divider absolute inset-y-0 z-20 w-px",
                   workbenchOverlay === undefined && "max-lg:hidden",
-                  workbench.side === "left" ? "right-0" : "left-0",
+                  panelSide === "left" ? "right-0" : "left-0",
                 )}
               >
                 <VerticalResizeHandle
@@ -647,24 +796,50 @@ export function ChatWorkspaceSurface({
                   onKeyDown={handlePanelKeyDown}
                   onMouseDown={handlePanelDragStart}
                 />
-                <span className="bg-surface-scene pointer-events-none absolute top-1/2 left-1/2 z-30 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition-opacity group-hover/outer-divider:pointer-events-auto group-hover/outer-divider:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="secondary"
-                    shape="circle"
-                    aria-label={t("workbench.swapPanels")}
-                    title={t("workbench.swapPanels")}
-                    onClick={() => dispatch({ type: "swap-side" })}
-                  >
-                    <ArrowLeftRight />
-                  </Button>
-                </span>
+                {!settingsDock && (
+                  <span className="bg-surface-scene pointer-events-none absolute top-1/2 left-1/2 z-30 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition-opacity group-hover/outer-divider:pointer-events-auto group-hover/outer-divider:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="secondary"
+                      shape="circle"
+                      aria-label={t("workbench.swapPanels")}
+                      title={t("workbench.swapPanels")}
+                      onClick={() => dispatch({ type: "swap-side" })}
+                    >
+                      <ArrowLeftRight />
+                    </Button>
+                  </span>
+                )}
               </div>
             )
           }
           workspacePanel={
             <RightWorkbench
+              contentTab={settingsTab}
+              additionalContentTab={
+                projectCatalog
+                  ? {
+                      contentId: projectCatalogContentId,
+                      title: projectCatalog.title,
+                      icon: projectCatalog.icon,
+                      content: (visible) =>
+                        visible
+                          ? projectCatalog.pane(closeProjectCatalog)
+                          : null,
+                    }
+                  : undefined
+              }
+              onAdditionalContentClosed={projectCatalog?.close}
+              side={panelSide}
+              dismissLabel={
+                settingsDock && settingsTab
+                  ? t("collapseConversationSettings", {
+                      name: settingsTab.title,
+                    })
+                  : undefined
+              }
+              onHeaderKeyDown={handleSettingsEscape}
               chatHistory={history}
               parentBusy={
                 adapter.snapshot.isRunning ||
@@ -675,7 +850,7 @@ export function ChatWorkspaceSurface({
               defaultFileSource={defaultFileSource}
               allowSideChat={allowSideChat}
               onAddCodeReference={onAddCodeReference}
-              onDismiss={onDismissRightPanel}
+              onDismiss={dismissRightPanel}
               onEmpty={() => {
                 if (
                   historyVisible &&
@@ -685,7 +860,7 @@ export function ChatWorkspaceSurface({
                 ) {
                   historyFocus.current = "launcher";
                 }
-                onDismissRightPanel();
+                dismissRightPanel();
               }}
               onOpenFile={(file, sourceChatId) =>
                 adapter.thread.onOpenFile?.({

@@ -40,6 +40,8 @@ type WorkBoardEntry struct {
 	ChatID string `json:"chatId,omitempty"`
 	// ChannelID 定位所属团队。
 	ChannelID string `json:"channelId,omitempty"`
+	// ConversationID 定位独立团队会话。
+	ConversationID string `json:"conversationId,omitempty"`
 	// WorkflowID 定位原工作流定义。
 	WorkflowID string `json:"workflowId,omitempty"`
 	// WakerID 是进入普通对话时所需伙伴标识。
@@ -104,6 +106,8 @@ type WorkBoardAttention struct {
 	WakerID string `json:"wakerId,omitempty"`
 	// ChannelID 是所属团队身份。
 	ChannelID string `json:"channelId,omitempty"`
+	// ConversationID 定位处理此请求的独立团队会话。
+	ConversationID string `json:"conversationId,omitempty"`
 	// WorkflowID 是对应工作流定义。
 	WorkflowID string `json:"workflowId,omitempty"`
 	// RunID 是实际等待操作的运行，可能是子运行。

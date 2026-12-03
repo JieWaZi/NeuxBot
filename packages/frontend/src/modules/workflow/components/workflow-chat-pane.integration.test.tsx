@@ -24,6 +24,7 @@ import {
 } from "vitest";
 import "@/shared/i18n";
 import { client } from "@/shared/api/generated/client.gen";
+import { defaultNewChatPermission } from "@/shared/lib/runtime-permissions";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import type { ChatEvent, subscribeChat } from "@/shared/api/events";
 import type * as SceneWorkspace from "@/shared/workspace/app-scene-workspace";
@@ -76,6 +77,121 @@ afterEach(() => {
   scene.active = true;
   server.resetHandlers();
 });
+
+it.each(["timeout", "stop", "successor"] as const)(
+  "工作流首发在 %s 后解除输入占位，重发使用原提交身份",
+  async (ending) => {
+    const requests: {
+      content: string;
+      requestId: string;
+      signal: AbortSignal;
+    }[] = [];
+    const onSession = vi.fn();
+    const deadline = new AbortController();
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        ms === 120_000 && !deadline.signal.aborted
+          ? deadline.signal
+          : nativeTimeout(ms),
+      );
+    let releaseFirst!: () => void;
+    const firstResponse = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    server.use(
+      http.post(
+        `${api}/workflows/flow-pending/creation/messages`,
+        async ({ request }) => {
+          const body = (await request.json()) as {
+            content: string;
+            requestId: string;
+          };
+          requests.push({ ...body, signal: request.signal });
+          const first = requests.length === 1;
+          if (first) await firstResponse;
+          const sessionId = first ? "late-session" : "retry-session";
+          return HttpResponse.json({
+            id: sessionId,
+            chatId: "pending-chat",
+            acceptedExecutionId: "pending-execution",
+            chat: { id: "pending-chat" },
+            execution: { id: "pending-execution", status: "completed" },
+          });
+        },
+      ),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <WorkbenchProvider>
+          <ChatQueueProvider>
+            <TooltipProvider>
+              <MemoryRouter>
+                <WorkflowChatPane
+                  id="flow-pending"
+                  emptyState={null}
+                  mainContent={{
+                    contentId: "pending-canvas",
+                    title: "画布",
+                    content: <div>流程</div>,
+                  }}
+                  onNewChat={() => {}}
+                  onSession={onSession}
+                />
+              </MemoryRouter>
+            </TooltipProvider>
+          </ChatQueueProvider>
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+    try {
+      const user = userEvent.setup();
+      const input = screen.getByRole("textbox", { name: /输入消息/ });
+      await user.type(input, "确认首条工作流输入");
+      await user.click(screen.getByRole("button", { name: "发送消息" }));
+      await waitFor(() => expect(requests).toHaveLength(1));
+      if (ending === "successor") await user.type(input, "已写好的下一条内容");
+      if (ending === "stop") {
+        await user.click(screen.getByRole("button", { name: "停止执行" }));
+      } else {
+        act(() =>
+          deadline.abort(new DOMException("Deadline expired", "TimeoutError")),
+        );
+      }
+      const send = await screen.findByRole("button", { name: "发送消息" });
+      await waitFor(() => expect(send).toBeEnabled());
+      expect(requests[0]?.signal.aborted).toBe(true);
+      expect(onSession).not.toHaveBeenCalled();
+      if (ending === "stop")
+        expect(await screen.findByText(/服务器是否接纳尚未确认/)).toBeVisible();
+      await user.click(send);
+      await waitFor(() =>
+        expect(onSession).toHaveBeenCalledWith("retry-session"),
+      );
+      expect(requests).toHaveLength(2);
+      if (ending === "successor") {
+        expect(requests[1]?.content).toBe("已写好的下一条内容");
+        expect(requests[1]?.requestId).not.toBe(requests[0]?.requestId);
+      } else {
+        expect(requests[1]?.requestId).toBe(requests[0]?.requestId);
+      }
+      await act(async () => releaseFirst());
+      expect(onSession).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseFirst();
+      view.unmount();
+      queryClient.clear();
+      timeout.mockRestore();
+    }
+  },
+);
 afterAll(() => {
   server.close();
   vi.unstubAllGlobals();
@@ -115,7 +231,7 @@ it("新对话提供已解析配置，模型修改后同步给画布入口，隐�
       model: "native",
       reasoning: "",
       accountId: "system",
-      permissionLevel: "default",
+      permissionLevel: defaultNewChatPermission,
     }),
   );
   await userEvent
@@ -603,6 +719,7 @@ it("工作流创作通过实时事件呈现 WorkBuddy 三题并提交原 Chat �
     sequence: 2,
     type: "elicitation.requested",
     elicitationRequest: {
+      executionId: "execution-1",
       elicitationId: "native-question",
       mode: "form",
       message: "Please answer the following questions.",

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
+import { chatHref } from "@/shared/lib/chat-navigation";
 import { Button } from "@/shared/ui/button";
 import { Pagination } from "@/shared/ui/pagination";
 import { useIMConversations } from "../queries";
@@ -116,7 +117,13 @@ export function ConnectionConversationsTable({
                         to={
                           conversation.threadId && conversation.channelId
                             ? `/teams/${conversation.channelId}/threads/${conversation.threadId}`
-                            : `/chats/${conversation.chatId}`
+                            : conversation.channelId
+                              ? chatHref(
+                                  conversation.chatId,
+                                  "",
+                                  conversation.channelId,
+                                )
+                              : `/chats/${conversation.chatId}`
                         }
                       >
                         {t("openWork")}

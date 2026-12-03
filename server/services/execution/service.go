@@ -161,6 +161,8 @@ type service struct {
 	resolveEventRule WorkTicketEventRuleResolver
 	// wakeDelegations 唤醒持久委派启动和直接回件消费。
 	wakeDelegations func()
+	// reconcileSteeredMainInput 在公开终答前补齐同轮已被原生回合消费的追加输入。
+	reconcileSteeredMainInput func(context.Context, string, string) error
 	// dormantChats 批量建立尚无消息和执行的独立 Chat。
 	dormantChats dormantChatCreator
 	// wakerController 读取并验证伙伴。
@@ -171,6 +173,8 @@ type service struct {
 	onboardingTransactions controllers.TransactionController
 	// onboardingCommands 保存已提交的伙伴档案命令回执。
 	onboardingCommands capability.Store
+	// onboardingPublications 将档案保存的结果公开到伙伴主会话。
+	onboardingPublications MainConversationMessages
 	// profileController 读取执行上下文所需的伙伴文档。
 	profileController controllers.ProfileDocumentController
 	// projectController 解析新 Chat 选择的项目和冻结目录范围。
@@ -255,6 +259,8 @@ type Config struct {
 	ResolveEventRule WorkTicketEventRuleResolver
 	// WakeDelegations 唤醒持久委派协调器。
 	WakeDelegations func()
+	// ReconcileSteeredMainInput 按来源和实际执行补齐已证实的公开追加。
+	ReconcileSteeredMainInput func(context.Context, string, string) error
 	// DormantChats 批量建立团队首发所需的独立空闲 Chat。
 	DormantChats dormantChatCreator
 	// Wakers 读取并验证伙伴。
@@ -263,6 +269,8 @@ type Config struct {
 	OnboardingTransactions controllers.TransactionController
 	// OnboardingCommands 保存伙伴档案命令回执。
 	OnboardingCommands capability.Store
+	// OnboardingPublications 将档案保存的结果公开到伙伴主会话。
+	OnboardingPublications MainConversationMessages
 	// Profiles 读取执行上下文所需的伙伴文档。
 	Profiles controllers.ProfileDocumentController
 	// Projects 读取新 Chat 选择的项目及其有序目录。
@@ -385,6 +393,7 @@ func New(config Config) (Core, error) {
 		resolveDelegationTarget:    config.ResolveDelegationTarget,
 		resolveEventRule:           config.ResolveEventRule,
 		wakeDelegations:            config.WakeDelegations,
+		reconcileSteeredMainInput:  config.ReconcileSteeredMainInput,
 		acquireTeamChatInput:       config.AcquireTeamChatInput,
 		threads:                    config.Threads,
 		resolveAccount:             config.ResolveAccount,
@@ -395,6 +404,7 @@ func New(config Config) (Core, error) {
 		profileController:          config.Profiles,
 		onboardingTransactions:     config.OnboardingTransactions,
 		onboardingCommands:         config.OnboardingCommands,
+		onboardingPublications:     config.OnboardingPublications,
 		projectController:          config.Projects,
 		skillController:            config.Skills,
 		pluginContents:             config.PluginContents,

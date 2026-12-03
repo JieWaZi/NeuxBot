@@ -236,6 +236,27 @@ func TestCanvasPublicSchemaRejectsUnknownExecutionAndDanglingDependencies(t *tes
 	}
 }
 
+func TestCanvasWorkerTargetSwitchUsesOnlyTheTeamIdentity(t *testing.T) {
+	source := contractTestMeta + `};return await worker('x',{id:'review',label:'执行',phase:'work',resolve:{kind:'waker',wakerId:'fixture',model:'custom'}});`
+	updated, err := EditSource(source, SourceEdit{Target: "node", ID: "review", Fields: map[string]any{
+		"resolve": map[string]any{"kind": "team", "teamId": "fixture-team"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, diagnostics, err := Compile(updated)
+	if err != nil || strings.Contains(updated, "model:") || strings.Contains(updated, "wakerId:") {
+		t.Fatalf("team target kept the previous waker properties: %s %v %+v", updated, err, diagnostics)
+	}
+	if err := ValidateCanvas(ExportCanvas(compiled.Manifest)); err != nil {
+		t.Fatal(err)
+	}
+	bad := strings.Replace(source, "{kind:'waker',wakerId:'fixture',model:'custom'}", "{kind:'team',teamId:'fixture-team',model:'custom'}", 1)
+	if _, _, err := Compile(bad); err == nil {
+		t.Fatal("a team worker accepted an external model override")
+	}
+}
+
 func TestCanvasJoinIsVisibleAndHasNoDanglingEdges(t *testing.T) {
 	source := contractTestMeta + `};const handle=startWorkflow('child',{id:'start',label:'启动',phase:'work',mode:'joined'});const result=await joinWorkflow(handle);return result.output;`
 	compiled, diagnostics, err := Compile(source)

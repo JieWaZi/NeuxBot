@@ -1,16 +1,16 @@
-import { useOutletContext } from "react-router-dom";
-
-import { TeamChatPageContent } from "@/modules/chat/pages/team-chat-page";
-import { TeamThreadPage as TeamThreadController } from "@/modules/team/pages/team-thread-page";
+import { Navigate, useParams } from "react-router-dom";
+import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 
 export function TeamThreadPage() {
-  const outlet = useOutletContext<{
-    onTeamThreadDeleted?: (channelId: string, threadId: string) => void;
-  } | null>();
+  const { channelId } = useParams();
   return (
-    <TeamThreadController
-      onThreadMissing={outlet?.onTeamThreadDeleted}
-      renderChat={(props) => <TeamChatPageContent {...props} />}
+    <Navigate
+      to={
+        channelId
+          ? mainConversationHref({ kind: "team", id: channelId })
+          : "/chat"
+      }
+      replace
     />
   );
 }

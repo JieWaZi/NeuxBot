@@ -104,6 +104,8 @@ type IMExecutionOptions struct {
 	Model string `json:"model"`
 	// Reasoning 是选择的推理强度。
 	Reasoning string `json:"reasoning"`
+	// Fast 保存执行伙伴冻结的加速选择。
+	Fast *bool `json:"fast,omitempty"`
 	// PermissionLevel 是工具执行权限，不受群接入许可替代。
 	PermissionLevel constants.PermissionLevel `json:"permissionLevel"`
 }
@@ -113,7 +115,7 @@ func (IMBinding) TableName() string { return "im_bindings" }
 
 // IMConversationConfiguration 仅保存此对话实际消费的目标、工作范围与有效执行选择。
 type IMConversationConfiguration struct {
-	// WakerID 是已接纳的独立伙伴，团队目标时为空。
+	// WakerID 是此会话冻结的执行伙伴，旧团队记录可能为空。
 	WakerID string `json:"wakerId"`
 	// ChannelID 是已接纳的团队，独立伙伴目标时为空。
 	ChannelID string `json:"channelId"`
@@ -135,6 +137,8 @@ type IMConversationLink struct {
 	ChatID string `gorm:"index" json:"chatId"`
 	// ThreadID 是团队对话身份，独立伙伴时为空。
 	ThreadID string `gorm:"index" json:"threadId"`
+	// Retired 表示不可核对接纳结果的来源已停止接收新输入，原关联继续用于追溯。
+	Retired bool `json:"-"`
 	// TurnCount 是实际用户输入消息的数量，由权威会话日志统计，不写入数据库。
 	TurnCount int64 `gorm:"-" json:"turnCount"`
 	// Title 是显示用的本地标题。

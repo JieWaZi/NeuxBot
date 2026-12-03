@@ -119,7 +119,7 @@ beforeEach(() => {
   );
 });
 const server = setupServer(
-  http.get(`${origin}/api/v1/wakers/:id/projects`, () =>
+  http.get(`${origin}/api/v1/projects`, () =>
     HttpResponse.json({ resources: [], totalSize: 0 }),
   ),
   http.get(`${origin}/api/v1/wakers/:id/recent-project`, () =>
@@ -627,12 +627,10 @@ it("需要操作使用统一任务状态下拉框，按待审核类型筛选并�
     http.get(`${origin}/api/v1/work-board`, ({ request }) => {
       const params = new URL(request.url).searchParams;
       queries(Object.fromEntries(params));
-      const kinds = (params.get("states") || "approval,input,review").split(
-        ",",
-      );
+      const kinds = (params.get("states") || "approval,input").split(",");
       const attention =
         params.get("mode") === "action"
-          ? ["approval", "input", "review"]
+          ? ["approval", "input"]
               .filter((kind) => kinds.includes(kind))
               .map((kind) => ({
                 id: kind,
@@ -663,11 +661,11 @@ it("需要操作使用统一任务状态下拉框，按待审核类型筛选并�
     screen.queryByRole("button", { name: "需要操作 · 恢复默认" }),
   ).not.toBeInTheDocument();
   await user.click(
-    within(records).getByRole("button", { name: "任务状态 (3)" }),
+    within(records).getByRole("button", { name: "任务状态 (2)" }),
   );
   expect(screen.getByRole("checkbox", { name: "待审核" })).toBeChecked();
   await user.click(screen.getByRole("checkbox", { name: "待补充" }));
-  await user.click(screen.getByRole("checkbox", { name: "待验收" }));
+  expect(screen.queryByRole("checkbox", { name: "待验收" })).toBeNull();
   await waitFor(() =>
     expect(queries).toHaveBeenCalledWith(
       expect.objectContaining({

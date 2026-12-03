@@ -327,6 +327,8 @@ func assertACPNativeProductWire(t *testing.T, tracePath, sessionID string, expec
 			t.Fatal(err)
 		}
 		switch frame.Method {
+		case "fixture/version-command":
+			t.Fatalf("native chat launched a separate version command: %s", trace)
 		case "session/new":
 			opened++
 		case "session/load", "session/resume":
@@ -388,10 +390,13 @@ func TestNativeACPExternalDirectoryPreservesFullAccess(t *testing.T) {
 				ClientRequestID: "external-directory",
 				Chat:            ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker", WorkingDirectory: directory}},
 				Input:           WorkInput{Actor: "user", Content: acpFullQuestion},
-				Options:         WorkOptions{RuntimeID: provider, Model: "fixture-model", Reasoning: "low", PermissionLevel: constants.PermissionLevelFullAccess, AllowedAgentDomains: &[]string{"memory", "interaction"}},
+				Options:         WorkOptions{RuntimeID: provider, Model: "fixture-model", Reasoning: "low", AllowedAgentDomains: &[]string{"memory", "interaction"}},
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if work.Execution.PermissionLevel != constants.PermissionLevelFullAccess {
+				t.Fatalf("new chat initial permission = %s", work.Execution.PermissionLevel)
 			}
 			waitNativeProductStatus(t, ctx, store, work, constants.ExecutionStatusCompleted)
 			trace, err := os.ReadFile(fixture.trace)
@@ -412,7 +417,13 @@ func TestNativeExecutionACPChild(t *testing.T) {
 		return
 	}
 	workBuddy := provider == constants.RuntimeIDWorkBuddy
+	trace, err := os.OpenFile(os.Getenv("NEUX_EXECUTION_FIXTURE_TRACE"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		os.Exit(2)
+	}
 	if slices.Contains(os.Args, "--version") {
+		fmt.Fprintln(trace, `{"method":"fixture/version-command"}`)
+		_ = trace.Close()
 		if provider == "kimi" {
 			fmt.Println("1.52.0")
 		} else if provider == "gemini" {
@@ -431,10 +442,6 @@ func TestNativeExecutionACPChild(t *testing.T) {
 		if i < 0 || i+1 >= len(os.Args) || os.Args[i+1] != root {
 			os.Exit(7)
 		}
-	}
-	trace, err := os.OpenFile(os.Getenv("NEUX_EXECUTION_FIXTURE_TRACE"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		os.Exit(2)
 	}
 	serveNativeExecutionACP(bufio.NewScanner(os.Stdin), json.NewEncoder(os.Stdout), trace, provider)
 	_ = trace.Close()

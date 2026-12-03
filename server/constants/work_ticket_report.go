@@ -15,8 +15,18 @@ const (
 	WorkTicketEventWaitOperation = "work.tickets.wait-for-event"
 	// WorkTicketEventSubscribeOperation 为当前工单接纳已获授权的事件上下文。
 	WorkTicketEventSubscribeOperation = "work.tickets.subscribe-event"
-	// WorkTicketHostActor 标识持久委派和直接回件触发的宿主输入。
+	// WorkTicketHostActor 标识用于接纳委派、续办和事件的宿主输入。
 	WorkTicketHostActor = "work-ticket"
+	// WorkTicketContinuationActor 标识只交给原生模型的委派续跑输入。
+	WorkTicketContinuationActor = "work-ticket-continuation"
+	// WorkTicketResultsPrompt 是消费直接回件时的宿主命令，也用于识别旧日志中的固定输入。
+	WorkTicketResultsPrompt = "Continue the original work using the verified direct child results. Read complete reports with work tickets results --report-id."
+	// WorkTicketBlockedResultsPrompt 补充向原请求者报告子单失败的要求。
+	WorkTicketBlockedResultsPrompt = " Tell the original requester in their conversation which delegated work failed and which results remain unavailable. Explain the next available step using only the verified results."
+	// WorkTicketQuestionPrompt 要求父单回答直属子单的已确认问题。
+	WorkTicketQuestionPrompt = "Answer the verified question from your direct child. Use work tickets reply with its report ID. This work still awaits the child's final result."
+	// WorkTicketAnswerPrompt 要求子单消费直属发起人的已确认答复。
+	WorkTicketAnswerPrompt = "Continue your delegated work using the direct requester's answer."
 	// WorkTicketReportActor 标识独立投递到原会话的接手人回件。
 	WorkTicketReportActor = "work_ticket_report"
 	// WorkTicketHandoffActor 标识原普通会话里由宿主发布的移交确认。

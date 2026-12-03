@@ -382,7 +382,7 @@ func prepareEffect(bundle workflowdsl.ProgramBundle, manifest workflowdsl.Manife
 	token := util.New() + util.New()
 	effect := models.WorkflowEffect{ID: id, RunID: state.Run.ID, FiberID: fiber.ID, InstanceID: instanceID, Boundary: boundary, Status: constants.WorkflowStepStatusPrepared, AttemptGeneration: 1, ExecutionID: util.New(), AuthToken: token, TokenDigest: workflowdsl.Digest([]byte(token)), DeadlineAt: deadline}
 	if boundary.Primitive == "worker" {
-		effect.ChatID = workerChatID(effect.ID, boundary)
+		effect.ChatID = workerChatID(effect.ID, boundary, state.Run.WorkerConfigurations[boundary.NodeID])
 	}
 	instance := models.WorkflowNodeInstance{ID: instanceID, RunID: state.Run.ID, FiberID: fiber.ID, NodeID: boundary.NodeID, Kind: boundary.Primitive, Path: fiber.Path + workflowdsl.ScopeSuffix(bundle, fiber.State, boundary), Label: label, PhaseID: phaseID, Status: constants.WorkflowStepStatusWaiting, EffectID: id, ExecutionID: effect.ExecutionID, Input: boundary.Arguments, Options: options, GroupID: fiber.GroupID, ItemIndex: fiber.ItemIndex, StageIndex: fiber.StageIndex, AttemptGeneration: effect.AttemptGeneration}
 	operation, err := prepareOperation(manifest, state.Run, &effect)

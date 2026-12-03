@@ -48,6 +48,29 @@ func TestBotCLIReadmeMatchesRegisteredOperations(t *testing.T) {
 	}
 }
 
+func TestAutomaticReportOutcomeSchemaAndExecutionBinding(t *testing.T) {
+	op, found := Find(constants.AutomaticReportSubmitOperation)
+	if !found || !op.RequiresExecutionID() {
+		t.Fatal("automatic reports need the active execution identity")
+	}
+	for _, params := range []map[string]any{
+		{"outcome": "report", "content": "Verified change"},
+		{"outcome": "no_changes"},
+	} {
+		if err := op.Validate(params); err != nil {
+			t.Fatalf("valid outcome rejected: %v", err)
+		}
+	}
+	for _, params := range []map[string]any{
+		{"outcome": "report"}, {"outcome": "no_changes", "content": "not allowed"},
+		{"outcome": "no_changes", "runId": "other-run"}, {"outcome": "quiet"},
+	} {
+		if err := op.Validate(params); err == nil {
+			t.Fatalf("invalid outcome accepted: %v", params)
+		}
+	}
+}
+
 func TestKnowledgeStartAcceptsChatSelectionAndRejectsInvalidAttachmentIndexes(t *testing.T) {
 	op, _ := Find("knowledge.jobs.start")
 	if err := op.Validate(map[string]any{"libraryId": "library", "backend": "local", "connectionId": "local", "attachmentIndexes": []int{1}, "message": "Organize by topic"}); err != nil {

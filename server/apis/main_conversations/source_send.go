@@ -26,6 +26,8 @@ type SendMainConversationSourceMessage struct {
 	SubjectType string `in:"path" name:"subjectType" validate:"required,oneof=waker team"`
 	// 主体标识
 	SubjectID string `in:"path" name:"subjectId" validate:"required,max=32"`
+	// 独立团队会话
+	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 	// 来源对话
 	WorkChatID string `in:"path" name:"workChatId" validate:"required,max=32"`
 	// 会话切换
@@ -63,7 +65,10 @@ func (*SendMainConversationSourceMessage) Path() string {
 // @err[DatabaseError][50000000002][数据库操作失败]
 // @err[DatabaseBusy][50300001001][数据库暂忙]
 func (op *SendMainConversationSourceMessage) Output(httpCtx *gin.Context) (interface{}, error) {
-	executionContext := httpCtx.Request.Context()
+	if op.Body.NativeSteer {
+		return nil, status_error.RuntimePolicyUnsupported
+	}
+	executionContext := selectConversation(httpCtx.Request.Context(), op.SubjectType, op.SubjectID, op.ConversationID)
 	input, selected := op.Body.WorkInput()
 	if input.SubmissionID == "" || (op.SwitchSession &&
 		(op.SubjectType != "waker" || !op.Body.StartNewSession || input.SteerExecutionID != "")) {
@@ -150,7 +155,8 @@ func (op *SendMainConversationSourceMessage) Output(httpCtx *gin.Context) (inter
 		}
 	}
 	executionID := identity.ResourceID("main-conversation-source", source.ID)
-	private := !op.Body.StartWork && saved.ID == ""
+	defaultInput := work.ScopeKey == mainconversation.DefaultWorkScope && !op.Body.StartWork && input.SteerExecutionID == ""
+	private := !defaultInput && !op.Body.StartWork && saved.ID == ""
 	if global.MainConversationInputQueue != nil && saved.ID == "" && input.SteerExecutionID == "" {
 		if input.ReplyToMessageID != "" {
 			if op.Body.StartWork {
@@ -164,7 +170,8 @@ func (op *SendMainConversationSourceMessage) Output(httpCtx *gin.Context) (inter
 			ConversationID: work.ConversationID, WorkChatID: source.ID, PublicMessageID: publicID,
 			ExecutionID: executionID, SourceMessageID: sourceMessageID, TicketReplyID: ticketReplyID,
 			StartWork: op.Body.StartWork, EntryPoint: execution.MainConversationSourceEntryPoint, PrivateSource: private,
-			PublicContent: content, RequestHash: identity.Hash, Input: input,
+			DefaultConversation: defaultInput,
+			PublicContent:       content, RequestHash: identity.Hash, Input: input,
 		})
 		if err != nil {
 			return nil, ginx.WithStack(err)
@@ -185,7 +192,8 @@ func (op *SendMainConversationSourceMessage) Output(httpCtx *gin.Context) (inter
 			if private {
 				return commit(ctx)
 			}
-			_, err := global.MainConversationService.AdmitUser(ctx, op.SubjectType, op.SubjectID, input.SubmissionID, content, "", source.ID, executionID, sourceMessageID, "", identity.Hash, commit)
+			_, err := global.MainConversationService.AdmitUser(ctx, op.SubjectType, op.SubjectID, input.SubmissionID, content, "", source.ID, executionID, sourceMessageID, "", identity.Hash, commit,
+				mainconversation.UserAdmissionOptions{DefaultConversation: defaultInput})
 			return err
 		}),
 		ClaimAttachments: func(files []execution.AttachmentInput) (func(bool), error) {

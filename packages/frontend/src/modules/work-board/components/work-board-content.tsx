@@ -175,6 +175,7 @@ function resultReadingTarget(entry: Entry) {
         mainConversation: {
           subjectType: owner.kind,
           subjectId: owner.id,
+          conversationId: entry.conversationId,
           observedGeneration: entry.unreadGeneration,
         },
       }
@@ -198,7 +199,9 @@ function WorkEntryRow({ entry }: { entry: Entry }) {
                   : entry.wakerId
                     ? "waker"
                     : undefined
-              : mainConversationWorkOwner(entry)?.kind
+              : entry.channelId
+                ? "team"
+                : mainConversationWorkOwner(entry)?.kind
           }
           ownerKind={entry.ownerKind}
           executorId={entry.executorId || entry.wakerId || entry.channelId}
@@ -723,7 +726,11 @@ export function WorkBoardTable({
                     <WorkExecutorAvatar
                       name={entry.executorName ?? ""}
                       ownerKind={entry.ownerKind}
-                      kind={mainConversationWorkOwner(entry)?.kind}
+                      kind={
+                        entry.channelId
+                          ? "team"
+                          : mainConversationWorkOwner(entry)?.kind
+                      }
                       executorId={
                         entry.executorId || entry.wakerId || entry.channelId
                       }

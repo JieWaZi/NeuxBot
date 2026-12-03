@@ -54,7 +54,7 @@ type AutomaticTaskConfiguration struct {
 	WorkflowReportRecipient *MainConversationRecipient `gorm:"serializer:json;type:text" json:"workflowReportRecipient,omitempty"`
 	// WorkspaceReadOnly 冻结工作流宿主和伙伴操作的只读约束。
 	WorkspaceReadOnly bool `json:"workspaceReadOnly"`
-	// MemberConfigs 在任务配置中保存成员覆盖，在运行记录中保存接纳时的完整成员选择。
+	// 团队规则的成员覆盖
 	MemberConfigs []AutomaticTaskMemberConfiguration `gorm:"serializer:json;type:text" json:"memberConfigs" validate:"max=5,dive"`
 	// ExecutorWakerID 是选择的独立执行伙伴，团队任务为空；历史记录使用任务的 WakerID。
 	ExecutorWakerID string `gorm:"type:varchar(32);not null;default:''" json:"executorWakerId" validate:"max=32"`
@@ -157,7 +157,7 @@ type AutomaticRun struct {
 	ReportByAgent bool `gorm:"not null;default:false" json:"-"`
 	// AgentReportKey 保存唯一受理的投递请求标识，供原请求查询回执。
 	AgentReportKey string `gorm:"not null;default:''" json:"-"`
-	// AgentReportBody 保存重试投递所需的原正文。
+	// AgentReportBody 保存重试投递所需的原正文；已接纳的空正文表示经工具确认无变化。
 	AgentReportBody string `gorm:"type:text;not null;default:''" json:"-"`
 	// EventObservationID 指向接纳的真实事件，使用测试样本时为空。
 	EventObservationID string `gorm:"size:64;not null;default:'';uniqueIndex:idx_automatic_run_event,where:event_observation_id <> ''" json:"eventObservationId,omitempty"`

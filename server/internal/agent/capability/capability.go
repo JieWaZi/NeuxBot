@@ -642,7 +642,7 @@ func ManagedSpace(ctx context.Context) string {
 func writeSuccess(w http.ResponseWriter, operation, completion string, result Result) {
 	response := Response{ProtocolVersion: constants.AgentCLIProtocolVersion, OK: true, Operation: operation, Completion: completion, Result: result}
 	encoded, err := json.Marshal(response)
-	if err != nil || len(encoded) > constants.AgentCLIRequestMaximumBytes {
+	if err != nil || len(encoded)+1 > constants.AgentCLIRequestMaximumBytes {
 		writeFailure(w, operation, status_error.AgentConnectionUnavailable)
 		return
 	}

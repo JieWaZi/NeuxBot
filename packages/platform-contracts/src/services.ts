@@ -83,7 +83,7 @@ export type HostCommands = {
   select_directory: { args: undefined; result: string | null };
   select_files: { args: undefined; result: string[] };
   stage_attachment: {
-    args: { name: string; bytes: Uint8Array };
+    args: { name: string; bytes: Uint8Array; signal?: AbortSignal };
     result: string;
   };
   open_external_url: { args: { url: string }; result: void };

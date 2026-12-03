@@ -20,6 +20,15 @@ import (
 )
 
 func TestMainAndSourceQuestionHistoryAfterRendererAndCoreRestart(t *testing.T) {
+	t.Run("regular input", func(t *testing.T) {
+		testMainAndSourceQuestionHistory(t, false)
+	})
+	t.Run("onboarding", func(t *testing.T) {
+		testMainAndSourceQuestionHistory(t, true)
+	})
+}
+
+func testMainAndSourceQuestionHistory(t *testing.T, onboarding bool) {
 	ctx := t.Context()
 	db, err := dbhelper.NewDB(conf.DB{Type: conf.Sqlite, DBName: filepath.Join(t.TempDir(), "core.db"), Migrate: true})
 	if err != nil {
@@ -31,19 +40,28 @@ func TestMainAndSourceQuestionHistoryAfterRendererAndCoreRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = connection.Close() })
 	oldMain, oldStore, oldTransactions, oldChats := global.MainConversationService, global.MainConversationControllerManager, global.TransactionControllerManager, global.ChatService
+	oldChatStore := global.ChatControllerManager
 	t.Cleanup(func() {
 		global.MainConversationService, global.MainConversationControllerManager, global.TransactionControllerManager, global.ChatService = oldMain, oldStore, oldTransactions, oldChats
+		global.ChatControllerManager = oldChatStore
 	})
 	wakers, teams := controllers.NewWakerController(db.DB), controllers.NewChannelController(db.DB)
 	transactions := controllers.NewTransactionController(dbhelper.NewGormTransactionManager(db.DB))
 	chatStore := controllers.NewChatController(db.DB)
+	global.ChatControllerManager = chatStore
 	mainStore := controllers.NewMainConversationController(db.DB)
 	main := mainconversation.New(mainStore, transactions, wakers, teams)
 	global.MainConversationService, global.MainConversationControllerManager, global.TransactionControllerManager = main, mainStore, transactions
 	if err := wakers.Create(ctx, models.Waker{ID: "partner", Name: "伙伴"}); err != nil {
 		t.Fatal(err)
 	}
-	work, err := main.ReserveWork(ctx, "waker", "partner", "partner", "managed")
+	scope := "managed"
+	actor := string(constants.ChannelMessageActorUser)
+	if onboarding {
+		scope = mainconversation.DefaultWorkScope
+		actor = constants.WakerOnboardingActor
+	}
+	work, err := main.ReserveWork(ctx, "waker", "partner", "partner", scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +106,7 @@ func TestMainAndSourceQuestionHistoryAfterRendererAndCoreRestart(t *testing.T) {
 			WakerID: sourceChat.WakerID, HiddenFromWakerHistory: true, WorkspaceDirectory: workspace, AdditionalWorkingDirectories: []string{workspace},
 		})},
 		{Type: constants.ChatEventTypeUserMessageCreated, MessageID: sourceInputID, Data: data(eventlog.MessageCreatedData{
-			Role: constants.MessageRoleUser, Content: "原交办",
+			Role: constants.MessageRoleUser, Actor: actor, Content: "原交办",
 		})},
 		{Type: constants.ChatEventTypeExecutionCreated, ExecutionID: executionID, Data: data(eventlog.ExecutionCreatedData{RuntimeID: "codex", UserMessageID: sourceInputID})},
 		{Type: constants.ChatEventTypeExecutionStarted, ExecutionID: executionID},
@@ -99,7 +117,12 @@ func TestMainAndSourceQuestionHistoryAfterRendererAndCoreRestart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	input, err := main.AdmitUser(ctx, "waker", "partner", "submit", "原交办", "", work.WorkChatID, executionID, "", "", "", func(context.Context) error { return nil })
+	var input models.MainConversationMessage
+	if onboarding {
+		input, _, err = main.PublishWithReceipt(ctx, work.WorkChatID, executionID, constants.WakerOnboardingStartedKey, "正在设置伙伴", "")
+	} else {
+		input, err = main.AdmitUser(ctx, "waker", "partner", "submit", "原交办", "", work.WorkChatID, executionID, "", "", "", func(context.Context) error { return nil })
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +156,10 @@ func TestMainAndSourceQuestionHistoryAfterRendererAndCoreRestart(t *testing.T) {
 			!mainPage.ActiveWork[0].WaitingElicitation || len(sourcePage.Chat.PendingElicitations) != 1 {
 			t.Fatalf("fresh page lost live question or duplicated it as history: %+v, %+v", mainPage, sourcePage.Chat)
 		}
+		if onboarding && (mainPage.DefaultSource == nil || mainPage.DefaultSource.ID != work.WorkChatID ||
+			mainPage.Messages[0].ForkExecutionID != executionID || mainPage.ActiveWork[0].DefaultConversation) {
+			t.Fatalf("建档问答未关联到主会话的默认来源: %+v", mainPage)
+		}
 	}
 
 	module.Close()
@@ -146,7 +173,7 @@ func TestMainAndSourceQuestionHistoryAfterRendererAndCoreRestart(t *testing.T) {
 	mainPage, sourcePage := readViews()
 	if len(mainPage.ActiveWork) != 0 || len(sourcePage.Chat.PendingElicitations) != 0 ||
 		len(mainPage.Messages) != 1 || mainPage.Messages[0].ID != input.ID ||
-		len(mainPage.Messages[0].Questions) != 1 || mainPage.Messages[0].Readable {
+		len(mainPage.Messages[0].Questions) != 1 || mainPage.Messages[0].Readable != onboarding {
 		t.Fatalf("Core restart lost history or produced an actionable fake: %+v, %+v", mainPage, sourcePage.Chat)
 	}
 	projected := mainPage.Messages[0].Questions[0]

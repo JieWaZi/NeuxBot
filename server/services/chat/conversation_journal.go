@@ -48,10 +48,14 @@ type chatJournalStorage interface {
 	ReadExecutionIndexTail(string, int64) (eventlog.ExecutionIndexTail, error)
 	ReadExecutionFacts(string, eventlog.ExecutionFactPositions) (eventlog.ExecutionWindow, error)
 	nativeOutcome(context.Context, string, string) (*agent.NativeResult, error)
+	recoveryNativeOutcome(context.Context, string, string) (*agent.NativeResult, error)
+	recoverNativeCompletion(context.Context, string, string) (bool, error)
+	settleCorruptNativeEvidence(context.Context, string, eventlog.AppendInput) error
 	ReadLatestSequence(string) (int64, error)
 	MessageRecordedTimes(string, int64, int64) ([]int64, error)
 	CountUserMessages(string) (int64, error)
 	ListChatIDs() ([]string, error)
+	KnownChatIDs() []string
 	ListThreadChatIDs(string) ([]string, error)
 	RefreshCatalog() error
 	Forget([]string)
@@ -111,6 +115,12 @@ func (j *conversationJournal) commitFacts(id string, facts []eventlog.AppendInpu
 	}
 	ctx := context.Background()
 	key := ""
+	if len(facts) == 1 {
+		switch facts[0].Type {
+		case constants.ChatEventTypeExecutionCompleted, constants.ChatEventTypeExecutionFailed, constants.ChatEventTypeExecutionCanceled:
+			key = "execution-terminal:" + facts[0].ExecutionID
+		}
+	}
 	if len(facts) == 1 && facts[0].Type == constants.ChatEventTypeExecutionDelivery {
 		var delivery eventlog.ExecutionDeliveryData
 		if json.Unmarshal(facts[0].Data, &delivery) == nil && delivery.WorkTicketReport && delivery.SourceID != "" {
@@ -511,6 +521,49 @@ func (j *conversationJournal) nativeOutcome(ctx context.Context, id, executionID
 		return nil, err
 	}
 	return &result, nil
+}
+
+func (j *conversationJournal) recoverNativeCompletion(ctx context.Context, chatID, executionID string) (bool, error) {
+	return agent.RecoverCompletedTurn(ctx, j.Store, chatID, executionID)
+}
+
+func (j *conversationJournal) recoveryNativeOutcome(ctx context.Context, chatID, executionID string) (*agent.NativeResult, error) {
+	return agent.ReadExecutionNativeResult(ctx, j.Store, chatID, executionID)
+}
+
+// settleCorruptNativeEvidence releases only the binding owned by the failed input.
+// The public log keeps the original input and its unknown native outcome.
+func (j *conversationJournal) settleCorruptNativeEvidence(ctx context.Context, chatID string, terminal eventlog.AppendInput) error {
+	ref := agent.HostInputRef{ChatID: chatID, HostInvocationID: terminal.ExecutionID}
+	for {
+		version, err := j.ReadVersion(ctx, chatID)
+		if err != nil {
+			return err
+		}
+		input, _, err := j.ReadHostInputConsumption(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if input.ExecutionID != terminal.ExecutionID {
+			return status_error.ChatLogCorrupted
+		}
+		binding, err := j.ReadBinding(ctx, chatID)
+		if err != nil {
+			return err
+		}
+		changes := factsToChanges([]eventlog.AppendInput{terminal})
+		if binding != nil && binding.Session == input.Session {
+			changes = append(changes, agent.ConversationChange{
+				Binding: &agent.NativeBinding{Session: binding.Session, Cleared: true},
+			})
+		}
+		_, err = j.Commit(ctx, agent.ConversationBatch{
+			ChatID: chatID, ExpectedVersion: version, Key: "execution-terminal:" + terminal.ExecutionID, Changes: changes,
+		})
+		if !errors.Is(err, status_error.ChatLogVersionConflict) {
+			return err
+		}
+	}
 }
 
 func (j *conversationJournal) nativeHistory(ctx context.Context, id string, before, through int64, limit int, includeQuestions bool) (MessageHistoryPage, error) {
