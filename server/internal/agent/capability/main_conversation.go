@@ -14,6 +14,12 @@ const (
 	PublicHistoryRowsBytes = 256 << 10
 	// PublicMessageChunkBytes leaves room even when JSON escapes every input byte.
 	PublicMessageChunkBytes = 32 << 10
+	// ConversationMessageDeliveryGuidance is shared by the public post tool and the bound agent instructions.
+	ConversationMessageDeliveryGuidance = "Keep each post focused on one user-facing idea. Split a longer answer into separate messages where the parts are useful on their own. " +
+		"For work that will take time, post a brief acknowledgment with progressOnly=true before the first slow step unless the work is already acknowledged. " +
+		"Post each independently useful, verified result with its evidence as soon as it is ready. Use progressOnly=true for updates that do not deliver an answer. " +
+		"Keep private reasoning and tool chatter in the work transcript. Use quoteReply when a quote helps identify the assigned input. " +
+		"Use a distinct requestId for each message and reuse its requestId and content if delivery is uncertain."
 )
 
 // mainConversationOperations defines the commands available to a worker with a public addressee.
@@ -50,7 +56,7 @@ func mainConversationOperations() []Operation {
 	}
 
 	post := operation(constants.ConversationMessagePostOperation,
-		"Send one short user-facing message to the bound conversation now. For longer work, acknowledge before the first slow operation unless already acknowledged. Post each independently useful, verified finding before searching for the next; do not wait for the end of the turn. Keep private tool steps in the work conversation. Set quoteReply to quote the input assigned by the host.",
+		"Send one user-facing message to the bound conversation now. "+ConversationMessageDeliveryGuidance,
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionImmediate, constants.ConversationMessagesGuide,
 		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "pattern": `\S`}},
 		Field{Name: "quoteReply", Schema: map[string]any{"type": "boolean"}},
@@ -59,13 +65,27 @@ func mainConversationOperations() []Operation {
 		"type": "object", "additionalProperties": false, "required": []string{"messageId"},
 		"properties": map[string]any{"messageId": map[string]any{"type": "string"}},
 	}
-	return []Operation{list, get, post}
+	dispatch := operation(constants.ConversationWorkDispatchOperation,
+		"Run one independent task in a separate work conversation, or continue one using its ticket or public reply. The receipt confirms acceptance. The worker reports progress and completion separately. If the conversation is at capacity, tell the user which requested work is still unassigned.",
+		constants.AgentCLIEffectMutation, constants.AgentCLICompletionAccepted, "",
+		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000, "pattern": `\S`, "description": "Self-contained brief with the goal, relevant context and limits, and what a complete result should include."}},
+		Field{Name: "project", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 500, "description": "Configured project name the user selects for this task in the current message."}},
+		Field{Name: "workingDirectory", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 4000, "description": "Absolute directory the user designates as this task's working directory in the current message. Examples, exclusions, output destinations, and earlier messages do not select a directory."}},
+		Field{Name: "ticketId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "The existing ticket to continue. Omit replyToMessageId and both workspace fields."}},
+		Field{Name: "replyToMessageId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "Public assignment or result of the work to continue. Omit ticketId and both workspace fields."}},
+		Field{Name: "inputMessageId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "Public input that requests this task, from the host's " + constants.ConversationDispatchInputContextName + " context. Required for a user message added to an already running turn."}})
+	dispatch.OutputSchema = map[string]any{
+		"type": "object", "additionalProperties": false, "required": []string{"ticketId"},
+		"properties": map[string]any{"ticketId": map[string]any{"type": "string"}},
+	}
+	return []Operation{list, get, post, dispatch}
 }
 
 var mainConversationLabels = map[string]string{
 	constants.ConversationMessagesListOperation: "读取主会话消息",
 	constants.ConversationMessageGetOperation:   "读取主会话消息正文",
 	constants.ConversationMessagePostOperation:  "向主会话发言",
+	constants.ConversationWorkDispatchOperation: "派发主会话工作",
 }
 
 // PublicHistoryMessage contains only the fields visible in the bound public conversation.

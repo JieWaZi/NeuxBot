@@ -46,6 +46,28 @@ func TestWorkflowCreationDeleteRelationshipContract(t *testing.T) {
 	}
 }
 
+func TestWorkflowCreationHistorySkipsDamagedDefaults(t *testing.T) {
+	db := newTestDB(t)
+	controller := NewWorkflowCreationController(db)
+	ctx := t.Context()
+	defaults := models.WorkflowExecutionDefaults{RuntimeID: "codex", Model: "fixture"}
+	for _, id := range []string{"healthy", "invalid-json", "invalid-configuration", "null-configuration"} {
+		session := models.WorkflowCreationSession{ID: id, DefinitionID: "workflow", ChatID: "chat-" + id, Defaults: defaults}
+		if err := controller.CreateCreationSession(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, stored := range map[string]string{"invalid-json": "{", "invalid-configuration": `{"runtimeId":42}`, "null-configuration": "null"} {
+		if err := db.Exec("UPDATE workflow_creation_sessions SET defaults = ? WHERE id = ?", stored, id).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessions, err := controller.ListCreationSessions(ctx, "workflow")
+	if err != nil || len(sessions) != 1 || sessions[0].ChatID != "chat-healthy" || sessions[0].Defaults.RuntimeID != defaults.RuntimeID || sessions[0].Defaults.Model != defaults.Model {
+		t.Fatalf("history lost the healthy creation session: %+v / %v", sessions, err)
+	}
+}
+
 func TestWorkflowCreationConfirmationFencesSupersededInput(t *testing.T) {
 	controller := NewWorkflowCreationController(newTestDB(t))
 	ctx := t.Context()

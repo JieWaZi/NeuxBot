@@ -10,6 +10,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/acp-go/pkg/acpmeta"
 )
 
@@ -113,6 +114,10 @@ func (l *ThreadLifecycle) selectHistory(ctx context.Context, chatID string, vers
 			if candidate.Inherited {
 				message, err := l.store.ReadMessage(ctx, chatID, candidate.MessageID)
 				if err != nil {
+					if isUnavailableHandoffHistory(err) {
+						inheritedReply = nil
+						continue
+					}
 					return nil, nil, err
 				}
 				switch {
@@ -137,6 +142,9 @@ func (l *ThreadLifecycle) selectHistory(ctx context.Context, chatID string, vers
 				}
 				reply, err = l.store.ReadMessage(ctx, chatID, candidate.MessageID)
 				if err != nil {
+					if isUnavailableHandoffHistory(err) {
+						continue
+					}
 					return nil, nil, err
 				}
 				if !reply.Complete {
@@ -167,6 +175,12 @@ func (l *ThreadLifecycle) selectHistory(ctx context.Context, chatID string, vers
 	slices.Reverse(pairs)
 	slices.Reverse(turns)
 	return pairs, boundedHandoffHistory(turns), nil
+}
+
+// isUnavailableHandoffHistory identifies unusable optional text from a known native shard.
+func isUnavailableHandoffHistory(err error) bool {
+	var failure *chatstorage.LogReadError
+	return errors.As(err, &failure) && failure.ChatID == "" && errors.Is(failure.Cause, status_error.ChatLogCorrupted)
 }
 
 func handoffPairMessages(input, reply StoredMessage) [2]TextMessage {

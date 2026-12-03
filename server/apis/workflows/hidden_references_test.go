@@ -33,8 +33,12 @@ func TestCreationReferencesStayHiddenAndPersistForReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	persisted, err := s.CreationSessions.GetCreationSession(ctx, session.ID)
-	if err != nil || persisted.Content != command.Content || len(persisted.ContextInstructions) != 2 {
-		t.Fatalf("reference context polluted visible content or was not persisted: %+v %v", persisted, err)
+	if err != nil || persisted.Content != command.Content || len(persisted.ContextInstructions) != 0 {
+		t.Fatalf("regular session read changed the visible content or included private context: %+v %v", persisted, err)
+	}
+	persisted.ContextInstructions, err = s.CreationSessions.ReadCreationContext(ctx, persisted.ID, persisted.RequestID, persisted.ActiveExecutionID)
+	if err != nil || len(persisted.ContextInstructions) != 2 {
+		t.Fatalf("original context was not persisted: %+v %v", persisted.ContextInstructions, err)
 	}
 	if boundary.intent.Input.Content != command.Content || len(boundary.intent.Input.ContextInstructions) != 3 {
 		t.Fatalf("reference context was not isolated from visible input: %+v", boundary.intent.Input)
@@ -51,6 +55,12 @@ func TestCreationReferencesStayHiddenAndPersistForReplay(t *testing.T) {
 	replayed, err := sendCreationMessage(ctx, workflowAPIDependencies(s), command)
 	if !errors.Is(err, status_error.RuntimePolicyUnsupported) || replayed.ActiveExecutionID != session.ActiveExecutionID || len(replayed.ContextInstructions) != 2 {
 		t.Fatal("replay lost frozen context", err)
+	}
+	if err := s.db.Exec("UPDATE workflow_creation_sessions SET context_instructions = ? WHERE id = ?", "{", session.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sendCreationMessage(ctx, workflowAPIDependencies(s), command); !errors.Is(err, status_error.DatabaseError) {
+		t.Fatalf("the original request needs its exact frozen instructions: %v", err)
 	}
 	command.SessionID, command.RequestID, command.Content = session.ID, "without-reference", "继续调整"
 	command.CanvasReferences, command.RunReference = nil, nil

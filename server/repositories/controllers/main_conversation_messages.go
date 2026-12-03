@@ -64,7 +64,8 @@ func (c *MainConversationController) FindMessage(ctx context.Context, convID, ms
 func (c *MainConversationController) FindWorkflowInput(ctx context.Context, conversationID, chatID, executionID string) (models.MainConversationMessage, error) {
 	var row models.MainConversationMessage
 	err := controllerDB(ctx, c.db).
-		Where("source_execution_id = ? AND source_chat_id = ? AND conversation_id = ? AND role = ?", executionID, chatID, conversationID, constants.MessageRoleUser).
+		Where("source_execution_id = ? AND source_chat_id = ? AND conversation_id = ?", executionID, chatID, conversationID).
+		Where("role = ? OR (role = ? AND progress_only = 1 AND admission_submission_id <> '')", constants.MessageRoleUser, constants.MessageRoleAssistant).
 		Order("sequence ASC").Limit(1).Find(&row).Error
 	if err != nil {
 		return row, databaseError("find_workflow_origin_input", executionID, err)
@@ -188,6 +189,38 @@ func (c *MainConversationController) HasAutomaticTaskReceipt(ctx context.Context
 		return false, databaseError("find_automatic_task_receipt", executionID, result.Error)
 	}
 	return row.ID != "", nil
+}
+
+// HasDispatchResponse 核对本轮公开输入是否已有持久派工回执或范围问题。
+func (c *MainConversationController) HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string) (bool, error) {
+	db := controllerDB(ctx, c.db)
+	inputs := mainPublicExecutionInputs(db, conversationID, chatID, executionID).Select("id")
+	var row models.MainConversationMessage
+	err := db.Select("id").
+		Where("conversation_id = ? AND reply_to_message_id IN (?) AND role = ? AND admission_pending = 0",
+			conversationID, inputs, constants.MessageRoleAssistant).
+		Where("(progress_only = 1 AND admission_submission_id <> '') OR (source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id)").
+		Limit(1).Find(&row).Error
+	if err != nil {
+		return false, databaseError("find_main_dispatch_response", executionID, err)
+	}
+	return row.ID != "", nil
+}
+
+// PublicExecutionInputs 最多读取两条本轮公开输入，用于判断派工是否必须指定原消息。
+func (c *MainConversationController) PublicExecutionInputs(ctx context.Context, conversationID, chatID, executionID string) ([]models.MainConversationMessage, error) {
+	var rows []models.MainConversationMessage
+	err := mainPublicExecutionInputs(controllerDB(ctx, c.db), conversationID, chatID, executionID).Limit(2).Find(&rows).Error
+	if err != nil {
+		return nil, databaseError("read_dispatch_public_inputs", executionID, err)
+	}
+	return rows, nil
+}
+
+func mainPublicExecutionInputs(db *gorm.DB, conversationID, chatID, executionID string) *gorm.DB {
+	return db.Model(&models.MainConversationMessage{}).
+		Where("conversation_id = ? AND source_chat_id = ? AND source_execution_id = ? AND role = ? AND default_conversation = 0 AND admission_pending = 0",
+			conversationID, chatID, executionID, constants.MessageRoleUser)
 }
 
 func sameOptionalValue[T comparable](a, b *T) bool {
@@ -325,7 +358,8 @@ func (c *MainConversationController) WorkRoutingRequests(ctx context.Context, co
 		return rows, nil
 	}
 	err := controllerDB(ctx, c.db).Select("id", "source_chat_id", "content", "default_conversation").
-		Where("id IN ? AND conversation_id = ? AND role = ? AND removed_at = 0 AND admission_pending = 0", ids, conversationID, constants.MessageRoleUser).
+		Where("id IN ? AND conversation_id = ? AND removed_at = 0 AND admission_pending = 0", ids, conversationID).
+		Where("role = ? OR (role = ? AND progress_only = 1 AND admission_submission_id <> '')", constants.MessageRoleUser, constants.MessageRoleAssistant).
 		Find(&rows).Error
 	if err != nil {
 		return nil, databaseError("read_main_router_ticket_requests", conversationID, err)
@@ -438,7 +472,7 @@ func (c *MainConversationController) UnansweredFailures(ctx context.Context, con
 	var replyKeys [][]any
 	inputs := make(map[string]models.MainConversationMessage, len(page))
 	for _, row := range page {
-		if row.Role != string(constants.MessageRoleUser) || row.SourceChatID == "" {
+		if (row.Role != string(constants.MessageRoleUser) && !row.IsDispatchAssignment()) || row.SourceChatID == "" {
 			continue
 		}
 		if row.SourceExecutionID == "" {

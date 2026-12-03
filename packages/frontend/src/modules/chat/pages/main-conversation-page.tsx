@@ -91,6 +91,15 @@ import {
 import type { ChatReplyReference } from "../runtime/chat-projection";
 import { useMainConversationWorkspace } from "./use-main-conversation-workspace";
 
+type MainAnswerPreview = {
+  id: string;
+  conversationId: string;
+  workChatId: string;
+  executionId: string;
+  inputMessageId: string;
+  content: string;
+};
+
 export function MainConversationPage() {
   const address = mainConversationAddress(useLocation().pathname);
   if (!address) return <Navigate to="/chat" replace />;
@@ -224,6 +233,10 @@ function Conversation({
   const viewingRecord =
     !conversationAccessDenied && (hasRecordRoute || defaultRequest);
   const visible = active && !viewingRecord;
+  const [answerPreviews, setAnswerPreviews] = useState<
+    ReadonlyMap<string, MainAnswerPreview>
+  >(() => new Map());
+  const canPreview = visible && !conversationAccessDenied;
   if (!visible && replyLocation) setReplyLocation(undefined);
   const activeWorkSources = new Set(activeWork?.map((work) => work.workChatId));
   const { messages: committed, byId: committedById } = useMemo(() => {
@@ -536,6 +549,32 @@ function Conversation({
     authority: true,
     observeConnection: false,
     onRefreshCommit: motion.onRefreshCommit,
+    onTransient: ({ type, payload }) => {
+      if (!canPreview || type !== "main-conversations.answer" || !payload)
+        return;
+      const answer = payload as Partial<MainAnswerPreview>;
+      if (
+        conversationId !== undefined &&
+        answer.conversationId === conversationId &&
+        typeof answer.id === "string" &&
+        typeof answer.workChatId === "string" &&
+        typeof answer.executionId === "string" &&
+        typeof answer.inputMessageId === "string" &&
+        typeof answer.content === "string"
+      ) {
+        const preview = answer as MainAnswerPreview;
+        setAnswerPreviews((current) => {
+          const activeExecutions = new Set(
+            activeWork?.map((work) => work.executionId),
+          );
+          const next = new Map(
+            [...current].filter(([id]) => activeExecutions.has(id)),
+          );
+          next.set(preview.executionId, preview);
+          return next;
+        });
+      }
+    },
     read,
   });
   const activity = useWorkTicketActivity(
@@ -774,17 +813,56 @@ function Conversation({
   const wait = visible
     ? rows.findLast(({ awaitingReply }) => awaitingReply)
     : undefined;
+  const previews =
+    (canPreview &&
+      activeWork?.flatMap((work) => {
+        const answer = work.executionId
+          ? answerPreviews.get(work.executionId)
+          : undefined;
+        const input = answer && committedById.get(answer.inputMessageId);
+        if (
+          !answer ||
+          answer.conversationId !== conversationId ||
+          committedById.has(answer.id) ||
+          input?.role !== "user" ||
+          input.sourceChatId !== work.workChatId ||
+          answer.workChatId !== work.workChatId ||
+          work.inputMessageId !== answer.inputMessageId ||
+          work.defaultConversation
+        ) {
+          return [];
+        }
+        return [{ answer, work }];
+      })) ||
+    [];
   const timelineTail = [
     ...trailingWork.map((work) => renderWork(work, false)),
-    wait && (
-      <MainConversationWait
-        key="reply-wait"
+    ...previews.map(({ answer, work }) => (
+      <PublicConversationMessage
+        key={answer.id}
         subject={subject}
-        work={wait.waitingWork}
-        memberWakerId={wait.row.memberWakerId}
-        openSource={(workChatId) => navigateToSource(workChatId, wait.row.id)}
+        row={{
+          id: answer.id,
+          role: "assistant",
+          content: answer.content,
+          sourceChatId: answer.workChatId,
+          sourceWakerId: work.sourceWakerId,
+        }}
+        active={visible}
+        preview
+        openFile={workspaceBindings.openAttachmentFile}
       />
-    ),
+    )),
+    wait &&
+      !previews.some(({ answer }) => answer.inputMessageId === wait.row.id) && (
+        <MainConversationWait
+          key="reply-wait"
+          subject={subject}
+          work={wait.waitingWork}
+          memberWakerId={wait.row.memberWakerId}
+          openSource={(workChatId) => navigateToSource(workChatId, wait.row.id)}
+        />
+      ),
   ];
   // 消息区单独暂停，保留定位和阅读所需的节点，工作台原生内容沿用其挂载周期。
   const publicTimeline = (

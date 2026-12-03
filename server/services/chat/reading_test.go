@@ -248,6 +248,20 @@ func TestReadingProjectionAtomicRecovery(t *testing.T) {
 	if err != nil || state.UnreadGeneration != 1 || !state.HoldUnread || state.UnreadMessageCount != 1 {
 		t.Fatalf("projection rebuild changed user facts: %+v %v", state, err)
 	}
+	if err = db.Exec("UPDATE chats SET pending_approvals = ? WHERE id = ?", "{bad", chatID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = m.CatchUpReading(ctx, chatID); err != nil {
+		t.Fatalf("online reading repair could not reopen the Chat: %v", err)
+	}
+	repaired, err := m.LoadExecutionChat(ctx, chatID)
+	if err != nil || repaired.LatestSequence != after.LatestSequence || repaired.LatestReadableSequence != after.LatestReadableSequence {
+		t.Fatalf("repair changed a committed checkpoint: %+v %v", repaired, err)
+	}
+	state, err = m.queryIndexes.reading.Get(ctx, constants.LocalReaderID, chatID)
+	if err != nil || state.UnreadGeneration != 1 || !state.HoldUnread || state.UnreadMessageCount != 1 {
+		t.Fatalf("online repair changed user facts: %+v %v", state, err)
+	}
 }
 
 func TestReadingFailedProjectionRepairAndOverflow(t *testing.T) {

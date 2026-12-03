@@ -114,10 +114,16 @@ func TestMainConversationTicketPublishesSeparateMessagesBeforeSettlement(t *test
 	}
 }
 
-func TestMainConversationPublishesPlanAndFiveFindingsBeforeWorkerFinishes(t *testing.T) {
+func TestMainConversationPublishesPlanAndFindingsBeforeWorkerFinishes(t *testing.T) {
 	root := t.TempDir()
 	configureNativeMainConversationAt(t, root, "", true)
-	t.Setenv("NEUX_MAIN_NEWS_FIXTURE_ROOT", root)
+	t.Setenv("NEUX_MAIN_FINDINGS_FIXTURE_ROOT", root)
+	defer func() {
+		for i := 1; i <= fixtureFindingCount; i++ {
+			_ = os.WriteFile(filepath.Join(root, fmt.Sprintf("release-finding-%d", i)), nil, 0600)
+		}
+		_ = os.WriteFile(filepath.Join(root, "release-findings-finish"), nil, 0600)
+	}()
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	queue := newNativeMainQueueFixture(t, root)
@@ -128,7 +134,7 @@ func TestMainConversationPublishesPlanAndFiveFindingsBeforeWorkerFinishes(t *tes
 	request, _ := gin.CreateTestContext(httptest.NewRecorder())
 	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
 	send := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
-		Body: MainConversationInput{SubmissionID: "news-progress", Content: "fixture 先后采集五条新闻"}}
+		Body: MainConversationInput{SubmissionID: "findings-progress", Content: "fixture 逐项核验发布准备", StartWork: true}}
 	raw, err := send.Output(request)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +157,7 @@ func TestMainConversationPublishesPlanAndFiveFindingsBeforeWorkerFinishes(t *tes
 		return len(snapshot.Messages) >= 2
 	})
 	if len(snapshot.Messages) != 2 || snapshot.Messages[0].ID != queued.ID ||
-		snapshot.Messages[1].Content != "我先核对新闻来源，查实一条就发一条。" ||
+		snapshot.Messages[1].Content != "我会逐项核对发布条件，并及时发回结果。" ||
 		snapshot.Messages[1].SourceChatID == "" || snapshot.Messages[1].ReplyToMessageID != queued.ID {
 		t.Fatalf("the plan must appear without waiting for the first finding: %+v", snapshot.Messages)
 	}
@@ -166,7 +172,7 @@ func TestMainConversationPublishesPlanAndFiveFindingsBeforeWorkerFinishes(t *tes
 
 	// The default Chat can answer while the selected work conversation is still executing.
 	ask := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
-		Body: MainConversationInput{SubmissionID: "while-news", Content: "fixture 日本語の挨拶"}}
+		Body: MainConversationInput{SubmissionID: "while-checking", Content: "fixture 日本語の挨拶"}}
 	asked, err := ask.Output(request)
 	if err != nil {
 		t.Fatal(err)
@@ -181,8 +187,8 @@ func TestMainConversationPublishesPlanAndFiveFindingsBeforeWorkerFinishes(t *tes
 		snapshot.DefaultSource.ID == source || snapshot.Messages[3].SourceChatID != snapshot.DefaultSource.ID {
 		t.Fatalf("main conversation did not stay independent: %+v", snapshot.Messages)
 	}
-	for i := 1; i <= 5; i++ {
-		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("release-news-%d", i)), nil, 0600); err != nil {
+	for i := 1; i <= fixtureFindingCount; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("release-finding-%d", i)), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 		waitMainQueueFixture(t, ctx, func() bool {
@@ -190,24 +196,24 @@ func TestMainConversationPublishesPlanAndFiveFindingsBeforeWorkerFinishes(t *tes
 			return len(snapshot.Messages) >= 4+i
 		})
 		result := snapshot.Messages[3+i]
-		if len(snapshot.Messages) != 4+i || result.Content != newsFixtureFinding(i) ||
+		if len(snapshot.Messages) != 4+i || result.Content != fixtureFinding(i) ||
 			result.SourceChatID != source || result.SourceExecutionID != queued.ID ||
 			!global.ExecutionService.IsExecutionActive(source, queued.ID) {
 			t.Fatalf("finding %d was batched, detached or not published mid-turn: %+v", i, snapshot.Messages)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "release-news-finish"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "release-findings-finish"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	waitMainQueueFixture(t, ctx, func() bool {
 		run, err := global.ChatService.ReadExecution(ctx, source, queued.ID)
 		return err == nil && run.Status == constants.ExecutionStatusCompleted
 	})
-	if final := page(); len(final.Messages) != 9 || final.Messages[1].ID != ackID {
+	if final := page(); len(final.Messages) != 4+fixtureFindingCount || final.Messages[1].ID != ackID {
 		t.Fatalf("settlement duplicated the plan or a finding: %+v", final.Messages)
 	}
 
-	send.Body = MainConversationInput{SubmissionID: "plan-only", Content: "fixture 只发准备说明"}
+	send.Body = MainConversationInput{SubmissionID: "plan-only", Content: "fixture 只发准备说明", StartWork: true}
 	accepted, err := send.Output(request)
 	if err != nil {
 		t.Fatal(err)
@@ -227,11 +233,13 @@ func TestMainConversationPublishesPlanAndFiveFindingsBeforeWorkerFinishes(t *tes
 	})
 }
 
-func newsFixtureFinding(index int) string {
-	return fmt.Sprintf("样例新闻 %d：已核对。https://example.invalid/news/%d", index, index)
+const fixtureFindingCount = 3
+
+func fixtureFinding(index int) string {
+	return fmt.Sprintf("发布检查 %d 已核对", index)
 }
 
-func runNewsPostFixture(t *testing.T, root, input string) bool {
+func runFindingsPostFixture(t *testing.T, root, input string) bool {
 	if root == "" || !strings.Contains(input, "Do not post another acknowledgment") {
 		return false
 	}
@@ -244,16 +252,16 @@ func runNewsPostFixture(t *testing.T, root, input string) bool {
 		}
 	}
 	io := cli.IO{Out: os.Stderr, Err: os.Stderr}
-	for i := 1; i <= 5; i++ {
-		key := fmt.Sprintf("news-%d", i)
+	for i := 1; i <= fixtureFindingCount; i++ {
+		key := fmt.Sprintf("finding-%d", i)
 		wait("release-" + key)
-		args := []string{"conversations", "messages", "post", "--request-id", key, "--content", newsFixtureFinding(i)}
+		args := []string{"conversations", "messages", "post", "--request-id", key, "--content", fixtureFinding(i)}
 		if cli.Execute(t.Context(), args, io) != 0 || cli.Execute(t.Context(), args, io) != 0 {
 			return false
 		}
 	}
-	wait("release-news-finish")
-	return cli.Execute(t.Context(), []string{"work", "tickets", "report", "--request-id", "news-finish", "--kind", "completed", "--content", newsFixtureFinding(5)}, io) == 0
+	wait("release-findings-finish")
+	return cli.Execute(t.Context(), []string{"work", "tickets", "report", "--request-id", "findings-finish", "--kind", "completed", "--content", fixtureFinding(fixtureFindingCount)}, io) == 0
 }
 
 const fixtureDirectPlan = "1. Inspect the assigned directory.\n2. Report the findings."
@@ -719,6 +727,9 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 	}
 	hub := events.New()
 	t.Cleanup(hub.Close)
+	previousHub := global.EventHub
+	global.EventHub = hub
+	t.Cleanup(func() { global.EventHub = previousHub })
 	sourceRecovery := execution.SourceRecovery{
 		StorageRoot: global.Config.ManagedFilesDirectory, Threads: threads, Tickets: global.WorkTicketService,
 		MainSources: global.MainConversationControllerManager, MainMessages: global.MainConversationService,
@@ -1456,6 +1467,16 @@ func nativeRouterFixtureInput(raw json.RawMessage) map[string]json.RawMessage {
 	return payload
 }
 
+func waitCombinedFixture(t *testing.T, gate string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	waitMainQueueFixture(t, ctx, func() bool {
+		_, err := os.Stat(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), gate))
+		return err == nil
+	})
+}
+
 func TestMainConversationDeliveryNativeChild(t *testing.T) {
 	if os.Getenv("NEUX_MAIN_DELIVERY_NATIVE_CHILD") == "" {
 		return
@@ -1530,6 +1551,20 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 			respond(turn("inProgress"))
 			emit("turn/started", turn("inProgress"))
 			body := string(call.Params)
+			if root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"); root != "" && !routerEphemeral {
+				label := "worker"
+				if router {
+					label = "router"
+				} else if strings.Contains(body, "fixture combined") {
+					label = "default"
+				}
+				file, err := os.OpenFile(filepath.Join(root, "combined-turns"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+				if err != nil {
+					os.Exit(2)
+				}
+				_, _ = file.WriteString(label + "\n")
+				_ = file.Close()
+			}
 			var routerInput map[string]json.RawMessage
 			var routerContent string
 			if !router {
@@ -1539,7 +1574,7 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				_ = json.Unmarshal(routerInput["content"], &routerContent)
 			}
 			switch {
-			case routerEphemeral && strings.Contains(body, "fixture direct plan"):
+			case routerEphemeral && (strings.Contains(body, "fixture direct plan") || strings.Contains(body, "fixture Worker ")):
 				item(map[string]any{"id": turnID + "-plan", "type": "agentMessage", "phase": "final_answer", "text": fixtureDirectPlan})
 			case routerEphemeral && strings.Contains(body, "fixture default renewal first"):
 				item(map[string]any{"id": turnID + "-handoff", "type": "agentMessage", "phase": "final_answer", "text": "Handoff: Remember the open fixture question."})
@@ -1556,6 +1591,143 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				emit("thread/tokenUsage/updated", map[string]any{"threadId": threadID, "turnId": turnID,
 					"tokenUsage": map[string]any{"last": tokens, "total": tokens, "modelContextWindow": 100}})
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "The fixture question remains open."})
+			case !router && strings.Contains(body, "fixture combined answer"):
+				emit("item/agentMessage/delta", map[string]any{"threadId": threadID, "turnId": turnID, "itemId": turnID + "-private", "delta": "unclassified process text"})
+				item(map[string]any{"id": turnID + "-private", "type": "agentMessage", "phase": "commentary", "text": "unclassified process text"})
+				emit("item/agentMessage/delta", map[string]any{"threadId": threadID, "turnId": turnID, "itemId": turnID + "-answer", "delta": "Hello from "})
+				if strings.Contains(body, "wait for preview authorization") {
+					waitCombinedFixture(t, "allow-preview")
+				}
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Hello from one turn."})
+				waitCombinedFixture(t, "finish-answer")
+			case !router && strings.Contains(body, "fixture feedback missing") && !strings.Contains(body, " - original assignment"):
+				item(map[string]any{"id": turnID + "-private", "type": "agentMessage", "phase": "commentary", "text": "private progress trace"})
+				waitCombinedFixture(t, "dispatch-missing")
+				root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE")
+				paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+				if err != nil || len(paths) != 1 {
+					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte("missing the default Chat capability connection"), 0600)
+					os.Exit(3)
+				}
+				t.Setenv(constants.AgentCLIContextEnvironment, paths[0])
+				var questionID string
+				for range 2 {
+					var failure strings.Builder
+					code := cli.Execute(t.Context(), []string{"conversations", "work", "dispatch", "--project", "Gateway",
+						"--request-id", "missing-gateway", "--content", "Inspect Gateway."}, cli.IO{Out: &failure, Err: &failure})
+					var response capability.Response
+					if code == 0 || json.Unmarshal([]byte(failure.String()), &response) != nil || response.Error == nil ||
+						response.Error.Code != status_error.MainConversationProjectRequired.Key() {
+						_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte(failure.String()), 0600)
+						os.Exit(3)
+					}
+					id, _ := response.Error.Details["questionMessageId"].(string)
+					if id == "" || (questionID != "" && questionID != id) || strings.Contains(response.Error.Message, response.Error.Code) {
+						_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte(failure.String()), 0600)
+						os.Exit(3)
+					}
+					questionID = id
+				}
+				waitCombinedFixture(t, "finish-missing")
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "The other check is complete."})
+			case router && string(routerInput["previousRequest"]) == `"fixture feedback missing Gateway 排查"`:
+				if string(routerInput["directoryCandidate"]) != "true" {
+					emit("turn/completed", turn("failed"))
+					continue
+				}
+				item(map[string]any{"id": turnID + "-route", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"dispatch","scope":"directory","continuePrevious":true}`})
+			case !router && strings.Contains(body, "fixture combined publication"):
+				io := cli.IO{Out: os.Stderr, Err: os.Stderr}
+				if cli.Execute(t.Context(), []string{"conversations", "messages", "post", "--request-id", "progress", "--progress-only", "--content", "I will verify the release checks."}, io) != 0 {
+					os.Exit(3)
+				}
+				waitCombinedFixture(t, "publish-first")
+				if cli.Execute(t.Context(), []string{"conversations", "messages", "post", "--request-id", "build", "--content", "Build artifacts verified."}, io) != 0 {
+					os.Exit(3)
+				}
+				waitCombinedFixture(t, "publish-second")
+				if cli.Execute(t.Context(), []string{"conversations", "messages", "post", "--request-id", "rollback", "--content", "Rollback procedure verified."}, io) != 0 {
+					os.Exit(3)
+				}
+				waitCombinedFixture(t, "finish-publication")
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Rollback procedure verified."})
+			case !router && strings.Contains(body, "fixture combined dispatch"):
+				paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+				if err != nil || len(paths) != 1 {
+					_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte("expected one resident default connection"), 0600)
+					os.Exit(3)
+				}
+				t.Setenv(constants.AgentCLIContextEnvironment, paths[0])
+				for _, project := range []string{"Alpha", "Beta", "Alpha"} {
+					var failure strings.Builder
+					if cli.Execute(t.Context(), []string{"conversations", "work", "dispatch", "--request-id", "combined-" + project, "--project", project, "--content", "fixture Worker " + project},
+						cli.IO{Out: &failure, Err: &failure}) != 0 {
+						_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte(failure.String()), 0600)
+						os.Exit(3)
+					}
+				}
+				waitCombinedFixture(t, "finish-dispatch")
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Both tasks were accepted."})
+			case !router && strings.Contains(body, "fixture combined pending dispatch"):
+				root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE")
+				paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+				if err != nil || len(paths) != 1 {
+					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte("expected the default Chat capability connection"), 0600)
+					os.Exit(3)
+				}
+				t.Setenv(constants.AgentCLIContextEnvironment, paths[0])
+				var failure strings.Builder
+				args := []string{"conversations", "work", "dispatch", "--request-id", "pending-worker", "--content", "fixture steered task"}
+				if cli.Execute(t.Context(), args, cli.IO{Out: &failure, Err: &failure}) != 0 {
+					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte(failure.String()), 0600)
+					os.Exit(3)
+				}
+			case !router && strings.Contains(body, "fixture combined resume"):
+				root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE")
+				id, err := os.ReadFile(filepath.Join(root, "resume-reply"))
+				if err != nil {
+					os.Exit(3)
+				}
+				var failure strings.Builder
+				args := []string{"conversations", "work", "dispatch", "--request-id", "combined-resume", "--reply-to-message-id", string(id), "--content", "fixture Alpha follow-up"}
+				io := cli.IO{Out: &failure, Err: &failure}
+				if cli.Execute(t.Context(), args, io) != 0 || cli.Execute(t.Context(), args, io) != 0 {
+					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte(failure.String()), 0600)
+					os.Exit(3)
+				}
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Alpha will continue."})
+			case !router && strings.Contains(body, "fixture Alpha follow-up"):
+				var failure strings.Builder
+				if cli.Execute(t.Context(), []string{"work", "tickets", "report", "--request-id", "combined-follow-up-result", "--kind", "completed", "--content", "Alpha verified the follow-up."},
+					cli.IO{Out: &failure, Err: &failure}) != 0 {
+					_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte(failure.String()), 0600)
+					os.Exit(3)
+				}
+			case !router && strings.Contains(body, "fixture direct worker follow-up"):
+				if cli.Execute(t.Context(), []string{"work", "tickets", "report", "--request-id", "direct-follow-up-result",
+					"--kind", "completed", "--content", "Worker answered the direct follow-up."}, cli.IO{Out: os.Stderr, Err: os.Stderr}) != 0 {
+					os.Exit(3)
+				}
+			case !router && strings.Contains(body, "fixture steered task"):
+				if cli.Execute(t.Context(), []string{"work", "tickets", "report", "--request-id", "steered-result", "--kind", "completed", "--content", "Steered task verified."}, cli.IO{Out: os.Stderr, Err: os.Stderr}) != 0 {
+					os.Exit(3)
+				}
+			case !router && strings.Contains(body, "fixture Worker "):
+				project := "Alpha"
+				other := "Beta"
+				if strings.Contains(body, "fixture Worker Beta") {
+					project, other = "Beta", "Alpha"
+				}
+				if err := os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "started-"+project), nil, 0600); err != nil {
+					os.Exit(3)
+				}
+				waitCombinedFixture(t, "started-"+other)
+				var failure strings.Builder
+				if cli.Execute(t.Context(), []string{"work", "tickets", "report", "--request-id", "combined-result", "--kind", "completed", "--content", project + " independently verified."},
+					cli.IO{Out: &failure, Err: &failure}) != 0 {
+					_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte(failure.String()), 0600)
+					os.Exit(3)
+				}
 			case routerContent == "fixture steer greeting" || strings.HasPrefix(routerContent, "fixture steer identity"):
 				item(map[string]any{"id": turnID + "-route", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"default"}`})
 			case !router && strings.Contains(body, "fixture steer greeting"):
@@ -1587,6 +1759,8 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"clarify","message":"你想查哪个城市的天气？"}`})
 			case routerContent == "提醒我明天上午九点看新闻":
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"rules"}`})
+			case !router && strings.Contains(body, "提醒我明天上午九点看新闻"):
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "主会话目前还不能设置定时提醒。"})
 			case routerContent == "9点前都行":
 				if string(routerInput["previousRequest"]) != `"明天提醒我 看下新闻"` ||
 					string(routerInput["pendingQuestion"]) != `"明天几点提醒你看新闻？"` {
@@ -1640,8 +1814,8 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"dispatch","scope":"managed"}`})
 			case routerContent == "fixture 只发准备说明":
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"dispatch","scope":"managed","acknowledgment":"我先准备资料。"}`})
-			case routerContent == "fixture 先后采集五条新闻":
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"dispatch","scope":"managed","acknowledgment":"我先核对新闻来源，查实一条就发一条。"}`})
+			case routerContent == "fixture 逐项核验发布准备":
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"dispatch","scope":"managed","acknowledgment":"我会逐项核对发布条件，并及时发回结果。"}`})
 			case routerContent == "fixture persistent default first":
 				item(map[string]any{"id": turnID + "-route", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"default"}`})
 			case !router && strings.Contains(body, "fixture persistent default first"):
@@ -1683,7 +1857,7 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				holdNativeRouterFixture(t)
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"clarify","message":"First answer."}`})
 			case routerContent == "router fixture second project":
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"clarify","message":"Which project should be used?"}`})
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"clarify","message":"Which project should I use?"}`})
 			case router:
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"dispatch","scope":"managed"}`})
 			case strings.Contains(body, "fixture scoped handoff"):
@@ -1721,12 +1895,12 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": reply})
 			case strings.Contains(body, "fixture 只发准备说明"):
 				// A successful native end with no result is not successful public delivery.
-			case strings.Contains(body, "fixture 先后采集五条新闻"):
-				if !runNewsPostFixture(t, os.Getenv("NEUX_MAIN_NEWS_FIXTURE_ROOT"), body) {
+			case strings.Contains(body, "fixture 逐项核验发布准备"):
+				if !runFindingsPostFixture(t, os.Getenv("NEUX_MAIN_FINDINGS_FIXTURE_ROOT"), body) {
 					emit("turn/completed", turn("failed"))
 					continue
 				}
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": newsFixtureFinding(5)})
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": fixtureFinding(fixtureFindingCount)})
 			case strings.Contains(body, "fixture ticket posts"):
 				if !runTicketPostFixture(t) {
 					emit("turn/completed", turn("failed"))
@@ -1855,6 +2029,34 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				continue
 			}
 			respond(map[string]any{"turnId": steerTurnID})
+			if strings.Contains(string(call.Params), "fixture steer identity dispatch") {
+				root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE")
+				waitCombinedFixture(t, "steered-dispatch-origin")
+				selection, err := os.ReadFile(filepath.Join(root, "steered-dispatch-origin"))
+				inputID, workspace, ok := strings.Cut(string(selection), "\n")
+				paths, pathErr := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+				if err != nil || pathErr != nil || len(paths) != 1 || !ok || !strings.Contains(string(call.Params), constants.ConversationDispatchInputContextName) || !strings.Contains(string(call.Params), inputID) {
+					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte("missing current public input or live connection"), 0600)
+					os.Exit(3)
+				}
+				t.Setenv(constants.AgentCLIContextEnvironment, paths[0])
+				var ambiguous strings.Builder
+				missingInput := []string{"conversations", "work", "dispatch", "--request-id", "missing-steered-origin", "--content", "ambiguous fixture task"}
+				if cli.Execute(t.Context(), missingInput, cli.IO{Out: &ambiguous, Err: &ambiguous}) == 0 ||
+					!strings.Contains(ambiguous.String(), "AgentInputInvalid") {
+					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte("ambiguous dispatch was not rejected: "+ambiguous.String()), 0600)
+					os.Exit(3)
+				}
+				args := []string{"conversations", "work", "dispatch", "--request-id", "steered-dispatch", "--input-message-id", inputID, "--working-directory", workspace, "--content", "fixture steered task"}
+				var failure strings.Builder
+				if cli.Execute(t.Context(), args, cli.IO{Out: &failure, Err: &failure}) != 0 {
+					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte(failure.String()), 0600)
+					os.Exit(3)
+				}
+				emit("turn/completed", map[string]any{"threadId": threadID, "turn": map[string]any{"id": steerTurnID, "status": "completed"}})
+				steerTurnID = ""
+				continue
+			}
 			emit("item/completed", map[string]any{"threadId": threadID, "turnId": steerTurnID,
 				"item": map[string]any{"id": steerTurnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Hello, I am your fixture partner."}})
 			emit("turn/completed", map[string]any{"threadId": threadID, "turn": map[string]any{"id": steerTurnID, "status": "completed"}})

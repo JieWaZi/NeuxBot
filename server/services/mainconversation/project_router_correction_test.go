@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 )
 
 func TestProjectRouterCorrectsInvalidTextOnceUsingSameFacts(t *testing.T) {
@@ -56,5 +57,27 @@ func TestProjectRouterCorrectsInvalidTextOnceUsingSameFacts(t *testing.T) {
 				t.Fatalf("expected the invalid correction to be rejected: %+v %v", route, err)
 			}
 		})
+	}
+}
+
+func TestProjectRouterCorrectsRuleIntentWithoutCommands(t *testing.T) {
+	ctx := WithRuleRouter(t.Context(), "Asia/Shanghai", func(context.Context, string, string, []RuleRouteCommand) (string, []eventlog.AutomaticTaskReceipt, error) {
+		t.Fatal("validation must not run a scheduled command")
+		return "", nil, nil
+	})
+	calls := 0
+	route, err := RouteProject(ctx, func(ctx context.Context, _, payload string) (string, error) {
+		calls++
+		if !IsRouteTextCorrection(ctx) {
+			return `{"action":"rules"}`, nil
+		}
+		var facts map[string]any
+		if err := json.Unmarshal([]byte(payload), &facts); err != nil || facts["routeValidationError"] != "Supply ruleCommands for a rule operation or clarify if scheduling details are missing." {
+			t.Fatalf("correction did not describe the scheduling error: %s", payload)
+		}
+		return `{"action":"clarify","message":"你希望在几点提醒？"}`, nil
+	}, ProjectRoutingInput{Content: "明天提醒我发消息"})
+	if err != nil || calls != 2 || !route.Clarification || route.Message != "你希望在几点提醒？" {
+		t.Fatalf("expected one scheduling correction, got %+v after %d calls: %v", route, calls, err)
 	}
 }

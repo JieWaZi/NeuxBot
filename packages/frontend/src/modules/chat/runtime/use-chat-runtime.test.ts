@@ -584,7 +584,7 @@ describe("useChatRuntime queue", () => {
     },
   );
 
-  it("旧执行的 REST 终态不能清除新执行的实时运行占位", async () => {
+  it("旧执行的 REST 终态保留摘要游标之后的新执行占位", async () => {
     const options = runtimeOptions("chat-new-execution");
     const { result, rerender } = renderHook(
       (current: RuntimeOptions) => useChatRuntime(current),
@@ -593,11 +593,12 @@ describe("useChatRuntime queue", () => {
     act(() =>
       subscriptionOptions.current?.onEvent({
         type: "assistant.message",
-        sequence: 2,
+        sequence: 10,
         message: {
           id: "assistant-new",
           role: "assistant",
           executionId: "execution-2",
+          createdSequence: 10,
           status: "running",
           revision: 10,
         },
@@ -607,14 +608,16 @@ describe("useChatRuntime queue", () => {
     rerender({
       ...options,
       activeExecutionId: undefined,
-      latestSequence: 3,
+      lastEndedExecutionId: "execution-1",
+      initialInteractionSequence: 9,
+      latestSequence: 9,
       messages: [
         {
           id: "assistant-old",
           role: "assistant",
           executionId: "execution-1",
           status: "failed",
-          revision: 11,
+          revision: 9,
         },
       ],
     });

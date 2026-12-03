@@ -940,6 +940,10 @@ const (
 	// @errZH 请先在工单的工作会话中结束受托或已移交的工作，再删除此对话
 	// @errEN finish or stop the delegated or transferred work in its work conversation before deleting this conversation
 	TeamConversationLinkedWorkActive StatusError = http.StatusConflict*1e8 + 7213
+
+	// @errZH 主会话已有 {{.Limit}} 项排队或进行中的工作，请等有空位后再派工
+	// @errEN this conversation has reached its limit of {{.Limit}} queued or active tasks. Wait for a slot before dispatching.
+	MainConversationDispatchLimitReached StatusError = http.StatusConflict*1e8 + 7214
 )
 
 const (

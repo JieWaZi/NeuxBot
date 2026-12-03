@@ -10,8 +10,11 @@ const (
 	RuleDelete = "routine.rules.delete"
 )
 
+// AutomaticTasksGuide identifies the guide shared by schedule management and run reports.
+const AutomaticTasksGuide = "routine.rules"
+
 func automaticRuleOperations() []Operation {
-	const guide = "routine.rules"
+	const guide = AutomaticTasksGuide
 	schedule := map[string]any{
 		"type": "object", "additionalProperties": false, "required": []string{"kind"},
 		"properties": map[string]any{

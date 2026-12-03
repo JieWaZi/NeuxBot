@@ -36,23 +36,13 @@ Any candidate number and directory flag apply only to the current input. A workC
 - Treat a real request to hand new work to a named partner or ask teammates to do new work as independent execution, even if the requested action is brief. Dispatch a root worker to make the actual delegation, retaining the same project/directory scope rules; use managed scope only when no project or directory is needed. Never claim that a handoff already occurred. If the request only asks how delegation works, choose the default Chat.
 - If a required project, directory, or work scope cannot be selected within the user's authorization, ask one brief question in the main conversation: {"action":"clarify","message":"..."}. Add "continuePrevious":true when you are still clarifying the previousRequest. An incomplete project list may omit the right project. Do not guess from the number of choices, descriptions, recent projects, or file names.
 - Use pendingQuestion, the latest clarification for previousRequest, to interpret the user's current reply.
-- When the requested work and its authorized scope are clear, dispatch even if an execution detail is missing. Leave that detail for the worker to establish from authorized evidence or ask the user in the original work. For example, a request to look up today's weather without a city is a managed dispatch.
-- For work explicitly assigned to one listed project by name in the current message, return {"action":"dispatch","scope":"project","choice":1} using its listed choice. Include "continuePrevious":true only when previousRequest is present and the current message supplies the missing scope for that work. Prior messages give context and cannot authorize a workspace.
-- Use {"action":"dispatch","scope":"directory"} only when the current message explicitly designates a single absolute directory for the work and explicitDirectory is true. Absolute paths are masked in the text. Paths mentioned as examples, exclusions, output destinations, links, or incidental references are not directory selections. Never output any path.
+- When the requested work and its authorized scope are clear, dispatch even if an execution detail is missing. Leave that detail for the worker to establish from authorized evidence or ask the user in the original work.
+- For work explicitly assigned to one listed project by name in the current message, return {"action":"dispatch","scope":"project","choice":1} using that project's listed choice. Decide from what the user wants the worker to do. Treat examples, comparisons, excluded projects, and other references as context. Ask if several projects could be the intended scope. Include "continuePrevious":true when the current message supplies the missing scope for the pending request. Prior messages give context and cannot authorize a workspace.
+- Use {"action":"dispatch","scope":"directory"} only when directoryCandidate is true and the user designates the masked [absolute path] in the current message as the workspace for this task. Treat examples, exclusions, hypothetical options, output destinations, and earlier paths as context. Ask if the workspace is unclear. Set "continuePrevious":true when the current message supplies the directory for the pending request. Never output a path.
 - On dispatch, include "acknowledgment": a short, natural, user-facing sentence saying what you will do first. Do not claim the work has started or finished. For a request for several results, tell the user you will share each independently when verified.
-- Use {"action":"dispatch","scope":"managed"} for work clearly independent of any local project or directory, for example a web research request or processing only the supplied resources. If the user supplies a detail already requested in the main conversation for a managed previousRequest, include "continuePrevious":true. Never substitute managed scope for unknown or ambiguous project work. Explicit resources or a work request must be handled as work or clarified, since an answer cannot use those resources.`
+- Use {"action":"dispatch","scope":"managed"} when the requested work can be done in the managed workspace. Interpret incidental project or path mentions as context. If the requested work actually needs a local project or directory and the choice is unknown or ambiguous, clarify. Apply the same rule to previousRequest before including "continuePrevious":true. Explicit resources or a work request must be handled as work or clarified, since an answer cannot use those resources.`
 
-var (
-	routingPathToken       = regexp.MustCompile("`[^`\r\n]+`|\"[^\"\r\n]+\"|'[^'\r\n]+'|“[^”\r\n]+”|‘[^’\r\n]+’|[^\\s\\p{Z}()\\[\\]{}<>=，、。；：！？“”‘’`\"]+")
-	projectScopeTerm       = regexp.MustCompile(`(?i)\b(project|repository|repo|directory|folder|workspace|checkout|path)\b|[~.][/\\]|项目|仓库|目录|文件夹|代码库|工作区|路径`)
-	directoryBefore        = regexp.MustCompile(`(?i)(\b(work|run|operate|start|execute|open|go)\s+(in|inside|under|from|within|to)\s+|\bcd\s+|\b(use|choose|select)\s+|\b(working directory|working folder|workspace|cwd|project root)\s*(is|[:=])\s*|(在|进入|使用|选用|切换到|基于|以)\s*|(工作目录|工作区|项目根目录)\s*[：:=是为]\s*)$`)
-	directoryAfter         = regexp.MustCompile(`(?i)^(\s*(目录|文件夹|工作区)?\s*(中|里|下)([^a-z]|$)|\s+as (the |my )?(working directory|workspace|project root)\b)`)
-	directoryExclude       = regexp.MustCompile(`(?i)\b(not|never|except|instead of|outside|exclude|without|example|e\.g\.|sample|for reference|output|destination|if|unless|either)\b|don['’]?t|不要|别在|不在|不是|别用|除外|排除|例如|比如|示例|举例|仅供参考|输出|保存到|目标目录|目的地|如果|假如|要是|或者`)
-	directoryExcludedAfter = regexp.MustCompile(`(?i)^\s*[,，]?\s*(only\s+)?(as (an? )?(example|sample|output|destination)\b|for (reference|example|output)\b|or\b|otherwise\b|仅供参考|只是举例|作为(示例|输出)|是(示例|输出|目的地)|或者|还是|否则)`)
-	projectExcludedBefore  = regexp.MustCompile(`(?i)\b(not|never|except|instead of|outside|exclude|without)\b|don['’]?t|不要|别在|不在|不是|别用|排除`)
-	projectExcludedAfter   = regexp.MustCompile(`(?i)^\s*(is excluded\b|is not (the|a) (target|project)\b|除外|不参与|不处理)`)
-	scopeClauseSeparator   = regexp.MustCompile(`[\n。；;!?！？]|[.]\s+`)
-)
+var routingPathToken = regexp.MustCompile("`[^`\r\n]+`|\"[^\"\r\n]+\"|'[^'\r\n]+'|“[^”\r\n]+”|‘[^’\r\n]+’|[^\\s\\p{Z}()\\[\\]{}<>=，、。；：！？“”‘’`\"]+")
 
 // ProjectRoutingModel 在当前选定模型上执行私有路由回合。
 type ProjectRoutingModel func(ctx context.Context, system, input string) (string, error)
@@ -101,7 +91,7 @@ type ProjectRoute struct {
 	RuleCommands *RuleRouteCommands
 	// AutomaticTaskReceipts 是本次规则命令实际提交的定时任务快照。
 	AutomaticTaskReceipts []eventlog.AutomaticTaskReceipt
-	// ProjectID 非空时使用对应工作区项目。
+	// ProjectID 非空时只可使用对应伙伴的项目。
 	ProjectID string
 	// WorkingDirectory 非空时只可使用当前用户明确提供的目录。
 	WorkingDirectory string
@@ -147,7 +137,7 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 		return ProjectRoute{}, err
 	}
 	ruleScope := ruleScopeFromContext(ctx)
-	matched, projectMentioned := matchingProjectChoices(input.Content, input.Projects)
+	matched := matchingProjectChoices(input.Content, input.Projects)
 	candidates := routingCandidates(input.Projects, matched)
 	incomplete := input.ProjectsIncomplete || len(input.Projects) > len(candidates)
 	workChoices := make(map[string]int, len(input.RecentWork))
@@ -181,7 +171,13 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 		quoteInput = routingMessage(input.QuoteInput, workChoices)
 	}
 	paths := routingPaths(input.Content)
-	directory := routedDirectory(input.Content, paths, input.PreviousRequest != "")
+	var directory string
+	if len(paths) == 1 {
+		path := paths[0]
+		if input.PreviousRequest != "" || strings.TrimSpace(input.Content[:path.start]+input.Content[path.end:]) != "" {
+			directory = path.directory
+		}
+	}
 	recentWork := make([]map[string]any, 0, len(input.RecentWork))
 	projectNames := make(map[string]string, len(candidates))
 	for _, candidate := range candidates {
@@ -213,7 +209,7 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 		"pendingQuestion": routingExcerpt(maskRoutingPaths(input.PendingQuestion), constants.ChatReplyExcerptLimit),
 		"partner":         map[string]string{"name": input.Partner.Name, "role": input.Partner.RoleName, "bio": routingExcerpt(maskRoutingPaths(input.Partner.Bio), 240)},
 		"candidates":      candidates, "projectsIncomplete": incomplete,
-		"explicitDirectory": directory != "", "workRequested": input.WorkRequested,
+		"directoryCandidate": directory != "", "workRequested": input.WorkRequested,
 	}
 	if len(recentWork) != 0 {
 		values["recentWork"] = recentWork
@@ -228,7 +224,7 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 		return ProjectRoute{}, status_error.InternalServerError
 	}
 	resolve := func(decision projectModelOutput) (ProjectRoute, string) {
-		return resolveProjectModelDecision(decision, input, ruleScope.execute != nil, matched, projectMentioned, paths, directory)
+		return resolveProjectModelDecision(decision, input, ruleScope.execute != nil, matched, directory)
 	}
 	submission := &ProjectRouteSubmission{resolve: resolve}
 	response, err := model(context.WithValue(ctx, routeSubmissionKey{}, submission), prompt, string(payload))
@@ -239,9 +235,14 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 		return route, err
 	}
 	decision, ok := parseProjectModelOutput(response)
+	validation := "Use a single JSON object with the documented action and only its allowed fields. Match scope and choice to the supplied candidates."
+	if ok && decision.Action == "rules" && ruleScope.execute != nil && len(decision.RuleCommands) == 0 {
+		ok = false
+		validation = "Supply ruleCommands for a rule operation or clarify if scheduling details are missing."
+	}
 	if !ok {
 		// 文本路由尚未提交候选，使用原授权快照独立校正一次。
-		values["routeValidationError"] = "The prior reply failed validation. Use a single JSON object with the documented action and only its allowed fields. Match scope and choice to the supplied candidates."
+		values["routeValidationError"] = validation
 		correctedInput, err := json.Marshal(values)
 		if err != nil {
 			return ProjectRoute{}, status_error.InternalServerError
@@ -253,7 +254,7 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 			return ProjectRoute{}, err
 		}
 		decision, ok = parseProjectModelOutput(response)
-		if !ok {
+		if !ok || (decision.Action == "rules" && ruleScope.execute != nil && len(decision.RuleCommands) == 0) {
 			return ProjectRoute{}, status_error.RuntimeProtocolIncompatible
 		}
 	}
@@ -261,7 +262,7 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 	return route, nil
 }
 
-func resolveProjectModelDecision(decision projectModelOutput, input ProjectRoutingInput, allowRules bool, matched []int, projectMentioned bool, paths []routingPath, directory string) (ProjectRoute, string) {
+func resolveProjectModelDecision(decision projectModelOutput, input ProjectRoutingInput, allowRules bool, matched []int, directory string) (ProjectRoute, string) {
 	continues := decision.ContinuePrevious && input.PreviousRequest != ""
 	question := ProjectRoute{Message: ProjectRoutingQuestion(input.Content), Clarification: true, ContinuePrevious: continues}
 	switch decision.Action {
@@ -289,40 +290,28 @@ func resolveProjectModelDecision(decision projectModelOutput, input ProjectRouti
 	case "clarify":
 		return ProjectRoute{Message: decision.Message, Clarification: true, ContinuePrevious: continues}, missingPreviousRequest(decision, continues)
 	case "resume":
-		if input.WorkRequested || directory != "" || decision.Choice > len(input.RecentWork) ||
+		if input.WorkRequested || decision.Choice > len(input.RecentWork) ||
 			(decision.ContinuePrevious && !continues) {
 			return ProjectRoute{Message: workContinuationQuestion(input.Content), Clarification: true}, "The offered work choice cannot accept this input. Use an eligible choice from recentWork or ask one clarification question."
 		}
-		ticket := input.RecentWork[decision.Choice-1].ticket
-		if len(matched) > 0 && (len(matched) != 1 || input.Projects[matched[0]-1].ID != ticket.ProjectID) {
-			return ProjectRoute{Message: workContinuationQuestion(input.Content), Clarification: true}, "The requested project does not match the selected work. Select an authorized scope or clarify."
-		}
-		return ProjectRoute{ResumeTicket: ticket, ContinuePrevious: continues}, ""
+		return ProjectRoute{ResumeTicket: input.RecentWork[decision.Choice-1].ticket, ContinuePrevious: continues}, ""
 	}
 	if decision.ContinuePrevious && input.PreviousRequest == "" {
 		return question, "There is no previousRequest. Omit continuePrevious."
 	}
 	switch decision.Scope {
 	case "project":
-		if !input.ProjectsIncomplete && len(matched) == 1 && matched[0] == decision.Choice && directory == "" {
-			return ProjectRoute{ProjectID: input.Projects[decision.Choice-1].ID, ContinuePrevious: continues, Acknowledgment: decision.Acknowledgment}, ""
+		if !input.ProjectsIncomplete && slices.Contains(matched[:min(len(matched), ProjectRoutingCandidateLimit)], decision.Choice) {
+			project := input.Projects[decision.Choice-1]
+			if uniqueProjectChoice(input.Projects, matched, project.Name) == decision.Choice {
+				return ProjectRoute{ProjectID: project.ID, ContinuePrevious: continues, Acknowledgment: decision.Acknowledgment}, ""
+			}
 		}
 	case "directory":
-		if directory != "" && len(matched) == 0 {
+		if directory != "" {
 			return ProjectRoute{WorkingDirectory: directory, ContinuePrevious: continues, Acknowledgment: decision.Acknowledgment}, ""
 		}
 	case "managed":
-		if projectMentioned || len(paths) != 0 || projectScopeTerm.MatchString(input.Content) {
-			break
-		}
-		if continues {
-			previous := strings.TrimSpace(input.PreviousRequest)
-			_, previousProjectMentioned := matchingProjectChoices(previous, input.Projects)
-			// 补充业务参数时保留原交办涉及的本地范围。
-			if previousProjectMentioned || len(routingPaths(previous)) != 0 || projectScopeTerm.MatchString(previous) {
-				break
-			}
-		}
 		return ProjectRoute{ContinuePrevious: continues, Acknowledgment: decision.Acknowledgment}, ""
 	}
 	return question, "The user did not authorize the selected scope. Check the current input and offered choices. If scope is ambiguous, ask one clarification question."
@@ -341,6 +330,32 @@ func ValidateProjectRoutingContent(content string) error {
 		return status_error.BadRequest
 	}
 	return nil
+}
+
+// WorkerDispatchScope 将模型选择与当前公开用户输入中的项目名或绝对路径核对。
+func WorkerDispatchScope(content string, projects []models.Project, project, directory string) (string, string, error) {
+	if project != "" {
+		if directory != "" {
+			return "", "", status_error.BadRequest
+		}
+		if choice := uniqueProjectChoice(projects, matchingProjectChoices(content, projects), project); choice != 0 {
+			return projects[choice-1].ID, "", nil
+		}
+		return "", "", status_error.MainConversationProjectRequired
+	}
+	if directory != "" {
+		if !filepath.IsAbs(directory) {
+			return "", "", status_error.MainConversationProjectRequired
+		}
+		choice := filepath.Clean(directory)
+		for _, candidate := range routingPaths(content) {
+			if candidate.directory == choice {
+				return "", choice, nil
+			}
+		}
+		return "", "", status_error.MainConversationProjectRequired
+	}
+	return "", "", nil
 }
 
 // RouterTurnInput omits replay of prior conversation turns for a retained native session.
@@ -387,6 +402,13 @@ func ProjectRoutingQuestion(content string) string {
 		return "请告诉我要在哪个已添加的项目或哪个绝对目录里处理这项工作。"
 	}
 	return "Which added project or absolute directory should I use for this work?"
+}
+
+func dispatchScopeQuestion(content string) string {
+	if strings.ContainsFunc(content, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+		return "我没找到可用的项目或目录。请回复 NeuxBot 里已添加的项目全名，或发我项目文件夹的完整路径，我就能继续。"
+	}
+	return "I couldn’t find an available project or folder. Please reply with the full name of a project added in NeuxBot, or the absolute path to its folder so I can continue."
 }
 
 func workContinuationQuestion(content string) string {
@@ -514,45 +536,6 @@ func routingPaths(content string) []routingPath {
 	return paths
 }
 
-func routedDirectory(content string, paths []routingPath, waitingForScope bool) string {
-	if len(paths) != 1 {
-		return ""
-	}
-	path := paths[0]
-	before, after := content[:path.start], content[path.end:]
-	if waitingForScope && strings.TrimSpace(before+after) == "" {
-		return path.directory
-	}
-	// 核验路径所在短句，避免把示例、否定或目的地当成工作授权。
-	before = scopeClausePrefix(before)
-	if directoryExclude.MatchString(before) || directoryExcludedAfter.MatchString(after) {
-		return ""
-	}
-	if directoryBefore.MatchString(before) || directoryAfter.MatchString(after) {
-		return path.directory
-	}
-	return ""
-}
-
-func scopeClausePrefix(text string) string {
-	breaks := scopeClauseBreaks(text)
-	if len(breaks) == 0 {
-		return text
-	}
-	return text[breaks[len(breaks)-1]:]
-}
-
-func scopeClauseBreaks(text string) []int {
-	var breaks []int
-	for _, span := range scopeClauseSeparator.FindAllStringIndex(text, -1) {
-		if span[0] >= 3 && strings.EqualFold(text[span[0]-3:span[0]+1], "e.g.") {
-			continue
-		}
-		breaks = append(breaks, span[1])
-	}
-	return breaks
-}
-
 func maskRoutingPaths(content string) string {
 	return redactRoutingPaths(content, routingPaths(content))
 }
@@ -573,7 +556,7 @@ func redactRoutingPaths(content string, paths []routingPath) string {
 }
 
 // matchingProjectChoices 保留独立出现的完整项目名，略过被较长项目名包含的同一处字面匹配。
-func matchingProjectChoices(content string, projects []models.Project) ([]int, bool) {
+func matchingProjectChoices(content string, projects []models.Project) []int {
 	type occurrence struct {
 		// start 与 end 是同一条小写正文中的匹配字节范围。
 		start int
@@ -617,28 +600,30 @@ func matchingProjectChoices(content string, projects []models.Project) ([]int, b
 	})
 	var choices []int
 	var outer occurrence
-	breaks := scopeClauseBreaks(lower)
-	exclusions := projectExcludedBefore.FindAllStringIndex(lower, -1)
-	clause, excludedAt := 0, -1
 	for _, found := range occurrences {
 		if found.end < outer.end || found.end == outer.end && found.start > outer.start {
 			continue
 		}
 		outer = found
-		for len(breaks) != 0 && breaks[0] <= found.start {
-			clause, breaks = breaks[0], breaks[1:]
-		}
-		for len(exclusions) != 0 && exclusions[0][1] <= found.start {
-			excludedAt, exclusions = exclusions[0][0], exclusions[1:]
-		}
-		if excludedAt >= clause || projectExcludedAfter.MatchString(lower[found.end:]) {
-			continue
-		}
 		if !slices.Contains(choices, found.choice) {
 			choices = append(choices, found.choice)
 		}
 	}
-	return choices, len(occurrences) != 0
+	return choices
+}
+
+// uniqueProjectChoice 拒绝大小写折叠后同名的项目，避免按查询顺序选中不同工作区。
+func uniqueProjectChoice(projects []models.Project, matched []int, name string) int {
+	var selected int
+	for _, choice := range matched {
+		if strings.EqualFold(projects[choice-1].Name, name) {
+			if selected != 0 {
+				return 0
+			}
+			selected = choice
+		}
+	}
+	return selected
 }
 
 func insideProjectWord(neighbor, edge rune) bool {

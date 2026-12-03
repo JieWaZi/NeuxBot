@@ -283,6 +283,9 @@ func publicInputExecution(row models.MainConversationMessage) string {
 	if row.SourceChatID == "" {
 		return ""
 	}
+	if row.IsDispatchAssignment() {
+		return row.SourceExecutionID
+	}
 	if row.Role == string(constants.MessageRoleAssistant) && row.SourceExecutionID != "" &&
 		row.ID == models.MainConversationMessageID(row.Role, row.ConversationID, row.SourceChatID, row.SourceExecutionID, constants.WakerOnboardingStartedKey) {
 		return row.SourceExecutionID

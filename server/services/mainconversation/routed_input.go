@@ -326,31 +326,48 @@ func (s *Service) RouterContext(ctx context.Context, conversationID string, befo
 		if err != nil {
 			return err
 		}
-		var candidate models.MainConversationMessage
-		if quote.ID == "" {
-			candidate, err = s.store.LatestRouterExchange(tx, conversationID, before, privateInput)
-		} else {
-			candidate, _, err = s.store.FindMessage(tx, conversationID, quote.ID)
-		}
-		if err != nil {
-			return err
-		}
-		if quote.ID == "" && before == 0 && isRouterQuestion(candidate) {
-			claimed, err := s.store.HasPromotedRouterReply(tx, conversationID, candidate.ID, privateInput)
-			if claimed || err != nil {
-				return err
-			}
-		}
-		original, err := s.routerClarificationInput(tx, conversationID, candidate, privateInput)
-		if original.Content != "" {
-			pending = PendingRouterClarification{Request: original.Content, Question: candidate.Content, QuestionID: candidate.ID}
-		}
+		pending, err = s.pendingRouterClarification(tx, conversationID, before, quote, privateInput)
 		return err
 	})
 	if err != nil {
 		return nil, PendingRouterClarification{}, err
 	}
 	return history, pending, nil
+}
+
+// HasPendingRouterClarification 保留范围路由已经发出且尚未作答的澄清。
+func (s *Service) HasPendingRouterClarification(ctx context.Context, conversationID string, quote models.MainConversationMessage) (bool, error) {
+	var pending PendingRouterClarification
+	err := s.tx.Transaction(ctx, func(tx context.Context) error {
+		var err error
+		pending, err = s.pendingRouterClarification(tx, conversationID, 0, quote, false)
+		return err
+	})
+	return pending.QuestionID != "", err
+}
+
+func (s *Service) pendingRouterClarification(ctx context.Context, conversationID string, before int64, quote models.MainConversationMessage, privateInput bool) (PendingRouterClarification, error) {
+	var candidate models.MainConversationMessage
+	var err error
+	if quote.ID == "" {
+		candidate, err = s.store.LatestRouterExchange(ctx, conversationID, before, privateInput)
+	} else {
+		candidate, _, err = s.store.FindMessage(ctx, conversationID, quote.ID)
+	}
+	if err != nil || !isRouterQuestion(candidate) {
+		return PendingRouterClarification{}, err
+	}
+	if quote.ID == "" && before == 0 {
+		claimed, err := s.store.HasPromotedRouterReply(ctx, conversationID, candidate.ID, privateInput)
+		if claimed || err != nil {
+			return PendingRouterClarification{}, err
+		}
+	}
+	original, err := s.routerClarificationInput(ctx, conversationID, candidate, privateInput)
+	if err != nil || original.Content == "" {
+		return PendingRouterClarification{}, err
+	}
+	return PendingRouterClarification{Request: original.Content, Question: candidate.Content, QuestionID: candidate.ID}, nil
 }
 
 func (s *Service) routerClarificationInput(ctx context.Context, conversationID string, quote models.MainConversationMessage, privateInput bool) (models.MainConversationMessage, error) {
@@ -364,6 +381,9 @@ func (s *Service) routerClarificationInput(ctx context.Context, conversationID s
 		}
 		if !isRouterClarificationInput(original, quote.Sequence, privateInput) {
 			break
+		}
+		if quote.RouterClarificationOriginID == original.ID {
+			return original, nil
 		}
 		if quote.RouterClarificationOriginID != "" {
 			origin, err := s.Message(ctx, conversationID, quote.RouterClarificationOriginID)
@@ -393,7 +413,8 @@ func (s *Service) routerClarificationInput(ctx context.Context, conversationID s
 
 func isRouterClarificationInput(message models.MainConversationMessage, before int64, privateInput bool) bool {
 	return message.Role == string(constants.MessageRoleUser) && message.RemovedAt == 0 && !message.AdmissionPending &&
-		message.SourceChatID == "" && message.Sequence < before && (!message.DefaultConversation || privateInput)
+		message.Sequence < before && (!message.DefaultConversation || privateInput) &&
+		(message.SourceChatID == "" || (!message.DefaultConversation && message.SourceExecutionID != ""))
 }
 
 func isRouterQuestion(message models.MainConversationMessage) bool {
@@ -407,6 +428,31 @@ func routerReplyID(userMessageID string, clarification bool) string {
 		kind = "clarification"
 	}
 	return (requestidempotency.Identity{ID: userMessageID}).ResourceID("main-conversation-router-reply", kind)
+}
+
+// PublishDispatchScopeQuestion 就原公开输入向用户询问可用的项目或工作目录。
+func (s *Service) PublishDispatchScopeQuestion(ctx context.Context, chatID, executionID, publicID string) (models.MainConversationMessage, error) {
+	var question models.MainConversationMessage
+	err := s.tx.Transaction(ctx, func(tx context.Context) error {
+		conv, origin, err := s.DefaultDispatchOrigin(tx, chatID, executionID, publicID)
+		if err != nil {
+			return err
+		}
+		if origin.RemovedAt != 0 {
+			return status_error.AgentOperationForbidden
+		}
+		work, _, err := s.authorizedWork(tx, chatID)
+		if err != nil {
+			return err
+		}
+		question, _, err = s.store.Append(tx, models.MainConversationMessage{
+			ID: routerReplyID(origin.ID, true), ConversationID: conv.ID, Role: string(constants.MessageRoleAssistant),
+			Content: dispatchScopeQuestion(origin.Content), ReplyToMessageID: origin.ID, SourceWakerID: work.WakerID,
+			RouterClarificationOriginID: origin.ID,
+		}, conv.SubjectType, conv.SubjectID)
+		return err
+	})
+	return question, err
 }
 
 // PublishRoute 在一次提交中发布无工作来源的问答，并保留同一发送的幂等回执。

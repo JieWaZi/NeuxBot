@@ -192,12 +192,11 @@ export function chatMessageSource(
       error instanceof ApiError &&
       (error.status === 401 || error.status === 403 || error.status === 404),
   );
-  // 详情暂时不可读时保留先前核验的序号，让现有订阅继续对账。
+  // 等待首屏历史时，已核验的同一 Chat 摘要可恢复执行和交互。
   const lifecycleSequence =
     !snapshot.ready &&
     chatId &&
     fallback?.summary?.id === chatId &&
-    fallback.historyError &&
     !accessUnverified
       ? fallback.summary.latestSequence
       : undefined;

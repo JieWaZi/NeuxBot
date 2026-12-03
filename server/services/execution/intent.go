@@ -25,12 +25,18 @@ type ToolCapability struct {
 	Name string
 	// Bindings 是服务端冻结的领域操作；函数和凭据不参与序列化。
 	Bindings []agentcap.Binding `json:"-"`
+	// StreamMainAnswer 表示本轮已接纳公开输入，可实时交付原生最终答复。
+	StreamMainAnswer bool `json:"-"`
 	// validateWork 在准备连接时核对这组能力是否仍属于实际运行的 Chat 和执行。
 	validateWork func(models.Chat, string) error
 	// publishFinal 在执行终态提交前交付本次已保存、可辨认的用户答复。
 	publishFinal func(context.Context, func(context.Context) (string, error)) error
 	// canSteerBeforeReply 表明当前回合还未尝试独立公开答复。
 	canSteerBeforeReply func() bool
+	// canPreviewFinal 表明当前回合尚未通过发言工具交付实质结果。
+	canPreviewFinal func() bool
+	// publishPendingProgress 在公开回合尚无交付时补发开工确认。
+	publishPendingProgress func(context.Context) error
 	// finishTurn 让工单记录已持久化的本轮终态，生命周期仍由执行宿主管理。
 	finishTurn func(context.Context, eventlog.ExecutionFinishedData) error
 }

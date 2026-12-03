@@ -336,6 +336,14 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 	}
 	newAssignment := work.WorkChatID == ""
 	hasWorkResources := mainconversation.HasWorkResources(input)
+	if canRoute && newAssignment && global.MainConversationInputQueue != nil && receipt.ID == "" && !body.StartWork && !hasWorkResources {
+		pending, err := service.HasPendingRouterClarification(ctx, conv.ID, referenced)
+		if err != nil {
+			return result, err
+		}
+		// 已发出的范围问题保留原续办语义；新对话直接进入默认 Chat。
+		shared, canRoute = !pending, pending
+	}
 	if canRoute && newAssignment && global.MainConversationInputQueue != nil && !hasWorkResources {
 		if err := mainconversation.ValidateProjectRoutingContent(input.Content); err != nil {
 			return result, err
@@ -484,7 +492,32 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 	}
 	startTicket := resumeTicketID == "" && (body.StartWork || routed && !shared)
 	// 旧版已预留的接纳沿用原摘要；新提交进入来源的同一持久入口。
-	queueSource := global.MainConversationInputQueue != nil && receipt.ID == "" && !(newAssignment && routed)
+	queue := global.MainConversationInputQueue
+	queueSource := queue != nil && receipt.ID == "" && !(newAssignment && routed)
+	queuedInput := models.MainConversationInput{
+		ConversationID: conv.ID, WorkChatID: work.WorkChatID, PublicMessageID: publicID,
+		ExecutionID: publicID, SourceMessageID: sourceMessageID, PublicReplyID: replyID, ClarificationQuestionID: admission.ClarificationQuestionID,
+		MemberWakerID: body.MemberWakerID,
+		TicketReplyID: ticketReplyID, StartWork: startTicket, DefaultConversation: body.DefaultConversation, EntryPoint: execution.MainConversationEntryPoint,
+		PublicContent: content, RequestedDirectory: body.WorkingDirectory, RequestHash: queueIdentity.Hash, Input: input,
+		InputDigest: digest,
+	}
+	if queueSource && ticketReplyID != "" && referenced.IsDispatchAssignment() {
+		ticketID, err := queue.DispatchAssignmentTicket(ctx, referenced)
+		if err != nil {
+			return result, err
+		}
+		original, _, err := service.ResumeRoutedWork(ctx, conv, ticketID, body.DefaultConversation)
+		if err != nil {
+			return result, err
+		}
+		if original.WorkChatID != work.WorkChatID {
+			return result, status_error.ChatReplyTargetUnavailable
+		}
+		queuedInput.TicketReplyID = ticketID
+		queued, err := acceptMainConversationInput(ctx, httpCtx, queuedInput)
+		return MainConversationAcceptance{QueuedInput: queued}, err
+	}
 	useModelDefault := resumeTicketID == "" && op.SubjectType == "waker" && (selected == nil || selected.Model == "")
 	if queueSource || useModelDefault {
 		source, _, sourceErr := sourceChat(ctx, op.SubjectType, op.SubjectID, work.WorkChatID)
@@ -509,19 +542,12 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 			}
 		}
 		if queueSource && (sourceErr == nil || firstSource != nil) {
-			pending := models.MainConversationInput{
-				ConversationID: conv.ID, WorkChatID: work.WorkChatID, PublicMessageID: publicID,
-				ExecutionID: publicID, SourceMessageID: sourceMessageID, PublicReplyID: replyID, ClarificationQuestionID: admission.ClarificationQuestionID,
-				MemberWakerID: body.MemberWakerID,
-				TicketReplyID: ticketReplyID, StartWork: startTicket, DefaultConversation: body.DefaultConversation, EntryPoint: execution.MainConversationEntryPoint,
-				PublicContent: content, RequestedDirectory: body.WorkingDirectory, RequestHash: queueIdentity.Hash, Input: input,
-				InputDigest: digest, RoutedSource: firstSource,
+			queuedInput.RoutedSource = firstSource
+			if op.SubjectType == "waker" && (defaultInput || shared) && options.AutoRenewDefaultConversation && allowContinuation && replyID == "" && sourceErr == nil {
+				queuedInput.WorkChatID, queuedInput.RouterWakerID = "", actor
+				queuedInput.Options.PreviousDefaultChatID = work.WorkChatID
 			}
-			if sourceErr == nil && defaultInput && options.AutoRenewDefaultConversation && allowContinuation && replyID == "" {
-				pending.WorkChatID, pending.RouterWakerID = "", actor
-				pending.Options.PreviousDefaultChatID = work.WorkChatID
-			}
-			queued, err := enqueueMainConversationInput(ctx, httpCtx, options, pending)
+			queued, err := enqueueMainConversationInput(ctx, httpCtx, options, queuedInput)
 			return MainConversationAcceptance{QueuedInput: queued}, err
 		}
 	}
@@ -598,9 +624,6 @@ func replayMainConversationInput(ctx context.Context, conversationID string, ide
 }
 
 func enqueueMainConversationInput(ctx context.Context, httpCtx *gin.Context, options execution.WorkOptions, input models.MainConversationInput) (*MainConversationQueuedInput, error) {
-	if input.SourceMessageID == "" {
-		input.SourceMessageID = (requestidempotency.Identity{ID: input.PublicMessageID}).ResourceID("main-conversation-user-input")
-	}
 	options.EntryPoint = input.EntryPoint
 	if input.EntryPoint == models.MainConversationTransferredReply {
 		options.EntryPoint = execution.MainConversationSourceEntryPoint
@@ -618,6 +641,13 @@ func enqueueMainConversationInput(ctx context.Context, httpCtx *gin.Context, opt
 	frozen.OnboardingLanguage = input.Options.OnboardingLanguage
 	frozen.PreviousDefaultChatID = input.Options.PreviousDefaultChatID
 	input.Options = frozen
+	return acceptMainConversationInput(ctx, httpCtx, input)
+}
+
+func acceptMainConversationInput(ctx context.Context, httpCtx *gin.Context, input models.MainConversationInput) (*MainConversationQueuedInput, error) {
+	if input.SourceMessageID == "" {
+		input.SourceMessageID = (requestidempotency.Identity{ID: input.PublicMessageID}).ResourceID("main-conversation-user-input")
+	}
 	receipt, err := global.MainConversationInputQueue.Enqueue(ctx, input, func(message *workinput.Input) (func(bool), error) {
 		return uploads.ClaimWork(httpCtx, message)
 	})

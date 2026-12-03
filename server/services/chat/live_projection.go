@@ -21,7 +21,7 @@ func (m *service) projectChatCursor(chatID string, records []eventlog.Record) {
 	}
 }
 
-// catchUpLiveProjection 只追平权威日志尾部，不执行启动恢复的中断取消。
+// catchUpLiveProjection 修复当前查询投影并追平权威日志，保留正在运行的执行。
 // Runtime 消息与原生提问可以同时提交；晚到的查询投影不能隐藏已持久化的待答请求。
 // 本次读取固定日志快照；并发提交推进游标后只补齐剩余事件，不追赶后来追加的日志。
 func (m *service) catchUpLiveProjection(ctx context.Context, chatID string) error {
@@ -32,7 +32,7 @@ func (m *service) catchUpProjectionThrough(ctx context.Context, chatID string, t
 	if err := ctx.Err(); err != nil {
 		return chatContextStatus(err)
 	}
-	indexed, err := m.queryIndexes.chatController.Get(ctx, chatID)
+	indexed, err := m.readLiveProjection(ctx, chatID)
 	if err != nil {
 		return err
 	}
@@ -77,7 +77,7 @@ func (m *service) catchUpProjectionThrough(ctx context.Context, chatID string, t
 		if err := ctx.Err(); err != nil {
 			return chatContextStatus(err)
 		}
-		indexed, err = m.queryIndexes.chatController.Get(ctx, chatID)
+		indexed, err = m.readLiveProjection(ctx, chatID)
 		if err != nil {
 			return err
 		}
@@ -87,6 +87,58 @@ func (m *service) catchUpProjectionThrough(ctx context.Context, chatID string, t
 		}
 	}
 	return nil
+}
+
+// readLiveProjection 从权威前缀修复单条损坏的 Chat 查询行，保留已经提交的阅读投影和正在运行的执行。
+func (m *service) readLiveProjection(ctx context.Context, chatID string) (models.Chat, error) {
+	for {
+		indexed, err := m.queryIndexes.chatController.Get(ctx, chatID)
+		if !hasStatusErrorCode(err, status_error.ChatLogIndexCorrupted.Code()) {
+			return indexed, err
+		}
+		through := indexed.LatestSequence
+		if through <= 0 {
+			return models.Chat{}, err
+		}
+		records, err := m.logStore.ReadAfter(chatID, 0, int(through))
+		if hasStatusErrorCode(err, status_error.ChatNotFound.Code()) || (err == nil && (len(records) == 0 || records[len(records)-1].Sequence != through)) {
+			return models.Chat{}, &chatstorage.LogReadError{ChatID: chatID, Cause: status_error.ChatLogCorrupted}
+		}
+		if err != nil {
+			return models.Chat{}, err
+		}
+		state, err := replayChatState(records)
+		if err != nil {
+			return models.Chat{}, err
+		}
+		var current models.Chat
+		advanced := false
+		err = m.queryIndexes.transactionController.Transaction(ctx, func(tx context.Context) error {
+			advanced = false
+			var err error
+			current, err = m.queryIndexes.chatController.Get(tx, chatID)
+			if !hasStatusErrorCode(err, status_error.ChatLogIndexCorrupted.Code()) {
+				return err
+			}
+			// 只替换仍处于该前缀的行，避免覆盖并发推进或重建已删除地址。
+			if current.LatestSequence != through {
+				advanced = current.LatestSequence > through
+				if advanced {
+					return nil
+				}
+				return err
+			}
+			state.chat.LatestReadableSequence = current.LatestReadableSequence
+			if err := m.queryIndexes.chatController.ReplaceProjection(tx, state.chat); err != nil {
+				return err
+			}
+			current = state.chat
+			return nil
+		})
+		if err != nil || !advanced {
+			return current, err
+		}
+	}
 }
 
 func chatProjectionFields(current models.Chat) map[string]any {

@@ -1978,6 +1978,31 @@ export const statusErrorCatalog = {
       },
     ],
   },
+  MainConversationDispatchLimitReached: {
+    code: 40900007214,
+    en: [
+      {
+        text: "this conversation has reached its limit of ",
+      },
+      {
+        field: "Limit",
+      },
+      {
+        text: " queued or active tasks. Wait for a slot before dispatching.",
+      },
+    ],
+    zh: [
+      {
+        text: "主会话已有 ",
+      },
+      {
+        field: "Limit",
+      },
+      {
+        text: " 项排队或进行中的工作，请等有空位后再派工",
+      },
+    ],
+  },
   MainConversationProjectRequired: {
     code: 40000007201,
     en: [

@@ -73,9 +73,9 @@ func TestProjectRouterResumesOnlyAnOfferedWorkChoice(t *testing.T) {
 		t.Fatalf("clarified work lost the prior request, got %+v, %v", got, err)
 	}
 	input.PreviousRequest = ""
-	input.Content = "改到科技项目，再补两条财经新闻"
-	if got, err := RouteProject(t.Context(), model(2), input); err != nil || !got.Clarification || got.ResumeTicket.ID != "" {
-		t.Fatalf("changed scope should clarify, got %+v, %v", got, err)
+	input.Content = "继续之前的财经任务，参考科技项目的公开说明"
+	if got, err := RouteProject(t.Context(), model(2), input); err != nil || got.Clarification || got.ResumeTicket.ID != ticket.ID {
+		t.Fatalf("an incidental project reference must not veto the offered ticket: %+v, %v", got, err)
 	}
 }
 
@@ -109,38 +109,30 @@ func TestProjectRouterUsesOnlySelectionsAuthorizedByCurrentInput(t *testing.T) {
 		{name: "model substitutes another project", input: "Check Alpha", response: `{"action":"dispatch","scope":"project","choice":2}`, clarify: true},
 		{name: "model substitutes for missing project", input: "Check Gamma", prior: "We worked in Alpha", response: `{"action":"dispatch","scope":"project","choice":1}`, clarify: true},
 		{name: "model selects foreign choice", input: "Check Gamma", response: `{"action":"dispatch","scope":"project","choice":999}`, clarify: true},
-		{name: "model chooses between mentioned projects", input: "Fix Alpha or Beta", response: `{"action":"dispatch","scope":"project","choice":1}`, clarify: true},
-		{name: "explicitly excluded project cannot grant scope", input: "不要在 Alpha 项目里改", response: `{"action":"dispatch","scope":"project","choice":1}`, clarify: true},
-		{name: "project exclusion does not block following sentence", input: "Do not use Alpha. Use Beta for this work.", response: `{"action":"dispatch","scope":"project","choice":2}`, project: "internal-beta"},
+		{name: "model clarifies an ambiguous project", input: "Fix Alpha or Beta", response: `{"action":"clarify","message":"Which project should I use?"}`, clarify: true},
+		{name: "model declines an excluded project", input: "不要在 Alpha 项目里改", response: `{"action":"default"}`},
+		{name: "model selects Beta in the same clause that excludes Alpha", input: "Do not use Alpha, use Beta for this work.", response: `{"action":"dispatch","scope":"project","choice":2}`, project: "internal-beta"},
 		{name: "longer literal name wins for nested project names", input: "请检查示例站后台的 README", response: `{"action":"dispatch","scope":"project","choice":5}`, project: "site-admin"},
-		{name: "nested names remain ambiguous when separately mentioned", input: "请检查示例站和示例站后台", response: `{"action":"dispatch","scope":"project","choice":5}`, clarify: true},
-		{name: "named project cannot fall back to managed", input: "Fix Alpha", response: `{"action":"dispatch","scope":"managed"}`, clarify: true},
-		{name: "project with unknown name cannot fall back to managed", input: "Fix project Gamma", response: `{"action":"dispatch","scope":"managed"}`, clarify: true},
+		{name: "substrings do not authorize a different project", input: "请检查示例站后台的 README", response: `{"action":"dispatch","scope":"project","choice":4}`, clarify: true},
+		{name: "model clarifies an unknown project name", input: "Fix project Gamma", response: `{"action":"clarify","message":"Which project should I use?"}`, clarify: true},
 		{name: "user provides a quoted absolute directory", input: "Work in `" + directory + "`", response: `{"action":"dispatch","scope":"directory"}`, directory: directory},
 		{name: "typographic quotes preserve the entire explicit directory", input: "在“" + directory + "”里检查", response: `{"action":"dispatch","scope":"directory"}`, directory: directory},
 		{name: "output after working does not disqualify an explicit scope", input: "之前的示例说错了。在 " + base + " 中读取后输出摘要。", response: `{"action":"dispatch","scope":"directory"}`, directory: base},
+		{name: "model selects a workspace written without scope keywords", input: "`" + directory + "` 就它了，帮我追一下入口问题。", response: `{"action":"dispatch","scope":"directory"}`, directory: directory},
 		{name: "user provides a literal absolute directory", input: "Work in " + base + ".", response: `{"action":"dispatch","scope":"directory"}`, directory: base},
 		{name: "standalone choice answers a prior scope question", input: "`" + directory + "`", prior: "Inspect the README", response: `{"action":"dispatch","scope":"directory","continuePrevious":true}`, directory: directory, continued: true},
-		{name: "a negated directory cannot grant scope", input: "Do not work in " + base, response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
-		{name: "an example path cannot grant scope", input: "For example, you could work in " + base, response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
-		{name: "a path with a conflicting directory option cannot grant scope", input: "Could we work in " + base + " or in the default folder?", response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
-		{name: "a conditional directory cannot grant scope", input: "If needed, work in " + base, response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
-		{name: "an output destination cannot grant scope", input: "Save the output in " + base, response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
-		{name: "a path listed as context cannot grant scope", input: "These directories are examples: " + base, response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
+		{name: "a clarification preserves the model's decision about an output destination", input: "Save the output in " + base, response: `{"action":"clarify","message":"Which workspace should I use?"}`, clarify: true},
 		{name: "a path alone without a prior scope question cannot grant scope", input: base, response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
 		{name: "URLs do not authorize absolute directories", input: "Read https://example.com" + base, response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
 		{name: "relative directories do not authorize absolute directories", input: "Work in ./project", response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
-		{name: "relative paths cannot fall back to managed", input: "检查路径 ~/work", response: `{"action":"dispatch","scope":"managed"}`, clarify: true},
 		{name: "two directories are ambiguous", input: "Work in " + filepath.Join(base, "a") + " or " + filepath.Join(base, "b"), response: `{"action":"dispatch","scope":"directory"}`, clarify: true},
-		{name: "directory does not become managed scope", input: "Work in " + base, response: `{"action":"dispatch","scope":"managed"}`, clarify: true},
 		{name: "model cannot emit a new directory", input: "Fix the project", response: `{"action":"dispatch","scope":"directory","workingDirectory":"/tmp/other"}`, invalid: true},
+		{name: "an incidental path and project name do not veto managed work", input: "Research public projects named Alpha. Use " + base + " only as an example in the report.", response: `{"action":"dispatch","scope":"managed"}`},
 		{name: "model can choose ordinary managed work without project evidence", input: "Search the web for Go's history", response: `{"action":"dispatch","scope":"managed"}`},
 		{name: "an unrelated managed task may follow a clarification", input: "Search the web for Go's history", prior: "Inspect my project", response: `{"action":"dispatch","scope":"managed"}`},
 		{name: "a city completes a managed weather request", input: "成都", prior: "查一下今天的天气", response: `{"action":"dispatch","scope":"managed","continuePrevious":true}`, continued: true},
 		{name: "a second question retains the original weather request", input: "四川", prior: "查一下今天的天气", response: `{"action":"clarify","message":"四川的哪个城市？","continuePrevious":true}`, clarify: true, continued: true},
-		{name: "a clarification answer cannot continue project work in managed scope", input: "Whichever one", prior: "Inspect my project", response: `{"action":"dispatch","scope":"managed","continuePrevious":true}`, clarify: true, continued: true},
-		{name: "a clarification answer cannot drop the original project name", input: "Use today’s data", prior: "Check Alpha", response: `{"action":"dispatch","scope":"managed","continuePrevious":true}`, clarify: true, continued: true},
-		{name: "a clarification answer cannot drop the original directory", input: "Use today’s data", prior: "Check " + base, response: `{"action":"dispatch","scope":"managed","continuePrevious":true}`, clarify: true, continued: true},
+		{name: "model retains the pending request while clarifying scope", input: "Whichever one", prior: "Inspect my project", response: `{"action":"clarify","message":"Which project should I use?","continuePrevious":true}`, clarify: true, continued: true},
 	}
 	projects := []models.Project{
 		{ID: "internal-alpha", Name: "Alpha"}, {ID: "internal-beta", Name: "Beta"}, {ID: "other", Name: "Other"},
@@ -161,6 +153,27 @@ func TestProjectRouterUsesOnlySelectionsAuthorizedByCurrentInput(t *testing.T) {
 				t.Fatalf("got %+v, error %v", got, err)
 			}
 		})
+	}
+}
+
+func TestWorkerDispatchScopeGroundsModelSelectionInCurrentInput(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "a workspace")
+	chosen := "`" + directory + "`"
+	for _, content := range []string{chosen, chosen + " 就它了，帮我追一下入口问题。"} {
+		_, got, err := WorkerDispatchScope(content, nil, "", directory)
+		if err != nil || got != directory {
+			t.Fatalf("a selected literal directory was rejected: %q, %v", got, err)
+		}
+	}
+	for _, content := range []string{"Use the previous directory", "Read https://example.invalid" + directory, "`" + directory + "-other`"} {
+		_, got, err := WorkerDispatchScope(content, nil, "", directory)
+		if !errors.Is(err, status_error.MainConversationProjectRequired) || got != "" {
+			t.Fatalf("dispatched to a directory missing from the current input: %q, %v", got, err)
+		}
+	}
+	projects := []models.Project{{ID: "one", Name: "ALPHA"}, {ID: "two", Name: "Alpha"}}
+	if projectID, _, err := WorkerDispatchScope("Check Alpha", projects, "Alpha", ""); !errors.Is(err, status_error.MainConversationProjectRequired) || projectID != "" {
+		t.Fatalf("case-colliding projects must not silently select a workspace: %q, %v", projectID, err)
 	}
 }
 
@@ -399,7 +412,7 @@ func TestProjectRouterDispatchesClearWorkBeforeAskingForExecutionDetails(t *test
 		for _, rule := range []string{
 			"work scope cannot be selected within the user's authorization",
 			"dispatch even if an execution detail is missing",
-			"a request to look up today's weather without a city is a managed dispatch",
+			"If the requested work actually needs a local project or directory and the choice is unknown or ambiguous, clarify",
 		} {
 			if !strings.Contains(prompt, rule) {
 				t.Fatalf("Router prompt omitted %q", rule)
@@ -412,7 +425,7 @@ func TestProjectRouterDispatchesClearWorkBeforeAskingForExecutionDetails(t *test
 	}
 
 	unauthorized, err := RouteProject(t.Context(), func(context.Context, string, string) (string, error) {
-		return `{"action":"dispatch","scope":"managed","acknowledgment":"我先检查配置。"}`, nil
+		return `{"action":"clarify","message":"你要检查哪个项目？"}`, nil
 	}, ProjectRoutingInput{Content: "去那个项目检查配置"})
 	if err != nil || !unauthorized.Clarification || unauthorized.Acknowledgment != "" {
 		t.Fatalf("missing project authorization should still block dispatch: %+v %v", unauthorized, err)

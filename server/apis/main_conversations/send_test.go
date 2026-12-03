@@ -126,8 +126,8 @@ func (c capturedReceipts) GetChatSummary(_ context.Context, id string) (chat.Cha
 }
 
 func (c capturedReceipts) LoadExecutionChat(ctx context.Context, id string) (models.Chat, error) {
-	result, err := c.GetChatSummary(ctx, id)
-	return result.Chat, err
+	summary, err := c.GetChatSummary(ctx, id)
+	return summary.Chat, err
 }
 
 func (c capturedReceipts) PublicReadingMessage(_ context.Context, chatID, messageID string) (*messageview.Message, error) {
@@ -907,7 +907,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 					t.Fatalf("Router did not receive the unresolved task: %s", payload)
 				}
 			case "Check the Foreign project":
-				return `{"action":"dispatch","scope":"managed"}`, nil
+				return `{"action":"clarify","message":"Which project should I use?"}`, nil
 			}
 			for _, candidate := range prompt.Candidates {
 				if (strings.HasPrefix(candidate.Name, "Routed") || candidate.Name == "Unavailable") && strings.Contains(prompt.Content, candidate.Name) {
@@ -1367,6 +1367,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			}
 		})
 	})
+
 }
 
 func TestRoutedMainSourceFollowsItsOriginalTicket(t *testing.T) {
@@ -1396,8 +1397,13 @@ func TestRoutedMainSourceFollowsItsOriginalTicket(t *testing.T) {
 		}
 	}
 	waitForWorker(first.ExecutionID)
+	address := workticket.Address{Kind: constants.WorkTicketOriginMain, ID: first.Message.ConversationID}
+	original, found, err := global.WorkTicketService.ForMessage(ctx, address, first.Message.ID)
+	if err != nil || !found {
+		t.Fatalf("original assignment did not create a ticket: %+v, %v", original, err)
+	}
 	followUp := &SendMainConversationSourceMessage{SubjectType: "waker", SubjectID: partner, WorkChatID: first.Message.SourceChatID,
-		Body: chats.SendMessageRequest{SubmissionID: "source-follow-up", MessageRequest: chats.MessageRequest{Text: "Add one fixture to the original work.", RuntimeID: "codex", PermissionLevel: constants.PermissionLevelAuto}}}
+		Body: chats.SendMessageRequest{SubmissionID: "source-follow-up", MessageRequest: chats.MessageRequest{Text: "Add one fixture to the original work.", RuntimeID: "codex", PermissionLevel: original.PermissionLevel}}}
 	raw, err = followUp.Output(request)
 	if err != nil {
 		t.Fatal(err)
@@ -1413,7 +1419,6 @@ func TestRoutedMainSourceFollowsItsOriginalTicket(t *testing.T) {
 	if _, err := followUp.Output(request); !util.HasStatusCode(err, status_error.CreateRequestConflict) {
 		t.Fatalf("source retry changed the accepted input: %v", err)
 	}
-	address := workticket.Address{Kind: constants.WorkTicketOriginMain, ID: first.Message.ConversationID}
 	messageID := mainconversation.UserMessageID(first.Message.ConversationID, followUp.Body.SubmissionID)
 	ticket, found, err := global.WorkTicketService.ForMessage(ctx, address, messageID)
 	if err != nil || !found || ticket.ID != first.Message.ID || ticket.WorkChatID != first.Message.SourceChatID || ticket.CurrentExecutionID != continued.Execution.ID {

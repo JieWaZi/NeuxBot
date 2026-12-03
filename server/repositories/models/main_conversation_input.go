@@ -85,6 +85,8 @@ type MainConversationRoutedSource struct {
 	WorkingDirectory string `json:"workingDirectory,omitempty"`
 	// ScopeKey 是路由时授权范围的版本，用于物化前核对项目配置。
 	ScopeKey string `json:"scopeKey"`
+	// DispatchOriginID 是默认 Chat 发起独立工作时所绑定的原公开用户消息。
+	DispatchOriginID string `json:"dispatchOriginId,omitempty"`
 }
 
 // TableName 返回主会话输入队列表名。
@@ -116,6 +118,8 @@ type MainConversationInputOptions struct {
 	ContextWindow string `json:"contextWindow,omitempty"`
 	// PermissionLevel 是本轮确定的权限等级。
 	PermissionLevel constants.PermissionLevel `json:"permissionLevel"`
+	// WorkspaceReadOnly 保留本轮已有的工作目录写入限制。
+	WorkspaceReadOnly bool `json:"workspaceReadOnly,omitempty"`
 	// ConfigurationResolved 保留合法的空选项，派发时沿用冻结配置。
 	ConfigurationResolved bool `json:"configurationResolved"`
 	// SessionPolicy 是显式选择的续接或新建策略。
@@ -170,6 +174,8 @@ type MainConversationInputReceipt struct {
 	SourceMessageID string `json:"-"`
 	// PublicReplyID 是公开输入实际引用的原消息。
 	PublicReplyID string `json:"-"`
+	// TicketReplyID 是续办时原工单的标识。
+	TicketReplyID string `json:"-"`
 	// RouterWakerID 在路由阶段标记尚无可公开的来源。
 	RouterWakerID string `json:"-"`
 	// MemberWakerID 是原公开交办点名的成员。
@@ -199,6 +205,7 @@ func (q MainConversationInput) Receipt() MainConversationInputReceipt {
 		SubmissionID: q.Input.SubmissionID, PublicMessageID: q.PublicMessageID, ExecutionID: q.ExecutionID,
 		Status: status, Content: q.PublicContent, ErrorCode: q.ErrorCode, CreatedAt: q.CreatedAt,
 		RequestHash: q.RequestHash, SourceMessageID: q.SourceMessageID, PublicReplyID: q.PublicReplyID, RouterWakerID: q.RouterWakerID,
+		TicketReplyID:    q.TicketReplyID,
 		MemberWakerID:    q.MemberWakerID,
 		TransferredReply: q.EntryPoint == MainConversationTransferredReply, PrivateSource: q.PrivateSource, DefaultConversation: q.DefaultConversation, EntryPoint: q.EntryPoint,
 		Onboarding: q.Options.OnboardingLanguage != "", HistoryRemoved: q.HistoryRemoved,

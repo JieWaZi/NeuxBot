@@ -16,6 +16,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
@@ -48,15 +49,15 @@ func TestMainConversationAcceptsWhileNativeRouterIsBlockedAndContinuesSameSessio
 	const partner = "native-main-partner"
 	firstRequest, cancelFirst := context.WithCancel(ctx)
 	defer cancelFirst()
-	first := sendNativeRouterFixture(&requests, firstRequest, partner, "router-first", "router fixture first")
+	first := sendNativeRouterFixture(&requests, firstRequest, partner, "router-first", "router fixture first", true)
 	waitMainQueueFixture(t, ctx, func() bool {
 		_, err := os.Stat(filepath.Join(root, "router-entered"))
 		return err == nil
 	})
 	firstReceipt := requireNativeRouterReceipt(t, first)
 	cancelFirst()
-	secondReceipt := requireNativeRouterReceipt(t, sendNativeRouterFixture(&requests, ctx, partner, "router-second", "router fixture second"))
-	retry := requireNativeRouterReceipt(t, sendNativeRouterFixture(&requests, ctx, partner, "router-first", "router fixture first"))
+	secondReceipt := requireNativeRouterReceipt(t, sendNativeRouterFixture(&requests, ctx, partner, "router-second", "router fixture second", true))
+	retry := requireNativeRouterReceipt(t, sendNativeRouterFixture(&requests, ctx, partner, "router-first", "router fixture first", true))
 	if firstReceipt.ID == secondReceipt.ID || retry.ID != firstReceipt.ID {
 		t.Fatalf("unexpected pending input identities: first=%+v second=%+v replay=%+v", firstReceipt, secondReceipt, retry)
 	}
@@ -115,6 +116,9 @@ func TestMainConversationRouterContinuesCompletedWorkWithoutQuote(t *testing.T) 
 			address := workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conv.ID}
 			sendInput := func(body MainConversationInput) string {
 				t.Helper()
+				if queue != nil {
+					return enqueueLegacyRoutingFixture(t, ctx, conv, body).ID
+				}
 				raw, err := (&SendMainConversationMessage{
 					SubjectType: "waker", SubjectID: partner, Body: body,
 				}).Output(request)
@@ -301,10 +305,13 @@ func TestMainConversationQueuesFollowupBeforeStartAndDuringDelegateWait(t *testi
 	}
 	send := func(key, content, reply string) *MainConversationQueuedInput {
 		t.Helper()
+		if reply == "" && key != "original" {
+			return enqueueLegacyRoutingFixture(t, ctx, conv, MainConversationInput{SubmissionID: key, Content: content})
+		}
 		request, _ := gin.CreateTestContext(httptest.NewRecorder())
 		request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
 		raw, err := (&SendMainConversationMessage{SubjectType: "team", SubjectID: team, Body: MainConversationInput{
-			SubmissionID: key, Content: content, ReplyToMessageID: reply,
+			SubmissionID: key, Content: content, ReplyToMessageID: reply, StartWork: key == "original",
 		}}).Output(request)
 		if err != nil {
 			t.Fatal(err)
@@ -440,8 +447,8 @@ func TestDefaultConversationReusesNativeChatAndPublishesOnlyPrivateInputReply(t 
 		t.Fatal(err)
 	}
 	input := raw.(MainConversationAcceptance).QueuedInput
-	if input == nil || !input.FromMain || input.WorkChatID != "" {
-		t.Fatalf("expected queued Router decision: %+v", input)
+	if input == nil || !input.FromMain || input.WorkChatID == "" {
+		t.Fatalf("expected a direct default Chat admission: %+v", input)
 	}
 	var main MainConversationResponse
 	waitMainQueueFixture(t, ctx, func() bool {
@@ -451,7 +458,7 @@ func TestDefaultConversationReusesNativeChatAndPublishesOnlyPrivateInputReply(t 
 	chatID := main.DefaultSource.ID
 	if main.Messages[0].ID != input.ID || main.Messages[0].SourceChatID != chatID ||
 		main.Messages[1].SourceChatID != chatID || main.Messages[1].Content != "First default answer." {
-		t.Fatalf("Router did not route the original turn to the persistent Chat: %+v", main.Messages)
+		t.Fatalf("the original turn was not admitted on the persistent Chat: %+v", main.Messages)
 	}
 	if _, found, err := global.WorkTicketService.ForMessage(ctx, workticket.Address{Kind: constants.WorkTicketOriginMain, ID: main.ID}, input.ID); err != nil || found {
 		t.Fatalf("ordinary conversation unexpectedly got a ticket: %t, %v", found, err)
@@ -777,9 +784,17 @@ func TestMainConversationPublishesUnsupportedReminderReplyWithoutWork(t *testing
 		t.Fatal(err)
 	}
 	for i, content := range []string{"9点前都行", "提醒我明天上午九点看新闻"} {
-		var requests sync.WaitGroup
-		receipt := requireNativeRouterReceipt(t, sendNativeRouterFixture(&requests, ctx, partner, fmt.Sprintf("reminder-%d", i), content))
-		requests.Wait()
+		request, _ := gin.CreateTestContext(httptest.NewRecorder())
+		request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+		raw, err := (&SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
+			Body: MainConversationInput{SubmissionID: fmt.Sprintf("reminder-%d", i), Content: content}}).Output(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt := raw.(MainConversationAcceptance).QueuedInput
+		if receipt == nil {
+			t.Fatal("missing reminder acceptance")
+		}
 		var messages []models.MainConversationMessage
 		waitMainQueueFixture(t, ctx, func() bool {
 			var err error
@@ -791,7 +806,7 @@ func TestMainConversationPublishesUnsupportedReminderReplyWithoutWork(t *testing
 		})
 		user, reply := messages[len(messages)-2], messages[len(messages)-1]
 		if user.ID != receipt.ID || user.Content != content || reply.Content != unavailable ||
-			reply.ReplyToMessageID != receipt.ID || reply.SourceChatID != "" || reply.SourceExecutionID != "" {
+			reply.ReplyToMessageID != receipt.ID || reply.SourceChatID != user.SourceChatID {
 			t.Fatalf("reminder did not settle as a direct main conversation reply: %+v, %+v", user, reply)
 		}
 		if i == 0 && user.ClarificationQuestionID != messages[1].ID {
@@ -825,7 +840,7 @@ func TestTeamMainConversationDispatchesManagedWorkAfterClarification(t *testing.
 	send := func(submission, content string) string {
 		t.Helper()
 		raw, err := (&SendMainConversationMessage{SubjectType: "team", SubjectID: team,
-			Body: MainConversationInput{SubmissionID: submission, Content: content},
+			Body: MainConversationInput{SubmissionID: submission, Content: content, StartWork: submission == "weather-request"},
 		}).Output(request)
 		if err != nil {
 			t.Fatal(err)
@@ -895,19 +910,53 @@ type nativeRouterFixtureReceipt struct {
 	err error
 }
 
-func sendNativeRouterFixture(requests *sync.WaitGroup, ctx context.Context, partner, submission, content string) <-chan nativeRouterFixtureReceipt {
+func sendNativeRouterFixture(requests *sync.WaitGroup, ctx context.Context, partner, submission, content string, startWork bool) <-chan nativeRouterFixtureReceipt {
 	receipt := make(chan nativeRouterFixtureReceipt, 1)
 	requests.Add(1)
 	go func() {
 		defer requests.Done()
 		httpCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 		httpCtx.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
-		op := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner, Body: MainConversationInput{SubmissionID: submission, Content: content}}
+		op := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner, Body: MainConversationInput{SubmissionID: submission, Content: content, StartWork: startWork}}
 		raw, err := op.Output(httpCtx)
 		acceptance, _ := raw.(MainConversationAcceptance)
 		receipt <- nativeRouterFixtureReceipt{acceptance: acceptance, err: err}
 	}()
 	return receipt
+}
+
+// enqueueLegacyRoutingFixture replays a receipt written before ordinary inputs went directly to the default Chat.
+func enqueueLegacyRoutingFixture(t *testing.T, ctx context.Context, conv models.MainConversation, body MainConversationInput) *MainConversationQueuedInput {
+	t.Helper()
+	input, selected, content, digest, err := body.workInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation := SendMainConversationMessage{SubjectType: conv.SubjectType, SubjectID: conv.SubjectID}
+	actor, options, err := operation.actorOptions(ctx, "", selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen, err := global.FreezeMainConversationRoutingOptions(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := requestidempotency.NewSubmission(body.SubmissionID, []string{digest, content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := mainconversation.UserMessageID(conv.ID, body.SubmissionID)
+	input.SubmissionID = body.SubmissionID
+	queued, err := global.MainConversationInputQueue.Enqueue(ctx, models.MainConversationInput{
+		ConversationID: conv.ID, RouterWakerID: actor, PublicMessageID: id, ExecutionID: id,
+		EntryPoint: execution.MainConversationEntryPoint, PublicContent: content,
+		InputDigest: digest, RequestHash: identity.Hash, Input: input, Options: frozen,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := publicQueuedInput(queued)
+	return &result
 }
 
 func requireNativeRouterReceipt(t *testing.T, receipt <-chan nativeRouterFixtureReceipt) *MainConversationQueuedInput {

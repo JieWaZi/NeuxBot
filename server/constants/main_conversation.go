@@ -13,4 +13,12 @@ const (
 	ConversationMessageGetOperation = "conversations.messages.get"
 	// ConversationMessagePostOperation 将完整正文发到本次工作的已绑定主会话。
 	ConversationMessagePostOperation = "conversations.messages.post"
+	// ConversationWorkDispatchOperation 接纳当前公开交办的一项独立工作。
+	ConversationWorkDispatchOperation = "conversations.work.dispatch"
+	// MainConversationDispatchLimit 是一次自动派工允许的同主会话未结束根工单数。
+	MainConversationDispatchLimit = 8
+	// MainConversationBackgroundTurnLimit 是 Core 同时执行的默认 Chat 自动派工回合数。
+	MainConversationBackgroundTurnLimit = 8
+	// ConversationDispatchInputContextName 标识可以为本轮派工提供授权的公开用户消息。
+	ConversationDispatchInputContextName = "Public input"
 )

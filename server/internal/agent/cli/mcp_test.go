@@ -6,17 +6,127 @@ import (
 	"errors"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
+	builtinskills "github.com/JieWaZi/NeuxBot/server/internal/skills/builtin"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	workflowdsl "github.com/JieWaZi/NeuxBot/server/internal/workflow/dsl"
 	workflowfiles "github.com/JieWaZi/NeuxBot/server/internal/workflow/files"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestMCPAutomaticReportCanCorrectRejectedInput(t *testing.T) {
+	ctx := t.Context()
+	registry := capability.New(builtinskills.Guide)
+	defer registry.Close()
+	endpoint := httptest.NewServer(registry)
+	defer endpoint.Close()
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	path, activate, finish, err := registry.PrepareConnection(directory, "automatic-report", endpoint.URL+constants.AgentCLIPath, capability.GrantSpec{
+		ExecutionID: "scheduled-turn",
+		Validate:    func(context.Context) error { return nil },
+		Bindings: []capability.Binding{{
+			Operation: constants.AutomaticReportSubmitOperation,
+			Call: func(_ context.Context, request capability.Request) (capability.Result, error) {
+				calls.Add(1)
+				if request.RequestID != "run-report-01" || request.Params["content"] != "Release notes are available." {
+					t.Errorf("corrected request arrived with different identity or content: %+v", request)
+				}
+				return capability.Result{CommandID: "report-accepted", Data: map[string]any{"outcome": "report", "messageId": "report-message"}}, nil
+			},
+			Receipt: func(context.Context, string) (capability.Result, error) {
+				return capability.Result{}, status_error.AgentReceiptNotFound
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	activate()
+	bridge, err := newMCPServer(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	server, err := bridge.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "automatic-report-test", Version: "1"}, nil).Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	listing, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reportTool = "routine_reports_submit"
+	var inputSchema any
+	for _, tool := range listing.Tools {
+		if tool.Name == reportTool {
+			inputSchema = tool.InputSchema
+		}
+	}
+	if inputSchema == nil {
+		t.Fatal("automatic report tool missing")
+	}
+	call := func(name string, arguments map[string]any) capability.Response {
+		t.Helper()
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response capability.Response
+		if err := json.Unmarshal(raw, &response); err != nil || result.IsError == response.OK {
+			t.Fatalf("invalid MCP response: %s / %v", raw, err)
+		}
+		return response
+	}
+	guide := call("guide", map[string]any{"guideId": capability.AutomaticTasksGuide})
+	data, _ := guide.Data.(map[string]any)
+	guideText, _ := data["content"].(string)
+	if !guide.OK || !strings.Contains(guideText, `"requestId":"run-report-01"`) {
+		t.Fatalf("bundled guide lacks a complete MCP report example: %+v", guide.Error)
+	}
+	for _, arguments := range []map[string]any{
+		{"outcome": "no_changes"},
+		{"outcome": "report", "content": "Release notes are available."},
+		{"outcome": "no_changes", "requestId": "bad id"},
+	} {
+		response := call(reportTool, arguments)
+		failure := response.Error
+		if failure == nil || failure.Code != status_error.AgentInputInvalid.Key() || failure.EffectState != "not_accepted" ||
+			failure.Details["field"] != "requestId" || !strings.Contains(failure.Message, "requestId") ||
+			failure.Details["describeCommand"] != nil || !reflect.DeepEqual(failure.Details["inputSchema"], inputSchema) || calls.Load() != 0 {
+			t.Fatalf("MCP did not identify the unaccepted request ID error and advertised schema: %+v", failure)
+		}
+	}
+	invalidBody := call(reportTool, map[string]any{"outcome": "report", "requestId": "run-report-01"})
+	if invalidBody.Error == nil || !reflect.DeepEqual(invalidBody.Error.Details["inputSchema"], inputSchema) || calls.Load() != 0 {
+		t.Fatalf("invalid report body did not return the MCP schema before sending: %+v", invalidBody.Error)
+	}
+	response := call(reportTool, map[string]any{"outcome": "report", "content": "Release notes are available.", "requestId": "run-report-01"})
+	if !response.OK || response.CommandID != "report-accepted" || calls.Load() != 1 {
+		t.Fatalf("corrected report did not submit exactly once: %+v / %d", response, calls.Load())
+	}
+}
 
 func TestMCPBridgeStartsBeforeAdmissionWithoutEnablingCalls(t *testing.T) {
 	registry := capability.New(nil)

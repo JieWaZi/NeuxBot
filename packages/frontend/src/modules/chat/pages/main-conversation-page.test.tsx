@@ -329,6 +329,85 @@ function mainConversationChanged(
 }
 describe("公开主会话", () => {
   it.each(["waker", "team"] as const)(
+    "只呈现当前%s会话和执行的临时答复，并在持久答复到达时接替",
+    async (kind) => {
+      const source = kind === "team" ? "member-chat" : "default-chat";
+      const input = turnInput("preview-input", 1, source);
+      const working = {
+        messages: [input],
+        defaultSource: { id: "default-chat" },
+        activeWork: [
+          {
+            workChatId: source,
+            sourceWakerId: kind === "team" ? "member" : "w",
+            executionId: "active-execution",
+            inputMessageId: input.id,
+          },
+        ],
+      };
+      calls.timeline.mockReturnValue(working);
+      show(undefined, "", kind);
+      expect(await screen.findByText("正在等待回复")).toBeVisible();
+      const preview = (
+        sequence: number,
+        executionId: string,
+        content: string,
+        conversationId = "main",
+      ) => {
+        act(() => {
+          for (const [listener] of mainSubscriptions)
+            listener.onEvent({
+              protocolVersion: 1,
+              epoch: "epoch",
+              connectionId: "connection",
+              deliverySequence: sequence,
+              topic: "main-conversations",
+              type: "main-conversations.answer",
+              resource: { kind, id: "w" },
+              eventId: "",
+              transient: true,
+              payload: {
+                id: "answer",
+                conversationId,
+                workChatId: source,
+                executionId,
+                inputMessageId: input.id,
+                content,
+              },
+            });
+        });
+      };
+      preview(1, "other-execution", "另一个回合");
+      expect(screen.queryByText("另一个回合")).toBeNull();
+      preview(2, "active-execution", "答复正在生成");
+      expect(await screen.findByText("答复正在生成")).toBeVisible();
+      expect(screen.queryByText("正在等待回复")).toBeNull();
+      preview(3, "other-execution", "过期执行的答复");
+      expect(screen.queryByText("过期执行的答复")).toBeNull();
+      expect(screen.getByText("答复正在生成")).toBeVisible();
+      preview(
+        4,
+        "active-execution",
+        "同一主体下另一段会话的答复",
+        "other-main",
+      );
+      expect(screen.queryByText("同一主体下另一段会话的答复")).toBeNull();
+      expect(screen.getByText("答复正在生成")).toBeVisible();
+      calls.timeline.mockReturnValue({
+        ...working,
+        messages: [
+          input,
+          { ...turnReply("完整答复", 2, input.id, source), id: "answer" },
+        ],
+        activeWork: [],
+      });
+      mainConversationChanged(5, kind);
+      expect(await screen.findByText("完整答复")).toBeVisible();
+      expect(screen.queryByText("答复正在生成")).toBeNull();
+    },
+  );
+
+  it.each(["waker", "team"] as const)(
     "在%s的发起消息下只展示由此发出的子单",
     async (kind) => {
       const user = userEvent.setup();

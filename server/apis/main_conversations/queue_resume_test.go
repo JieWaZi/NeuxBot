@@ -244,7 +244,7 @@ func TestPendingWakerResumesOnboardingAfterDefaultSourceCorruption(t *testing.T)
 }
 
 func TestMainConversationSteersActiveDefaultTurn(t *testing.T) {
-	for _, scenario := range []string{"waker", "team", "directed team", "rejected steer", "late steering authority"} {
+	for _, scenario := range []string{"waker", "team", "directed team", "rejected steer", "late steering authority", "dispatch from steered input"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			fault := ""
@@ -252,6 +252,11 @@ func TestMainConversationSteersActiveDefaultTurn(t *testing.T) {
 				fault = "steering-receipt-write-failure"
 			}
 			configureNativeMainConversationAt(t, root, fault, true)
+			var workspace string
+			if scenario == "dispatch from steered input" {
+				workspace = t.TempDir()
+				t.Setenv("NEUX_MAIN_COMBINED_FIXTURE", root)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
 			defer cancel()
 			subject := "native-main-partner"
@@ -311,9 +316,56 @@ func TestMainConversationSteersActiveDefaultTurn(t *testing.T) {
 			if scenario == "rejected steer" {
 				content += " rejected"
 			}
+			if workspace != "" {
+				content += " dispatch `" + workspace + "`"
+			}
 			second := send("identity", content)
 			if replay := send("identity", content); replay != second {
 				t.Fatalf("retry changed the steered input identity: %q", replay)
+			}
+			if workspace != "" {
+				resolvedWorkspace, err := filepath.EvalSymlinks(workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitMainQueueFixture(t, ctx, func() bool {
+					row, err := global.MainConversationService.Message(ctx, conv.ID, second)
+					return err == nil && row.SourceExecutionID == first && !row.AdmissionPending
+				})
+				if err := os.WriteFile(filepath.Join(root, "steered-dispatch-origin"), []byte(second+"\n"+workspace), 0600); err != nil {
+					t.Fatal(err)
+				}
+				waitMainQueueFixture(t, ctx, func() bool {
+					if failure, err := os.ReadFile(filepath.Join(root, "dispatch-error")); err == nil {
+						t.Fatalf("dispatch for steered input failed: %s", failure)
+					}
+					rows, _, err := global.MainConversationService.Messages(ctx, conv.ID, 0, 10)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, row := range rows {
+						if row.IsDispatchAssignment() && row.ReplyToMessageID != second {
+							t.Fatalf("work was assigned to the wrong public input: %+v", row)
+						}
+						if row.Content == "Steered task verified." && row.SourceChatID != sourceID {
+							source, err := global.ChatService.LoadExecutionChat(ctx, row.SourceChatID)
+							if err != nil || len(source.AdditionalWorkingDirectories) != 1 || source.AdditionalWorkingDirectories[0] != resolvedWorkspace {
+								t.Fatalf("worker did not inherit the directory selected in the steered input: %v, %v", source.AdditionalWorkingDirectories, err)
+							}
+							run, err := global.ChatService.ReadExecution(ctx, row.SourceChatID, row.SourceExecutionID)
+							return err == nil && run.Status == constants.ExecutionStatusCompleted
+						}
+					}
+					return false
+				})
+				waitMainQueueFixture(t, ctx, func() bool {
+					return !global.ExecutionService.IsExecutionActive(sourceID, first)
+				})
+				settled, err := global.ChatService.ReadExecutionOutcome(ctx, sourceID, first)
+				if err != nil || settled.Execution.Status != constants.ExecutionStatusCompleted {
+					t.Fatalf("steered dispatch settled as %s (%s): %v", settled.Execution.Status, settled.FailureCode, err)
+				}
+				return
 			}
 			var publication []models.MainConversationMessage
 			if scenario == "rejected steer" {
@@ -533,7 +585,7 @@ func TestMainConversationRichScopeClarificationDoesNotShareQueuedRouterSeat(t *t
 	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
 	const partner = "native-main-partner"
 	send := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
-		Body: MainConversationInput{SubmissionID: "plain", Content: "router fixture first project"}}
+		Body: MainConversationInput{SubmissionID: "plain", Content: "router fixture first project", StartWork: true}}
 	if raw, err := send.Output(request); err != nil || raw.(MainConversationAcceptance).QueuedInput == nil {
 		t.Fatalf("cannot hold a queued Router turn: %+v %v", raw, err)
 	}

@@ -31,6 +31,8 @@ type MainConversationStore interface {
 	FindMessage(ctx context.Context, convID, msgID string) (models.MainConversationMessage, bool, error)
 	FindWorkflowInput(ctx context.Context, conversationID, chatID, executionID string) (models.MainConversationMessage, error)
 	HasAutomaticTaskReceipt(ctx context.Context, conversationID, chatID, executionID string) (bool, error)
+	HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string) (bool, error)
+	PublicExecutionInputs(ctx context.Context, conversationID, chatID, executionID string) ([]models.MainConversationMessage, error)
 	HasCommittedPrivateInput(ctx context.Context, work models.MainConversationWork, executionID string) (bool, error)
 	FindPublishedBody(ctx context.Context, convID, chatID, executionID, content string) (models.MainConversationMessage, error)
 	FindAppendReceipt(ctx context.Context, msg models.MainConversationMessage) (models.MainConversationMessage, bool, error)

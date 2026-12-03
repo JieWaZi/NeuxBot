@@ -2,9 +2,11 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"gorm.io/gorm"
 )
@@ -13,8 +15,10 @@ import (
 type WorkflowCreationController interface {
 	// CreateCreationSession 在派发前保存能力与身份。
 	CreateCreationSession(context.Context, models.WorkflowCreationSession) error
-	// GetCreationSession 读取 scoped 工具身份。
+	// GetCreationSession 读取会话归属与当前输入身份。
 	GetCreationSession(context.Context, string) (models.WorkflowCreationSession, error)
+	// ReadCreationContext 读取尚需派发的同一输入所冻结的执行上下文。
+	ReadCreationContext(context.Context, string, string, string) ([]workinput.Instruction, error)
 	// ListCreationSessions 读取工作流实际创作会话。
 	ListCreationSessions(context.Context, string) ([]models.WorkflowCreationSession, error)
 	// UpdateCreationSession 冻结下一轮身份、输入与配置。
@@ -53,7 +57,7 @@ func (c *workflowCreationController) CreateCreationSession(ctx context.Context, 
 }
 func (c *workflowCreationController) GetCreationSession(ctx context.Context, id string) (models.WorkflowCreationSession, error) {
 	var value models.WorkflowCreationSession
-	err := controllerDB(ctx, c.db).Where("id = ?", id).First(&value).Error
+	err := controllerDB(ctx, c.db).Omit("ContextInstructions").Where("id = ?", id).First(&value).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return value, status_error.WorkflowNotFound
 	}
@@ -62,11 +66,40 @@ func (c *workflowCreationController) GetCreationSession(ctx context.Context, id 
 	}
 	return value, nil
 }
+
+func (c *workflowCreationController) ReadCreationContext(ctx context.Context, sessionID, requestID, executionID string) ([]workinput.Instruction, error) {
+	var value models.WorkflowCreationSession
+	err := controllerDB(ctx, c.db).Select("context_instructions").
+		Where("id = ? AND request_id = ? AND active_execution_id = ?", sessionID, requestID, executionID).Take(&value).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, status_error.WorkflowStateConflict
+	}
+	if err != nil {
+		return nil, databaseError("read_workflow_creation_context", sessionID, err)
+	}
+	return value.ContextInstructions, nil
+}
+
 func (c *workflowCreationController) ListCreationSessions(ctx context.Context, id string) ([]models.WorkflowCreationSession, error) {
-	values := []models.WorkflowCreationSession{}
-	if err := controllerDB(ctx, c.db).Omit("Content", "ContextInstructions").
-		Where("definition_id = ?", id).Order("created_at DESC, id DESC").Limit(50).Find(&values).Error; err != nil {
+	var rows []struct {
+		// WorkflowCreationSession 提供历史列表的公开信息和来源定位。
+		models.WorkflowCreationSession `gorm:"embedded"`
+		// StoredDefaults 逐条解码，配置损坏只影响对应的历史项。
+		StoredDefaults []byte
+	}
+	if err := controllerDB(ctx, c.db).Model(&models.WorkflowCreationSession{}).
+		Select("id, definition_id, waker_id, chat_id, active_execution_id, accepted_execution_id, request_id, last_saved_revision_id, created_at, updated_at, defaults AS stored_defaults").
+		Where("definition_id = ?", id).Order("created_at DESC, id DESC").Limit(50).Scan(&rows).Error; err != nil {
 		return nil, databaseError("list_workflow_creations", id, err)
+	}
+	values := make([]models.WorkflowCreationSession, 0, len(rows))
+	for _, row := range rows {
+		var defaults *models.WorkflowExecutionDefaults
+		if json.Unmarshal(row.StoredDefaults, &defaults) != nil || defaults == nil {
+			continue
+		}
+		row.Defaults = *defaults
+		values = append(values, row.WorkflowCreationSession)
 	}
 	return values, nil
 }

@@ -384,12 +384,26 @@ type Response struct {
 	Error *Failure `json:"error,omitempty"`
 }
 
+var commandErrorMessages = func() map[string]string {
+	messages := make(map[string]string)
+	for status, explanation := range status_error.GetStatusErrorMap()["en"] {
+		if !strings.Contains(explanation, "{{") {
+			messages[status.Key()] = explanation
+		}
+	}
+	return messages
+}()
+
 // ErrorResponse projects defined project errors into bounded safe explanations.
 func ErrorResponse(operation string, err error) Response {
 	code := status_error.AgentConnectionUnavailable.Key()
+	message := "NeuxBot couldn’t complete this operation. Check its connection or settings before trying again."
 	var keyed interface{ Key() string }
 	if errors.As(err, &keyed) {
 		code = keyed.Key()
+		if explanation := commandErrorMessages[code]; explanation != "" {
+			message = explanation
+		}
 	}
 	advice, state := "none", "not_accepted"
 	if errors.Is(err, status_error.AgentCommandOutcomeUnknown) {
@@ -401,7 +415,6 @@ func ErrorResponse(operation string, err error) Response {
 	if errors.Is(err, status_error.AgentContextUnauthorized) {
 		advice = "refresh_context"
 	}
-	message := code
 	if errors.Is(err, status_error.AgentContextUnauthorized) {
 		message = "The connection is invalid or has no authorized execution. The host manages the connection. Stop dependent calls. Do not retry in this execution or modify connection files."
 	}

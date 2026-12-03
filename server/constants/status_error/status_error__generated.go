@@ -373,6 +373,8 @@ func (v StatusError) Key() string {
 		return "WorkTicketAttemptUnavailable"
 	case TeamConversationLinkedWorkActive:
 		return "TeamConversationLinkedWorkActive"
+	case MainConversationDispatchLimitReached:
+		return "MainConversationDispatchLimitReached"
 	case RuntimeInstallationBusy:
 		return "RuntimeInstallationBusy"
 	case RuntimeRestartBusy:
@@ -868,6 +870,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			WorkTicketCannotContinue:             "the work ticket cannot continue or be stopped in its current state",
 			WorkTicketAttemptUnavailable:         "this execution can no longer update the work ticket",
 			TeamConversationLinkedWorkActive:     "finish or stop the delegated or transferred work in its work conversation before deleting this conversation",
+			MainConversationDispatchLimitReached: "this conversation has reached its limit of {{.Limit}} queued or active tasks. Wait for a slot before dispatching.",
 			RuntimeInstallationBusy:              "this agent program is being maintained; wait or cancel the operation",
 			RuntimeRestartBusy:                   "this agent is executing work and cannot be restarted yet",
 			RuntimeUpdateCheckBusy:               "this agent's version is being checked; retry shortly",
@@ -1185,6 +1188,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			WorkTicketCannotContinue:             "工单当前无法继续或停止",
 			WorkTicketAttemptUnavailable:         "这轮执行已无权更新工单",
 			TeamConversationLinkedWorkActive:     "请先在工单的工作会话中结束受托或已移交的工作，再删除此对话",
+			MainConversationDispatchLimitReached: "主会话已有 {{.Limit}} 项排队或进行中的工作，请等有空位后再派工",
 			RuntimeInstallationBusy:              "此智能体的程序维护尚未完成，请等待或取消",
 			RuntimeRestartBusy:                   "当前智能体正在执行工作，暂不能重启",
 			RuntimeUpdateCheckBusy:               "正在检查此智能体的版本，请稍后重试",

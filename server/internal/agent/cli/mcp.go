@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -76,8 +77,9 @@ func newMCPServer(ctx context.Context, path string) (*mcp.Server, error) {
 		if !ok {
 			return nil, status_error.AgentConnectionUnavailable
 		}
+		inputSchema := op.MCPInputSchema()
 		tool := &mcp.Tool{Name: strings.ReplaceAll(op.ID, ".", "_"), Description: op.Summary,
-			InputSchema: op.MCPInputSchema(), OutputSchema: op.MCPOutputSchema(), Annotations: &mcp.ToolAnnotations{ReadOnlyHint: op.Effect == constants.AgentCLIEffectRead}}
+			InputSchema: inputSchema, OutputSchema: op.MCPOutputSchema(), Annotations: &mcp.ToolAnnotations{ReadOnlyHint: op.Effect == constants.AgentCLIEffectRead}}
 		if op.ID == constants.WorkTicketReportOperation {
 			// Older Codex app servers carry the tool's title in approval metadata without its name.
 			tool.Title = tool.Name
@@ -89,24 +91,26 @@ func newMCPServer(ctx context.Context, path string) (*mcp.Server, error) {
 				raw = json.RawMessage(`{}`)
 			}
 			if json.Unmarshal(raw, &params) != nil || params == nil {
-				return mcpResponse(capability.ErrorResponse(op.ID, status_error.AgentInputInvalid)), nil
+				return mcpResponse(capability.ErrorResponse(op.ID, status_error.AgentInputInvalid), inputSchema), nil
 			}
 			requestID, _ := params["requestId"].(string)
 			mutation := op.Effect != constants.AgentCLIEffectRead
 			if mutation {
 				delete(params, "requestId")
 				if !capability.ValidRequestID(requestID) {
-					return mcpResponse(capability.ErrorResponse(op.ID, status_error.AgentInputInvalid)), nil
+					err := capability.RejectWithDetails(status_error.AgentInputInvalid,
+						"Provide a stable requestId matching the tool input schema, then retry the corrected call.", map[string]any{"field": "requestId"})
+					return mcpResponse(capability.ErrorResponse(op.ID, err), inputSchema), nil
 				}
 			}
 			if err := op.Validate(params); err != nil {
-				return mcpResponse(capability.ErrorResponse(op.ID, err)), nil
+				return mcpResponse(capability.ErrorResponse(op.ID, err), inputSchema), nil
 			}
 			input := capability.Request{Operation: op.ID, RequestID: requestID, Params: params}
 			if op.ID == "workflow.runs.start" {
 				cwd, err := os.Getwd()
 				if err != nil {
-					return mcpResponse(capability.ErrorResponse(op.ID, status_error.AgentInputInvalid)), nil
+					return mcpResponse(capability.ErrorResponse(op.ID, status_error.AgentInputInvalid), inputSchema), nil
 				}
 				input.CWD = cwd
 			}
@@ -118,7 +122,7 @@ func newMCPServer(ctx context.Context, path string) (*mcp.Server, error) {
 			if result.Operation == "" {
 				result.Operation = op.ID
 			}
-			return mcpResponse(result), nil
+			return mcpResponse(result, inputSchema), nil
 		})
 	}
 	// Discovery and receipts expose existing Core read ports without creating business operations or grants.
@@ -144,19 +148,27 @@ func newMCPServer(ctx context.Context, path string) (*mcp.Server, error) {
 			}
 			op := capability.Operation{InputSchema: entry.schema}
 			if json.Unmarshal(raw, &params) != nil || params == nil || op.Validate(params) != nil {
-				return mcpResponse(capability.ErrorResponse(entry.name, status_error.AgentInputInvalid)), nil
+				return mcpResponse(capability.ErrorResponse(entry.name, status_error.AgentInputInvalid), entry.schema), nil
 			}
 			result, err := bound.request(ctx, http.MethodGet, entry.path(params), nil, false, 35*time.Second)
 			if err != nil {
 				result = capability.ErrorResponse(entry.name, err)
 			}
-			return mcpResponse(result), nil
+			return mcpResponse(result, entry.schema), nil
 		})
 	}
 	return server, nil
 }
 
-func mcpResponse(response capability.Response) *mcp.CallToolResult {
+func mcpResponse(response capability.Response, inputSchema map[string]any) *mcp.CallToolResult {
+	if failure := response.Error; failure != nil && failure.Code == status_error.AgentInputInvalid.Key() {
+		// Preserve domain diagnostics and use the same transport contract advertised to the caller.
+		details := make(map[string]any, len(failure.Details)+1)
+		maps.Copy(details, failure.Details)
+		delete(details, "describeCommand")
+		details["inputSchema"] = inputSchema
+		failure.Details = details
+	}
 	data, _ := json.Marshal(response)
 	return &mcp.CallToolResult{StructuredContent: response, Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}, IsError: !response.OK}
 }

@@ -31,6 +31,7 @@ func NewMainConversationInputQueue(store *controllers.MainConversationInputContr
 		Dispatch:               dispatchMainConversationInput,
 		PrepareOnboarding:      finishOnboardingBeforeMainInput,
 		PublishOnboardingInput: MainConversationService.PublishOnboardingInput,
+		PublishDispatchedInput: MainConversationService.PublishDispatchedInput,
 		ReadRoutedPublication:  MainConversationService.ReadRoutedPublication,
 		Route:                  routeMainConversationInput,
 		ConfirmBootAbsence: func(ctx context.Context, item models.MainConversationInput) (bool, error) {
@@ -109,6 +110,7 @@ func savedMainConversationOptions(options execution.WorkOptions) models.MainConv
 		BusyInputMode: options.BusyInputMode, PlanBeforeLongWork: options.PlanBeforeLongWork,
 		AccountID: options.AccountID, RuntimeID: options.RuntimeID, Model: options.Model, Reasoning: options.Reasoning,
 		Fast: options.Fast, ContextWindow: options.ContextWindow, PermissionLevel: options.PermissionLevel,
+		WorkspaceReadOnly:     options.WorkspaceReadOnly,
 		ConfigurationResolved: options.ConfigurationResolved, SessionPolicy: options.SessionPolicy,
 		HistorySourceChatID: options.HistorySourceChatID, HistoryTurns: options.HistoryTurns, HistoryMode: options.HistoryMode,
 		SummaryModel: options.SummaryModel, SummaryReasoning: options.SummaryReasoning,
@@ -197,9 +199,12 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 		return models.Execution{}, status_error.BadRequest
 	}
 	target := execution.ChatTarget{ChatID: item.WorkChatID}
+	dispatched := item.RoutedSource != nil && item.RoutedSource.DispatchOriginID != ""
 	digest := item.RequestHash
 	if item.RoutedSource != nil {
 		digest = item.InputDigest
+	}
+	if item.RoutedSource != nil && !(dispatched && item.TicketReplyID != "") {
 		if _, err := ChatService.LoadExecutionContext(ctx, item.WorkChatID); util.HasStatusCode(err, status_error.ChatNotFound) {
 			plan := item.RoutedSource
 			spec, scope, err := FreezeMainConversationWorkScope(ctx, work.WakerID, plan.ProjectID, plan.WorkingDirectory)
@@ -216,12 +221,15 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 	}
 	options := queuedMainConversationOptions(item.Options)
 	var resumed models.WorkTicket
-	if item.RouterWakerID != "" && item.TicketReplyID != "" {
+	routedInput := item.RouterWakerID != "" || dispatched
+	// 用户直接回复公开交办时先接纳队列位置，模型及权限从原工单执行读取。
+	deferredContinuation := !item.Options.ConfigurationResolved && item.TicketReplyID == mainconversation.RoutedWorkTicketID(work.ScopeKey)
+	if item.TicketReplyID != "" && (routedInput || deferredContinuation) {
 		original, ticket, err := MainConversationService.ResumeRoutedWork(ctx, conv, item.TicketReplyID, item.DefaultConversation)
 		if err != nil {
 			return models.Execution{}, err
 		}
-		if original.WorkChatID != work.WorkChatID || item.StartWork || item.RoutedSource != nil {
+		if original.WorkChatID != work.WorkChatID || item.StartWork || (item.RoutedSource != nil && !dispatched) {
 			return models.Execution{}, status_error.WorkTicketAttemptUnavailable
 		}
 		if ticket.CurrentExecutionID == "" || ticket.AwaitingDelegationReturns {
@@ -232,7 +240,9 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 			return models.Execution{}, err
 		}
 		resumed = ticket
-		digest = item.InputDigest
+		if routedInput {
+			digest = item.InputDigest
+		}
 	}
 	options.EntryPoint = item.EntryPoint
 	if item.RoutedSource != nil && item.RoutedSource.Shared && item.Options.DefaultSourceModel != "" {
@@ -274,6 +284,15 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 		item.Input.ContextInstructions = append(item.Input.ContextInstructions, mainconversation.PrivateSourceInstruction())
 	}
 	options.ToolCapabilities = execution.MainConversationTools(item.WorkChatID, item.ExecutionID, publicID, MainConversationService)
+	if work.ScopeKey == mainconversation.DefaultWorkScope && !item.StartWork {
+		publicInput := !item.PrivateSource && !item.DefaultConversation
+		options.ToolCapabilities = MainConversationDefaultTools(work, item.ExecutionID, publicID, publicInput, options)
+		if publicInput {
+			item.Input.ContextInstructions = append(item.Input.ContextInstructions, workinput.Instruction{
+				Name: constants.ConversationDispatchInputContextName, Content: publicID,
+			})
+		}
+	}
 	steerable := item.Options.BusyInputMode != "queue" && work.ScopeKey == mainconversation.DefaultWorkScope && item.EntryPoint == execution.MainConversationEntryPoint &&
 		!item.StartWork && !item.DefaultConversation && !item.PrivateSource && item.TicketReplyID == "" && !mainconversation.HasWorkResources(item.Input)
 	intent := execution.WorkIntent{
@@ -281,7 +300,7 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 		Input: item.Input, Options: options, Admission: constants.ExecutionAdmissionCommitAtQueuedNativeGate,
 		BeforeQueuedNativeCommit: mark, MainConversationSteering: steerable,
 		Ticket: execution.WorkTicketInput{
-			Start: item.StartWork, Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: item.ConversationID},
+			Start: item.StartWork, DispatchedByDefaultChat: dispatched, Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: item.ConversationID},
 			OwnerKind: conv.SubjectType, OwnerID: conv.SubjectID, PublicMessageID: item.PublicMessageID,
 			PublicReplyID: item.TicketReplyID, MainConversation: MainConversationService,
 		},
@@ -299,6 +318,15 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 					if current.CurrentExecutionID != resumed.CurrentExecutionID || current.AwaitingDelegationReturns {
 						return status_error.CreateRequestInProgress
 					}
+				}
+				if dispatched {
+					if err := commit(ctx); err != nil {
+						return err
+					}
+					if requiresPlan {
+						return MainConversationService.PublishDispatchPlan(ctx, item.WorkChatID, item.ExecutionID, publicID, acknowledgment)
+					}
+					return nil
 				}
 				_, err := MainConversationService.AdmitUser(ctx, conv.SubjectType, conv.SubjectID, item.Input.SubmissionID,
 					item.PublicContent, item.PublicReplyID, item.WorkChatID, item.ExecutionID, item.SourceMessageID,
@@ -429,10 +457,12 @@ func readSteeredMainInput(ctx context.Context, item models.MainConversationInput
 
 func queuedMainConversationOptions(selected models.MainConversationInputOptions) execution.WorkOptions {
 	return execution.WorkOptions{
+		BusyInputMode: selected.BusyInputMode, PlanBeforeLongWork: selected.PlanBeforeLongWork,
 		AccountID: selected.AccountID, RuntimeID: selected.RuntimeID, Model: selected.Model,
 		Reasoning: selected.Reasoning, Fast: selected.Fast, ContextWindow: selected.ContextWindow,
 		PermissionLevel: selected.PermissionLevel, ConfigurationResolved: selected.ConfigurationResolved,
-		SessionPolicy: selected.SessionPolicy, HistorySourceChatID: selected.HistorySourceChatID,
+		WorkspaceReadOnly: selected.WorkspaceReadOnly,
+		SessionPolicy:     selected.SessionPolicy, HistorySourceChatID: selected.HistorySourceChatID,
 		HistoryTurns: selected.HistoryTurns, HistoryMode: selected.HistoryMode,
 		SummaryModel: selected.SummaryModel, SummaryReasoning: selected.SummaryReasoning,
 	}

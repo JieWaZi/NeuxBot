@@ -102,7 +102,16 @@ func reservedWorkTicket(conv models.MainConversation, row models.MainConversatio
 }
 
 // ResumeRoutedWork 复核原交办和原执行伙伴。正在接纳的首次派工只有来源身份，不能立即执行续办。
-func (s *Service) ResumeRoutedWork(ctx context.Context, conv models.MainConversation, ticketID string, defaultConversation bool) (models.MainConversationWork, models.WorkTicket, error) {
+func (s *Service) ResumeRoutedWork(ctx context.Context, conv models.MainConversation, ticketID string, defaultConversation bool) (source models.MainConversationWork, ticket models.WorkTicket, err error) {
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		var err error
+		source, ticket, err = s.resumeRoutedWork(tx, conv, ticketID, defaultConversation)
+		return err
+	})
+	return
+}
+
+func (s *Service) resumeRoutedWork(ctx context.Context, conv models.MainConversation, ticketID string, defaultConversation bool) (models.MainConversationWork, models.WorkTicket, error) {
 	var source models.MainConversationWork
 	if s.tickets == nil {
 		return source, models.WorkTicket{}, status_error.WorkTicketCannotContinue
@@ -125,6 +134,17 @@ func (s *Service) ResumeRoutedWork(ctx context.Context, conv models.MainConversa
 		if row.RoutedSource == nil || row.RoutedSource.Shared {
 			return source, ticket, status_error.WorkTicketCannotContinue
 		}
+		if row.RoutedSource.DispatchOriginID != "" {
+			assignment, found, err := s.store.FindMessage(ctx, conv.ID, ticketID)
+			if err != nil {
+				return source, ticket, err
+			}
+			if !found || !assignment.IsDispatchAssignment() || assignment.RemovedAt != 0 || assignment.AdmissionPending ||
+				assignment.SourceChatID != row.WorkChatID || assignment.SourceExecutionID != row.ExecutionID ||
+				assignment.AdmissionSubmissionID != row.Input.SubmissionID || assignment.ReplyToMessageID != row.RoutedSource.DispatchOriginID {
+				return source, ticket, status_error.WorkTicketCannotContinue
+			}
+		}
 		ticket = reservedWorkTicket(conv, row)
 		reservedScope = RoutedWorkScopeKey(ticketID, row.RoutedSource.ScopeKey)
 	} else {
@@ -132,7 +152,7 @@ func (s *Service) ResumeRoutedWork(ctx context.Context, conv models.MainConversa
 		if err != nil {
 			return source, ticket, err
 		}
-		if !found || request.Role != string(constants.MessageRoleUser) || request.RemovedAt != 0 ||
+		if !found || (request.Role != string(constants.MessageRoleUser) && !request.IsDispatchAssignment()) || request.RemovedAt != 0 ||
 			request.SourceChatID != ticket.WorkChatID || (request.DefaultConversation && !defaultConversation) {
 			return source, ticket, status_error.WorkTicketCannotContinue
 		}
@@ -144,7 +164,13 @@ func (s *Service) ResumeRoutedWork(ctx context.Context, conv models.MainConversa
 	if err != nil {
 		return source, ticket, err
 	}
-	if original.ID != conv.ID || source.WakerID != ticket.OwnerWakerID || RoutedWorkTicketID(source.ScopeKey) != ticket.ID {
+	if original.ID != conv.ID || RoutedWorkTicketID(source.ScopeKey) != ticket.ID {
+		return source, ticket, status_error.WorkTicketCannotContinue
+	}
+	if reservedScope != "" && ticket.OwnerWakerID == "" {
+		ticket.OwnerWakerID = source.WakerID
+	}
+	if source.WakerID != ticket.OwnerWakerID {
 		return source, ticket, status_error.WorkTicketCannotContinue
 	}
 	if reservedScope != "" {

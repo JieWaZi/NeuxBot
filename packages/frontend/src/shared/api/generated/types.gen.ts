@@ -5,11 +5,19 @@ export type ClientOptions = {
 };
 
 /**
- * RawMessage is a raw encoded JSON value.
- * It implements [Marshaler] and [Unmarshaler] and can
- * be used to delay JSON decoding or precompute a JSON encoding.
+ * NOTE: Value is analogous to v1 json.RawMessage.
+ *
+ * Value represents a single raw JSON value, which may be one of the following:
+ * - a JSON literal (i.e., null, true, or false)
+ * - a JSON string (e.g., "hello, world!")
+ * - a JSON number (e.g., 123.456)
+ * - an entire JSON object (e.g., {"fizz":"buzz"} )
+ * - an entire JSON array (e.g., [1,2,3] )
+ *
+ * Value can represent entire array or object values, while [Token] cannot.
+ * Value may contain leading and/or trailing whitespace.
  */
-export type EncodingJsonRawMessage = Array<number>;
+export type EncodingJsonJsontextValue = Array<number>;
 
 /**
  * H is a shortcut for map[string]any
@@ -2295,7 +2303,7 @@ export type GithubComJieWaZiNeuxBotServerApisKnowledgeLibraryActivity = {
      */
     actorUserId?: string;
     createdAt?: TimeTime & unknown;
-    details?: EncodingJsonRawMessage & unknown;
+    details?: EncodingJsonJsontextValue & unknown;
     /**
      * 事件标识
      */
@@ -3054,7 +3062,7 @@ export type GithubComJieWaZiNeuxBotServerApisKnowledgeSource = {
      * 已归档
      */
     archived?: boolean;
-    coverage?: EncodingJsonRawMessage & unknown;
+    coverage?: EncodingJsonJsontextValue & unknown;
     /**
      * 创建时间
      */
@@ -13963,7 +13971,7 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingElicitation = 
      * RequestedAt 是请求进入权威日志的 Unix 毫秒时间。
      */
     requestedAt?: number;
-    requestedSchema?: EncodingJsonRawMessage & unknown;
+    requestedSchema?: EncodingJsonJsontextValue & unknown;
     /**
      * RequestedSequence 是请求在 Chat 权威日志中的创建序号。
      */
@@ -15481,7 +15489,7 @@ export type GithubComJieWaZiNeuxBotServerServicesChatPublicElicitationRequest = 
      * Mode 是 form 或 url。
      */
     mode?: string;
-    requestedSchema?: EncodingJsonRawMessage & unknown;
+    requestedSchema?: EncodingJsonJsontextValue & unknown;
     /**
      * ToolCallID 是 Runtime Session 内对应工具调用的标识。
      */
@@ -17742,6 +17750,7 @@ export type ReadErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -18141,6 +18150,7 @@ export type CommandErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -18812,6 +18822,7 @@ export type StartAiAccountLoginErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -19220,6 +19231,7 @@ export type CancelAiAccountLoginErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -19723,6 +19735,7 @@ export type ListGlobalAutomaticTasksErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -20227,6 +20240,7 @@ export type GetGlobalAutomaticTaskErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -20631,6 +20645,7 @@ export type UpdateWorkflowAutomaticTaskErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -22600,6 +22615,7 @@ export type RetryChatWorkflowDeliveryErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -23273,6 +23289,7 @@ export type StreamEventsErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -24400,6 +24417,7 @@ export type UpdateMcpServiceErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -24898,6 +24916,7 @@ export type UpdateApiServiceErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -33411,6 +33430,7 @@ export type GetMainConversationErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -33883,6 +33903,7 @@ export type SendMainConversationMessageErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -34613,6 +34634,7 @@ export type SendMainConversationSourceMessageErrors = {
      * * `[ChatHasActiveExecution][40900000006]`
      * * `[CreateRequestConflict][40900000023]`
      * * `[CreateRequestInProgress][40900000022]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[WorkTicketAttemptUnavailable][40900007212]`
      * * `[WorkTicketCannotContinue][40900007211]`
      *
@@ -35443,6 +35465,7 @@ export type ListPluginsErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -35863,6 +35886,7 @@ export type BrowsePluginsErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -36262,6 +36286,7 @@ export type RefreshPluginCatalogErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -36671,6 +36696,7 @@ export type GetCatalogPluginErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -37088,6 +37114,7 @@ export type GetCatalogPluginConnectorErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -37492,6 +37519,7 @@ export type PrepareCatalogPluginErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -37909,6 +37937,7 @@ export type GetCatalogPluginReadmeErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -38330,6 +38359,7 @@ export type GetCatalogPluginSkillErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -38729,6 +38759,7 @@ export type CreatePluginFromSkillsErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -39268,6 +39299,7 @@ export type GetPluginErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -40175,6 +40207,7 @@ export type GetPluginConfigurationErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -40804,6 +40837,7 @@ export type InstallPluginErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -41357,6 +41391,7 @@ export type UpdatePluginInstallationsErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -44620,6 +44655,7 @@ export type ListAutomaticTasksErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -45092,6 +45128,7 @@ export type ListAutomaticTaskAttentionErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -45529,6 +45566,7 @@ export type DeleteAutomaticTaskErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -45937,6 +45975,7 @@ export type GetAutomaticTaskErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -46417,6 +46456,7 @@ export type CheckAutomaticEventRuleErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -46906,6 +46946,7 @@ export type ListAutomaticRunsErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -47314,6 +47355,7 @@ export type TriggerAutomaticTaskErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -48390,6 +48432,7 @@ export type StartWakerOnboardingErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -48843,6 +48886,7 @@ export type ListWakerPluginsErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -50600,6 +50644,7 @@ export type CreateWorkflowErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -51017,6 +51062,7 @@ export type DeleteWorkflowErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -51444,6 +51490,7 @@ export type CreateWorkflowAnnotationErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -51877,6 +51924,7 @@ export type EditWorkflowConfigurationErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -52281,6 +52329,7 @@ export type SendWorkflowCreationMessageErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -52773,6 +52822,7 @@ export type RestoreWorkflowRevisionErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -53208,6 +53258,7 @@ export type DeleteWorkflowRevisionErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -53643,6 +53694,7 @@ export type StartWorkflowRunErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -54051,6 +54103,7 @@ export type DeleteWorkflowRunErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -54556,6 +54609,7 @@ export type RetryWorkflowConclusionErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -54968,6 +55022,7 @@ export type AnswerWorkflowHumanErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -55380,6 +55435,7 @@ export type GetWorkflowInstanceErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -55792,6 +55848,7 @@ export type SkipWorkflowWorkerErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -56204,6 +56261,7 @@ export type AnswerWorkflowOperationErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -56612,6 +56670,7 @@ export type RetryWorkflowRunErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -57090,6 +57149,7 @@ export type SaveWorkflowSourceErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`
@@ -57966,6 +58026,7 @@ export type GitActionErrors = {
      * * `[KnowledgeFolderHasPages][40900009504]`
      * * `[MCPConnectorNameConflict][40900000010]`
      * * `[MCPConnectorTrustRequired][40900000013]`
+     * * `[MainConversationDispatchLimitReached][40900007214]`
      * * `[PluginAccountConflict][40900006506]`
      * * `[PluginBusy][40900006505]`
      * * `[PluginConfigurationConflict][40900006502]`

@@ -37,10 +37,11 @@ func (c *MainConversationController) WorkRoutingReservation(ctx context.Context,
 
 func workRoutingReservations(db *gorm.DB, conversationID string, defaultConversation bool) *gorm.DB {
 	source := db.Model(&models.MainConversationWork{}).Select("work_chat_id").
-		Where("work_chat_id = main_conversation_inputs.work_chat_id AND waker_id = main_conversation_inputs.router_waker_id AND conversation_id = ?", conversationID).
+		Where("work_chat_id = main_conversation_inputs.work_chat_id AND conversation_id = ?", conversationID).
+		Where("(waker_id = main_conversation_inputs.router_waker_id OR (main_conversation_inputs.router_waker_id = '' AND json_extract(main_conversation_inputs.routed_source, '$.dispatchOriginId') <> ''))").
 		Where("scope_key LIKE (? || main_conversation_inputs.public_message_id || ':%')", models.MainConversationRoutedScopePrefix)
 	query := db.Model(&models.MainConversationInput{}).Where("conversation_id = ?", conversationID).Where(openMainInputs).
-		Where("work_chat_id <> '' AND router_waker_id <> '' AND start_work = ? AND routed_source IS NOT NULL", true).
+		Where("work_chat_id <> '' AND start_work = ? AND routed_source IS NOT NULL", true).
 		Where("EXISTS (?)", source)
 	if !defaultConversation {
 		query = query.Where("default_conversation = ?", false)
@@ -174,6 +175,12 @@ func (c *MainConversationInputController) InsertWithPublication(ctx context.Cont
 			return mainInputDatabaseError("enqueue_main_input", row.PublicMessageID, result.Error)
 		}
 		if result.RowsAffected == 1 {
+			if queued.RoutedSource != nil && queued.RoutedSource.DispatchOriginID != "" {
+				// 先插入再核对，使不同提交键也必须通过同一 SQLite 写事务。
+				if err := c.checkMainDispatchCapacity(tx, db, queued); err != nil {
+					return err
+				}
+			}
 			stored = queued
 			if publish != nil {
 				if err := publish(tx, stored); err != nil {
@@ -194,6 +201,115 @@ func (c *MainConversationInputController) InsertWithPublication(ctx context.Cont
 		return err
 	})
 	return stored, err
+}
+
+const mainDispatchRoot = "parent_ticket_id = '' AND transferred = 0"
+
+func activeMainDispatches(db *gorm.DB, conversationID string) (reserved, running *gorm.DB) {
+	reserved = db.Table("work_tickets INDEXED BY idx_work_ticket_open_origin").
+		Where("origin_kind = ? AND origin_id = ?", constants.WorkTicketOriginMain, conversationID).
+		Where(mainDispatchRoot + " AND (pending_execution_id <> '' OR awaiting_delegation_returns = 1)")
+	root := db.Model(&models.WorkTicket{}).Select("1").Where("id = work_ticket_inputs.ticket_id AND " + mainDispatchRoot)
+	running = db.Table("work_ticket_inputs INDEXED BY idx_work_ticket_input_open_origin").
+		Where("origin_kind = ? AND origin_id = ? AND confirmed_at IS NOT NULL AND finished_at IS NULL",
+			constants.WorkTicketOriginMain, conversationID).
+		Where("EXISTS (?)", root)
+	return reserved, running
+}
+
+func (c *MainConversationInputController) checkMainDispatchCapacity(ctx context.Context, db *gorm.DB, queued models.MainConversationInput) error {
+	const limit = constants.MainConversationDispatchLimit
+	target := queued.TicketReplyID
+	occupied := make(map[string]bool, limit)
+	reserved, running := activeMainDispatches(db, queued.ConversationID)
+	for _, active := range []struct {
+		// query 读取一种活跃占位。
+		query *gorm.DB
+		// column 是查询中定位根工单的列。
+		column string
+	}{{reserved, "id"}, {running, "ticket_id"}} {
+		var ids []string
+		if err := active.query.Session(&gorm.Session{}).Distinct(active.column).Limit(limit).Pluck(active.column, &ids).Error; err != nil {
+			return mainInputDatabaseError("read_active_main_dispatches", queued.ConversationID, err)
+		}
+		for _, id := range ids {
+			occupied[id] = true
+		}
+		if occupied[target] {
+			return nil
+		}
+		if target != "" && len(ids) == limit {
+			// 显式开工可以超过自动派工上限。被截断的活跃原单仍可续办。
+			var match []string
+			if err := active.query.Where(active.column+" = ?", target).Limit(1).Pluck(active.column, &match).Error; err != nil {
+				return mainInputDatabaseError("read_active_main_dispatch", target, err)
+			}
+			if len(match) != 0 {
+				return nil
+			}
+		}
+	}
+	if target != "" || len(occupied) < limit {
+		if err := c.countQueuedMainDispatches(ctx, db, queued, occupied); err != nil {
+			return err
+		}
+	}
+	if len(occupied) < limit || occupied[target] {
+		return nil
+	}
+	return status_error.MainConversationDispatchLimitReached.WithParams(map[string]interface{}{"Limit": limit})
+}
+
+// countQueuedMainDispatches 只读取未结算队列。直接发送的引用按执行接纳所用的消息关联解析。
+func (c *MainConversationInputController) countQueuedMainDispatches(ctx context.Context, db *gorm.DB, queued models.MainConversationInput, occupied map[string]bool) error {
+	const batch = 32
+	pending := db.Model(&models.MainConversationInput{}).
+		Select("sequence", "public_message_id", "work_chat_id", "start_work", "ticket_reply_id", "routed_source").
+		Where("conversation_id = ? AND work_chat_id <> '' AND sequence <> ?", queued.ConversationID, queued.Sequence).
+		Where(openMainInputs).Where("(start_work = 1 OR ticket_reply_id <> '') AND entry_point <> ?", models.MainConversationTransferredReply)
+	target := queued.TicketReplyID
+	tickets := NewWorkTicketController(c.db)
+	var after int64
+	for {
+		var rows []models.MainConversationInput
+		if err := pending.Session(&gorm.Session{}).Where("sequence > ?", after).Order("sequence ASC").Limit(batch).Find(&rows).Error; err != nil {
+			return mainInputDatabaseError("read_queued_main_dispatches", queued.ConversationID, err)
+		}
+		var quotes []string
+		for _, row := range rows {
+			switch {
+			case row.StartWork:
+				occupied[row.PublicMessageID] = true
+			case row.RoutedSource != nil && row.RoutedSource.DispatchOriginID != "":
+				occupied[row.TicketReplyID] = true
+			default:
+				quotes = append(quotes, row.TicketReplyID)
+			}
+		}
+		if occupied[target] || (target == "" && len(occupied) >= constants.MainConversationDispatchLimit) {
+			return nil
+		}
+		if len(quotes) != 0 {
+			views, err := tickets.TicketsForMessages(ctx, constants.WorkTicketOriginMain, queued.ConversationID, quotes)
+			if err != nil {
+				return err
+			}
+			byMessage := make(map[string]models.WorkTicket, len(views))
+			for _, view := range views {
+				byMessage[view.MessageID] = view.Ticket
+			}
+			for _, row := range rows {
+				if ticket, ok := byMessage[row.TicketReplyID]; ok && ticket.WorkChatID == row.WorkChatID &&
+					!ticket.Transferred && ticket.Status != constants.WorkTicketStatusStopped {
+					occupied[ticket.ID] = true
+				}
+			}
+		}
+		if len(rows) < batch || occupied[target] || (target == "" && len(occupied) >= constants.MainConversationDispatchLimit) {
+			return nil
+		}
+		after = rows[len(rows)-1].Sequence
+	}
 }
 
 // RoutingHead 读取该主会话最早的待路由输入。
@@ -306,10 +422,10 @@ func (c *MainConversationInputController) Claim(ctx context.Context, sequence in
 	// 未路由的输入可能继续同一主体的独立工单，或进入原伙伴的默认来源。
 	source := db.Model(&models.MainConversationWork{}).Select("work_chat_id").
 		Where("work_chat_id = main_conversation_inputs.work_chat_id AND conversation_id = routing.conversation_id").
-		Where("(scope_key = ? AND waker_id = routing.router_waker_id) OR (scope_key LIKE ? AND routing.start_work = 0)",
+		Where("(scope_key = ? AND waker_id = routing.router_waker_id) OR (scope_key LIKE ? AND main_conversation_inputs.start_work = 0)",
 			models.MainConversationDefaultScope, models.MainConversationRoutedScopePrefix+"%")
 	earlierRouting := db.Table("main_conversation_inputs AS routing INDEXED BY idx_main_input_conversation_open").Select("1").
-		Where("routing.conversation_id = main_conversation_inputs.conversation_id AND routing.work_chat_id = ''").
+		Where("routing.conversation_id = main_conversation_inputs.conversation_id AND routing.work_chat_id = '' AND routing.start_work = 0").
 		Where("routing.sequence < main_conversation_inputs.sequence").
 		Where("EXISTS (?)", source).
 		Where(openMainInputs)
@@ -323,14 +439,13 @@ func (c *MainConversationInputController) Claim(ctx context.Context, sequence in
 
 // SourcesWaitingForRouting 返回待较早路由结果才能继续领取的来源。
 func (c *MainConversationInputController) SourcesWaitingForRouting(ctx context.Context, routing models.MainConversationInput) ([]string, error) {
-	db := controllerDB(ctx, c.db)
-	sources := db.Model(&models.MainConversationWork{}).Select("work_chat_id").Where("conversation_id = ?", routing.ConversationID)
 	if routing.StartWork {
-		sources = sources.Where("scope_key = ? AND waker_id = ?", models.MainConversationDefaultScope, routing.RouterWakerID)
-	} else {
-		sources = sources.Where("(scope_key = ? AND waker_id = ?) OR scope_key LIKE ?",
-			models.MainConversationDefaultScope, routing.RouterWakerID, models.MainConversationRoutedScopePrefix+"%")
+		return nil, nil
 	}
+	db := controllerDB(ctx, c.db)
+	sources := db.Model(&models.MainConversationWork{}).Select("work_chat_id").Where("conversation_id = ?", routing.ConversationID).
+		Where("(scope_key = ? AND waker_id = ?) OR (scope_key LIKE ? AND main_conversation_inputs.start_work = 0)",
+			models.MainConversationDefaultScope, routing.RouterWakerID, models.MainConversationRoutedScopePrefix+"%")
 	var chats []string
 	err := db.Model(&models.MainConversationInput{}).Where("conversation_id = ? AND sequence > ?", routing.ConversationID, routing.Sequence).
 		Where("work_chat_id IN (?)", sources).Where(openMainInputs).Distinct("work_chat_id").Pluck("work_chat_id", &chats).Error

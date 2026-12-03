@@ -12,6 +12,7 @@ import (
 	agentapi "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
+	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
@@ -33,6 +34,8 @@ type InputQueueOptions struct {
 	PrepareOnboarding func(context.Context, models.MainConversationInput) error
 	// PublishOnboardingInput 在队列接纳的事务内保存已发送的主会话消息。
 	PublishOnboardingInput func(context.Context, models.MainConversationInput) error
+	// PublishDispatchedInput records the assistant's assignment with its durable queue receipt.
+	PublishDispatchedInput func(context.Context, models.MainConversationInput) error
 	// ReadRoutedPublication 在重新判断前查验同一输入已提交的直接答复。
 	ReadRoutedPublication func(context.Context, models.MainConversationInput) (bool, error)
 	// Route 在原生输入提交前登记边界，随后发布直接答复或在事务中交给工作来源。
@@ -61,6 +64,8 @@ type InputQueue struct {
 	workers sync.WaitGroup
 	// lanes 记录运行中的队列协程及本轮是否收到唤醒。
 	lanes map[mainInputLane]bool
+	// backgroundTurns 约束所有主会话的自动 Worker 回合，用户输入沿各自来源队列执行。
+	backgroundTurns chan struct{}
 	// submissions 对同一公开消息的上传暂存串行占位。
 	submissions map[string]chan struct{}
 	// bootClaims 只记录本轮 Core 启动前登记过原生提交门的来源输入。
@@ -78,7 +83,8 @@ type mainInputLane struct {
 func NewInputQueue(store *controllers.MainConversationInputController, options InputQueueOptions) *InputQueue {
 	return &InputQueue{
 		store: store, options: options, lanes: make(map[mainInputLane]bool),
-		submissions: make(map[string]chan struct{}), bootClaims: make(map[int64]struct{}),
+		backgroundTurns: make(chan struct{}, constants.MainConversationBackgroundTurnLimit),
+		submissions:     make(map[string]chan struct{}), bootClaims: make(map[int64]struct{}),
 	}
 }
 
@@ -152,7 +158,7 @@ func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationI
 	directDefault := input.Options.PreviousDefaultChatID != ""
 	if submission == "" || len(submission) > constants.InputSubmissionIDMaximumLength ||
 		input.ConversationID == "" || input.ExecutionID == "" ||
-		(directDefault && (input.WorkChatID != "" || !input.DefaultConversation || input.StartWork || input.PrivateSource || input.PublicReplyID != "")) ||
+		(directDefault && (input.WorkChatID != "" || input.StartWork || input.PrivateSource || input.PublicReplyID != "")) ||
 		(input.WorkChatID == "" && (input.RouterWakerID == "" || q.options.Route == nil || q.options.ReadRoutedPublication == nil ||
 			(!directDefault && HasWorkResources(input.Input)))) ||
 		input.PublicMessageID != UserMessageID(input.ConversationID, submission) || input.RequestHash == "" ||
@@ -173,7 +179,7 @@ func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationI
 		if err := validateMainInputReplay(input, stored); err != nil {
 			return models.MainConversationInputReceipt{}, err
 		}
-		q.WakeReceipt(stored.Receipt())
+		events.AfterCommit(ctx, func() { q.WakeReceipt(stored.Receipt()) })
 		return stored.Receipt(), nil
 	}
 	if input.Input.Workflow != nil {
@@ -200,6 +206,13 @@ func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationI
 	if input.Options.OnboardingLanguage != "" {
 		publish = q.options.PublishOnboardingInput
 	}
+	if input.RoutedSource != nil && input.RoutedSource.DispatchOriginID != "" {
+		if q.options.PublishDispatchedInput == nil {
+			finish(false, false)
+			return models.MainConversationInputReceipt{}, status_error.AgentOperationForbidden
+		}
+		publish = q.options.PublishDispatchedInput
+	}
 	stored, err = q.store.InsertWithPublication(ctx, input, publish)
 	if err != nil {
 		if isMainInputRetryable(err) {
@@ -223,7 +236,7 @@ func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationI
 	if err := validateMainInputReplay(input, stored); err != nil {
 		return models.MainConversationInputReceipt{}, err
 	}
-	q.WakeReceipt(stored.Receipt())
+	events.AfterCommit(ctx, func() { q.WakeReceipt(stored.Receipt()) })
 	return stored.Receipt(), nil
 }
 
@@ -245,6 +258,21 @@ func (q *InputQueue) Receipt(ctx context.Context, conversationID, submissionID s
 		return models.MainConversationInputReceipt{}, err
 	}
 	return row.Receipt(), nil
+}
+
+// DispatchAssignmentTicket 从已公开的派工回执定位原工单，首次执行尚未接纳时也有效。
+func (q *InputQueue) DispatchAssignmentTicket(ctx context.Context, assignment models.MainConversationMessage) (string, error) {
+	receipt, err := q.Receipt(ctx, assignment.ConversationID, assignment.AdmissionSubmissionID)
+	if err != nil {
+		return "", err
+	}
+	if receipt.PublicMessageID != assignment.ID || receipt.WorkChatID != assignment.SourceChatID || receipt.Status == constants.MainConversationInputFailed {
+		return "", status_error.WorkTicketCannotContinue
+	}
+	if receipt.TicketReplyID != "" {
+		return receipt.TicketReplyID, nil
+	}
+	return receipt.PublicMessageID, nil
 }
 
 // List 按升序读取一页未交接输入，可按来源过滤。
@@ -530,7 +558,24 @@ func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversation
 			return q.settle(ctx, input, constants.MainConversationInputFailed, util.ErrorCode(err, status_error.WakerOnboardingIncomplete.Key()))
 		}
 	}
-	_, dispatchErr := q.options.Dispatch(ctx, input, func(commitCtx context.Context) error {
+	background := input.RoutedSource != nil && input.RoutedSource.DispatchOriginID != "" && q.options.WaitForIdle != nil
+	admitted := false
+	if background {
+		select {
+		case q.backgroundTurns <- struct{}{}:
+		case <-ctx.Done():
+			return mainInputDrainStop, ctx.Err()
+		}
+		defer func() {
+			if background {
+				if admitted {
+					_ = q.options.WaitForIdle(ctx, input.WorkChatID)
+				}
+				<-q.backgroundTurns
+			}
+		}()
+	}
+	run, dispatchErr := q.options.Dispatch(ctx, input, func(commitCtx context.Context) error {
 		claimed, err := q.store.MarkCommitting(commitCtx, input.Sequence)
 		if err != nil {
 			return err
@@ -541,6 +586,7 @@ func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversation
 		input.CommitStarted = true
 		return nil
 	})
+	admitted = run.ID == input.ExecutionID
 	if ctx.Err() != nil {
 		return mainInputDrainStop, ctx.Err()
 	}
@@ -555,10 +601,15 @@ func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversation
 	case readErr != nil:
 		return q.unreadableReceipt(ctx, input, readErr)
 	case receipt:
+		admitted = true
 		return q.settle(ctx, input, constants.MainConversationInputAccepted, "")
 	case input.CommitStarted || dispatchErr == nil:
 		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
 	case util.HasStatusCode(dispatchErr, status_error.ChatHasActiveExecution):
+		if background {
+			<-q.backgroundTurns
+			background = false
+		}
 		if _, err := q.settle(ctx, input, constants.MainConversationInputQueued, ""); err != nil {
 			return mainInputDrainStop, err
 		}

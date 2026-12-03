@@ -251,6 +251,7 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 			if receipt.Kind != "creation" || receipt.PayloadDigest != digest {
 				return status_error.WorkflowRequestConflict
 			}
+			replay = true
 			id, _ := receipt.Result["sessionId"].(string)
 			session, err = d.CreationSessions.GetCreationSession(ctx, id)
 			return err
@@ -325,6 +326,12 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 		return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session, AcceptedExecution: execution.AcceptedExecution{Chat: summary.Chat, Execution: actual, Replayed: true}}, err
 	} else if session.AcceptedExecutionID == session.ActiveExecutionID || (workflowstate.ErrorKey(readErr) != status_error.ChatNotFound.Key() && workflowstate.ErrorKey(readErr) != status_error.ExecutionNotFound.Key()) {
 		return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session}, readErr
+	}
+	if replay {
+		session.ContextInstructions, err = d.CreationSessions.ReadCreationContext(ctx, session.ID, session.RequestID, session.ActiveExecutionID)
+		if err != nil {
+			return SendWorkflowCreationMessageResponse{WorkflowCreationSession: session}, err
+		}
 	}
 	definition, err := d.Store.GetDefinition(ctx, command.DefinitionID)
 	if err != nil {

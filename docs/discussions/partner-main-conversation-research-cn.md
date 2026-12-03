@@ -1,6 +1,6 @@
 # Superagent 会话、协作与 CLI 上游调研
 
-本文按能力对照 DeepSeek Harness 原型、open-super-agent 和 OpenBot 的固定版本。领域词典、Go 模块职责、回调与恢复协议，以及可复现的验收条件，统一见[会话与工作架构](superagent-conversation-architecture-cn.md)。
+本文按能力对照 DeepSeek Harness 原型、open-super-agent、OpenBot 和 Nuphos 的固定版本。领域词典、Go 模块职责、回调与恢复协议，以及可复现的验收条件，统一见[会话与工作架构](superagent-conversation-architecture-cn.md)。
 
 ## 哪些实现可以直接移植
 
@@ -11,6 +11,8 @@
 | OpenBot · 按版本确定 | 本文用于比较会话、CLI 和回件的 `100c60e8` 使用 PolyForm Noncommercial 1.0.0，按上游说明商用须另获授权。较早的 `v0.1.11` 采用 Apache-2.0，含 Claude 文本增量和回合结束处理。 | 本方案以较新版本的用户行为作对照，在 Go 中独立实现。有意取用源码时，应按实际包含该段代码的版本及授权选取。旧版本许可证只覆盖相应版本的内容。[新版说明](https://github.com/nightly-labs/openbot/blob/100c60e893eda3ce4761b4d10001a8e490c43536/README.md#L726-L735) · [旧版许可](https://github.com/nightly-labs/openbot/blob/e9cae2ac7c83936a6e7d22c820e9d7ec0726d880/LICENSE) · [旧版 Claude 适配](https://github.com/nightly-labs/openbot/blob/e9cae2ac7c83936a6e7d22c820e9d7ec0726d880/src/backend/claude-client.ts#L348-L378) |
 
 ## Go 各部分以哪份实现为准
+
+默认 Chat 的常规输入参考 OpenBot 的私聊发送，宿主按已知的 Agent 和线程身份直接接纳。独立任务参考同轮的 `start_task`，后续工作按各自线程排队。Nuphos 按频道中已有的 Agent session 并发唤醒，Agent 用 `channel_post` 显式回件并携带来源。NeuxBot 复用默认 Chat、来源队列和工单实现这三处行为。[OpenBot 私聊入口](https://github.com/nightly-labs/openbot/blob/100c60e893eda3ce4761b4d10001a8e490c43536/src/backend/agent-service.ts#L6780-L6827) · [OpenBot 线程与任务](https://github.com/nightly-labs/openbot/blob/100c60e893eda3ce4761b4d10001a8e490c43536/docs/architecture/agents.md#agent-threads) · [Nuphos 并发唤醒](https://github.com/nuphos/nuphos/blob/83dce8394b14fc348c4e91ed664b96ed04ee75b1/apps/backend/src/lib/agent/channel-chat.ts#L89-L112) · [Nuphos 回件工具](https://github.com/nuphos/nuphos/blob/83dce8394b14fc348c4e91ed664b96ed04ee75b1/apps/backend/src/lib/claude-code-preview/preview-tools/channels.ts#L231-L245)
 
 | Go 侧职责 | 复刻的行为 | 一手实现 |
 | --- | --- | --- |

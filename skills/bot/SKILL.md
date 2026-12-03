@@ -26,6 +26,7 @@ maintenance task.
 | Host-bound workflow goals from the first message, edits and short follow-ups | [Workflow authoring](references/workflow-authoring.md) |
 | Run a selected workflow or follow up on one of this chat’s earlier runs | [Workflow execution](references/workflow-execution.md) |
 | Submit the current workflow worker attempt's structured output | [Worker results](references/workflow-results.md) |
+| Submit the current automatic run's outcome | [Automatic report](references/automatic-tasks.md#submit-a-run-report) |
 
 For other domains, read the relevant guide advertised by the current capability.
 

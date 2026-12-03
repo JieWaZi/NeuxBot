@@ -133,6 +133,7 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 		}
 	}
 	if m.conversationRuleBindings != nil && request.message.Actor == string(constants.ChannelMessageActorUser) && request.automaticRunID == "" &&
+		!request.ticket.DispatchedByDefaultChat &&
 		(request.allowedAgentDomains == nil || slices.Contains(*request.allowedAgentDomains, "routine")) &&
 		(request.entryPoint == WorkbenchEntryPoint || request.entryPoint == ConversationRuleTeamEntryPoint ||
 			request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint) {
@@ -210,16 +211,19 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 	useMCP := (hasWorkflowCapabilities || hasPublicPost || hasTicketReport || hasRoutineRules || hasAutomaticReport) && supportsStdio
 	*instructions = append(*instructions, agentapi.CapabilitiesInstructions(useMCP, binary, skill))
 	if hasAutomaticReport {
+		delivery := "Read botcli guide " + capability.AutomaticTasksGuide + ". Call botcli routine reports submit with a stable --request-id on the first submission. "
+		if useMCP {
+			delivery = "Call guide with guideId " + capability.AutomaticTasksGuide + ". Call routine_reports_submit (routine.reports.submit) with a stable requestId on the first submission. "
+		}
 		*instructions = append(*instructions, agentapi.Instruction{
-			Name: "Automatic task delivery",
-			Content: "Use routine.reports.submit (routine_reports_submit over MCP) for the task's one confirmed outcome. " +
-				"Read the automatic tasks guide and follow the reporting conditions. Retry an uncertain submission with the same requestId and parameters.",
+			Name:    "Automatic task delivery",
+			Content: delivery + "Confirm ok=true before treating the outcome as submitted. Correct rejected input using the tool's guidance. For an uncertain submission, query its receipt using the original request ID.",
 		})
 	} else if hasPublicPost {
 		*instructions = append(*instructions, publicGuidance)
 	}
 	if hasRoutineRules {
-		*instructions = append(*instructions, agentapi.Instruction{Name: "Automatic task rules", Content: "Use routine.rules for requested schedules. Read the routine.rules guide for recurring checks. For a complex subscription, reuse or create and save a workflow, then schedule its confirmed revision. Set changes_only when the user wants alerts only for changes. When confirmation is automatic, the app shows the saved schedule. Otherwise include the confirmed task href. Saving a schedule must not start a run."})
+		*instructions = append(*instructions, agentapi.Instruction{Name: "Automatic task rules", Content: "Use routine.rules for requested schedules. Read the " + capability.AutomaticTasksGuide + " guide for recurring checks. For a complex subscription, reuse or create and save a workflow, then schedule its confirmed revision. Set changes_only when the user wants alerts only for changes. When confirmation is automatic, the app shows the saved schedule. Otherwise include the confirmed task href. Saving a schedule must not start a run."})
 	}
 	if hasTicketReport {
 		*instructions = append(*instructions, workTicketReportInstruction(useMCP, hasPublicPost))

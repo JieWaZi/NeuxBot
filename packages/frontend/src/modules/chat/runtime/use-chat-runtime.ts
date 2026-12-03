@@ -111,7 +111,7 @@ type ChatRuntimeOptions = {
   activeExecutionId?: string;
   /** Chat 摘要确认的最近一次执行终态，只清理对应执行。 */
   lastEndedExecutionId?: string;
-  /** 人工待办摘要的权威日志游标，与消息历史游标分别对账。 */
+  /** Chat 摘要覆盖执行和待办的权威日志游标，与消息历史分别对账。 */
   initialInteractionSequence?: number;
   initialPendingApprovals?: PendingApproval[];
   initialPendingElicitations?: ChatPendingElicitation[];
@@ -617,14 +617,27 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     )
       ? sending
       : undefined;
-  const runningAssistant = messages.findLast(
-    (message) =>
+  // 摘要游标已覆盖的回合只按同一快照中的活动执行占位。
+  const summarySequence = options.lastEndedExecutionId
+    ? options.initialInteractionSequence
+    : undefined;
+  const runningAssistant = messages.findLast((message) => {
+    const createdSequence = message.createdSequence ?? message.revision;
+    const coveredBySummary =
+      summarySequence !== undefined &&
+      createdSequence !== undefined &&
+      createdSequence > 0 &&
+      createdSequence <= summarySequence &&
+      message.executionId !== options.activeExecutionId;
+    return (
       message.role === "assistant" &&
       !message.question &&
       (!scopedSubmissions || !message.optimistic) &&
-      (!message.executionId || !finishedExecutions.has(message.executionId)) &&
-      ["pending", "running"].includes(message.status ?? ""),
-  );
+      (!message.executionId ||
+        (!finishedExecutions.has(message.executionId) && !coveredBySummary)) &&
+      ["pending", "running"].includes(message.status ?? "")
+    );
+  });
   const activeExecutionId = summaryExecutionEnded
     ? undefined
     : options.activeExecutionId;

@@ -98,6 +98,7 @@ function PublicConversationMessageView({
   inTimeline = true,
   continued,
   active,
+  preview,
   deferLayout,
   select,
   navigateToSource,
@@ -118,6 +119,7 @@ function PublicConversationMessageView({
   inTimeline?: boolean;
   continued?: boolean;
   active: boolean;
+  preview?: boolean;
   deferLayout?: boolean;
   select?: (quote: ChatReplyReference) => void;
   navigateToSource?: (
@@ -346,8 +348,8 @@ function PublicConversationMessageView({
             name={inTimeline && showIdentity ? name : undefined}
             continued={continued}
             identity={identity}
-            sideAction={inTimeline ? actions : undefined}
-            footer={inTimeline ? undefined : actions}
+            sideAction={inTimeline && !preview ? actions : undefined}
+            footer={inTimeline || preview ? undefined : actions}
           >
             {replyQuote ||
             content ||
@@ -359,10 +361,10 @@ function PublicConversationMessageView({
                 {content &&
                   (row.readable ? (
                     <div data-chat-readable-body>
-                      <AssistantMarkdown text={content} />
+                      <AssistantMarkdown text={content} isTerminal={!preview} />
                     </div>
                   ) : (
-                    <AssistantMarkdown text={content} />
+                    <AssistantMarkdown text={content} isTerminal={!preview} />
                   ))}
                 {runLink}
                 {message.attachments?.length ? (

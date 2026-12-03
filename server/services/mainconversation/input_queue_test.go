@@ -64,6 +64,66 @@ func TestMainInputQueueOrdersEachChatAndRestoresOriginalSubmissions(t *testing.T
 	waitMainInputStatus(t, q, b, constants.MainConversationInputAccepted)
 }
 
+func TestMainInputQueueSharesBackgroundTurnSlotsAcrossConversations(t *testing.T) {
+	ctx := t.Context()
+	db := mainInputTestDB(t)
+	if err := db.AutoMigrate(&models.WorkTicket{}, &models.WorkTicketInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.MainConversation{ID: "second-main", SubjectType: "waker", SubjectID: "another"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	first := models.MainConversationWork{ConversationID: "main", WorkChatID: "first-worker", WakerID: "waker", ScopeKey: "first"}
+	second := models.MainConversationWork{ConversationID: "second-main", WorkChatID: "second-worker", WakerID: "another", ScopeKey: "second"}
+	foreground := models.MainConversationWork{ConversationID: "main", WorkChatID: "foreground", WakerID: "waker", ScopeKey: models.MainConversationDefaultScope}
+	if err := db.Create([]models.MainConversationWork{first, second, foreground}).Error; err != nil {
+		t.Fatal(err)
+	}
+	fake := &queueTestDispatch{receipts: make(map[string]models.Execution), calls: make(chan models.MainConversationInput, 3)}
+	finishFirst := make(chan struct{})
+	q := NewInputQueue(controllers.NewMainConversationInputController(db), InputQueueOptions{
+		ReadSubmission: fake.read, Dispatch: fake.dispatch,
+		PublishDispatchedInput: func(context.Context, models.MainConversationInput) error { return nil },
+		WaitForIdle: func(ctx context.Context, chatID string) error {
+			if chatID != first.WorkChatID {
+				return nil
+			}
+			select {
+			case <-finishFirst:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	})
+	q.backgroundTurns = make(chan struct{}, 1)
+	if err := q.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(q.Close)
+	background := func(work models.MainConversationWork, name string) models.MainConversationInput {
+		row := mainInputTestRow(work, name)
+		row.StartWork = true
+		row.RoutedSource = &models.MainConversationRoutedSource{DispatchOriginID: "origin"}
+		return row
+	}
+	firstReceipt := enqueueMainInput(t, q, background(first, "first"))
+	assertMainInputCall(t, fake.calls, "first")
+	waitMainInputStatus(t, q, firstReceipt, constants.MainConversationInputAccepted)
+	secondReceipt := enqueueMainInput(t, q, background(second, "second"))
+	userReceipt := enqueueMainInput(t, q, mainInputTestRow(foreground, "user"))
+	assertMainInputCall(t, fake.calls, "user")
+	waitMainInputStatus(t, q, userReceipt, constants.MainConversationInputAccepted)
+	select {
+	case row := <-fake.calls:
+		t.Fatalf("background work started before the running Worker released its slot: %s", row.Input.SubmissionID)
+	default:
+	}
+	close(finishFirst)
+	assertMainInputCall(t, fake.calls, "second")
+	waitMainInputStatus(t, q, secondReceipt, constants.MainConversationInputAccepted)
+}
+
 func TestMainInputQueueContinuesAfterOnboardingFailure(t *testing.T) {
 	ctx := t.Context()
 	store, work, _ := mainInputTestStore(t)
@@ -412,6 +472,10 @@ func TestMainInputQueueWakesRoutedSourceInAdmissionOrder(t *testing.T) {
 	if err := db.Create(&work).Error; err != nil {
 		t.Fatal(err)
 	}
+	independent := models.MainConversationWork{ConversationID: "main", WorkChatID: "parallel-work", WakerID: "new-lead", ScopeKey: RoutedWorkScopeKey("parallel", "managed")}
+	if err := db.Create(&independent).Error; err != nil {
+		t.Fatal(err)
+	}
 	routing, release := make(chan struct{}), make(chan struct{})
 	fake := &queueTestDispatch{receipts: make(map[string]models.Execution), calls: make(chan models.MainConversationInput, 2)}
 	q := NewInputQueue(store, InputQueueOptions{
@@ -445,6 +509,11 @@ func TestMainInputQueueWakesRoutedSourceInAdmissionOrder(t *testing.T) {
 		t.Fatal("router did not start")
 	}
 	late := enqueueMainInput(t, q, mainInputTestRow(work, "source"))
+	fresh := mainInputTestRow(independent, "parallel")
+	fresh.StartWork = true
+	freshReceipt := enqueueMainInput(t, q, fresh)
+	assertMainInputCall(t, fake.calls, "parallel")
+	waitMainInputStatus(t, q, freshReceipt, constants.MainConversationInputAccepted)
 	lane := mainInputLane{chatID: work.WorkChatID}
 	deadline := time.Now().Add(3 * time.Second)
 	for {

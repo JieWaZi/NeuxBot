@@ -636,6 +636,8 @@ func (work *nativeExecutionWork) admission(invocationID string) chatservice.Star
 func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 	chatID, executionID := work.chat.ID, work.execution.ID
 	var live *chatservice.NativeLiveMessage
+	var stopMainProgress func()
+	var answerVisible atomic.Bool
 	ports := agent.TurnPorts{
 		Admit: func(ctx context.Context, admitted agent.TurnAdmission) (agent.ConversationBatch, error) {
 			work.admissionFacts = work.admission(admitted.Input.HostInvocationID)
@@ -688,6 +690,9 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 			live.Checkpoint(ctx, receipt, change)
 		},
 		FinishLive: func() {
+			if stopMainProgress != nil {
+				stopMainProgress()
+			}
 			if live != nil {
 				live.Close()
 			}
@@ -729,14 +734,25 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 					}
 				}
 				m.executions.startWatchdog(chatID, executionID, guard)
+				stopMainProgress = work.startMainProgress(ctx, answerVisible.Load)
 			}
 			return revoke, err
 		}
-		ports.Observe = func(_ context.Context, _ agent.AgentScope, event agent.AgentEvent) error {
+		preview := work.mainAnswerPreview(m.events, func() { answerVisible.Store(true) })
+		ports.Observe = func(ctx context.Context, _ agent.AgentScope, event agent.AgentEvent) error {
 			m.executions.observeWatchdog(chatID, executionID, event)
+			if preview != nil {
+				preview(ctx, event)
+			}
 			return nil
 		}
-		ports.PromptReturned = func() { m.executions.finishWatchdog(chatID, executionID) }
+		ports.PromptReturned = func() {
+			if stopMainProgress != nil {
+				stopMainProgress()
+				stopMainProgress = nil
+			}
+			m.executions.finishWatchdog(chatID, executionID)
+		}
 	}
 	if work.input.admission == constants.ExecutionAdmissionCommitAtQueuedNativeGate {
 		ports.CommitAdmission = func(ctx context.Context, commit func(context.Context) error) error {

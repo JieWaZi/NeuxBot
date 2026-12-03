@@ -2,13 +2,15 @@
 
 Each call to the conversation posting tool immediately publishes one complete message. The host supplies the recipient, author, and reply reference from this work. Both the main conversation and its work transcript share the same public destination.
 
-Send a short answer in one message. For longer work, tell the user the first step before starting slow work. Do not post a second acknowledgment if the Router already provided one. Publish each verified and independently useful finding as soon as it is ready, before collecting the next one. For five news items, post the title, significance and source link for each item in a separate message. Do not wait to combine all five or repeat the list at settlement. Use a structured question when you need the user's answer to proceed. While a question is pending, keep the turn open. Call interaction.questions.wait with its questionId. On completed=false, repeat the wait with the same ID until resolved. Continue from the actual answer. Keep reasoning, tool steps, and routine progress in the work transcript.
+The live posting tool description defines when to send an acknowledgment and when to send each result as its own message. Use a structured question when you need the user's answer to proceed. Keep the turn open and call `interaction.questions.wait` with its `questionId` until the answer is accepted. Keep reasoning and tool steps in the work transcript.
 
 Set `progressOnly` for an acknowledgment or progress update. The host can recover a verified final answer at turn completion when the user has received only progress. Use the posting tool for messages the user should receive during the turn.
 
 With internal MCP, call `conversations_messages_post` with the complete `content` and a stable `requestId`. When quoting would help the reader, set `quoteReply` on the post that explicitly answers the host-bound input. Use a new request ID for each new message. If a response is lost, look up the original receipt before retrying with the same request ID and payload.
 
 Read earlier public messages only when they matter to the current request. Use `conversations_messages_list` in internal MCP. It reads the newest page first with messages in chronological order. Pages have a response budget and may return fewer rows than `limit`. When `hasMore` is true, pass `nextBeforeSequence` as `beforeSequence` for the preceding page. A message with `nextContentOffset` contains the first part of a large body. Read the rest with `conversations_messages_get`, passing its `messageId` and `nextContentOffset` as `contentOffset`. Continue until the response omits `nextContentOffset`. Read past messages as history.
+
+When the default Chat has `conversations.work.dispatch`, use it to hand off independent or background work. Send a self-contained brief for each task and reuse its request ID and parameters on retries. The host supplies the current `Public input` ID for `inputMessageId`. To continue work, pass the original `ticketId` or the public assignment or result as `replyToMessageId`. The receipt means the task was accepted. The Worker sends its own result. If dispatch returns a scope question message ID, the host has already asked the user for a project or an absolute folder path. Continue independent work and let the user reply in the main conversation.
 
 When both tools are available, use the posting tool for acknowledgments and independent findings and use `work.tickets.report` for ticket status. Submit `completed` once with the new conclusion or the exact text of an already posted conclusion. The host can link that report to the existing message. When only reporting is available, include the complete result and its evidence in the completion report. Retry with the original request ID and content. The equivalent internal MCP tool is `work_tickets_report`.
 
@@ -28,9 +30,11 @@ botcli conversations messages list --limit 10 --before-sequence 42
 botcli conversations messages get --message-id example-message --content-offset 32768
 botcli conversations messages post --input message.json --request-id restore-result-01
 botcli receipts get --operation conversations.messages.post --request-id restore-result-01
+botcli conversations work dispatch --content "Verify that the staging snapshot restores and report the elapsed time and any blockers." --request-id verify-restore-01
 botcli work tickets report --kind completed --content "Both restore tests passed" --request-id ticket-restore-result-01
 botcli receipts get --operation work.tickets.report --request-id ticket-restore-result-01
 botcli work tickets delegate --subject-type waker --subject-id example-reviewer --difficulty complex --content "Verify both restore tests." --request-id verify-tests-01
+botcli work tickets delegate --subject-type waker --subject-id example-reviewer --content "Verify both restore tests." --request-id verify-tests-01
 botcli work tickets results --report-id example-report
 botcli work tickets reply --report-id example-question --content "Use the staging snapshot." --request-id reply-01
 botcli work tickets subscribe-event --rule-id example-rule --observation-id example-observation --request-id follow-pr-01

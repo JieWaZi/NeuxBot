@@ -188,6 +188,11 @@ func (MainConversationMessage) TableName() string { return "main_conversation_me
 // RequestedQuote 返回原始引用意图，旧记录沿用此前直接保存的引用展示值。
 func (m MainConversationMessage) RequestedQuote() bool { return m.QuoteRequested || m.QuoteReply }
 
+// IsDispatchAssignment 表示默认 Chat 经持久队列创建的助手交办。
+func (m MainConversationMessage) IsDispatchAssignment() bool {
+	return m.Role == string(constants.MessageRoleAssistant) && m.ProgressOnly && m.AdmissionSubmissionID != ""
+}
+
 // IsReadablePublication 判断伙伴发言是否仍可在主会话阅读。
 func (m MainConversationMessage) IsReadablePublication() bool {
 	return m.Role == string(constants.MessageRoleAssistant) && m.RemovedAt == 0

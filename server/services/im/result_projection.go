@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -216,12 +217,24 @@ func (s *Service) publishConversationChanges(connections []string, refreshAll bo
 	}
 }
 
-func (s *Service) projectLink(ctx context.Context, link models.IMConversationLink) (bool, error) {
+func (s *Service) projectLink(ctx context.Context, link models.IMConversationLink) (again bool, err error) {
 	events, err := s.config.Chats.ListEvents(ctx, link.ChatID, link.EventCursor, projectionEventPage)
 	// 删除内部对话后仍保留 IM 关联及投递收据；明确不存在的源不再产生结果。
 	if hasCode(err, status_error.ChatNotFound) {
 		return false, nil
 	}
+	// 保留正常的结果投递顺序，历史读写失败时仍按活动回合的原始归属投递审批和问答。
+	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
+		interactionErr := s.projectInteractions(ctx, link)
+		if err == nil {
+			err = interactionErr
+		} else if interactionErr != nil {
+			err = errors.Join(err, interactionErr)
+		}
+	}()
 	if err != nil {
 		return false, err
 	}
@@ -308,7 +321,7 @@ func (s *Service) projectLink(ctx context.Context, link models.IMConversationLin
 		}
 	}
 	// 成员报告是否直达可在主 Chat 的最后一个事件之后才由团队事务决定。
-	return len(events) == projectionEventPage || (link.ThreadID != "" && len(link.PendingReportIDs) > 0), s.projectInteractions(ctx, link)
+	return len(events) == projectionEventPage || (link.ThreadID != "" && len(link.PendingReportIDs) > 0), nil
 }
 
 // PreserveChatResults 在调用方持有 Chat 删除门并且源日志可读时，把原始答复固化为独立投递。

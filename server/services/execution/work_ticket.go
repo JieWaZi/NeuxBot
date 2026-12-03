@@ -23,6 +23,8 @@ import (
 type WorkTicketInput struct {
 	// Start 表示以本条输入接纳一张新工单。
 	Start bool
+	// DispatchedByDefaultChat 标记默认 Chat 生成的交办，不能继承用户直接输入的规则管理权限。
+	DispatchedByDefaultChat bool
 	// DelegationID 是由宿主工作调度读取的私有子单，用户输入从不设置。
 	DelegationID string
 	// DelegationSourceGeneration 仅在复用父模型时检查父单在接纳前未移交。

@@ -68,6 +68,7 @@ botcli knowledge pages search --library-id library-example --query "部署流程
 | `conversations.messages.list` | 分页读取当前工作绑定的公开主会话消息。 | `read` | `immediate` |
 | `conversations.messages.get` | 按消息标识和字节游标读取公开消息正文。 | `read` | `immediate` |
 | `conversations.messages.post` | 立即向当前工作绑定的公开主会话发送一条发言，可选择引用原输入。 | `mutation` | `immediate` |
+| `conversations.work.dispatch` | 从默认 Chat 接纳一项独立工作或续办指定工单。 | `mutation` | `accepted` |
 
 ### Router 提案
 

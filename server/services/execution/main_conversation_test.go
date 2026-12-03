@@ -45,6 +45,11 @@ func TestAutomaticAgentReportUsesThePublicationTransport(t *testing.T) {
 		strings.Contains(guide, "post each") || strings.Contains(guide, constants.AutomaticReportNoChanges) {
 		t.Fatalf("automatic report did not use the existing publication transport and its one-report scope: %s", guide)
 	}
+	for _, required := range []string{"guideId " + capability.AutomaticTasksGuide, "routine_reports_submit", "a stable requestId on the first submission", "Confirm ok=true"} {
+		if !strings.Contains(guide, required) {
+			t.Errorf("automatic report instructions lack %q", required)
+		}
+	}
 }
 
 // TestConversationWorkerReceivesItsPublicationTransportAndInstructions 核验发言授权、原生工具传输和模型提示同步生效。
@@ -169,8 +174,8 @@ func TestMainConversationAndSourceKeepStablePublicationGuidance(t *testing.T) {
 			!strings.Contains(current, "authorized scope") {
 			t.Fatal("both inputs need the bound tool and authority for work outcomes")
 		}
-		if !strings.Contains(current, "as soon as it is ready") || !strings.Contains(current, "Use a structured question") {
-			t.Fatal("both inputs must prompt timely findings and structured questions")
+		if !strings.Contains(current, "as soon as it is ready") || strings.Contains(current, "interaction.questions.create") {
+			t.Fatal("both inputs must prompt timely findings and only advertise granted question tools")
 		}
 		turn, err := work.turnRequest(origin, work.Detection)
 		if err != nil {
@@ -189,5 +194,14 @@ func TestMainConversationAndSourceKeepStablePublicationGuidance(t *testing.T) {
 				t.Fatalf("source input did not guide allowed replies back to main: %+v", turn.Context)
 			}
 		}
+	}
+	main, ok := mainConversationInstruction([]capability.Binding{
+		{Operation: constants.ConversationMessagePostOperation},
+		{Operation: constants.ConversationWorkDispatchOperation},
+	})
+	if !ok || !strings.Contains(main.Content, capability.ConversationMessageDeliveryGuidance) ||
+		!strings.Contains(stable, capability.ConversationMessageDeliveryGuidance) ||
+		!strings.Contains(main.Content, "reply to ordinary questions in your normal final response in this turn") {
+		t.Fatal("the default Chat and Worker must share publication guidance while the default Chat keeps direct replies")
 	}
 }

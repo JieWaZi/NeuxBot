@@ -211,10 +211,12 @@ it("自动任务可以选择全局目录第 101 个项目", async () => {
     target: { value: "汇总进度" },
   });
   await user.click(screen.getByRole("radio", { name: "API" }));
-  await user.click(screen.getByRole("combobox", { name: "伙伴项目" }));
-  await user.click(
-    await screen.findByRole("option", { name: "工作区项目 101" }),
-  );
+  const projectPicker = screen.getByRole("combobox", { name: "伙伴项目" });
+  fireEvent.keyDown(projectPicker, { key: "ArrowDown" });
+  const lastProject = await screen.findByRole("option", {
+    name: "工作区项目 101",
+  });
+  fireEvent.keyDown(lastProject, { key: "Enter" });
   expect(screen.getByRole("combobox", { name: "伙伴项目" })).toHaveTextContent(
     "工作区项目 101",
   );

@@ -177,6 +177,32 @@ func TestMainConversationWorkerGetsMCPGuidanceWithoutHostPaths(t *testing.T) {
 	}
 }
 
+func TestDefaultChatWorkerDoesNotInheritRuleManagement(t *testing.T) {
+	for _, dispatched := range []bool{false, true} {
+		manager := agentPreparationFixture(t)
+		chat := manager.journal.(*agentTestJournal).chat
+		attached := false
+		manager.conversationRuleBindings = func(context.Context, models.Chat, string, WorkOptions, string) []capability.Binding {
+			attached = true
+			return []capability.Binding{agentPreparationBinding(t, capability.RuleCreate)}
+		}
+		run := recordedRun{Runtime: runtimeSelection{RuntimeID: "codex"}}
+		request := pendingMessage{entryPoint: MainConversationEntryPoint, message: userMessage{Actor: "user"}, runtime: run.Runtime,
+			ticket: WorkTicketInput{DispatchedByDefaultChat: dispatched}}
+		grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, run.Workspace,
+			&run.Skills, &run.Instructions, &run.Connectors, &run.ContextInstructions, chat, "turn", request, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if grant.finish != nil {
+			grant.finish()
+		}
+		if attached == dispatched {
+			t.Fatalf("unexpected rule authority for model-generated brief=%t: %t", dispatched, attached)
+		}
+	}
+}
+
 func TestNativeSessionReusesResidentCredentialAcrossExecutions(t *testing.T) {
 	registry := capability.New(nil)
 	defer registry.Close()

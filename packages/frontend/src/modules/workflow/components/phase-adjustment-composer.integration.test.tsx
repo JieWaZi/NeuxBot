@@ -475,8 +475,9 @@ it("阶段账号切换沿用聊天的上下文确认并真实提交，不覆盖�
 });
 
 it.each(["消息历史", "会话摘要"])(
-  "阶段输入按%s中的原执行终态解锁，保留新执行的占用",
+  "阶段输入按%s中的原执行终态解锁，新执行结束后可继续发送",
   async (terminalSource) => {
+    const user = userEvent.setup();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -521,6 +522,7 @@ it.each(["消息历史", "会话摘要"])(
                 id: "answer",
                 role: "assistant",
                 executionId: "running-execution",
+                createdSequence: 1,
                 status: terminalSource === "消息历史" ? "completed" : "running",
                 revision: 2,
               },
@@ -569,6 +571,25 @@ it.each(["消息历史", "会话摘要"])(
         "false",
       ),
     );
+    act(() => {
+      queryClient.setQueryData(
+        getChatQueryKey({ path: { chatId: "chat-1" } }),
+        {
+          chat: {
+            id: "chat-1",
+            lastEndedExecutionId: "next-execution",
+            lastEndedExecutionStatus: "completed",
+            latestSequence: 5,
+          },
+        },
+      );
+    });
+    const input = screen.getByRole("textbox", { name: /输入消息/ });
+    await waitFor(() =>
+      expect(input).toHaveAttribute("contenteditable", "true"),
+    );
+    await user.type(input, "追加阶段要求");
+    expect(screen.getByRole("button", { name: "发送消息" })).toBeEnabled();
   },
 );
 

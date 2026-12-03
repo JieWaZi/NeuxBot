@@ -80,7 +80,8 @@ func applyMainWorkInputAnchors(db *gorm.DB, conversationID string, active []mode
 	encoded, _ = json.Marshal(anchorIDs)
 	var anchors []models.MainConversationMessage
 	if err := db.Select("id", "source_chat_id", "default_conversation", "removed_at").
-		Where("conversation_id = ? AND role = ? AND admission_pending = 0", conversationID, constants.MessageRoleUser).
+		Where("conversation_id = ? AND admission_pending = 0", conversationID).
+		Where("role = ? OR (role = ? AND progress_only = 1 AND admission_submission_id <> '')", constants.MessageRoleUser, constants.MessageRoleAssistant).
 		Where("id IN (SELECT value FROM json_each(?))", string(encoded)).Find(&anchors).Error; err != nil {
 		return databaseError("read_active_main_work_anchor_messages", conversationID, err)
 	}

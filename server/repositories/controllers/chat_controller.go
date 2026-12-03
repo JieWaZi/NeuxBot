@@ -201,7 +201,7 @@ func (c *chatController) Get(
 	if errors.As(err, &syntax) || errors.As(err, &shape) {
 		// 恢复仍需核对旧游标，单独读取标量避免依赖损坏的查询字段。
 		var identity models.Chat
-		identityErr := db.Select("id", "latest_sequence").Where("id = ?", id).First(&identity).Error
+		identityErr := db.Select("id", "latest_sequence", "latest_readable_sequence").Where("id = ?", id).First(&identity).Error
 		if identityErr == nil {
 			return identity, status_error.ChatLogIndexCorrupted
 		}

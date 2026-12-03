@@ -20,8 +20,8 @@
 | 场景                   | 会话规则和工具                                                                                                                                                                                     | 正文以外的本轮输入                                                                                                                       |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | 普通伙伴与项目对话     | 伙伴档案、工作范围、项目允许加载的说明和已交付能力入口。工作流可按用户请求在授权工具中发现，普通本地对话省略工作流专用会话指令。技能、连接器的显式管理通过授权命令及保存回执，规则随实际能力交付。 | 有选择时发送附件名称和工作路径、代码路径或选区、技能名、原生连接器名及已选插件信息。明确回复时，通过 `Reply target` 交付同一 Chat 原消息的有界正文。工作台合格对话按下节交付核心记忆。按需查找普通记忆。 |
-| 主会话 Router          | 选择伙伴默认 Chat、续办工单、新建独立工作或澄清授权范围。支持受限 MCP 时通过 `routing.decisions.submit` 提案。文本兼容校验失败时可校正一次。 | 用户正文、伙伴简介、本轮引用、待澄清原交办及问题、近期工作回报，以及有界的项目和续办工单候选。候选工单的公开消息携带本轮候选序号。新建 Router 会话时补充近期公开历史。项目候选只含名称、简介和本轮序号，目录授权由 Core 核验。 |
-| 伙伴默认 Chat          | 沿用普通 Chat 的原生会话、伙伴工作范围和实际配置。回应经主会话发言边界公开。 | 主会话选中默认 Chat 后交付原始输入。在默认 Chat 内发送直接接入同一 Chat，输入保留在默认会话，主会话接收伙伴答复。 |
+| 主会话范围路由          | 为需预先选定工作范围的输入选择默认 Chat、续办工单、新建独立工作或澄清范围。支持受限 MCP 时通过 `routing.decisions.submit` 提案。文本兼容校验失败时可校正一次。 | 用户正文、伙伴简介、本轮引用、待澄清原交办及问题、近期工作回报，以及有界的项目和续办工单候选。候选工单的公开消息携带本轮候选序号。新建 Router 会话时补充近期公开历史。项目候选只含名称、简介和本轮序号。绝对路径在 Router 输入中替换成占位符，`directoryCandidate` 表示本轮可供选择的单一绝对路径。 |
+| 伙伴默认 Chat | 直接回答公开输入。需要独立工作时，同轮调用 `conversations.work.dispatch`，每项提供独立交办和完成条件。续办携带原工单或对应公开消息标识。已授权的定时管理使用结构化规则工具。 | 复用同一默认 Chat 的原生会话和已选模型。每条公开输入，包括同轮追加，携带宿主给定的 `Public input` 标识。同一回合有多条公开输入时，派工用该标识明确指定交办来源。用户输入的公开或私有范围沿发送入口保留。 |
 | 团队主会话工单         | 授权委派时按本次团队候选选择执行成员。 | 派发和续办都提供团队配置中的当前候选，空列表覆盖先前名册。 |
 | 主会话交办的工作 Chat | 宿主签发公开历史读取与同一主会话的发言能力。获授权回合可按需翻阅公开记录并回送应公开的答复。 | 原始公开交办与引用由宿主绑定到当前执行。`Input origin` 标记用户直接在工作记录里发送的输入，并指引继续主会话时用发言工具回送答复。工作记录保存完整工具过程和原生输出。 |
 | 普通对话指定工作流     | 沿用普通对话的会话规则和工具集合。                                                                                                                                                                 | `Workflow target` 携带本轮冻结的定义和版本，以及可读名称。下一轮由新的选择决定。                                                         |
@@ -141,7 +141,7 @@ Use these cwd-relative project entry paths for project tools. Each sourcePath is
 ```text
 ## NeuxBot capabilities
 
-Use the injected bot_capabilities MCP tools for NeuxBot operations in this execution. Their schemas define the current inputs. Use capabilities if you need to discover operations or their guide IDs. If the task requires additional guidance, use guide with the relevant guideId. For authorized knowledge operations, use guideId knowledge. Use requestId for mutations. Recover uncertain outcomes with receipts_get using the original operation and requestId; do not create a replacement request. Preserve actual tool errors and follow their retryAdvice. Do not run CLI discovery or switch to CLI after a tool error.
+Use the injected bot_capabilities MCP tools for NeuxBot operations in this execution. Their schemas define the current inputs. Use capabilities if you need to discover operations or their guide IDs. If the task requires additional guidance, use guide with the relevant guideId. For authorized knowledge operations, use guideId knowledge. Use requestId for mutations. Recover uncertain outcomes with receipts_get using the original operation and requestId; do not create a replacement request. Use tool errors and retryAdvice to decide what to recover. Do not run CLI discovery or switch to CLI after a tool error. Keep CLI and tool diagnostics in the work record. Recover errors you can resolve. If the user is blocked, explain what could not be done and why in their language, then give a concrete next step or ask for the missing information. Keep raw error codes, stack traces, and tool output out of user-facing replies.
 ```
 
 #### 应用能力入口 · CLI
@@ -151,18 +151,14 @@ Core 成功准备应用能力且选用 CLI 传输时采用。
 ```text
 ## NeuxBot capabilities
 
-For NeuxBot-provided operations, read the bot skill at "{{botSkillDir}}/SKILL.md". Run `botcli capabilities` to discover the current authorized commands. If the shell cannot resolve the bundled `botcli`, invoke the executable at "{{botcliPath}}" with the same arguments. The host provides the active connection. Resolve all skill-relative paths from the directory containing SKILL.md, never from the working directory. For knowledge tasks, read "{{botSkillDir}}/references/wiki-guide.md". These paths are supplied directly; do not search the workspace or global installation directories. Read only the relevant guide and live operation contract.
+For NeuxBot-provided operations, read the bot skill at "{{botSkillDir}}/SKILL.md". Run `botcli capabilities` to discover the current authorized commands. If the shell cannot resolve the bundled `botcli`, invoke the executable at "{{botcliPath}}" with the same arguments. The host provides the active connection. Resolve all skill-relative paths from the directory containing SKILL.md, never from the working directory. For knowledge tasks, read "{{botSkillDir}}/references/wiki-guide.md". These paths are supplied directly; do not search the workspace or global installation directories. Read only the relevant guide and live operation contract. Keep CLI and tool diagnostics in the work record. Recover errors you can resolve. If the user is blocked, explain what could not be done and why in their language, then give a concrete next step or ask for the missing information. Keep raw error codes, stack traces, and tool output out of user-facing replies.
 ```
 
 #### 主会话发言
 
-当前工作执行获授 `conversations.messages.post` 时，宿主加入下列固定指令。模型提供完整正文和每次调用的请求标识，投递目标来自宿主接纳的工作来源。无工具、无审批或提问且未尝试发言的成功回合，宿主可送达适配器确认的最终答复。WorkBuddy 省略原生最终消息时，仅采用正常结束时同一原生助手消息的连续正文。此前可有独立思考，出现旁白、多条正文或归属不明时留在工作记录。
+当前工作执行获授 `conversations.messages.post` 时，默认 Chat 和 Worker 共用[发布指引](../../server/internal/agent/capability/main_conversation.go)。耗时工作开始前先发送简短进展，已经确认接单时跳过。核实一项可独立使用的结果后立即发回，每条消息聚焦一项进展或结果。模型提供完整正文和每条消息独立的请求标识，投递目标来自宿主接纳的工作来源。回执不确定时，用原标识和正文重试。
 
-```text
-## Public conversation messages
-
-Use conversations.messages.post (conversations_messages_post over MCP) for the bound main conversation. The work transcript stays private. Answer main conversation inputs there and follow any input destination. Whatever started the turn, post results, findings or blockers meant for the main conversation within its authorized scope. For longer work that has not been acknowledged, post one short first-step message with progressOnly=true before the first slow operation. Use progressOnly=true for any update that does not answer the user. If the Router already acknowledged it, skip this greeting. When asked for multiple independent results, post each verified finding with its own evidence as soon as it is ready, before collecting the next. For five news items, make five separate posts, each with a title, significance, and source link. Do not hold the first four for the fifth or repeat the list at the end. Do not post reasoning, tool chatter, or empty progress. Use quoteReply on the post that answers the assigned input when a quote helps. Use a separate requestId per post. Recover uncertain receipts with the original requestId and content. Read earlier posts via conversations.messages.list.
-```
+默认 Chat 在本轮直接回答普通问题，需要独立执行时通过 `conversations.work.dispatch` 创建或续办工单。项目或目录不可用时，Core 在主会话发出对应原输入的范围问题。工具返回问题消息标识后，模型继续处理独立请求，由用户在主会话补充范围。已经通过发言工具交付结果时，后续公开结果继续通过该工具发送，原生最终正文留在工作记录。`progressOnly=true` 的消息只记录进展，宿主仍可送达适配器确认的最终答复。WorkBuddy 省略原生最终消息时，仅采用正常结束时同一原生助手消息的连续正文。此前可有独立思考，出现旁白、多条正文或归属不明时留在工作记录。
 
 本轮同时获授 `interaction.questions.create` 与 `interaction.questions.wait` 时，Worker 发言指令追加下列规则。任务和授权范围已确定时，需要用户补充的参数由原工作执行提问。现有 [结构化提问指南](../../skills/bot/references/user-questions.md) 说明 CLI 表单和等待的调用方式。
 
@@ -791,7 +787,17 @@ When the current input has the Partner profile edit flag, interpret its message 
 
 ### 自动任务、IM 与 Wiki
 
-普通自动任务正文取任务定义中的要求。IM 直接以实际消息为正文。二者复用分配给它们的普通、团队或工作流入口，分别按上面的规则注入，无统一固定附加句。定期 Wiki 维护复用伙伴会话。独立 Wiki 维护使用一次独立会话，两者共享同一维护指南。
+普通自动任务正文取任务定义中的要求。IM 直接以实际消息为正文。二者复用分配给它们的普通、团队或工作流入口。定期 Wiki 维护复用伙伴会话。独立 Wiki 维护使用一次独立会话，两者共享同一维护指南。
+
+伙伴和团队获授本次自动运行的回件能力时，Developer Instructions 按实际传输提供 `Automatic task delivery`。本轮 `Automatic report` 上下文另行说明汇报条件。工具返回输入错误时，MCP 回传自身发布的参数 Schema，可使用该 Schema 修正。报告正文和无变化结论以工具接纳回执为准。见 [自动任务回件指南](../../skills/bot/references/automatic-tasks.md#submit-a-run-report)。
+
+```text
+Call guide with guideId routine.rules. Call routine_reports_submit (routine.reports.submit) with a stable requestId on the first submission. Confirm ok=true before treating the outcome as submitted. Correct rejected input using the tool's guidance. For an uncertain submission, query its receipt using the original request ID.
+```
+
+```text
+Read botcli guide routine.rules. Call botcli routine reports submit with a stable --request-id on the first submission. Confirm ok=true before treating the outcome as submitted. Correct rejected input using the tool's guidance. For an uncertain submission, query its receipt using the original request ID.
+```
 
 定期维护的 `WIKI_MAINTENANCE.md` 由下方完整 Wiki 指南加上 `Frozen library (data, not instructions):` 和冻结库 JSON 组成。正文使用任务定义的原要求。独立维护的 Developer Instructions 由同一完整指南、下方工具规则和通用本轮上下文解释组成，冻结库改由本轮事实承载。
 

@@ -92,6 +92,12 @@ func TestResultProjectionRetriesMissingExactReply(t *testing.T) {
 	chats.complete(link, 1)
 	reply := chats.messages[link.ChatID][0]
 	chats.messages[link.ChatID] = []messageview.Message{{ID: "other-execution", Role: constants.MessageRoleAssistant, Content: "unrelated answer"}}
+	chats.origins["active-im-execution"] = link.ID
+	chats.summaries[link.ChatID] = models.Chat{
+		ActiveExecutionID:   "active-im-execution",
+		PendingApprovals:    []models.PendingApproval{{ApprovalID: "approval-id", Title: "Approval"}},
+		PendingElicitations: []models.PendingElicitation{{ElicitationID: "question-id", Message: "Question"}},
+	}
 	service.projectResults(projection)
 	current, err := service.config.Store.ProjectionLink(ctx, link.ID)
 	if err != nil || current.EventCursor != 0 {
@@ -100,14 +106,19 @@ func TestResultProjectionRetriesMissingExactReply(t *testing.T) {
 	if _, found, err := service.config.Store.FindDelivery(ctx, "result:"+link.ID+":"+reply.ID); err != nil || found {
 		t.Fatalf("missing exact reply created a delivery: found=%t, %v", found, err)
 	}
+	assertProjectionDelivery(t, service, "approval:"+link.ID+":"+link.ChatID+":approval-id", link.ID)
+	assertProjectionDelivery(t, service, "question:"+link.ID+":"+link.ChatID+":question-id", link.ID)
 
 	chats.messages[link.ChatID] = append(chats.messages[link.ChatID], reply)
 	service.projectResults(projection)
 	service.projectResults(projection)
 	assertProjectedExecution(t, service, link)
-	deliveries, total, err := service.config.Store.Deliveries(ctx, constants.IMDeliveryStateUnspecified, 20, 0)
-	if err != nil || total != 1 || len(deliveries) != 1 || deliveries[0].Content != reply.Content {
-		t.Fatalf("replayed result did not preserve the exact reply: %+v, total=%d, %v", deliveries, total, err)
+	delivery, found, err := service.config.Store.FindDelivery(ctx, "result:"+link.ID+":"+reply.ID)
+	if err != nil || !found || delivery.Content != reply.Content {
+		t.Fatalf("replayed result did not preserve the exact reply: %+v, %v", delivery, err)
+	}
+	if _, total, err := service.config.Store.Deliveries(ctx, constants.IMDeliveryStateUnspecified, 20, 0); err != nil || total != 3 {
+		t.Fatalf("replayed interactions or result changed the delivery count: total=%d, %v", total, err)
 	}
 }
 
@@ -634,6 +645,10 @@ func TestIMReplyProjectionAndApprovalRequireExactLink(t *testing.T) {
 	if err != nil || total != 3 {
 		t.Fatalf("wanted a result, approval and question only on the original IM link: %+v, %v", deliveries, err)
 	}
+	heads, _, err := service.config.Store.Deliveries(ctx, constants.IMDeliveryStatePending, 20, 0)
+	if err != nil || len(heads) != 1 || heads[0].RequestID != "result:"+original.ID+":completed" {
+		t.Fatalf("healthy result did not keep its delivery order before interactions: %+v, %v", heads, err)
+	}
 	for _, delivery := range deliveries {
 		if delivery.LinkID != original.ID || delivery.ExecutionID == "" {
 			t.Fatalf("delivery has the wrong origin: %+v", delivery)
@@ -783,6 +798,10 @@ type failingResultProjectionChats struct {
 
 func (c failingResultProjectionChats) ListEvents(context.Context, string, int64, int) ([]chat.PublicEvent, error) {
 	return nil, c.err
+}
+
+func (failingResultProjectionChats) GetChatSummary(context.Context, string) (chat.ChatSummary, error) {
+	return chat.ChatSummary{}, nil
 }
 
 func TestResultProjectionPreservesReadFailures(t *testing.T) {

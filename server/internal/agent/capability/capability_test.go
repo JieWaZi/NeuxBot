@@ -215,6 +215,20 @@ func TestCurrentConnectionAndRemoteAddressRejection(t *testing.T) {
 	}
 }
 
+func TestCommandFailureExplainsKnownErrorsAndKeepsUnknownDiagnosticsPrivate(t *testing.T) {
+	known := ErrorResponse(constants.ConversationWorkDispatchOperation, status_error.MainConversationProjectRequired)
+	if known.Error == nil || known.Error.Code != status_error.MainConversationProjectRequired.Key() ||
+		!strings.Contains(known.Error.Message, "absolute working directory") {
+		t.Fatalf("project failure lost its recovery guidance: %+v", known.Error)
+	}
+
+	unknown := ErrorResponse("team.tasks.list", errors.New("internal exception at /private/logs"))
+	if unknown.Error == nil || unknown.Error.Message == unknown.Error.Code ||
+		strings.Contains(unknown.Error.Message, "/private/logs") {
+		t.Fatalf("unknown failure exposed its cause or code: %+v", unknown.Error)
+	}
+}
+
 func TestInvalidContextRecoveryRequiresHostAuthorization(t *testing.T) {
 	response := ErrorResponse("workflow.source.get", status_error.AgentContextUnauthorized)
 	if response.Error == nil || response.Error.RetryAdvice != "refresh_context" || !strings.Contains(response.Error.Message, "host manages the connection") || !strings.Contains(response.Error.Message, "Do not retry") {

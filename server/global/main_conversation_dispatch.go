@@ -1,0 +1,213 @@
+package global
+
+import (
+	"context"
+	"strings"
+
+	"github.com/JieWaZi/NeuxBot/server/constants"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
+	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/services/execution"
+	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
+	"github.com/JieWaZi/NeuxBot/server/services/workticket"
+)
+
+// MainConversationDefaultTools 让当前公开默认回合接纳独立 Worker 的输入。
+func MainConversationDefaultTools(work models.MainConversationWork, executionID, publicID string, publicInput bool, options execution.WorkOptions) []execution.ToolCapability {
+	queue := MainConversationInputQueue
+	if queue == nil || work.ScopeKey != mainconversation.DefaultWorkScope {
+		return execution.MainConversationTools(work.WorkChatID, executionID, publicID, MainConversationService)
+	}
+	// 默认 Chat 的不同入口保持同一套工具形状，私有输入没有可授权的公开派工来源。
+	dispatchOriginID := publicID
+	if !publicInput {
+		dispatchOriginID = ""
+	}
+	submission := func(key string) string {
+		return (requestidempotency.Identity{ID: executionID}).ResourceID(constants.ConversationWorkDispatchOperation, key)
+	}
+	reply := func(receipt models.MainConversationInputReceipt, ticketID string) capability.Result {
+		if ticketID == "" {
+			ticketID = receipt.PublicMessageID
+		}
+		return capability.Result{CommandID: receipt.PublicMessageID, Data: map[string]any{"ticketId": ticketID}}
+	}
+	dispatch := capability.Binding{
+		Operation: constants.ConversationWorkDispatchOperation,
+		Call: func(ctx context.Context, req capability.Request) (capability.Result, error) {
+			if dispatchOriginID == "" {
+				return capability.Result{}, status_error.AgentOperationForbidden
+			}
+			inputMessageID, _ := req.Params["inputMessageId"].(string)
+			conv, origin, err := MainConversationService.DefaultDispatchOrigin(ctx, work.WorkChatID, executionID, inputMessageID)
+			if err != nil {
+				return capability.Result{}, err
+			}
+			content, _ := req.Params["content"].(string)
+			project, _ := req.Params["project"].(string)
+			directory, _ := req.Params["workingDirectory"].(string)
+			ticketID, _ := req.Params["ticketId"].(string)
+			replyToID, _ := req.Params["replyToMessageId"].(string)
+			if replyToID != "" && (ticketID != "" || project != "" || directory != "") {
+				return capability.Result{}, status_error.BadRequest
+			}
+			params := []string{content, project, directory, ticketID}
+			if inputMessageID != "" || replyToID != "" {
+				params = append(params, inputMessageID, replyToID)
+			}
+			identity, err := requestidempotency.NewSubmission(submission(req.RequestID), params)
+			if err != nil {
+				return capability.Result{}, err
+			}
+			if receipt, err := queue.Receipt(ctx, conv.ID, identity.ID); err == nil {
+				if err := identity.ValidateReplay(receipt.SubmissionID, receipt.RequestHash, true); err != nil {
+					return capability.Result{}, err
+				}
+				queue.WakeReceipt(receipt)
+				result := reply(receipt, receipt.TicketReplyID)
+				result.Replayed = true
+				return result, nil
+			} else if !util.HasStatusCode(err, status_error.ChatMessageNotFound) {
+				return capability.Result{}, err
+			}
+			if origin.RemovedAt != 0 {
+				return capability.Result{}, status_error.AgentOperationForbidden
+			}
+			if replyToID != "" {
+				ref, err := MainConversationService.Message(ctx, conv.ID, replyToID)
+				if err != nil {
+					return capability.Result{}, err
+				}
+				if ref.AdmissionPending || ref.RemovedAt != 0 || ref.DefaultConversation || WorkTicketService == nil {
+					return capability.Result{}, status_error.WorkTicketCannotContinue
+				}
+				ticket, found, err := WorkTicketService.ForMessage(ctx, workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conv.ID}, ref.ID)
+				if err != nil {
+					return capability.Result{}, err
+				}
+				if found {
+					ticketID = ticket.ID
+				} else if ref.IsDispatchAssignment() {
+					ticketID, err = queue.DispatchAssignmentTicket(ctx, ref)
+					if err != nil {
+						return capability.Result{}, err
+					}
+				} else {
+					return capability.Result{}, status_error.WorkTicketCannotContinue
+				}
+			}
+			id := mainconversation.UserMessageID(conv.ID, identity.ID)
+			source, plan, selected, err := mainConversationWorkerTarget(ctx, conv, work.WakerID, origin, project, directory, ticketID, options)
+			withScopeQuestion := func(err error) (capability.Result, error) {
+				if util.HasStatusCode(err, status_error.MainConversationProjectRequired) ||
+					util.HasStatusCode(err, status_error.ProjectNotFound) || util.HasStatusCode(err, status_error.ProjectSourceUnavailable) {
+					question, publishErr := MainConversationService.PublishDispatchScopeQuestion(ctx, work.WorkChatID, executionID, origin.ID)
+					if publishErr != nil {
+						return capability.Result{}, publishErr
+					}
+					return capability.Result{}, capability.RejectWithDetails(err,
+						"The main conversation already asks for a configured project or an absolute folder path. Wait for that reply and continue any independent work. Do not repeat the question or this tool error.",
+						map[string]any{"questionMessageId": question.ID})
+				}
+				return capability.Result{}, err
+			}
+			if err != nil {
+				return withScopeQuestion(err)
+			}
+			var receipt models.MainConversationInputReceipt
+			err = TransactionControllerManager.Transaction(ctx, func(tx context.Context) error {
+				target := source
+				if ticketID == "" {
+					if err := mainconversation.ValidateRoutedProjectSelection(tx, ProjectControllerManager, work.WakerID, plan.ProjectID); err != nil {
+						return err
+					}
+					var err error
+					directed := conv.SubjectType == "team" && origin.MemberWakerID == work.WakerID
+					target, err = MainConversationService.ReserveConversationWork(tx, conv, work.WakerID, mainconversation.SourceScopeKey(id, plan.ScopeKey, false), directed)
+					if err != nil {
+						return err
+					}
+				}
+				var err error
+				receipt, err = queue.Enqueue(tx, models.MainConversationInput{
+					ConversationID: conv.ID, WorkChatID: target.WorkChatID, PublicMessageID: id, ExecutionID: id,
+					SourceMessageID: (requestidempotency.Identity{ID: id}).ResourceID("main-conversation-user-input"),
+					PublicReplyID:   origin.ID, TicketReplyID: ticketID, PublicContent: strings.TrimSpace(content),
+					StartWork: ticketID == "", EntryPoint: execution.MainConversationEntryPoint, RequestHash: identity.Hash,
+					InputDigest: identity.Hash, RoutedSource: &plan, Options: selected,
+					Input: workinput.Input{Actor: string(constants.ChannelMessageActorUser), SubmissionID: identity.ID, Content: strings.TrimSpace(content)},
+				}, nil)
+				return err
+			})
+			if err != nil {
+				return withScopeQuestion(err)
+			}
+			return reply(receipt, ticketID), nil
+		},
+		Receipt: func(ctx context.Context, key string) (capability.Result, error) {
+			conv, _, err := MainConversationService.DefaultDispatchOrigin(ctx, work.WorkChatID, executionID, dispatchOriginID)
+			if err != nil {
+				return capability.Result{}, err
+			}
+			receipt, err := queue.Receipt(ctx, conv.ID, submission(key))
+			if util.HasStatusCode(err, status_error.ChatMessageNotFound) {
+				return capability.Result{}, status_error.AgentReceiptNotFound
+			}
+			if err != nil {
+				return capability.Result{}, err
+			}
+			result := reply(receipt, receipt.TicketReplyID)
+			result.Replayed = true
+			return result, nil
+		},
+	}
+	tools := execution.MainConversationTools(work.WorkChatID, executionID, publicID, MainConversationService, dispatch)
+	if len(tools) > 0 {
+		tools[0].StreamMainAnswer = publicInput
+	}
+	return tools
+}
+
+func mainConversationWorkerTarget(ctx context.Context, conv models.MainConversation, actor string, origin models.MainConversationMessage, project, directory, ticketID string, options execution.WorkOptions) (models.MainConversationWork, models.MainConversationRoutedSource, models.MainConversationInputOptions, error) {
+	var work models.MainConversationWork
+	var plan models.MainConversationRoutedSource
+	var frozen models.MainConversationInputOptions
+	if ticketID != "" {
+		if project != "" || directory != "" {
+			return work, plan, frozen, status_error.BadRequest
+		}
+		source, _, err := MainConversationService.ResumeRoutedWork(ctx, conv, ticketID, false)
+		if err != nil {
+			return work, plan, frozen, err
+		}
+		plan.DispatchOriginID = origin.ID
+		// Worker 队列领取后读取原工单的冻结选项。
+		return source, plan, frozen, nil
+	}
+	var projects []models.Project
+	var err error
+	if project != "" {
+		projects, err = ProjectControllerManager.ListSelected(ctx, actor, "", nil, -1, 0)
+		if err != nil {
+			return work, plan, frozen, err
+		}
+	}
+	projectID, path, err := mainconversation.WorkerDispatchScope(origin.Content, projects, project, directory)
+	if err != nil {
+		return work, plan, frozen, err
+	}
+	plan, err = freezeRoutedMainConversationSource(ctx, actor, projectID, path)
+	if err != nil {
+		return work, plan, frozen, err
+	}
+	plan.DispatchOriginID = origin.ID
+	frozen = savedMainConversationOptions(options)
+	frozen.SessionPolicy = constants.RuntimeSessionPolicyContinue
+	frozen.HistorySourceChatID, frozen.HistoryMode, frozen.HistoryTurns = "", "", 0
+	frozen.SummaryModel, frozen.SummaryReasoning = "", ""
+	return work, plan, frozen, nil
+}

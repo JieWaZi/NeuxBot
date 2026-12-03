@@ -227,6 +227,45 @@ func (s *Service) AuthorizeWorkActor(ctx context.Context, chat models.Chat) erro
 	})
 }
 
+// DefaultDispatchOrigin 核对本轮的默认 Chat 与公开输入绑定。删除后的绑定仍可读取原派工回执。
+func (s *Service) DefaultDispatchOrigin(ctx context.Context, chatID, executionID, messageID string) (conv models.MainConversation, origin models.MainConversationMessage, err error) {
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		work, conversation, err := s.authorizedWork(tx, chatID)
+		if err != nil {
+			return err
+		}
+		conv = conversation
+		if work.ScopeKey != DefaultWorkScope {
+			return status_error.AgentOperationForbidden
+		}
+		if messageID == "" {
+			inputs, err := s.store.PublicExecutionInputs(tx, conv.ID, chatID, executionID)
+			if err != nil {
+				return err
+			}
+			switch len(inputs) {
+			case 0:
+				return status_error.AgentOperationForbidden
+			case 1:
+				origin = inputs[0]
+				return nil
+			default:
+				return status_error.AgentInputInvalid.WithField("inputMessageId", "required when the turn has multiple public inputs")
+			}
+		}
+		origin, err = s.Message(tx, conv.ID, messageID)
+		if err != nil {
+			return err
+		}
+		if origin.SourceChatID != chatID || origin.SourceExecutionID != executionID || origin.Role != "user" ||
+			origin.DefaultConversation || origin.AdmissionPending {
+			return status_error.AgentOperationForbidden
+		}
+		return nil
+	})
+	return
+}
+
 // WorkAdmission shares the final source authorization boundary for direct and queued inputs.
 func (s *Service) WorkAdmission(kind, id string, work models.MainConversationWork, newAssignment bool,
 	admit func(context.Context, func(context.Context) error) error,

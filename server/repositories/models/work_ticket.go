@@ -26,9 +26,9 @@ type WorkTicket struct {
 	// 更新时间
 	UpdatedAt int64 `gorm:"autoUpdateTime:milli" json:"updatedAt"`
 	// OriginKind 区分普通和主会话地址。
-	OriginKind constants.WorkTicketOrigin `gorm:"size:8;not null;index:idx_work_ticket_origin,priority:1" json:"-"`
+	OriginKind constants.WorkTicketOrigin `gorm:"size:8;not null;index:idx_work_ticket_origin,priority:1;index:idx_work_ticket_open_origin,priority:1,where:parent_ticket_id = '' AND transferred = 0 AND (pending_execution_id <> '' OR awaiting_delegation_returns = 1)" json:"-"`
 	// OriginID 是唯一获准收件和补充输入的原会话。
-	OriginID string `gorm:"size:32;not null;index:idx_work_ticket_origin,priority:2" json:"-"`
+	OriginID string `gorm:"size:32;not null;index:idx_work_ticket_origin,priority:2;index:idx_work_ticket_open_origin,priority:2" json:"-"`
 	// OwnerKind 是受托主体类型。
 	OwnerKind string `gorm:"size:12;not null" json:"ownerKind"`
 	// OwnerID 是承担本单责任的主体。
@@ -144,13 +144,13 @@ type WorkTicketInput struct {
 	// ExecutionID 是已经预留的执行，也是输入接纳主键。
 	ExecutionID string `gorm:"size:32;primaryKey;index:idx_work_ticket_unfinished,where:confirmed_at IS NOT NULL AND finished_at IS NULL;index:idx_work_ticket_origin_replies,where:origin_reply IS NOT NULL"`
 	// TicketID 是显式接收这条输入的唯一工单。
-	TicketID string `gorm:"size:32;not null;index:idx_work_ticket_inputs,priority:1;index:idx_work_ticket_consumed_returns,priority:1,where:consumes_delegation_returns = 1 AND confirmed_at IS NOT NULL"`
+	TicketID string `gorm:"size:32;not null;index:idx_work_ticket_inputs,priority:1;index:idx_work_ticket_consumed_returns,priority:1,where:consumes_delegation_returns = 1 AND confirmed_at IS NOT NULL;index:idx_work_ticket_input_open_origin,priority:3,where:confirmed_at IS NOT NULL AND finished_at IS NULL"`
 	// Generation 是接纳输入时绑定的尝试代次。
 	Generation int64 `gorm:"not null"`
 	// OriginKind 与原会话构成提交键的命名空间。
-	OriginKind constants.WorkTicketOrigin `gorm:"size:8;not null;uniqueIndex:ux_work_ticket_submission,priority:1;uniqueIndex:ux_work_ticket_public_input,priority:1"`
+	OriginKind constants.WorkTicketOrigin `gorm:"size:8;not null;uniqueIndex:ux_work_ticket_submission,priority:1;uniqueIndex:ux_work_ticket_public_input,priority:1;index:idx_work_ticket_input_open_origin,priority:1"`
 	// OriginID 确定能够重投此输入的原始会话。
-	OriginID string `gorm:"size:32;not null;uniqueIndex:ux_work_ticket_submission,priority:2;uniqueIndex:ux_work_ticket_public_input,priority:2"`
+	OriginID string `gorm:"size:32;not null;uniqueIndex:ux_work_ticket_submission,priority:2;uniqueIndex:ux_work_ticket_public_input,priority:2;index:idx_work_ticket_input_open_origin,priority:2"`
 	// SubmissionID 是用户提交时已有的稳定身份。
 	SubmissionID string `gorm:"size:64;not null;uniqueIndex:ux_work_ticket_submission,priority:3"`
 	// SubmissionHash 核对同一提交键的消息和选项未变。

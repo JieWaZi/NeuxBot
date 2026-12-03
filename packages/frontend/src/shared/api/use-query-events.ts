@@ -562,6 +562,7 @@ export function useQueryEvents({
   authority = false,
   observeConnection = authority,
   onRefreshCommit,
+  onTransient,
   read,
 }: {
   topic: GlobalEventTopic;
@@ -576,6 +577,8 @@ export function useQueryEvents({
   observeConnection?: boolean;
   /** 通知已成功提交的头部刷新及其来源，供界面选择呈现方式。 */
   onRefreshCommit?: (commit: QueryEventRefreshCommit) => void;
+  /** 同一资源的临时帧可原位呈现，无需使查询失效。 */
+  onTransient?: (frame: GlobalEventFrame) => void;
   /** 权威查询可提供自身的有界读取；它仍由原 owner 调度与核对。 */
   read?: (queryKey: QueryKey) => Promise<unknown>;
 }) {
@@ -586,6 +589,7 @@ export function useQueryEvents({
     eventTypes,
     eventFilter,
     onRefreshCommit,
+    onTransient,
   });
   const [connection, setConnection] = useState<{
     state: GlobalEventState;
@@ -598,8 +602,16 @@ export function useQueryEvents({
       eventTypes,
       eventFilter,
       onRefreshCommit,
+      onTransient,
     };
-  }, [active, queryKeys, eventTypes, eventFilter, onRefreshCommit]);
+  }, [
+    active,
+    queryKeys,
+    eventTypes,
+    eventFilter,
+    onRefreshCommit,
+    onTransient,
+  ]);
   const restore = useRef<(() => void) | undefined>(undefined);
   const resourceRef = useRef(resource);
   useEffect(() => {
@@ -637,10 +649,11 @@ export function useQueryEvents({
           refresh("recovery", true);
           return;
         }
-        if (
-          frame.transient ||
-          ["subscribed", "unsubscribed", "error"].includes(frame.type)
-        )
+        if (frame.transient) {
+          if (current.current.active) current.current.onTransient?.(frame);
+          return;
+        }
+        if (["subscribed", "unsubscribed", "error"].includes(frame.type))
           return;
         const payload = frame.payload;
         const type =
