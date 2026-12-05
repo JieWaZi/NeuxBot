@@ -7,6 +7,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
@@ -45,41 +46,32 @@ func (op *ChangePartnerConversationHistory) Output(http *gin.Context) (interface
 		return nil, ginx.WithStack(err)
 	}
 	store := global.MainConversationControllerManager
-	check := func(ctx context.Context) error {
+	check := func(ctx context.Context) (models.MainConversationWork, error) {
+		var work models.MainConversationWork
 		version, err := store.PartnerHistoryVersion(ctx, conv.ID)
 		if err != nil {
-			return err
+			return work, err
 		}
 		if version != op.Body.HistoryVersion {
-			return status_error.CreateRequestConflict
+			return work, status_error.CreateRequestConflict
 		}
-		work, err := global.MainConversationService.DefaultSource(ctx, conv)
+		work, err = global.MainConversationService.DefaultSource(ctx, conv)
 		if err != nil {
-			return err
+			return work, err
 		}
 		if work.WorkChatID != op.Body.DefaultSourceID {
-			return status_error.CreateRequestConflict
+			return work, status_error.CreateRequestConflict
 		}
-		return store.GuardPartnerHistory(ctx, conv.ID)
-	}
-	restart := func(ctx context.Context) error {
-		work, err := global.MainConversationService.DefaultSource(ctx, conv)
-		if err != nil || work.WorkChatID == "" {
-			return err
-		}
-		_, err = store.ReplaceDefaultWork(ctx, work)
-		if err == nil {
-			store.PublishPartnerDefaultChanged(ctx, conv)
-		}
-		return err
+		return work, store.GuardPartnerHistory(ctx, conv.ID)
 	}
 	switch op.Body.Action {
 	case "restart":
 		err = global.TransactionControllerManager.Transaction(ctx, func(tx context.Context) error {
-			if err := check(tx); err != nil {
+			work, err := check(tx)
+			if err != nil {
 				return err
 			}
-			return restart(tx)
+			return store.RestartPartnerHistory(tx, conv, work)
 		})
 	case "clear":
 		var sources []string
@@ -90,7 +82,7 @@ func (op *ChangePartnerConversationHistory) Output(http *gin.Context) (interface
 		err = global.ChatService.DeleteChatsAtomicallyChecked(ctx, sources, chatservice.DeletionOptions{
 			PreserveActive: true,
 			Check: func(tx context.Context) error {
-				if err := check(tx); err != nil {
+				if _, err := check(tx); err != nil {
 					return err
 				}
 				current, err := store.PartnerDefaultChatIDs(tx, conv.ID, op.SubjectID)
@@ -100,8 +92,14 @@ func (op *ChangePartnerConversationHistory) Output(http *gin.Context) (interface
 				return err
 			},
 		}, func(tx context.Context) error {
-			if err := restart(tx); err != nil {
+			work, err := global.MainConversationService.DefaultSource(tx, conv)
+			if err != nil {
 				return err
+			}
+			if work.WorkChatID != "" {
+				if _, err := store.ReplaceDefaultWork(tx, work); err != nil {
+					return err
+				}
 			}
 			return store.ClearPartnerHistory(tx, conv, op.Body.HistoryVersion)
 		})

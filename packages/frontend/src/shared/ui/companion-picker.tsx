@@ -270,12 +270,12 @@ export function CompanionPicker({
             title={t("companion.picker.edit", { label })}
             className={cn(
               "focus-visible:ring-ring w-fit cursor-pointer rounded-md outline-none focus-visible:ring-2",
-              portrait && "relative rounded-full",
+              portrait && "group relative rounded-full",
             )}
           >
             {preview}
             {portrait && (
-              <span className="bg-surface-panel text-content-secondary size-control-sm absolute right-0 bottom-0 grid place-items-center rounded-full">
+              <span className="text-content-secondary size-control-sm group-hover:bg-action-quiet-hover group-focus-visible:bg-action-quiet-hover absolute right-0 bottom-0 grid place-items-center rounded-full">
                 <Pencil
                   aria-hidden="true"
                   className="size-icon-xs"

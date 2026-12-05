@@ -3,6 +3,7 @@ import {
   useQueries,
   useQueryClient,
   type QueryClient,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 import {
@@ -10,6 +11,7 @@ import {
   teamChatListInfiniteOptions,
 } from "@/modules/chat";
 import { listProjectsOptions } from "@/modules/project";
+import type { ListProjectsResponse } from "@/shared/api/generated/types.gen";
 import type { NavigationEntity } from "./entity-navigation";
 
 function createHistorySubscription(
@@ -45,29 +47,33 @@ function createHistorySubscription(
       };
     });
   const observers = [...partners, ...teams];
-  const read = () =>
-    observers.map((history) => ({
-      ...history,
-      result: history.observer.getCurrentResult(),
-    }));
-  let snapshot = read();
+  let latest = observers.map((history) => ({
+    ...history,
+    result: history.observer.getCurrentResult(),
+  }));
+  let snapshot = latest;
   return {
-    getSnapshot: () => {
-      const next = read();
-      if (
-        next.some(
-          (history, index) => history.result !== snapshot[index]?.result,
-        )
-      )
-        snapshot = next;
-      return snapshot;
-    },
+    getSnapshot: () => (snapshot = latest),
     subscribe: (onChange: () => void) => {
-      const unsubscribes = observers.map(({ observer }) => {
-        const unsubscribe = observer.subscribe(onChange);
+      let subscribing = true;
+      const unsubscribes = observers.map(({ observer }, index) => {
+        const update = (
+          result: ReturnType<typeof observer.getCurrentResult>,
+        ) => {
+          const entry = latest[index];
+          if (!entry || entry.result === result) return;
+          // 已交给 React 的数组保持不可变，同批变化只复制一次。
+          if (latest === snapshot) latest = latest.slice();
+          latest[index] = { ...entry, result };
+          if (!subscribing) onChange();
+        };
+        const unsubscribe = observer.subscribe(update);
         observer.updateResult();
+        update(observer.getCurrentResult());
         return unsubscribe;
       });
+      subscribing = false;
+      if (latest !== snapshot) onChange();
       return () => {
         for (const unsubscribe of unsubscribes) unsubscribe();
       };
@@ -89,19 +95,33 @@ export function useSidebarConversationHistory(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function useSidebarProjects(projectIds: readonly string[]) {
-  const ids = [...new Set(projectIds)].filter(Boolean).sort();
-  const batches = [];
-  for (let index = 0; index < ids.length; index += 100) {
-    batches.push(ids.slice(index, index + 100).join(","));
-  }
-  const projectQueries = useQueries({
-    queries: batches.map((projectIds) =>
-      listProjectsOptions({ query: { projectIds, pageSize: 100 } }),
-    ),
-  });
+function combineProjects(
+  pages: readonly Pick<
+    UseQueryResult<ListProjectsResponse>,
+    "data" | "isPending"
+  >[],
+) {
   return {
-    projects: projectQueries.flatMap(({ data }) => data?.resources ?? []),
-    projectsPending: projectQueries.some(({ isPending }) => isPending),
+    projects: pages.flatMap(({ data }) => data?.resources ?? []),
+    projectsPending: pages.some(({ isPending }) => isPending),
   };
+}
+
+export function useSidebarProjects(projectIds: readonly string[]) {
+  const queries = useMemo(() => {
+    const ids = [...new Set(projectIds)].filter(Boolean).sort();
+    const batches = [];
+    for (let index = 0; index < ids.length; index += 100) {
+      batches.push(
+        listProjectsOptions({
+          query: {
+            projectIds: ids.slice(index, index + 100).join(","),
+            pageSize: 100,
+          },
+        }),
+      );
+    }
+    return batches;
+  }, [projectIds]);
+  return useQueries({ queries, combine: combineProjects });
 }

@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -52,7 +52,7 @@ describe("SceneTabStrip", () => {
     );
   });
 
-  it("切换时移动同一块选中底色，关闭后剩余标签和加号向左滑入空位", () => {
+  it("切换时移动同一块选中底色，关闭后剩余标签和加号向左滑入空位", async () => {
     // 测试 DOM 没有浏览器布局，以每项当前在列表中的顺序提供坐标。
     const left = vi.spyOn(HTMLElement.prototype, "offsetLeft", "get");
     const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get");
@@ -98,7 +98,18 @@ describe("SceneTabStrip", () => {
       const highlight = container.querySelector<HTMLElement>(
         "[data-scene-tab-highlight]",
       );
-      expect(highlight?.style.translate).toBe("0px");
+      await waitFor(() => expect(highlight?.style.translate).toBe("0px"));
+      left.mockClear();
+      width.mockClear();
+      rerender(
+        strip(
+          "one",
+          tabs.map((tab) => ({ ...tab })),
+        ),
+      );
+      await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      expect(left).not.toHaveBeenCalled();
+      expect(width).not.toHaveBeenCalled();
       rerender(strip("two"));
       expect(
         screen.getByRole("tab", { name: "对话二", selected: true }),
@@ -106,12 +117,12 @@ describe("SceneTabStrip", () => {
       expect(container.querySelector("[data-scene-tab-highlight]")).toBe(
         highlight,
       );
-      expect(highlight?.style.translate).toBe("144px");
+      await waitFor(() => expect(highlight?.style.translate).toBe("144px"));
       fireEvent.click(screen.getByRole("button", { name: "关闭 对话一" }));
       expect(onClose).toHaveBeenCalledWith("one");
       rerender(strip("two", tabs.slice(1)));
       expect(screen.queryByRole("tab", { name: "对话一" })).toBeNull();
-      expect(highlight?.style.translate).toBe("0px");
+      await waitFor(() => expect(highlight?.style.translate).toBe("0px"));
       const remaining = screen
         .getByRole("tab", { name: "对话二" })
         .closest<HTMLElement>("[data-scene-tab-item]");

@@ -116,10 +116,11 @@ it("重试 Git 摘要中的实时错误时只重建对应仓库根的观察", as
     workspace: workspace as WorkspaceService,
   });
   const user = userEvent.setup();
+  const client = new QueryClient();
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <ChatSummary
-        pane={document.body}
+        paneRef={{ current: document.body }}
         chatId="chat-watch-retry"
         chatFiles={[]}
         gitRoots={["/projects/one", "/projects/two"]}
@@ -130,6 +131,7 @@ it("重试 Git 摘要中的实时错误时只重建对应仓库根的观察", as
       />
     </QueryClientProvider>,
   );
+  expect(client.getQueryCache().getAll()).toHaveLength(0);
   await user.click(screen.getByRole("button", { name: "查看摘要" }));
   await waitFor(() => expect(registrations).toHaveLength(3));
   const readSubscription = (root: string) => {
@@ -166,7 +168,7 @@ it("从会话详情切换分支时提交所显示的仓库与 HEAD", async () =>
       }
     >
       <ChatSummary
-        pane={document.body}
+        paneRef={{ current: document.body }}
         chatId="chat-branches"
         chatFiles={[]}
         gitRoots={["/projects/one"]}
@@ -212,7 +214,7 @@ it("会话详情提交留空时交给 Core 自动生成消息", async () => {
       }
     >
       <ChatSummary
-        pane={document.body}
+        paneRef={{ current: document.body }}
         chatId="chat-git"
         chatFiles={[]}
         gitRoots={["/projects/one"]}
@@ -268,7 +270,7 @@ it("未暂存文件可直接选择提交，留空只发送实际勾选的路径"
       }
     >
       <ChatSummary
-        pane={document.body}
+        paneRef={{ current: document.body }}
         chatId="chat-files"
         chatFiles={[]}
         gitRoots={["/projects/one"]}
@@ -309,7 +311,7 @@ function renderGitSummary(chatId: string) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ChatSummary
-        pane={document.body}
+        paneRef={{ current: document.body }}
         chatId={chatId}
         chatFiles={[]}
         gitRoots={["/projects/one"]}
@@ -545,7 +547,7 @@ it.each([
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ChatSummary
-        pane={document.body}
+        paneRef={{ current: document.body }}
         chatId="chat-publish"
         chatFiles={[]}
         gitRoots={["/projects/one"]}
@@ -590,7 +592,7 @@ it("提交后推送失败只重试远端步骤，并沿用确认的目标", asyn
         }
       >
         <ChatSummary
-          pane={document.body}
+          paneRef={{ current: document.body }}
           chatId="chat-push"
           chatFiles={[]}
           gitRoots={["/projects/one"]}
@@ -659,7 +661,7 @@ it("摘要按目录展示修改、只预览会话文件，并把完整列表交�
       }
     >
       <ChatSummary
-        pane={document.body}
+        paneRef={{ current: document.body }}
         chatId="chat-1"
         chatFiles={[{ name: "first.txt", path: "first.txt", source: "chat" }]}
         gitRoots={["/projects/one", "/projects/two"]}
@@ -733,7 +735,7 @@ it("一个项目读取失败不会遮蔽其他项目的 Git 状态和会话文�
       }
     >
       <ChatSummary
-        pane={document.body}
+        paneRef={{ current: document.body }}
         chatId="chat-2"
         chatFiles={[]}
         gitRoots={["/projects/one", "/projects/two"]}

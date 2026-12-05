@@ -38,6 +38,7 @@ export type SceneTab = {
   autoFocus?: boolean;
   closeable?: boolean;
   fixed?: boolean;
+  collapsed?: boolean;
   draggable?: boolean;
   notFound?: boolean;
   separatorBefore?: boolean;
@@ -82,9 +83,12 @@ export function SceneTabStrip({
   const tabButtons = useRef(new Map<string, HTMLButtonElement>());
   const accessoryFullscreen = useSceneChromeAccessoryFullscreen();
   const trackRef = useSceneTabMotion(!accessoryFullscreen);
+  const visibleTabs = tabs.filter((tab) => !tab.collapsed);
+  const tabStopId =
+    visibleTabs.find((tab) => tab.id === activeTabId)?.id ?? visibleTabs[0]?.id;
 
   const focusTab = (index: number) => {
-    const tab = tabs[index];
+    const tab = visibleTabs[index];
     if (!tab) return;
     selectTab(tab.id);
     tabButtons.current.get(tab.id)?.focus();
@@ -93,17 +97,17 @@ export function SceneTabStrip({
     event: KeyboardEvent<HTMLButtonElement>,
     tabId: string,
   ) => {
-    const currentIndex = tabs.findIndex((tab) => tab.id === tabId);
+    const currentIndex = visibleTabs.findIndex((tab) => tab.id === tabId);
     if (currentIndex < 0) return;
     let nextIndex: number | undefined;
     if (event.key === "ArrowRight") {
-      nextIndex = (currentIndex + 1) % tabs.length;
+      nextIndex = (currentIndex + 1) % visibleTabs.length;
     } else if (event.key === "ArrowLeft") {
-      nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+      nextIndex = (currentIndex - 1 + visibleTabs.length) % visibleTabs.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
     } else if (event.key === "End") {
-      nextIndex = tabs.length - 1;
+      nextIndex = visibleTabs.length - 1;
     }
     if (nextIndex === undefined) return;
     event.preventDefault();
@@ -134,6 +138,7 @@ export function SceneTabStrip({
         accessoryFullscreen && "hidden",
       )}
       hidden={accessoryFullscreen || tabs.length === 0}
+      aria-hidden={visibleTabs.length === 0 || undefined}
       role="tablist"
       aria-label={ariaLabel}
     >
@@ -142,14 +147,14 @@ export function SceneTabStrip({
         data-scene-tab-highlight
         aria-hidden="true"
       />
-      {tabs.map((tab, visibleIndex) => {
-        const active = tab.id === activeTabId;
+      {tabs.map((tab) => {
+        const active = tab.id === activeTabId && !tab.collapsed;
         const Icon = tab.icon;
         const iconOnly = tab.iconOnly && !tab.notFound;
         const content = (
           <div
             key={tab.id}
-            data-motion="presence"
+            data-motion={tab.collapsed === undefined ? "presence" : undefined}
             data-state="open"
             draggable={tab.draggable}
             onDragEnd={() => {
@@ -173,7 +178,11 @@ export function SceneTabStrip({
             data-invalid={tab.notFound || undefined}
             data-fixed={tab.fixed || undefined}
             data-icon-only={iconOnly || undefined}
+            data-collapsible={tab.collapsed !== undefined || undefined}
+            data-collapsed={tab.collapsed || undefined}
             data-scene-tab-item
+            aria-hidden={tab.collapsed || undefined}
+            inert={tab.collapsed || undefined}
             role="presentation"
           >
             <button
@@ -189,13 +198,7 @@ export function SceneTabStrip({
                 tab.notFound ? t("sceneTabs.notFound") : tab.description
               }
               autoFocus={tab.autoFocus}
-              tabIndex={
-                active ||
-                (!tabs.some((item) => item.id === activeTabId) &&
-                  visibleIndex === 0)
-                  ? 0
-                  : -1
-              }
+              tabIndex={tab.id === tabStopId ? 0 : -1}
               onClick={() => selectTab(tab.id)}
               onKeyDown={(event) => moveFocus(event, tab.id)}
               className={cn(

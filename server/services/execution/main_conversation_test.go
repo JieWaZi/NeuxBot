@@ -1,8 +1,12 @@
 package execution
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,10 +14,136 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agentapi "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/cli"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
+	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
+	"github.com/JieWaZi/NeuxBot/server/services/workticket"
+	"github.com/shrewx/ginx/pkg/dbhelper"
 )
+
+// TestMainTeamConversationListsCurrentMembers 校验普通问答的原生指令、CLI 授权和当前名册。
+func TestMainTeamConversationListsCurrentMembers(t *testing.T) {
+	ctx := t.Context()
+	fixture := newTicketExecutionFixture(t)
+	core := fixture.execution.(*service)
+	teams := controllers.NewChannelController(fixture.db)
+	tx := controllers.NewTransactionController(dbhelper.NewGormTransactionManager(fixture.db))
+	conversation := mainconversation.New(controllers.NewMainConversationController(fixture.db), tx, fixture.wakers, teams)
+	const lead, teammate, outsider = "waker-1", "teammate", "outsider"
+	for _, partner := range []models.Waker{{ID: teammate, Name: "小豆"}, {ID: outsider, Name: "外部伙伴"}} {
+		if err := fixture.wakers.Create(ctx, partner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	team := models.Channel{ID: "team", Name: "Research", LeadWakerID: lead}
+	members := []models.ChannelMember{{ChannelID: team.ID, WakerID: lead}, {ChannelID: team.ID, WakerID: teammate, Position: 1}}
+	if err := teams.Create(ctx, team, members); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(filepath.Dir(core.systemSkillDirectory))
+	pattern := filepath.Join(root, constants.AgentCLIContextDirectory, "*", "*", "connection.json")
+	var previousPaths []string
+	start := func(kind, owner, actor, scope string, directed bool) AcceptedExecution {
+		t.Helper()
+		selected := mainconversation.SelectConversation(ctx, kind, owner, scope)
+		conv, err := conversation.Ensure(selected, kind, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		work, err := conversation.ReserveConversationWork(selected, conv, actor, mainconversation.DefaultWorkScope, directed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		submission := util.New()
+		id := mainconversation.UserMessageID(conv.ID, submission)
+		const content = "我们有哪些伙伴？ hold-for-stream"
+		var admission mainconversation.UserAdmissionOptions
+		if directed {
+			admission.MemberWakerID = actor
+		}
+		accepted, err := core.Start(selected, WorkIntent{
+			ExecutionID: id, Input: WorkInput{Actor: "user", SubmissionID: submission, Content: content},
+			Chat: ChatTarget{ChatID: work.WorkChatID, MainConversationSource: &CreateChatSpec{WakerID: actor}},
+			Options: WorkOptions{EntryPoint: MainConversationEntryPoint, RuntimeID: "codex", PermissionLevel: constants.PermissionLevelAuto,
+				ToolCapabilities: MainConversationTools(work.WorkChatID, id, id, conversation)},
+			Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
+			Ticket: WorkTicketInput{Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conv.ID},
+				OwnerKind: kind, OwnerID: owner, PublicMessageID: id, MainConversation: conversation},
+			AdmissionBoundary: conversation.WorkAdmission(kind, owner, work, !directed, func(ctx context.Context, commit func(context.Context) error) error {
+				_, err := conversation.AdmitUser(ctx, kind, owner, submission, content, "", work.WorkChatID, id, "", "", "", commit, admission)
+				return err
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitNativeProductLive(t, selected, fixture.chats.(chatservice.Module), accepted, "fixture partial")
+		paths, err := filepath.Glob(pattern)
+		if err != nil || len(paths) != len(previousPaths)+1 {
+			t.Fatalf("expected one connection for this work, got %v: %v", paths, err)
+		}
+		for _, path := range paths {
+			if !slices.Contains(previousPaths, path) {
+				t.Setenv(constants.AgentCLIContextEnvironment, path)
+			}
+		}
+		previousPaths = paths
+		return accepted
+	}
+	list := func(wantIDs ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := cli.Execute(ctx, []string{"team", "members", "list"}, cli.IO{Out: &stdout, Err: &stderr})
+		if len(wantIDs) == 0 {
+			if code == 0 || !strings.Contains(stderr.String(), "AgentOperationForbidden") {
+				t.Fatalf("expected roster query to be forbidden: %s %s", &stdout, &stderr)
+			}
+			return
+		}
+		var response capability.Response
+		if err := json.Unmarshal(stdout.Bytes(), &response); code != 0 || err != nil || !response.OK {
+			t.Fatalf("roster query failed: %s %s (%v)", &stdout, &stderr, err)
+		}
+		items := response.Data.(map[string]any)["items"].([]any)
+		if len(items) != len(wantIDs) {
+			t.Fatalf("unexpected roster %+v, expected %v", items, wantIDs)
+		}
+		for i, item := range items {
+			member := item.(map[string]any)
+			if member["wakerId"] != wantIDs[i] || member["isLead"] != (wantIDs[i] == lead) {
+				t.Fatalf("unexpected member %+v at position %d", member, i)
+			}
+		}
+	}
+	fromLead := start("team", team.ID, lead, "", false)
+	list(lead, teammate)
+	if err := core.CancelExecutionAndWait(ctx, fromLead.Chat.ID, fromLead.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	fromMember := start("team", team.ID, teammate, util.New(), true)
+	list(lead, teammate)
+	if err := tx.Transaction(ctx, func(ctx context.Context) error { return teams.Update(ctx, team, members[:1]) }); err != nil {
+		t.Fatal(err)
+	}
+	list()
+	if err := core.CancelExecutionAndWait(ctx, fromMember.Chat.ID, fromMember.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	personal := start("waker", lead, lead, "", false)
+	list()
+	if err := core.CancelExecutionAndWait(ctx, personal.Chat.ID, personal.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	starts := fixture.nativeCalls(t, "thread/start")
+	if len(starts) != 3 || !strings.Contains(string(starts[0]), "team_members_list over MCP") ||
+		!strings.Contains(string(starts[1]), "team_members_list over MCP") || strings.Contains(string(starts[2]), "team_members_list over MCP") {
+		t.Fatal("the native roster instruction must be limited to the two team conversations")
+	}
+}
 
 // TestAutomaticAgentReportUsesThePublicationTransport 核验定时报告复用现有工具传输和本轮授权。
 func TestAutomaticAgentReportUsesThePublicationTransport(t *testing.T) {
@@ -201,7 +331,7 @@ func TestMainConversationAndSourceKeepStablePublicationGuidance(t *testing.T) {
 	})
 	if !ok || !strings.Contains(main.Content, capability.ConversationMessageDeliveryGuidance) ||
 		!strings.Contains(stable, capability.ConversationMessageDeliveryGuidance) ||
-		!strings.Contains(main.Content, "reply to ordinary questions in your normal final response in this turn") {
-		t.Fatal("the default Chat and Worker must share publication guidance while the default Chat keeps direct replies")
+		!strings.Contains(main.Content, "Use the post tool for all user-facing messages, including ordinary answers") {
+		t.Fatal("the default Chat and Worker must share publication guidance, and public direct answers must use the post tool")
 	}
 }

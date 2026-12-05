@@ -200,6 +200,39 @@ describe("Scene chrome handoff", () => {
     expect(renders).not.toHaveBeenCalled();
   });
 
+  it("连续改变宽度只通知顶栏尺寸消费者", () => {
+    const portalRender = vi.fn();
+    function Toolbar() {
+      useSceneChromeAccessoryTarget();
+      const setWidth = useSceneChromeAccessoryWidthSetter();
+      portalRender();
+      return (
+        <>
+          {[320, 340, 360].map((width) => (
+            <button key={width} onClick={() => setWidth?.("chat", width)}>
+              {width}
+            </button>
+          ))}
+        </>
+      );
+    }
+    function Width() {
+      return <output>{useSceneChromeAccessoryWidth()}</output>;
+    }
+    render(
+      <SceneChromePortalProvider>
+        <Toolbar />
+        <Width />
+      </SceneChromePortalProvider>,
+    );
+    portalRender.mockClear();
+    for (const width of [320, 340, 360]) {
+      fireEvent.click(screen.getByRole("button", { name: String(width) }));
+      expect(screen.getByRole("status")).toHaveTextContent(String(width));
+    }
+    expect(portalRender).not.toHaveBeenCalled();
+  });
+
   it.each(["会话摘要", "工作台标签"])(
     "从资源库返回聊天后，%s仍留在共享顶栏",
     (label) => {

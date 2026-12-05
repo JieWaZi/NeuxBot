@@ -96,18 +96,31 @@ func (c *MainConversationController) Work(ctx context.Context, id string) (model
 	return row, err
 }
 
-// OwnedWorkChatIDs 核对某一页公开交办仍可读取的原工作来源。
-func (c *MainConversationController) OwnedWorkChatIDs(ctx context.Context, conversationID string, candidates []string) ([]string, error) {
+// OwnedWorkSources 批量核对公开会话下的来源及其执行伙伴。
+func (c *MainConversationController) OwnedWorkSources(ctx context.Context, conversationID string, candidates []string) ([]models.MainConversationWork, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	var ids []string
+	var sources []models.MainConversationWork
 	if err := controllerDB(ctx, c.db).Model(&models.MainConversationWork{}).
 		Where("conversation_id = ? AND work_chat_id IN ?", conversationID, candidates).
-		Pluck("work_chat_id", &ids).Error; err != nil {
+		Select("work_chat_id", "waker_id").Find(&sources).Error; err != nil {
 		return nil, databaseError("find_main_owned_work_chats", conversationID, err)
 	}
-	return ids, nil
+	return sources, nil
+}
+
+// RecentQuestionSources 限定为当前公开会话内在窗口起点之后有日志更新的工作来源。
+func (c *MainConversationController) RecentQuestionSources(ctx context.Context, conversationID string, since int64) ([]models.MainConversationWork, error) {
+	db := controllerDB(ctx, c.db)
+	updated := db.Model(&models.Chat{}).Select("1").
+		Where("id = main_conversation_work.work_chat_id AND updated_at >= ?", since)
+	var sources []models.MainConversationWork
+	if err := db.Where("conversation_id = ? AND EXISTS (?)", conversationID, updated).
+		Select("work_chat_id", "waker_id").Find(&sources).Error; err != nil {
+		return nil, databaseError("find_recent_main_question_sources", conversationID, err)
+	}
+	return sources, nil
 }
 
 // ListMainWorkChatIDs 列出整队删除时应按 Chat 归属安全清理的工作记录。

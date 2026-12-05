@@ -245,13 +245,13 @@ export function PluginUpdateDialog({
               </Button>
               <Button
                 disabled={
-                  prepare.isPending ||
                   reload.isPending ||
                   !snapshot.update?.available ||
                   !snapshot.update.catalogKey ||
                   !snapshot.update.archiveSHA256 ||
                   !snapshot.installations?.length
                 }
+                loading={prepare.isPending}
                 onClick={() =>
                   prepare.mutate({
                     path: { key: snapshot.update?.catalogKey ?? "" },
@@ -420,12 +420,13 @@ function PreparedPluginUpdateForm({
         </Button>
         <Button
           disabled={
-            pending ||
+            reloading ||
             fetching ||
             Boolean(queryError) ||
             (authorizeBeforeUpdate && !authenticated) ||
             !accountContext
           }
+          loading={save.isPending}
           onClick={() =>
             save.mutate({
               path: { pluginId: detail.plugin?.id ?? "" },

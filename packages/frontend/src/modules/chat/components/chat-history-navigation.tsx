@@ -26,12 +26,13 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { Link } from "react-router-dom";
 import { useChatProtection } from "@/shared/api/chat-protection";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { cn } from "@/shared/lib/cn";
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
-import { Button } from "@/shared/ui/button";
+import { buttonVariants } from "@/shared/ui/button";
 import { ConversationTimestamp } from "@/shared/ui/conversation-timestamp";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
 import {
@@ -42,6 +43,11 @@ import {
 } from "@/shared/ui/dropdown-menu";
 
 export const ChatHistoryContentContext = createContext<ReactNode>(null);
+const chatHistoryMenuTriggerClass = cn(
+  buttonVariants({ size: "icon-sm", variant: "ghost" }),
+  "col-start-1 row-start-1 opacity-0 transition-colors group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100 hover:bg-transparent data-[state=open]:bg-transparent data-[state=open]:opacity-100",
+);
+const chatHistoryMenuIcon = <MoreHorizontal aria-hidden="true" />;
 
 export function ChatHistoryPanelSurface({ children }: { children: ReactNode }) {
   return (
@@ -82,11 +88,12 @@ const historyStatusIcons = new Map(
 function ChatHistoryRowStatus({
   status,
   mark,
+  t,
 }: {
   status: string;
   mark?: ConversationMark;
+  t: TFunction<"common">;
 }) {
-  const { t } = useTranslation("common");
   if (mark?.kind === "action") return <ConversationAttentionMark mark={mark} />;
   const icon = historyStatusIcons.get(status);
   if (!icon) return null;
@@ -155,11 +162,13 @@ export function ChatHistoryNavigationRow({
   status,
   runtimeId,
   modelId,
+  avatar,
   description,
   timestamp,
   requestKinds,
   unreadCount,
   href,
+  resolvedHref,
   onOpen,
   onPrefetch,
   onAction,
@@ -174,11 +183,14 @@ export function ChatHistoryNavigationRow({
   status: string;
   runtimeId?: string;
   modelId?: string;
+  avatar?: ReactNode;
   description?: string;
   timestamp?: number;
   requestKinds?: readonly string[];
   unreadCount?: number;
   href?: string;
+  /** 调用方已通过当前路由生成地址，并使用 onOpen 处理站内导航。 */
+  resolvedHref?: string;
   onOpen?: (event: MouseEvent<HTMLElement>) => void;
   onPrefetch?: () => void;
   onAction?: (mode: "rename" | "delete") => void;
@@ -195,9 +207,15 @@ export function ChatHistoryNavigationRow({
   const descriptionId = useId();
   const model = modelId?.trim();
   const runtime = runtimeId?.trim();
-  const modelLabel =
-    model || (runtime ? runtimeDisplayName({ id: runtime }) : undefined);
-  const accessibleDescription = [description, modelLabel]
+  const runtimeLabel = runtime
+    ? runtimeDisplayName({ id: runtime })
+    : undefined;
+  const modelLabel = model || runtimeLabel;
+  const accessibleDescription = [
+    description,
+    avatar && model ? runtimeLabel : undefined,
+    modelLabel,
+  ]
     .filter(Boolean)
     .join(" · ");
   const mark = conversationAttentionMark({
@@ -206,7 +224,28 @@ export function ChatHistoryNavigationRow({
   });
   const contents = (
     <>
-      {modelLabel || variant === "task" ? (
+      {avatar ? (
+        <span
+          aria-hidden="true"
+          className="relative isolate inline-flex shrink-0"
+          title={description}
+        >
+          {avatar}
+          {runtime ? (
+            <span
+              className="bg-surface-raised ring-surface-raised size-icon-md absolute -right-0.5 -bottom-0.5 z-10 grid place-items-center overflow-hidden rounded-full ring-1"
+              data-history-runtime={runtime}
+              title={modelLabel}
+            >
+              <RuntimeCliIcon
+                runtimeId={runtime}
+                size={16}
+                className="size-icon-md"
+              />
+            </span>
+          ) : null}
+        </span>
+      ) : modelLabel || variant === "task" ? (
         <span
           aria-hidden="true"
           className={cn(
@@ -235,7 +274,7 @@ export function ChatHistoryNavigationRow({
       >
         {title}
       </span>
-      <ChatHistoryRowStatus status={status} mark={mark} />
+      <ChatHistoryRowStatus status={status} mark={mark} t={t} />
       {metadata || mark?.kind === "unread" ? (
         <span className="flex shrink-0 items-center gap-1.5">
           <ConversationAttentionMark
@@ -276,7 +315,7 @@ export function ChatHistoryNavigationRow({
         "group/chat grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md pr-0.5",
         active
           ? "bg-action-quiet-pressed text-foreground"
-          : (href || onOpen) && "hover:bg-action-quiet-hover",
+          : (resolvedHref || href || onOpen) && "hover:bg-action-quiet-hover",
         "duration-quick transition-colors motion-reduce:transition-none",
       )}
       onContextMenu={
@@ -287,7 +326,11 @@ export function ChatHistoryNavigationRow({
         })
       }
     >
-      {href ? (
+      {resolvedHref ? (
+        <a href={resolvedHref} {...props}>
+          {contents}
+        </a>
+      ) : href ? (
         <Link to={href} {...props}>
           {contents}
         </Link>
@@ -320,43 +363,67 @@ export function ChatHistoryNavigationRow({
           ) : null}
           {onAction && (
             <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  className="col-start-1 row-start-1 opacity-0 transition-colors group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100 hover:bg-transparent data-[state=open]:bg-transparent data-[state=open]:opacity-100"
-                  aria-label={t("partnerNavigation.chatMenu", { title })}
-                >
-                  <MoreHorizontal />
-                </Button>
+              <DropdownMenuTrigger
+                className={chatHistoryMenuTriggerClass}
+                aria-label={t("partnerNavigation.chatMenu", { title })}
+              >
+                {chatHistoryMenuIcon}
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {extraMenu?.(menuOpen)}
-                {protection && menuOpen ? (
-                  <ChatProtectionMenuItem
-                    choice={protection}
-                    onDone={() => setMenuOpen(false)}
-                  />
-                ) : null}
-                {allowRename ? (
-                  <DropdownMenuItem onSelect={() => onAction("rename")}>
-                    <Pencil />
-                    {t("partnerNavigation.renameChat")}
-                  </DropdownMenuItem>
-                ) : null}
-                <DropdownMenuItem
-                  variant="destructive"
-                  onSelect={() => onAction("delete")}
-                >
-                  <Trash2 />
-                  {t("partnerNavigation.deleteChat")}
-                </DropdownMenuItem>
+                <ChatHistoryRowMenuActions
+                  open={menuOpen}
+                  extraMenu={extraMenu}
+                  protection={protection}
+                  allowRename={allowRename}
+                  onAction={onAction}
+                  onClose={() => setMenuOpen(false)}
+                  t={t}
+                />
               </DropdownMenuContent>
             </DropdownMenu>
           )}
         </div>
       ) : null}
     </div>
+  );
+}
+
+function ChatHistoryRowMenuActions({
+  open,
+  extraMenu,
+  protection,
+  allowRename,
+  onAction,
+  onClose,
+  t,
+}: {
+  open: boolean;
+  extraMenu?: (open: boolean) => ReactNode;
+  protection?: ProtectionChoice;
+  allowRename: boolean;
+  onAction: (mode: "rename" | "delete") => void;
+  onClose: () => void;
+  t: TFunction<"common">;
+}) {
+  return (
+    <>
+      {extraMenu?.(open)}
+      {protection && open ? (
+        <ChatProtectionMenuItem choice={protection} onDone={onClose} />
+      ) : null}
+      {allowRename ? (
+        <DropdownMenuItem onSelect={() => onAction("rename")}>
+          <Pencil />
+          {t("partnerNavigation.renameChat")}
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuItem
+        variant="destructive"
+        onSelect={() => onAction("delete")}
+      >
+        <Trash2 />
+        {t("partnerNavigation.deleteChat")}
+      </DropdownMenuItem>
+    </>
   );
 }

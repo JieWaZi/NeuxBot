@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -77,25 +81,50 @@ afterEach(() => {
   observers.clear();
   recoveries.clear();
 });
-function show(auth = "missing", runtimeId = "grok") {
+function show(auth = "missing", runtimeId = "grok", shared = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   clients.push(client);
+  const runtime = {
+    id: runtimeId,
+    baseRuntimeId: runtimeId,
+    installed: true,
+    auth,
+  };
+  function Runtime() {
+    const authentication = useQuery(runtimeAuthenticationOptions(runtimeId));
+    return (
+      <RuntimeSystemAccountActions
+        runtime={runtime}
+        authentication={authentication}
+      />
+    );
+  }
   render(
     <QueryClientProvider client={client}>
-      <RuntimeSystemAccountActions
-        runtime={{
-          id: runtimeId,
-          baseRuntimeId: runtimeId,
-          installed: true,
-          auth,
-        }}
-      />
+      {shared ? <Runtime /> : <RuntimeSystemAccountActions runtime={runtime} />}
     </QueryClientProvider>,
   );
   return client;
 }
+
+it("登录操作复用详情的内置账号读取", async () => {
+  const client = show("missing", "grok", true);
+  await waitFor(() =>
+    expect(
+      client.getQueryData(runtimeAuthenticationOptions("grok").queryKey),
+    ).toBe(current.snapshot),
+  );
+  expect(
+    client
+      .getQueryCache()
+      .find(runtimeAuthenticationOptions("grok"))
+      ?.getObserversCount(),
+  ).toBe(1);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 function changed(runtimeId = "grok") {
   const frame: GlobalEventFrame = {
     protocolVersion: 1,

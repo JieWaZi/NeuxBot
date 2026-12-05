@@ -11,12 +11,175 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
+	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"gorm.io/gorm/logger"
 )
+
+func TestAutomaticReportsUseOneWorkBoardReadingTarget(t *testing.T) {
+	db := boardDatabase(t)
+	ctx := t.Context()
+	reader := constants.LocalReaderID
+	wakerID, taskID := util.New(), util.New()
+	for _, row := range []any{
+		&models.Waker{ID: wakerID, Name: "报告伙伴"},
+		&models.AutomaticTask{ID: taskID, WakerID: wakerID},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	addRun := func() models.AutomaticRun {
+		t.Helper()
+		run := models.AutomaticRun{
+			ID: util.New(), TaskID: taskID, WakerID: wakerID, Source: constants.AutomaticRunSourceSchedule,
+			OccurrenceKey: util.New(), Admission: constants.AutomaticRunAdmissionAccepted,
+			ChatID: util.New(), ExecutionID: util.New(), ReportState: constants.AutomaticReportStatePending,
+			Configuration: models.AutomaticTaskConfiguration{ReportDestination: constants.AutomaticReportDestinationMainConversation},
+		}
+		for _, row := range []any{
+			&run,
+			&models.Chat{ID: run.ChatID, WakerID: wakerID, HiddenFromWakerHistory: true, LatestReadableSequence: 3},
+			&models.ChatReadCursor{ChatID: run.ChatID, ReaderID: reader},
+			&models.ChatReadableMessage{ChatID: run.ChatID, MessageID: run.ExecutionID, ExecutionID: run.ExecutionID, OrderSequence: 3, Kind: "answer"},
+		} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		return run
+	}
+	delivered, quiet, unavailable := addRun(), addRun(), addRun()
+	checkLive := func(query string, want bool) {
+		t.Helper()
+		value, err := callBoard(t, &GetWorkBoardLiveTarget{}, query, nil, nil)
+		if err != nil || value.(WorkBoardLiveTarget).Valid != want {
+			t.Fatalf("live target %s = %+v, %v; want valid=%t", query, value, err, want)
+		}
+	}
+	checkSourceLive := func(run models.AutomaticRun, want bool) {
+		t.Helper()
+		checkLive("?operation=completed&workKind=chat&workId="+run.ChatID+"&chatId="+run.ChatID+
+			"&executionId="+run.ExecutionID+"&messageId="+run.ExecutionID, want)
+	}
+	checkTargets := func(want map[string]string) {
+		t.Helper()
+		value, err := callBoard(t, &GetWorkBoardViewTargets{}, "", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		targets := value.(WorkBoardViewTargets).Targets
+		if len(targets) != len(want) {
+			t.Fatalf("view targets = %+v, want %v", targets, want)
+		}
+		for _, target := range targets {
+			if want[target.Work.ID] != target.ThroughMessageID {
+				t.Fatalf("unexpected reading target %+v, want %v", target, want)
+			}
+		}
+		value, err = callBoard(t, &GetWorkBoardSummary{}, "", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		summary := value.(WorkBoardSummary)
+		if summary.AwaitingViewWorkCount != int64(len(want)) || len(summary.AwaitingViewPreview) != len(want) {
+			t.Fatalf("summary did not match targets: %+v", summary)
+		}
+	}
+	checkTargets(map[string]string{delivered.ChatID: delivered.ExecutionID, quiet.ChatID: quiet.ExecutionID, unavailable.ChatID: unavailable.ExecutionID})
+	for _, run := range []models.AutomaticRun{delivered, quiet, unavailable} {
+		checkSourceLive(run, false)
+	}
+
+	store := controllers.NewMainConversationController(db)
+	previous := global.MainConversationControllerManager
+	global.MainConversationControllerManager = store
+	t.Cleanup(func() { global.MainConversationControllerManager = previous })
+	service := mainconversation.New(store, global.TransactionControllerManager, controllers.NewWakerController(db), controllers.NewChannelController(db))
+	message, err := service.PublishAutomaticReport(ctx, "waker", wakerID, wakerID, delivered.ID, "有新结果")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLive("?operation=published&workKind=main_conversation&workId="+message.ConversationID+"&messageId="+message.ID, true)
+	runs := controllers.NewAutomaticTaskController(db)
+	boardEvents := global.EventHub.Subscribe("work-board", events.Resource{Kind: "global"})
+	defer boardEvents.Close()
+	href := "/chat/main/waker/" + wakerID + "?message=" + message.ID
+	if err := runs.FinishReport(ctx, delivered.ID, constants.AutomaticReportStateDelivered, href); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.FinishReport(ctx, quiet.ID, constants.AutomaticReportStateQuiet, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(boardEvents.Events) != 2 {
+		t.Fatalf("each report settlement should refresh the work board, got %d events", len(boardEvents.Events))
+	}
+	for range 2 {
+		if event := <-boardEvents.Events; event.Type != "work-board.changed" {
+			t.Fatalf("delivered or quiet run emitted an original result reminder: %+v", event)
+		}
+	}
+	checkSourceLive(delivered, false)
+	checkSourceLive(quiet, false)
+	checkTargets(map[string]string{message.ConversationID: message.ID, unavailable.ChatID: unavailable.ExecutionID})
+	if err := runs.FinishReport(ctx, unavailable.ID, constants.AutomaticReportStateUnavailable, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.FinishReport(ctx, unavailable.ID, constants.AutomaticReportStateUnavailable, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(boardEvents.Events) != 1 {
+		t.Fatalf("unavailable report should emit one fallback reminder, got %d events", len(boardEvents.Events))
+	}
+	live := <-boardEvents.Events
+	var fallback models.WorkBoardLiveEvent
+	if err := json.Unmarshal(live.Payload, &fallback); err != nil || live.Type != "work-board.live" ||
+		fallback.Operation != "completed" || fallback.ChatID != unavailable.ChatID || fallback.MessageID != unavailable.ExecutionID ||
+		fallback.ExecutionID != unavailable.ExecutionID {
+		t.Fatalf("fallback lost original result identity: %+v %v", live, err)
+	}
+	checkSourceLive(unavailable, true)
+	checkTargets(map[string]string{message.ConversationID: message.ID, unavailable.ChatID: unavailable.ExecutionID})
+	if err := store.MarkRead(ctx, reader, message.ConversationID, message.ID, 0, constants.ReadingIntentAutomatic); err != nil {
+		t.Fatal(err)
+	}
+	checkTargets(map[string]string{unavailable.ChatID: unavailable.ExecutionID})
+	target := models.WorkViewTarget{
+		Work:   models.WorkRef{Kind: constants.WorkOwnerKindChat, ID: unavailable.ChatID},
+		ChatID: unavailable.ChatID, ThroughMessageID: unavailable.ExecutionID,
+	}
+	viewed, err := callBoard(t, &MarkWorkBoardViewed{}, "", nil, MarkWorkBoardViewedRequest{Targets: []models.WorkViewTarget{target}})
+	if err != nil || viewed.(models.MarkViewedResult).Applied != 1 {
+		t.Fatalf("mark the fallback result as viewed: %+v %v", viewed, err)
+	}
+	attention, err := callBoard(t, &workspace_attention.GetWorkspaceAttention{}, "", nil, nil)
+	if err != nil || attention.(models.WorkspaceAttentionSnapshot).HasUnread {
+		t.Fatalf("viewed or quiet automatic runs kept the attention indicator: %+v %v", attention, err)
+	}
+
+	value, err := callBoard(t, &ListWorkBoard{}, "?source=automatic&limit=10", nil, nil)
+	if err != nil || len(value.(WorkBoardPage).Resources) != 3 {
+		t.Fatalf("automatic history lost its run conversations: %+v %v", value, err)
+	}
+	for _, entry := range value.(WorkBoardPage).Resources {
+		if entry.UnreadMessageCount != 0 {
+			t.Fatalf("automatic history still marked a settled result unread: %+v", entry)
+		}
+	}
+	followUp := util.New()
+	if err := db.Create(&models.ChatReadableMessage{ChatID: delivered.ChatID, MessageID: followUp, ExecutionID: followUp, OrderSequence: 5, Kind: "answer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&models.Chat{}).Where("id = ?", delivered.ChatID).UpdateColumn("latest_readable_sequence", 5).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkTargets(map[string]string{delivered.ChatID: followUp})
+	delivered.ExecutionID = followUp
+	checkSourceLive(delivered, true)
+}
 
 func TestMainConversationPublishedReportsUsePublicReadingBoundary(t *testing.T) {
 	db := boardDatabase(t)

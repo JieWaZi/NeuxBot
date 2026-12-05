@@ -7,6 +7,7 @@ type ChatGroupHeaderProps = {
   controls?: string;
   icon?: LucideIcon;
   label: string;
+  title?: string;
   onToggle: () => void;
   variant?: "default" | "task";
 };
@@ -16,6 +17,7 @@ export function ChatGroupHeader({
   controls,
   icon: Icon,
   label,
+  title,
   onToggle,
   variant = "default",
 }: ChatGroupHeaderProps) {
@@ -30,6 +32,7 @@ export function ChatGroupHeader({
     >
       <button
         type="button"
+        title={title}
         aria-expanded={!collapsed}
         aria-controls={controls}
         onClick={onToggle}

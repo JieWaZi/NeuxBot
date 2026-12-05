@@ -6,6 +6,7 @@ export {
   listProjectsOptions,
   listProjectsQueryKey,
   setPartnerProjectSelectionMutation,
+  setTeamProjectSelectionMutation,
   updateProjectMutation,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query";
@@ -15,14 +16,19 @@ import { listProjects } from "@/shared/api/generated/sdk.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import type { Project } from "../model/types";
 
+export type ProjectSelectionOwner =
+  | { wakerId: string; channelId?: never }
+  | { channelId: string; wakerId?: never };
+
 export function projectCatalogOptions(
   search: string,
-  selection?: { wakerId: string; selectedOnly: boolean },
+  selection?: ProjectSelectionOwner & { selectedOnly: boolean },
 ) {
   const query = {
     search: search || undefined,
     pageSize: 50,
     selectionWakerId: selection?.wakerId,
+    selectionTeamId: selection?.channelId,
     selectedOnly: selection?.selectedOnly || undefined,
   };
   return infiniteQueryOptions({
@@ -46,8 +52,18 @@ export function projectCatalogOptions(
 }
 
 /** 项目选择器从共享目录按页补齐候选。 */
-export function useWorkspaceProjects(enabled: boolean) {
-  const query = useInfiniteQuery({ ...projectCatalogOptions(""), enabled });
+export function useWorkspaceProjects(
+  enabled: boolean,
+  selection?: ProjectSelectionOwner,
+) {
+  const query = useInfiniteQuery({
+    ...projectCatalogOptions(
+      "",
+      selection && { ...selection, selectedOnly: true },
+    ),
+    enabled,
+    subscribed: enabled,
+  });
   const { fetchNextPage, hasNextPage, isError, isFetching } = query;
   const pageCount = query.data?.pages.length ?? 0;
   useEffect(() => {

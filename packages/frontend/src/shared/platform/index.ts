@@ -519,10 +519,12 @@ export async function writeWorkspaceFile(
 export async function listChatWorkspaceFiles(
   chatId: string,
   root: string,
+  signal?: AbortSignal,
 ): Promise<ChatWorkspaceFiles> {
   return requirePlatformService("workspace").list_chat_workspace_files({
     chatId,
     root,
+    signal,
   });
 }
 

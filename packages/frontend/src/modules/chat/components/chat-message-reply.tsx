@@ -103,13 +103,14 @@ export function useSelectMessageReply(
 }
 
 export function MessageReplyAction({
+  label,
   onSelect,
   size = "icon-sm",
 }: {
+  label: string;
   onSelect: () => void;
   size?: "icon-sm" | "icon";
 }) {
-  const { t } = useTranslation("chat");
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -117,13 +118,13 @@ export function MessageReplyAction({
           type="button"
           size={size}
           variant="ghost"
-          aria-label={t("reply")}
+          aria-label={label}
           onClick={onSelect}
         >
           <Reply />
         </Button>
       </TooltipTrigger>
-      <TooltipContent>{t("reply")}</TooltipContent>
+      <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );
 }

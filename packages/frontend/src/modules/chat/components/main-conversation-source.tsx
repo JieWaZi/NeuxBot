@@ -1,8 +1,4 @@
-import {
-  useExternalStoreRuntime,
-  type ThreadMessageLike,
-} from "@assistant-ui/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight } from "lucide-react";
@@ -20,15 +16,15 @@ import type {
 } from "../runtime/chat-projection";
 import type { ChatCodeReference } from "../runtime/chat-queue-store";
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
-import type {
-  ConversationSubject,
-  PendingMainConversationInput,
-} from "../api/main-conversation";
 import {
-  useWorkTicketActivity,
-  type WorkTicketActivity,
-} from "../api/work-ticket-activity";
+  conversationAccessError,
+  type ConversationSubject,
+  type PendingMainConversationInput,
+} from "../api/main-conversation";
+import { useWorkTicketActivity } from "../api/work-ticket-activity";
 import { ChatConversation } from "./chat-conversation";
+import { ChatHistoryLoadingState } from "./chat-history-loading-state";
+import { chatContentColumnClassName } from "./chat-layout";
 import type {
   ChatFileChangeOpenRequest,
   ChatTimelineEvent,
@@ -44,8 +40,6 @@ import {
 import { StaticAvatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import { ResourceUnavailable } from "@/shared/ui/resource-unavailable";
-
-const emptyMessages: ThreadMessageLike[] = [];
 
 function SourceInputOrigin({
   subject,
@@ -90,7 +84,7 @@ export function MainConversationSource({
   readOnlyPublicationId,
   executionId,
   requestedInteractionId,
-  delegation: recentDelegation,
+  onLegacySource,
   active,
   onOpenLink,
   onOpenFile,
@@ -107,7 +101,7 @@ export function MainConversationSource({
   readOnlyPublicationId?: string;
   executionId?: string;
   requestedInteractionId?: string;
-  delegation?: WorkTicketActivity;
+  onLegacySource?: (workChatId: string) => void;
   active: boolean;
   onOpenLink?: (url: string) => boolean;
   onOpenFile: (file: ChatFileOpenRequest) => void;
@@ -140,8 +134,29 @@ export function MainConversationSource({
     chat,
     active && !readOnly,
   );
+  const sourceConversationId =
+    history.data?.pages[0]?.conversationId ?? conversationId;
   const [reply, setReply] = useState<ChatReplyReference>();
   if (accessError && reply) setReply(undefined);
+  // 正文先提交，下一帧启动输入区，避免当前会话的更新一直推迟编辑器。
+  const editable = Boolean(chat && !readOnly);
+  const [showComposer, setShowComposer] = useState(false);
+  useEffect(() => {
+    if (!active || !editable || showComposer) return;
+    const frame = requestAnimationFrame(() => setShowComposer(true));
+    return () => cancelAnimationFrame(frame);
+  }, [active, editable, showComposer]);
+  useEffect(() => {
+    if (active && editable && (!privateContinuation || !sourceConversationId))
+      onLegacySource?.(workChatId);
+  }, [
+    active,
+    editable,
+    onLegacySource,
+    privateContinuation,
+    sourceConversationId,
+    workChatId,
+  ]);
   // 来源接口对不存在和不可见的工作记录使用同一个 404。
   const unavailable = accessError?.status === 404;
   const historyError = accessError ?? history.error;
@@ -155,15 +170,9 @@ export function MainConversationSource({
     ...getWakerOptions({ path: { wakerId: authorId } }),
     enabled: active && Boolean(authorId),
   });
-  const knownDelegation =
-    !readOnly &&
-    recentDelegation?.workChatId === workChatId &&
-    recentDelegation.parentTicketId
-      ? recentDelegation
-      : undefined;
-  // 旧来源可能已经移出左栏的近期列表。只有读到历史开头，才能认定这条是初次输入。
+  // 初次输入持有子工单身份。只在来源已授权并读到历史开头后读取这一条工单。
   const firstInput =
-    !knownDelegation && !readOnly && !history.hasNextPage
+    editable && !history.hasNextPage
       ? native.find(
           (message) =>
             message.role === "user" &&
@@ -179,24 +188,18 @@ export function MainConversationSource({
     active && Boolean(ticketId),
     { conversationId: subject.conversationId, ticketId },
   );
-  const delegation =
-    knownDelegation ??
-    received.data?.find(
-      (row) =>
-        row.parentTicketId &&
-        row.ticketId === ticketId &&
-        row.workChatId === workChatId,
-    );
+  const delegation = conversationAccessError(undefined, received.error)
+    ? undefined
+    : received.data?.find(
+        (row) =>
+          row.parentTicketId &&
+          row.ticketId === ticketId &&
+          row.workChatId === workChatId,
+      );
   const senderWakerId = delegation?.senderWakerId;
   const sender = useQuery({
     ...getWakerOptions({ path: { wakerId: senderWakerId ?? "" } }),
     enabled: active && !readOnly && Boolean(senderWakerId),
-  });
-  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
-    messages: emptyMessages,
-    convertMessage: (m) => m,
-    isDisabled: true,
-    onNew: async () => {},
   });
   const { messages, triggers } = useMemo(() => {
     const pendingSourceInputs = privatePendingInputs?.length
@@ -310,11 +313,13 @@ export function MainConversationSource({
         title={t("sourceUnavailableTitle")}
         description={t("sourceUnavailableDescription")}
         avatar={
-          <StaticAvatar
-            name={author.data?.name || t("wakerFallback")}
-            src={author.data?.avatar}
-            size="sm"
-          />
+          author.data && (
+            <StaticAvatar
+              name={author.data.name || t("wakerFallback")}
+              src={author.data.avatar}
+              size="sm"
+            />
+          )
         }
         action={
           <Button asChild variant="secondary">
@@ -333,6 +338,14 @@ export function MainConversationSource({
         }
       />
     );
+  if (history.isPending)
+    return active ? (
+      <div
+        className={`mx-auto grid w-full gap-2 py-4 ${chatContentColumnClassName}`}
+      >
+        <ChatHistoryLoadingState />
+      </div>
+    ) : null;
   return (
     <ChatConversation
       {...interactions}
@@ -350,7 +363,6 @@ export function MainConversationSource({
       }}
       showHistoricalExecutionFailures={false}
       onReplyToChange={chat && !readOnly ? setReply : undefined}
-      runtime={runtime}
       messages={messages}
       timelineEvents={modelChanges}
       sourceWork
@@ -362,6 +374,7 @@ export function MainConversationSource({
                 item={delegation}
                 sender={sender.data}
                 message={message}
+                subject={subject}
               />
             ),
           };
@@ -379,9 +392,8 @@ export function MainConversationSource({
       targetMessageId={chat && targetMessageId}
       requestedInteractionId={requestedInteractionId}
       wakerName={author.data?.name || t("wakerFallback")}
-      wakerAvatar={author.data?.avatar}
+      wakerAvatar={author.data ? author.data.avatar : null}
       wakerId={chat?.wakerId}
-      isHistoryLoading={history.isPending}
       isRunning={Boolean(chat?.activeExecutionId)}
       hasExistingConversation
       historyError={
@@ -433,10 +445,10 @@ export function MainConversationSource({
         await history.fetchNextPage({ throwOnError: true });
       }}
       composer={
-        chat && !readOnly ? (
+        showComposer && chat && !readOnly ? (
           <MainConversationComposer
             subject={subject}
-            conversationId={conversationId}
+            conversationId={sourceConversationId}
             workChatId={workChatId}
             privateContinuation={privateContinuation}
             sourceChat={chat}

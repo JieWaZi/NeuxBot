@@ -22,11 +22,15 @@ it("keeps focus during loading and blocks repeated pointer and keyboard submissi
   expect(button).toHaveFocus();
   expect(button).toHaveAttribute("aria-busy", "true");
   expect(button).toHaveAttribute("aria-disabled", "true");
+  const spinner = button.querySelector('[data-slot="button-spinner"]');
+  expect(spinner).toHaveAttribute("aria-hidden", "true");
+  expect(spinner).toHaveClass("motion-safe:animate-spin");
   await user.keyboard("{Enter}");
   fireEvent.click(button);
   expect(clicked).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
   rerender(view(false));
+  expect(spinner).not.toBeInTheDocument();
   await user.keyboard("{Enter}");
   expect(clicked).toHaveBeenCalledOnce();
   expect(submit).toHaveBeenCalledOnce();
@@ -41,6 +45,8 @@ it("blocks the child action while an asChild button is loading", () => {
       </a>
     </Button>,
   );
-  fireEvent.click(screen.getByRole("link", { name: "保存链接" }));
+  const link = screen.getByRole("link", { name: "保存链接" });
+  expect(link.querySelectorAll('[data-slot="button-spinner"]')).toHaveLength(1);
+  fireEvent.click(link);
   expect(clicked).not.toHaveBeenCalled();
 });

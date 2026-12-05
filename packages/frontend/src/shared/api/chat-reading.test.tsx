@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { useRef, type ReactNode } from "react";
@@ -302,10 +308,15 @@ it("实际显示的持久正文才可读取，预取、视区外、后台以及�
     showRows();
     expect(present).not.toHaveBeenCalled();
     focus.mockReturnValue(true);
+    layout.mockClear();
     showRows();
     expect(present.mock.calls).toEqual([
       [{ messageId: "visible", sequence: 10 }],
     ]);
+    const body = screen.getByText("持久公开正文");
+    expect(
+      layout.mock.contexts.filter((element) => element === body),
+    ).toHaveLength(1);
   } finally {
     view.unmount();
     layout.mockRestore();

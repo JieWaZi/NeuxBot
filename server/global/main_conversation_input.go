@@ -6,6 +6,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/projectsource"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
@@ -288,9 +289,10 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 		publicInput := !item.PrivateSource && !item.DefaultConversation
 		options.ToolCapabilities = MainConversationDefaultTools(work, item.ExecutionID, publicID, publicInput, options)
 		if publicInput {
-			item.Input.ContextInstructions = append(item.Input.ContextInstructions, workinput.Instruction{
-				Name: constants.ConversationDispatchInputContextName, Content: publicID,
-			})
+			item.Input.ContextInstructions = append(item.Input.ContextInstructions,
+				workinput.Instruction{Name: constants.ConversationPublicReplyContextName, Content: capability.PublicConversationReplyGuidance},
+				workinput.Instruction{Name: constants.ConversationDispatchInputContextName, Content: publicID},
+			)
 		}
 	}
 	steerable := item.Options.BusyInputMode != "queue" && work.ScopeKey == mainconversation.DefaultWorkScope && item.EntryPoint == execution.MainConversationEntryPoint &&

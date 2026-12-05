@@ -1,4 +1,5 @@
 import type * as ConnectorModule from "@/modules/connector";
+import type * as ProjectModule from "@/modules/project";
 import type * as GeneratedSDK from "@/shared/api/generated/sdk.gen";
 import type * as GeneratedQueries from "@/shared/api/generated/@tanstack/react-query.gen";
 import type * as ChatQueries from "../api/chat-queries";
@@ -85,6 +86,22 @@ import { observeRenderedState } from "@/test/observe-rendered-state";
 const automaticWorkChatId = "c".repeat(32);
 const privateWorkChatId = "d".repeat(32);
 const hiddenWorkChatIds = [automaticWorkChatId, privateWorkChatId];
+const historyReferenceCommits = vi.hoisted(() => vi.fn());
+vi.mock(import("@/shared/workspace/file-reference-link"), async (load) => {
+  const module = await load();
+  return {
+    ...module,
+    ReferenceLink: (props: ComponentProps<typeof module.ReferenceLink>) =>
+      props.reference.kind === "file" &&
+      props.reference.path.includes("retained-chat-history-") ? (
+        <Profiler id={props.reference.path} onRender={historyReferenceCommits}>
+          <module.ReferenceLink {...props} />
+        </Profiler>
+      ) : (
+        <module.ReferenceLink {...props} />
+      ),
+  };
+});
 const workspaceWorkflow = vi.hoisted(() => ({
   definitions: [] as {
     id: string;
@@ -711,7 +728,7 @@ vi.mock("@/modules/waker", () => ({
 }));
 
 vi.mock("@/modules/project", async (original) => ({
-  ...(await original<typeof import("@/modules/project")>()),
+  ...(await original<typeof ProjectModule>()),
   useWorkspaceProjects: () => ({
     projects: projectResources.current,
     isFetching: false,
@@ -1532,20 +1549,33 @@ describe("ChatPage", () => {
         expect(workspaceWorkflow.cancel).not.toHaveBeenCalled();
         await waitFor(() => expect(trigger).toHaveFocus());
         await userEvent.click(trigger);
-        await userEvent.click(
-          within(await screen.findByRole("dialog")).getByRole("button", {
-            name: action,
-          }),
-        );
-        await waitFor(() =>
-          expect(workspaceWorkflow.cancel).toHaveBeenCalledWith(
-            expect.objectContaining({
-              path: { chatId: "chat-1" },
-              query: { executionId: "workflow-execution" },
-            }),
-            expect.anything(),
-          ),
-        );
+        let finishCancel = () => {};
+        const cancelGate = new Promise<undefined>((resolve) => {
+          finishCancel = () => resolve(undefined);
+        });
+        workspaceWorkflow.cancel.mockImplementationOnce(() => cancelGate);
+        const confirmation = await screen.findByRole("dialog");
+        const confirm = within(confirmation).getByRole("button", {
+          name: action,
+        });
+        try {
+          await userEvent.click(confirm);
+          await waitFor(() => {
+            expect(confirm).toHaveAttribute("aria-busy", "true");
+            expect(workspaceWorkflow.cancel).toHaveBeenCalledWith(
+              expect.objectContaining({
+                path: { chatId: "chat-1" },
+                query: { executionId: "workflow-execution" },
+              }),
+              expect.anything(),
+            );
+          });
+          await userEvent.keyboard("{Escape}");
+          expect(confirmation).toBeVisible();
+        } finally {
+          finishCancel();
+        }
+        await waitFor(() => expect(confirmation).not.toBeInTheDocument());
       }
       if (readState === "读取失败") {
         workspaceWorkflow.readGates.delete("workflow-execution");
@@ -2842,7 +2872,7 @@ describe("ChatPage", () => {
     client.clear();
   });
 
-  it("隐藏 Scene 暂停插件候选读取，恢复可见后才加载", async () => {
+  it("隐藏 Scene 暂停伙伴与插件候选读取，恢复可见后才加载", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -2871,11 +2901,18 @@ describe("ChatPage", () => {
       </QueryClientProvider>
     );
     const view = render(content(false));
+    expect(queryClient.getQueryData(["wakers"])).toBeUndefined();
+    expect(
+      queryClient
+        .getQueryCache()
+        .find({ queryKey: ["wakers"] })
+        ?.getObserversCount(),
+    ).toBe(0);
+    expect(wakerPluginReads).not.toHaveBeenCalled();
+    view.rerender(content(true));
     await waitFor(() =>
       expect(queryClient.getQueryData(["wakers"])).toBeDefined(),
     );
-    expect(wakerPluginReads).not.toHaveBeenCalled();
-    view.rerender(content(true));
     await waitFor(() => expect(wakerPluginReads).toHaveBeenCalledTimes(1));
     view.unmount();
     queryClient.clear();
@@ -5152,6 +5189,110 @@ describe("ChatPage", () => {
     expect(chatDetailReads.current["chat-1"]).toBe(1);
   });
 
+  it("从资源页返回已打开聊天时保留五十条历史和链接呈现", async () => {
+    const chatPath = "/chats/chat-1?wakerId=waker-1";
+    historyMessages.current = Array.from({ length: 50 }, (_, index) => {
+      const text = `缓存历史 ${index}\n\n[历史文件 ${index}](./retained-chat-history-${index}.md)`;
+      const role = index % 2 === 0 ? "user" : "assistant";
+      return {
+        id: `history-${index}`,
+        role,
+        status: "completed",
+        content: text,
+        displayParts:
+          role === "assistant"
+            ? [{ id: `history-text-${index}`, type: "text", text }]
+            : undefined,
+        createdSequence: index + 1,
+      };
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const dispatch = vi.fn();
+    const syncWorkspace = vi.fn();
+    function ChatOutlet() {
+      const [chatRightPanel, setChatRightPanel] =
+        useState<ComponentProps<typeof ChatLayout>["rightPanel"]>();
+      return <Outlet context={{ chatRightPanel, setChatRightPanel }} />;
+    }
+    function Workspace() {
+      const navigate = useNavigate();
+      const openChat = useLocation().pathname === "/chats/chat-1";
+      return (
+        <>
+          <button onClick={() => navigate("/resources")}>打开资源库</button>
+          <button onClick={() => navigate(-1)}>返回聊天</button>
+          <AppSceneWorkspaceContextProvider
+            value={{
+              dispatch,
+              routeSceneId: "retained-chat",
+              snapshot: {
+                activeTabId: openChat ? "retained-chat" : "resources",
+                tabs: [],
+              },
+              syncWorkspace,
+            }}
+          >
+            <div hidden={!openChat} inert={!openChat}>
+              <Routes location={chatPath}>
+                <Route element={<ChatOutlet />}>
+                  <Route path="/chats/:chatId" element={<ChatEntryPage />} />
+                </Route>
+              </Routes>
+            </div>
+          </AppSceneWorkspaceContextProvider>
+        </>
+      );
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChatQueueProvider>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={[chatPath]}>
+              <Workspace />
+            </MemoryRouter>
+          </TooltipProvider>
+        </ChatQueueProvider>
+      </QueryClientProvider>,
+    );
+    const readLinks = () =>
+      Array.from(
+        document.querySelectorAll("[data-file-path*='retained-chat-history-']"),
+      );
+    await waitFor(() => expect(readLinks()).toHaveLength(50), {
+      timeout: 5000,
+    });
+    const links = readLinks();
+    expect(historyReferenceCommits).toHaveBeenCalled();
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    const container = input.closest("[data-chat-layout]");
+    const history = container?.querySelector("[data-chat-scroll-viewport]");
+    expect(history).toBeInTheDocument();
+    fireEvent.click(screen.getByText("打开资源库"));
+    expect(screen.queryByRole("textbox", { name: "输入消息" })).toBeNull();
+    let release!: () => void;
+    chatMessageGate.current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    historyReferenceCommits.mockClear();
+    try {
+      fireEvent.click(screen.getByText("返回聊天"));
+      expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(input);
+      expect(container?.querySelector("[data-chat-scroll-viewport]")).toBe(
+        history,
+      );
+      expect(readLinks()).toEqual(links);
+      const phases = historyReferenceCommits.mock.calls.map(
+        ([, phase]) => phase,
+      );
+      expect(phases).not.toContain("mount");
+      expect(phases.length).toBeLessThanOrEqual(links.length);
+    } finally {
+      await act(async () => release());
+    }
+  });
+
   it("切换到已有缓存消息的对话时不闪回全屏加载", async () => {
     chatMessageDelay.current = 500;
     const queryClient = new QueryClient({
@@ -6438,7 +6579,7 @@ describe("ChatPage", () => {
 
     const layout = await screen.findByTestId("chat-page-layout");
     expect(layout.style.getPropertyValue("--chat-right-panel-width")).toBe(
-      "320px",
+      "400px",
     );
     expect(screen.getByTestId("chat-right-panel-host")).toBeInTheDocument();
   });
@@ -6472,7 +6613,16 @@ describe("ChatPage", () => {
 
     expect(screen.queryByRole("radio", { name: "会话文件" })).toBeNull();
 
-    expect(await screen.findByText("report.md")).toBeVisible();
+    expect(
+      await screen.findByRole("tab", { name: "会话文件" }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(
+      await within(screen.getByRole("tabpanel")).findByText(
+        "report.md",
+        {},
+        { timeout: 5_000 },
+      ),
+    ).toBeVisible();
     expect(listChatWorkspaceFiles).toHaveBeenCalledWith("chat-1", "/tmp/bot");
     await user.click(
       screen.getByRole("button", { name: "report.md 的文件操作" }),
@@ -7870,9 +8020,11 @@ describe("ChatPage", () => {
     expect(permission.nextElementSibling).toBe(
       screen.getByTestId("composer-model-control"),
     );
-    await waitFor(() =>
-      expect(loading.querySelector(".animate-pulse")).toBeVisible(),
-    );
+    await waitFor(() => {
+      const skeleton = loading.querySelector('[data-state="delayed-open"]');
+      expect(skeleton).toBeVisible();
+      expect(skeleton?.children).toHaveLength(4);
+    });
     await act(async () => releaseMessages());
     const targetMessage = await screen.findByText("历史消息：chat-2");
     expect(targetMessage.closest("[data-chat-scroll-viewport]")).toBe(viewport);

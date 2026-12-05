@@ -1,8 +1,28 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { UsageTrend } from "./usage-trend";
+
+it("reuses daily plot data when changing keyboard focus", () => {
+  render(
+    <UsageTrend
+      from="2026-11-01"
+      to="2026-11-30"
+      hasMore={false}
+      groups={[{ key: "2026-11-10", metrics: { knownTokens: { input: 12 } } }]}
+    />,
+  );
+  const nextDay = screen.getByRole("button", { name: "11月2日 · 0 Token" });
+  const toISO = vi.spyOn(Date.prototype, "toISOString");
+  try {
+    fireEvent.focus(nextDay);
+    expect(nextDay).toHaveAttribute("tabindex", "0");
+    expect(toISO).toHaveBeenCalledTimes(7);
+  } finally {
+    toISO.mockRestore();
+  }
+});
 
 it("opens a Token tooltip on hover and supports moving between recorded dates by keyboard", async () => {
   const user = userEvent.setup();

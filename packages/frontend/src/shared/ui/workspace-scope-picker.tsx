@@ -21,6 +21,7 @@ import {
 export function WorkspaceScopePicker({
   trigger,
   projects,
+  projectScope,
   projectId,
   ownerId,
   onPickDirectory,
@@ -30,6 +31,7 @@ export function WorkspaceScopePicker({
 }: {
   trigger: ReactElement;
   projects: ProjectResource[];
+  projectScope?: "team";
   projectId?: string;
   ownerId?: string;
   onPickDirectory: () => void | Promise<void>;
@@ -65,7 +67,13 @@ export function WorkspaceScopePicker({
             {t("projects")}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="w-[320px]">
-            <DropdownMenuLabel>{t("availableProjects")}</DropdownMenuLabel>
+            <DropdownMenuLabel>
+              {t(
+                projectScope === "team"
+                  ? "availableTeamProjects"
+                  : "availableProjects",
+              )}
+            </DropdownMenuLabel>
             <DropdownMenuRadioGroup value={projectId ?? ""}>
               {projects.length === 0 ? (
                 <DropdownMenuItem disabled>{t("noProjects")}</DropdownMenuItem>

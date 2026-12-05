@@ -229,7 +229,9 @@ describe("原生会话分叉入口", () => {
   });
   it("运行中的回复即使仍有可用目标缓存也不显示分叉，结束后才显示", () => {
     const controls = {
-      targets: [{ executionId: "turn-1", available: true, latest: true }],
+      targets: new Map([
+        ["turn-1", { executionId: "turn-1", available: true, latest: true }],
+      ]),
       pending: false,
       busy: false,
       fork: vi.fn(),
@@ -341,7 +343,9 @@ describe("原生会话分叉入口", () => {
   });
   it("当前会话执行中时隐藏旧回复的分叉入口", () => {
     const controls = {
-      targets: [{ executionId: "turn-1", available: true, latest: true }],
+      targets: new Map([
+        ["turn-1", { executionId: "turn-1", available: true, latest: true }],
+      ]),
       pending: false,
       busy: true,
       fork: vi.fn(),
@@ -453,6 +457,69 @@ describe("原生会话分叉入口", () => {
     );
     expect(bodies[0]).toEqual(bodies[1]);
   });
+});
+
+it("保留已有历史分支操作，不因其他会话内容更新逐条重建", () => {
+  const readTargets = vi.fn();
+  const renderActions = vi.fn();
+  const history = Array.from({ length: 100 }, (_, index) => {
+    const id = `history-${index}`;
+    return {
+      id,
+      executionId: id,
+      get fork() {
+        readTargets();
+        return { available: true };
+      },
+    };
+  });
+  const actions = history.map(({ id }) => (
+    <MessageForkAction
+      key={id}
+      message={{
+        id,
+        executionId: id,
+        get status() {
+          renderActions();
+          return "completed" as const;
+        },
+      }}
+    />
+  ));
+  function Conversation({ reply }: { reply: string }) {
+    const fork = useChatFork({
+      chatId: "parent",
+      messages: history,
+      latestExecutionId: "history-99",
+    });
+    return (
+      <ChatForkContext value={fork}>
+        {actions}
+        <p>{reply}</p>
+      </ChatForkContext>
+    );
+  }
+  const client = new QueryClient();
+  const content = (reply: string) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Conversation reply={reply} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(content("第 0 段流式正文"));
+  expect(screen.getAllByRole("button", { name: "分支到新聊天" })).toHaveLength(
+    100,
+  );
+  readTargets.mockClear();
+  renderActions.mockClear();
+  for (let batch = 1; batch <= 4; batch += 1)
+    view.rerender(content(`第 ${batch} 段流式正文`));
+  expect(screen.getByText("第 4 段流式正文")).toBeVisible();
+  expect({
+    targets: readTargets.mock.calls.length,
+    actions: renderActions.mock.calls.length,
+  }).toEqual({ targets: 0, actions: 0 });
 });
 
 it("末轮身份取自权威head，旧页和继承消息不猜测执行身份", () => {

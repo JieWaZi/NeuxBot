@@ -7,6 +7,7 @@ import { logger } from "@/shared/diagnostics/logger";
 import { observeReactPerformanceMeasures } from "@/shared/diagnostics/react-performance-measures";
 import { initializeApi } from "@/shared/api/runtime";
 import { i18n, initializeLanguage } from "@/shared/i18n";
+import { isDesktopRuntime } from "@/shared/platform";
 import { initializeTheme, ThemeProvider } from "@/shared/theme";
 
 let activeRoot: Root | undefined;
@@ -36,6 +37,7 @@ export function startApplication(): void {
   let completeWelcome: () => void;
   const welcomeFinished = new Promise<void>((resolve) => {
     completeWelcome = () => {
+      if (welcomeCompleted) return;
       welcomeCompleted = true;
       noteStartup("welcomeComplete");
       resolve();
@@ -44,6 +46,7 @@ export function startApplication(): void {
 
   async function start() {
     const attemptId = ++attempt;
+    const isCurrent = () => attemptId === attempt && activeRoot === root;
     let stage: StartupStage = "connection";
     const showStartup = (error?: string) =>
       root.render(
@@ -65,34 +68,43 @@ export function startApplication(): void {
     // 品牌代码先准备，随后在欢迎播放和服务连接期间加载工作区；预先接住模块失败。
     const workspace = prepareWelcomeAssets()
       .then(() => {
-        if (attemptId === attempt) noteStartup("brandAssetsReady");
+        if (isCurrent()) noteStartup("brandAssetsReady");
         return import("@/app/workspace");
       })
       .then(
         (module) => {
-          if (attemptId === attempt) noteStartup("workspaceModuleReady");
+          if (isCurrent()) noteStartup("workspaceModuleReady");
           return { ok: true as const, module };
         },
         (error: unknown) => ({ ok: false as const, error }),
       );
     try {
-      await initializeApi();
-      if (attemptId !== attempt) return;
-      noteStartup("coreReady");
-      stage = "workspace";
-      showStartup();
-      const result = await workspace;
-      if (attemptId !== attempt) return;
-      await Promise.all([
-        welcomeFinished,
-        result.ok
-          ? result.module.prepareWorkspace().then(() => {
-              if (attemptId === attempt) noteStartup("runtimesReady");
-            })
-          : Promise.resolve(),
+      // 连接 Core 期间加载查询代码，让目录请求赶在工作台首帧之前发出。
+      const [, { prepareWorkspace }] = await Promise.all([
+        initializeApi().then(() => {
+          if (!isCurrent()) return;
+          noteStartup("coreReady");
+          stage = "workspace";
+          showStartup();
+        }),
+        import("@/app/workspace-query-client"),
       ]);
-      if (attemptId !== attempt) return;
-      if (!result.ok) throw result.error;
+      if (!isCurrent()) return;
+      // Core 已连接即可读取准入快照，与工作台代码并行准备，沿用工作台的同一个 Query Cache。
+      const snapshot = prepareWorkspace(
+        isDesktopRuntime() ? isCurrent : undefined,
+      ).then(() => {
+        if (isCurrent()) noteStartup("runtimesReady");
+      });
+      const [workspaceModule] = await Promise.all([
+        workspace.then((result) => {
+          if (!result.ok) throw result.error;
+          return result.module;
+        }),
+        welcomeFinished,
+        snapshot,
+      ]);
+      if (!isCurrent()) return;
       for (const phase of ["characterReady", "logoReady"]) {
         const mark = performance
           .getEntriesByName?.(`bot.startup.${phase}`, "mark")
@@ -105,9 +117,9 @@ export function startApplication(): void {
         attempt: attemptId,
         milliseconds: { ...startupTimings },
       });
-      result.module.renderWorkspace(root);
+      workspaceModule.renderWorkspace(root);
     } catch (error) {
-      if (attemptId !== attempt) return;
+      if (!isCurrent()) return;
       showStartup(
         error instanceof Error
           ? error.message
@@ -130,7 +142,7 @@ export async function resetApplicationSession(): Promise<void> {
   stopPerformanceMeasures = undefined;
   const [{ appQueryClient }, { resetGlobalEvents }, { resetApiConnection }] =
     await Promise.all([
-      import("@/app/providers"),
+      import("@/app/workspace-query-client"),
       import("@/shared/api/global-events"),
       import("@/shared/api/runtime"),
     ]);

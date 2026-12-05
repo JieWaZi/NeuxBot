@@ -1,7 +1,8 @@
+import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
 import { useWorkBoardDateBoundary } from "../model/use-work-board-date-boundary";
 import { useQuery } from "@tanstack/react-query";
 import { FolderSearch, ListTodo } from "lucide-react";
-import { Activity, useEffect, useRef, useState } from "react";
+import { Activity, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
@@ -57,7 +58,7 @@ const listParameters = [
 
 export function WorkBoardPage() {
   const { t } = useTranslation("workBoard");
-  const { state: navigationState } = useLocation();
+  const { state: navigationState, key: routeKey } = useLocation();
   const [params, setParams] = useSearchParams();
   const active = useVisibleScene();
   const tab =
@@ -77,7 +78,11 @@ export function WorkBoardPage() {
   const executorKind = params.get("executorKind") ?? "";
   const source = params.get("source") ?? "";
   const text = params.get("query") ?? "";
-  const [search, setSearch] = useState(text);
+  const pendingSearch = useRef<{ routeKey: string; text: string }>(null);
+  const currentSearch = () =>
+    pendingSearch.current?.routeKey === routeKey
+      ? pendingSearch.current.text
+      : text;
   const pageCursors = useRef(new Map<number, string>());
   // 旧交付视图的游标只适用于当时的结果范围。
   const requestedPage =
@@ -102,14 +107,10 @@ export function WorkBoardPage() {
       : mode === "awaiting_view"
         ? ["awaiting_view"]
         : states;
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSearch(text), 250);
-    return () => window.clearTimeout(timer);
-  }, [text]);
   const filters = {
     executorId: executorId || undefined,
     source: source || undefined,
-    query: search,
+    query: text,
   };
   const listOptions = workBoardListOptions({
     ...filters,
@@ -130,6 +131,7 @@ export function WorkBoardPage() {
   const list = useQuery({
     ...listOptions,
     enabled: active && showRecords && (mode !== "all" || dates.valid),
+    subscribed: active && showRecords,
   });
   useEffect(() => {
     const total = list.data?.totalSize;
@@ -171,7 +173,11 @@ export function WorkBoardPage() {
     setParams,
     showRecords,
   ]);
-  const summary = useQuery({ ...workBoardSummaryOptions, enabled: active });
+  const summary = useQuery({
+    ...workBoardSummaryOptions,
+    enabled: active,
+    subscribed: active,
+  });
   useWorkBoardDateBoundary(active, [
     workBoardKeys.summary,
     listOptions.queryKey,
@@ -201,7 +207,10 @@ export function WorkBoardPage() {
         next.delete("view");
         next.delete("cursor");
         next.delete("page");
-        for (const [key, value] of Object.entries(values)) {
+        for (const [key, value] of Object.entries({
+          query: currentSearch(),
+          ...values,
+        })) {
           if (value) next.set(key, value);
           else next.delete(key);
         }
@@ -232,7 +241,6 @@ export function WorkBoardPage() {
     );
   };
   const clearFilters = () => {
-    setSearch("");
     change({
       mode: "all",
       executorId: "",
@@ -355,6 +363,13 @@ export function WorkBoardPage() {
             setParams(
               (old) => {
                 const next = new URLSearchParams(old);
+                const search = currentSearch();
+                if (search !== text) {
+                  next.delete("page");
+                  next.delete("cursor");
+                  if (search) next.set("query", search);
+                  else next.delete("query");
+                }
                 next.set("tab", value);
                 return next;
               },
@@ -477,18 +492,28 @@ export function WorkBoardPage() {
                     }}
                   />
                 )}
-                <ResourcePageSearchField
-                  aria-label={t("search")}
-                  placeholder={t("search")}
+                <RouteSearchDraft
+                  active={active && showRecords}
                   value={text}
-                  onChange={(event) => change({ query: event.target.value })}
-                />
+                  routeKey={routeKey}
+                  onDraft={(text) => {
+                    pendingSearch.current = { routeKey, text };
+                  }}
+                  onCommit={(query) => change({ query })}
+                >
+                  {(input) => (
+                    <ResourcePageSearchField
+                      aria-label={t("search")}
+                      placeholder={t("search")}
+                      {...input}
+                    />
+                  )}
+                </RouteSearchDraft>
                 <MarkViewedDialog
                   active={active && showRecords}
                   visible={(summary.data?.awaitingViewWorkCount ?? 0) > 0}
                   filters={{
                     ...filters,
-                    query: text,
                     states:
                       mode === "all"
                         ? states.join(",") || undefined

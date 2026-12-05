@@ -40,7 +40,6 @@ export function useSubjectChatNavigation(
       }));
       closeRightPanel();
       navigate(mainConversationHref(target), {
-        flushSync: true,
         state: withChatPanelOwner(
           reading && !target.workChatId && !target.recordMessageId
             ? captureMainConversationOpenIntent(

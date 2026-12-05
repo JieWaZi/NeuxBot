@@ -106,7 +106,8 @@ export function RuntimeProgramRemoval({
             <Button
               size="settings"
               variant="danger"
-              disabled={remove.isPending || !installation?.canUninstall}
+              disabled={!installation?.canUninstall}
+              loading={remove.isPending}
               onClick={() => remove.mutate({ path: { runtimeId } })}
             >
               {t(remove.isPending ? "agents.removal.pending" : "common:delete")}

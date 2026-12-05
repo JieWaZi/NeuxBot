@@ -87,6 +87,7 @@ function renderControls(
   availableRuntimes = runtimes,
   activeChatId?: string,
   simplified = false,
+  projectScope?: "team",
 ) {
   return render(
     <MemoryRouter>
@@ -97,6 +98,7 @@ function renderControls(
             onChange={onChange}
             availableRuntimes={availableRuntimes}
             simplified={simplified}
+            projectScope={projectScope}
           />
         </TooltipProvider>
       </QueryClientProvider>
@@ -125,11 +127,13 @@ function Controls({
   onChange,
   availableRuntimes = runtimes,
   simplified,
+  projectScope,
 }: {
   activeChatId?: string;
   onChange: (patch: ChatExecutionSelectionPatch) => void;
   availableRuntimes?: typeof runtimes;
   simplified: boolean;
+  projectScope?: "team";
 }) {
   const [selection, setSelection] = useState({
     accountId: "system",
@@ -147,6 +151,7 @@ function Controls({
     selectedAccountId: selection.accountId,
     activeChatId,
     projects: [],
+    projectScope,
     runtimes: availableRuntimes,
     runtimeId: selection.runtimeId,
     selectedRuntime: selected,
@@ -174,6 +179,16 @@ function Controls({
     </>
   );
 }
+
+it("团队范围的项目菜单显示团队项目", async () => {
+  const user = userEvent.setup();
+  renderControls(vi.fn(), runtimes, undefined, false, "team");
+  await user.click(screen.getByRole("button", { name: "Work" }));
+  const projects = screen.getByRole("menuitem", { name: "项目" });
+  projects.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(await screen.findByText("团队项目")).toBeVisible();
+});
 
 it("将带可访问名称的权限和模型图标依次放在同一工具栏", async () => {
   const user = userEvent.setup();

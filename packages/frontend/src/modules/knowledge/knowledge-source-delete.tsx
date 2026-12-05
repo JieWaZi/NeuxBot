@@ -192,12 +192,8 @@ export function KnowledgeSourceDelete({
           </Button>
           <Button
             variant="danger"
-            disabled={
-              !preview.data ||
-              Boolean(preview.error) ||
-              blocked ||
-              deletion.isPending
-            }
+            disabled={!preview.data || Boolean(preview.error) || blocked}
+            loading={deletion.isPending}
             onClick={() => deletion.mutate()}
           >
             {t(deletion.isPending ? "deleting" : "delete")}

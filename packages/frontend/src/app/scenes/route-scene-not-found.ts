@@ -90,22 +90,19 @@ function routeSceneQueryKeys(href: string): QueryKey[] {
 export function useRouteSceneNotFound(tabs: readonly AppSceneTab[]) {
   const cache = useQueryClient().getQueryCache();
   const missingQueries = useMissingQueries();
-  return useMemo(
-    () =>
-      tabs
-        .map((tab) => {
-          const missing =
-            tab.kind === "route" &&
-            tab.href &&
-            routeSceneQueryKeys(tab.href).some((queryKey) =>
-              [...missingQueries].some((hash) => {
-                const query = cache.get(hash);
-                return query && matchQuery({ queryKey }, query);
-              }),
-            );
-          return missing ? "1" : "0";
-        })
-        .join(""),
-    [cache, missingQueries, tabs],
-  );
+  return useMemo(() => {
+    if (!missingQueries.size) return "0".repeat(tabs.length);
+    const missing = Array.from(missingQueries, (hash) => cache.get(hash));
+    return tabs
+      .map((tab) => {
+        const notFound =
+          tab.kind === "route" &&
+          tab.href &&
+          routeSceneQueryKeys(tab.href).some((queryKey) =>
+            missing.some((query) => query && matchQuery({ queryKey }, query)),
+          );
+        return notFound ? "1" : "0";
+      })
+      .join("");
+  }, [cache, missingQueries, tabs]);
 }

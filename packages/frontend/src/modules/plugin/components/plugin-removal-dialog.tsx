@@ -65,7 +65,7 @@ export function PluginRemovalDialog({
           </Button>
           <Button
             variant="danger"
-            disabled={pending}
+            loading={pending}
             onClick={() => {
               if (mode === "installation")
                 uninstall.mutate({

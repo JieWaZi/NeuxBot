@@ -62,16 +62,10 @@ export function graphNeighborhood(
   center = "",
   depth = 1,
   limit = 500,
+  neighbors = center ? graphAdjacency(graph) : undefined,
 ): KnowledgeGraph {
-  const neighbors = new Map(
-    graph.nodes.map((node) => [node.slug, new Set<string>()]),
-  );
-  for (const edge of graph.edges) {
-    neighbors.get(edge.source)?.add(edge.target);
-    neighbors.get(edge.target)?.add(edge.source);
-  }
   const selected = new Set<string>();
-  if (center && neighbors.has(center)) {
+  if (center && neighbors?.has(center)) {
     selected.add(center);
     let frontier = [center];
     for (let step = 0; step < depth; step++) {
@@ -124,8 +118,11 @@ export function graphAdjacency(graph: KnowledgeGraph) {
 }
 
 /** 迁自 WeKnora 的 isFrontierCandidate；索引页不参与批量展开。 */
-export function graphFrontier(graph: KnowledgeGraph, center: string) {
-  const adjacency = graphAdjacency(graph);
+export function graphFrontier(
+  graph: KnowledgeGraph,
+  center: string,
+  adjacency = graphAdjacency(graph),
+) {
   return graph.nodes
     .filter(
       (node) =>

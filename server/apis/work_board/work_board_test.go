@@ -112,7 +112,8 @@ func TestAttentionOperatorsKeepHistoryOutOfPageEnrichment(t *testing.T) {
 	}
 	t.Logf("bell over %d Chats: %d SQL in %s", conversations, len(trace.statements), time.Since(started))
 	for _, statement := range trace.statements {
-		if strings.Contains(statement, "chat_readable_messages") {
+		if strings.Contains(statement, "chat_readable_messages") &&
+			!strings.Contains(statement, "order_sequence = reading.latest_readable_sequence") {
 			t.Fatalf("bell enumerated unread message ranges: %s", statement)
 		}
 	}
@@ -121,7 +122,7 @@ func TestAttentionOperatorsKeepHistoryOutOfPageEnrichment(t *testing.T) {
 	started = time.Now()
 	out, err = callBoard(t, &ListWorkBoard{}, "?mode=awaiting_view&page=11&limit=5", nil, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("awaiting page: %v, slowest SQL (%s): %s", err, trace.slowest, trace.slowSQL)
 	}
 	page := out.(WorkBoardPage)
 	if page.TotalSize != conversations || page.UnreadMessageCount != conversations || len(page.AwaitingView) != 5 || page.AwaitingView[0].FirstUnreadMessageID != "answer" {
@@ -152,12 +153,15 @@ func TestAttentionOperatorsKeepHistoryOutOfPageEnrichment(t *testing.T) {
 	if err := db.Raw("EXPLAIN QUERY PLAN " + metricSQL).Scan(&plan).Error; err != nil {
 		t.Fatal(err)
 	}
+	var unreadRange, automaticSource, latestMessage bool
 	for _, row := range plan {
-		if strings.Contains(row.Detail, "SEARCH chat_readable_messages USING COVERING INDEX idx_chat_readable_order (chat_id=? AND order_sequence>?)") {
-			return
-		}
+		unreadRange = unreadRange || strings.Contains(row.Detail, "SEARCH chat_readable_messages USING COVERING INDEX idx_chat_readable_order (chat_id=? AND order_sequence>?)")
+		automaticSource = automaticSource || strings.Contains(row.Detail, "SEARCH automatic_runs USING INDEX idx_auto_run_chat_thread (chat_id=? AND thread_id=?)")
+		latestMessage = latestMessage || strings.Contains(row.Detail, "SEARCH chat_readable_messages USING INDEX idx_chat_readable_order (chat_id=? AND order_sequence=?)")
 	}
-	t.Fatalf("awaiting metrics did not seek the message range index: %+v", plan)
+	if !unreadRange || !automaticSource || !latestMessage {
+		t.Fatalf("awaiting metrics did not seek the reading and automatic source indexes: %+v", plan)
+	}
 }
 
 func TestWorkspaceAttentionStopsAfterFindingAction(t *testing.T) {

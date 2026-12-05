@@ -23,6 +23,9 @@ import {
 } from "./document-buffers";
 
 const storagePrefix = "bot.right-workbench.";
+const widthStorageKey = "bot.right-workbench-width";
+export const workbenchMinWidth = 240;
+export const workbenchDefaultWidth = 400;
 const tabSchema = z.object({
   id: z.string().min(1),
   kind: z.enum([
@@ -90,8 +93,6 @@ const stateSchema = z.object({
   layout: nodeSchema,
   focusedPaneId: z.string().min(1),
   fullscreen: z.boolean(),
-  width: z.number().finite().min(240),
-  customWidth: z.boolean(),
   side: z.enum(["left", "right"]).optional(),
 });
 const persistedSchema = z.object({ state: stateSchema });
@@ -185,9 +186,42 @@ function readState(scopeKey: string): WorkbenchState {
   }
 }
 
+function readWidth(): number {
+  try {
+    const raw = localStorage.getItem(widthStorageKey);
+    const width = raw === null ? NaN : Number(raw);
+    if (Number.isFinite(width) && width >= workbenchMinWidth) return width;
+  } catch {
+    // 本机存储不可用时仍可在当前窗口调整宽度。
+  }
+  return workbenchDefaultWidth;
+}
+
 export class WorkbenchStore {
   private readonly states = new Map<string, WorkbenchState>();
   private readonly listeners = new Map<string, Set<() => void>>();
+  private width = readWidth();
+  private readonly widthListeners = new Set<() => void>();
+
+  getWidth = (): number => this.width;
+
+  subscribeWidth = (listener: () => void): (() => void) => {
+    this.widthListeners.add(listener);
+    return () => this.widthListeners.delete(listener);
+  };
+
+  setWidth = (value: number): void => {
+    if (!Number.isFinite(value)) return;
+    const width = Math.max(workbenchMinWidth, value);
+    if (width === this.width) return;
+    this.width = width;
+    try {
+      localStorage.setItem(widthStorageKey, String(width));
+    } catch {
+      // 仍更新当前窗口的全局宽度。
+    }
+    for (const listener of this.widthListeners) listener();
+  };
 
   getSnapshot = (scopeKey: string): WorkbenchState => {
     let state = this.states.get(scopeKey);
@@ -226,8 +260,6 @@ export class WorkbenchStore {
             layout: state.layout,
             focusedPaneId: state.focusedPaneId,
             fullscreen: state.fullscreen,
-            width: state.width,
-            customWidth: state.customWidth,
             side: state.side,
           },
         }),
@@ -306,4 +338,15 @@ export function useWorkbench(scopeKey: string) {
     dispatch,
     bindToChat: (chatId: string) => store.bindScope(scopeKey, `chat:${chatId}`),
   };
+}
+
+export function useWorkbenchWidth() {
+  const store = useContext(WorkbenchContext);
+  if (!store) throw new Error("Right workbench provider is missing");
+  const width = useSyncExternalStore(
+    store.subscribeWidth,
+    store.getWidth,
+    () => workbenchDefaultWidth,
+  );
+  return { width, setWidth: store.setWidth };
 }

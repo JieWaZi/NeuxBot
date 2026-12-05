@@ -151,7 +151,7 @@ function mount(
       : [],
     ...overrides,
   };
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/resources/plugins/p1"]}>
         <RetainedScene>
@@ -165,6 +165,7 @@ function mount(
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, client };
 }
 it("uses the product prompt for a local plugin without an author example and carries its installed reference into a fresh draft", () => {
   mount(
@@ -268,13 +269,24 @@ it("uninstalled example offers installation but cannot create a draft until it h
   ).toBeNull();
 });
 it("opening and cancelling partner creation retains the example", async () => {
-  mount();
+  const { client } = mount();
   fireEvent.click(screen.getByRole("button", { name: "检查变更" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "伙伴一" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "继续填写草稿" })).toBeEnabled(),
+  );
+  const selectedPlugin = client.getQueryCache().find({
+    queryKey: ["example-plugin"],
+    exact: true,
+  });
+  expect(selectedPlugin?.getObserversCount()).toBe(1);
   fireEvent.click(screen.getByRole("button", { name: "创建伙伴" }));
   const cancel = await screen.findByRole("button", { name: "取消创建" });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(selectedPlugin?.getObserversCount()).toBe(0);
   fireEvent.click(cancel);
   expect(screen.getByRole("dialog")).toBeVisible();
+  expect(screen.getByRole("radio", { name: "伙伴一" })).toBeChecked();
   expect(screen.getAllByText("检查变更")).toHaveLength(2);
 });
 

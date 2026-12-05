@@ -3,6 +3,8 @@ package work_tickets
 import (
 	"cmp"
 	"context"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -58,6 +60,12 @@ type workTicketActivity struct {
 	Title string `json:"title"`
 	// 委派正文
 	Content string `json:"content,omitempty"`
+	// 伙伴回信标识
+	ReplyID string `json:"replyId,omitempty"`
+	// 伙伴回信时间
+	ReplyAt int64 `json:"replyAt,omitempty"`
+	// 伙伴回信正文
+	ReplyContent string `json:"replyContent,omitempty"`
 	// 工作状态
 	State string `json:"state"`
 	// 实际运行时
@@ -72,6 +80,13 @@ type workTicketActivity struct {
 	WorkConversationID string `json:"workConversationId,omitempty"`
 	// 受托工作
 	Received bool `json:"received"`
+}
+
+type activityTeamActor struct {
+	// teamID 是原交办所属团队。
+	teamID string
+	// wakerID 是工单实际负责的伙伴。
+	wakerID string
 }
 
 // Path 返回受权工单活动查询入口。
@@ -111,6 +126,19 @@ func (o *ListWorkTicketActivity) Output(ctx *gin.Context) (interface{}, error) {
 			}
 		}
 		var rows []models.WorkTicket
+		pageAnchors := o.RootMessageIDs
+		assignmentOrigins := make(map[string]string)
+		if o.TicketID == "" && len(pageAnchors) != 0 {
+			assignments, err := global.MainConversationControllerManager.DispatchAssignments(tx, conversationID, pageAnchors)
+			if err != nil {
+				return err
+			}
+			pageAnchors = append([]string(nil), pageAnchors...)
+			for _, assignment := range assignments {
+				assignmentOrigins[assignment.ID] = assignment.ReplyToMessageID
+				pageAnchors = append(pageAnchors, assignment.ID)
+			}
+		}
 		switch {
 		case o.Sidebar:
 			rows, err = store.SidebarActivityCandidates(tx, o.SubjectType, o.SubjectID)
@@ -118,7 +146,7 @@ func (o *ListWorkTicketActivity) Output(ctx *gin.Context) (interface{}, error) {
 				return err
 			}
 		case o.TicketID == "":
-			rows, err = store.ActivityCandidates(tx, conversationID, o.SubjectType, o.SubjectID, o.RootMessageIDs...)
+			rows, err = store.ActivityCandidates(tx, conversationID, o.SubjectType, o.SubjectID, pageAnchors...)
 			if err != nil {
 				return err
 			}
@@ -154,14 +182,28 @@ func (o *ListWorkTicketActivity) Output(ctx *gin.Context) (interface{}, error) {
 			}
 		}
 		out = make([]workTicketActivity, 0, len(rows))
+		replies := make(map[string]models.WorkTicket)
+		// 所有活动项共用本次读事务。下一次请求重新核对来源归属和团队资格。
+		ancestors := make(map[string]models.WorkTicket, len(rows))
+		for _, row := range rows {
+			ancestors[row.ID] = row
+		}
+		origins := make(map[string]models.MainConversation)
+		teamAccess := make(map[activityTeamActor]bool)
 		for _, row := range rows {
 			root, branch := row, row
 			senderWakerID := row.DelegatorWakerID
 			for depth := 0; root.ParentTicketID != "" && depth < 12; depth++ {
 				branch = root
-				root, err = store.Ticket(tx, root.ParentTicketID)
-				if err != nil {
-					return err
+				parentID := root.ParentTicketID
+				var known bool
+				root, known = ancestors[parentID]
+				if !known {
+					root, err = store.Ticket(tx, parentID)
+					if err != nil {
+						return err
+					}
+					ancestors[parentID] = root
 				}
 				if root.ID == "" {
 					break
@@ -178,15 +220,30 @@ func (o *ListWorkTicketActivity) Output(ctx *gin.Context) (interface{}, error) {
 			if input, ok := sourceInputs[branch.ParentExecutionID]; ok && input.TicketID == root.ID {
 				sourceMessageID = cmp.Or(input.MainReplyMessageID, input.MessageID)
 			}
+			if original := assignmentOrigins[sourceMessageID]; original != "" {
+				sourceMessageID = original
+			} else if o.TicketID != "" && row.ParentTicketID != "" {
+				anchor, found, err := global.MainConversationControllerManager.FindMessage(tx, root.OriginID, sourceMessageID)
+				if err != nil {
+					return err
+				}
+				if found && anchor.IsDispatchAssignment() {
+					sourceMessageID = anchor.ReplyToMessageID
+				}
+			}
 			if _, onPage := pageMessages[sourceMessageID]; pageMessages != nil && !onPage {
 				continue
 			}
-			if err := global.ValidateWorkTicketOrigin(tx, workticket.Address{Kind: root.OriginKind, ID: root.OriginID}); err != nil {
-				continue
-			}
-			source, err := global.MainConversationControllerManager.Get(tx, root.OriginID)
-			if err != nil {
-				return err
+			source, known := origins[root.OriginID]
+			if !known {
+				if err := global.ValidateWorkTicketOrigin(tx, workticket.Address{Kind: root.OriginKind, ID: root.OriginID}); err != nil {
+					continue
+				}
+				source, err = global.MainConversationControllerManager.Get(tx, root.OriginID)
+				if err != nil {
+					return err
+				}
+				origins[root.OriginID] = source
 			}
 			received := root.OriginID != conversationID
 			if o.Sidebar {
@@ -201,10 +258,16 @@ func (o *ListWorkTicketActivity) Output(ctx *gin.Context) (interface{}, error) {
 			}
 			canOpen := true
 			if row.ParentTicketID != "" && source.SubjectType == "team" {
-				canOpen, err = store.AuthorizesTeamDelegate(tx, source.SubjectID, row.OwnerWakerID)
-				if err != nil {
-					return err
+				actor := activityTeamActor{teamID: source.SubjectID, wakerID: row.OwnerWakerID}
+				allowed, cached := teamAccess[actor]
+				if !cached {
+					allowed, err = store.AuthorizesTeamDelegate(tx, actor.teamID, actor.wakerID)
+					if err != nil {
+						return err
+					}
+					teamAccess[actor] = allowed
 				}
+				canOpen = allowed
 				if received && !canOpen {
 					continue
 				}
@@ -230,45 +293,46 @@ func (o *ListWorkTicketActivity) Output(ctx *gin.Context) (interface{}, error) {
 			if canOpen {
 				view.WorkSubjectType, view.WorkSubjectID = row.OwnerKind, row.OwnerID
 				chat, chatErr := global.ChatControllerManager.Get(tx, row.WorkChatID)
-				if chatErr == nil && chat.WakerID == row.OwnerWakerID && global.MainConversationService.AuthorizeWorkActor(tx, chat) == nil {
-					work, err := global.MainConversationControllerManager.Work(tx, row.WorkChatID)
-					if err != nil {
-						return err
-					}
-					if received && !o.Sidebar {
-						receivedInConversation = work.ConversationID == conversationID
-					}
-					workOwner, err := global.MainConversationControllerManager.Get(tx, work.ConversationID)
-					if err != nil {
-						return err
-					}
-					view.WorkChatID, view.WorkSubjectType, view.WorkSubjectID = row.WorkChatID, workOwner.SubjectType, workOwner.SubjectID
-					view.WorkConversationID = workOwner.ScopeID
-					if o.TicketID != "" && row.ParentTicketID != "" {
-						view.Content = row.DelegationContent
-					}
-					if view.Title == "" {
-						view.Title = activityTitle(chat.Title)
-					}
-					view.RuntimeID = chat.LastRuntimeID
-					if row.Status == constants.WorkTicketStatusActive && chat.ActiveExecutionID == row.CurrentExecutionID && row.CurrentExecutionID != "" {
-						switch {
-						case chat.WaitingApproval:
-							view.State = "waiting_approval"
-						case chat.WaitingElicitation:
-							view.State = "waiting_input"
-						default:
-							view.State = string(constants.ExecutionStatusPending)
-							activeExecutions[row.ID] = chat.ActiveExecutionID
+				if chatErr == nil && chat.WakerID == row.OwnerWakerID {
+					if work, workOwner, err := global.MainConversationService.AuthorizeWorkActorSource(tx, chat); err == nil {
+						if received && !o.Sidebar {
+							receivedInConversation = work.ConversationID == conversationID
+						}
+						view.WorkChatID, view.WorkSubjectType, view.WorkSubjectID = row.WorkChatID, workOwner.SubjectType, workOwner.SubjectID
+						view.WorkConversationID = workOwner.ScopeID
+						if o.TicketID != "" && row.ParentTicketID != "" {
+							view.Content = row.DelegationContent
+						}
+						if view.Title == "" {
+							view.Title = activityTitle(chat.Title)
+						}
+						view.RuntimeID = chat.LastRuntimeID
+						if row.Status == constants.WorkTicketStatusActive && chat.ActiveExecutionID == row.CurrentExecutionID && row.CurrentExecutionID != "" {
+							switch {
+							case chat.WaitingApproval:
+								view.State = "waiting_approval"
+							case chat.WaitingElicitation:
+								view.State = "waiting_input"
+							default:
+								view.State = string(constants.ExecutionStatusPending)
+								activeExecutions[row.ID] = chat.ActiveExecutionID
+							}
 						}
 					}
 				}
 			}
 			if receivedInConversation {
+				// 普通伙伴只看自己发出的直接请求和获准打开的收件来源。
+				if !received && !o.Sidebar && source.SubjectType == "waker" &&
+					branch.ID == row.ID && row.ParentTicketID != "" && senderWakerID == source.SubjectID &&
+					row.OwnerKind == "waker" && row.OwnerWakerID != senderWakerID && view.WorkChatID != "" &&
+					row.Status == constants.WorkTicketStatusCompleted && row.CurrentExecutionID != "" {
+					replies[row.CurrentExecutionID] = row
+				}
 				out = append(out, view)
 			}
 		}
-		return nil
+		return attachPartnerReplies(tx, store, out, replies, o.TicketID != "")
 	})
 	if err != nil {
 		return nil, ginx.WithStack(err)
@@ -296,6 +360,36 @@ func (o *ListWorkTicketActivity) Output(ctx *gin.Context) (interface{}, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].TicketID < out[j].TicketID })
 	return out, nil
+}
+
+// attachPartnerReplies 只投影已送达的完成回信，完整正文按单条活动的授权读取。
+func attachPartnerReplies(ctx context.Context, store controllers.WorkTicketStore, activity []workTicketActivity, tickets map[string]models.WorkTicket, detail bool) error {
+	if len(tickets) == 0 {
+		return nil
+	}
+	executions := slices.Sorted(maps.Keys(tickets))
+	replies := make(map[string]models.WorkTicketReport, len(tickets))
+	for batch := range slices.Chunk(executions, 100) {
+		reports, err := store.DelegationTurnReports(ctx, batch, []constants.WorkTicketStatus{constants.WorkTicketStatusCompleted}, "", len(batch)+1)
+		if err != nil {
+			return err
+		}
+		for _, report := range reports {
+			if ticket := tickets[report.ExecutionID]; ticket.ID == report.TicketID {
+				replies[ticket.ID] = report
+			}
+		}
+	}
+	for i := range activity {
+		view := &activity[i]
+		if report := replies[view.TicketID]; report.ID != "" {
+			view.ReplyID, view.ReplyAt = report.ID, tickets[report.ExecutionID].UpdatedAt
+			if detail {
+				view.ReplyContent = report.Content
+			}
+		}
+	}
+	return nil
 }
 
 func (o *ListWorkTicketActivity) readConversationID(ctx context.Context) (string, error) {

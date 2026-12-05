@@ -13,55 +13,56 @@ export function MarkViewedDialog({
   active,
   visible,
   filters,
+  confirm = true,
 }: {
   active: boolean;
   visible: boolean;
-  filters: Parameters<typeof prepareViewingOperation>[0];
+  filters?: Parameters<typeof prepareViewingOperation>[0];
+  confirm?: boolean;
 }) {
   const { t } = useTranslation("workBoard");
   const request = useRef<AbortController>(undefined);
   const [operation, setOperation] = useState<ViewingOperation>();
-  const [preparing, setPreparing] = useState(false);
-  const [applying, setApplying] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   useEffect(() => () => request.current?.abort(), [active]);
   const dismiss: ComponentProps<typeof Dialog>["onOpenChange"] = (open) => {
     if (open) return;
     request.current?.abort();
-    setPreparing(false);
-    setApplying(false);
+    setBusy(false);
     setOperation(undefined);
     setError(undefined);
   };
-  const prepare = async () => {
+  const submit = async (frozen?: ViewingOperation) => {
     const controller = new AbortController();
     request.current = controller;
-    setPreparing(true);
+    setBusy(true);
     setError(undefined);
+    let progress = frozen;
     try {
-      const captured = await prepareViewingOperation(
-        filters,
-        controller.signal,
-      );
-      if (!controller.signal.aborted) setOperation(captured);
+      const captured =
+        frozen ??
+        (await prepareViewingOperation(filters ?? {}, controller.signal));
+      if (controller.signal.aborted) return;
+      if (confirm && !frozen) {
+        setOperation(captured);
+        return;
+      }
+      progress = captured;
+      await applyViewingOperation(captured, controller.signal, (next) => {
+        progress = next;
+        if (frozen && !controller.signal.aborted) setOperation(next);
+      });
+      if (controller.signal.aborted) return;
+      if (!frozen && (progress.skippedConflict || progress.skippedDeleted))
+        setOperation(progress);
     } catch (error) {
-      if (!controller.signal.aborted) setError(error);
+      if (!controller.signal.aborted) {
+        setOperation(progress);
+        setError(error);
+      }
     } finally {
-      if (request.current === controller) setPreparing(false);
-    }
-  };
-  const apply = async () => {
-    if (!operation) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setApplying(true);
-    setError(undefined);
-    try {
-      await applyViewingOperation(operation, controller.signal, setOperation);
-    } catch (error) {
-      if (!controller.signal.aborted) setError(error);
-    } finally {
-      if (request.current === controller) setApplying(false);
+      if (request.current === controller) setBusy(false);
     }
   };
   const complete =
@@ -72,11 +73,11 @@ export function MarkViewedDialog({
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => void prepare()}
-          disabled={preparing}
-          aria-busy={preparing}
+          onClick={() => void submit()}
+          disabled={busy}
+          aria-busy={busy}
         >
-          {t("markAllViewed")}
+          {t(confirm ? "markAllViewed" : "markAllRead")}
         </Button>
       ) : null}
       {!operation && error ? (
@@ -111,18 +112,8 @@ export function MarkViewedDialog({
               {t(complete ? "close" : "cancel")}
             </Button>
             {complete ? null : (
-              <Button
-                disabled={applying}
-                aria-busy={applying}
-                onClick={() => void apply()}
-              >
-                {t(
-                  applying
-                    ? "markingViewed"
-                    : error
-                      ? "retry"
-                      : "markAllViewed",
-                )}
+              <Button loading={busy} onClick={() => void submit(operation)}>
+                {t(busy ? "markingViewed" : error ? "retry" : "markAllViewed")}
               </Button>
             )}
           </DialogFooter>

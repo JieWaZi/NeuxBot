@@ -603,7 +603,8 @@ function WorkspaceDirectoryRow({
               {t("workspace.cancelDelete")}
             </Button>
             <Button
-              disabled={renaming || !nextName}
+              disabled={!nextName}
+              loading={renaming}
               onClick={() => void renameDirectory()}
             >
               {t("workspace.renameDirectory")}
@@ -850,7 +851,8 @@ function WorkspaceFileButton({
               {t("workspace.cancelDelete")}
             </Button>
             <Button
-              disabled={renaming || !nextName}
+              disabled={!nextName}
+              loading={renaming}
               onClick={() => void renameFile()}
             >
               {t("workspace.renameFile")}

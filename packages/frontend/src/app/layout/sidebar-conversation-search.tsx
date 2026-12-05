@@ -298,7 +298,7 @@ function SearchBody({
               ownerName(owner)?.trim() ||
               t(
                 owner.kind === "waker"
-                  ? "partnerNavigation.bot"
+                  ? "partnerNavigation.partner"
                   : "partnerNavigation.team",
               );
             const members =

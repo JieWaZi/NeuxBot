@@ -1,10 +1,18 @@
-import { type Dispatch, type ReactNode, type SetStateAction } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 import {
   Navigate,
   parsePath,
   Outlet,
   Route,
-  Routes,
+  createRoutesFromElements,
+  useRoutes,
   useParams,
   useLocation,
   useSearchParams,
@@ -70,14 +78,30 @@ export type AppRouteSceneProps = {
   outletContext: AppRouteOutletContext;
 };
 
-function RouteSceneOutlet({ context }: { context: AppRouteOutletContext }) {
+const SceneOutletContext = createContext<AppRouteOutletContext | null>(null);
+const CurrentRouteKeyContext = createContext<string | null>(null);
+
+function RouteSceneOutlet() {
+  return <Outlet context={useContext(SceneOutletContext)} />;
+}
+
+function ConversationRoute() {
+  const current = useContext(CurrentRouteKeyContext) !== null;
+  const { pathname, search } = useLocation();
+  const defaultConversation =
+    (pathname === "/" || pathname === "/chat") &&
+    !new URLSearchParams(search).get("draftId");
+  return defaultConversation ? (
+    <MainConversationEntry current={current} />
+  ) : (
+    <ChatEntryPage routeCurrent={current} />
+  );
+}
+
+function MainConversationRoute() {
+  const historyEntryKey = useContext(CurrentRouteKeyContext);
   return (
-    <Outlet
-      context={{
-        ...context,
-        renderPartnerSettings: PartnerSettingsPanel,
-      }}
-    />
+    <MainConversationPage historyEntryKey={historyEntryKey ?? undefined} />
   );
 }
 
@@ -92,7 +116,15 @@ function UsageScene() {
       onSearchChange={setSearch}
       wakerOptions={
         wakers.data?.resources?.flatMap((waker) =>
-          waker.id ? [{ value: waker.id, label: waker.name || waker.id }] : [],
+          waker.id
+            ? [
+                {
+                  value: waker.id,
+                  label: waker.name || waker.id,
+                  avatar: waker.avatar,
+                },
+              ]
+            : [],
         ) ?? []
       }
     />
@@ -116,17 +148,141 @@ function LegacyAutomaticTaskRoute() {
   );
 }
 
+// 所有保留页签共用路由表，地址变化时只匹配目标路径。
+const sceneRoutes = createRoutesFromElements(
+  <Route element={<RouteSceneOutlet />}>
+    <Route element={<ConversationRoute />}>
+      <Route index element={<></>} />
+      <Route path="chat" element={<></>} />
+      <Route path="chats/:chatId" element={<></>} />
+    </Route>
+    <Route path={mainConversationPath} element={<MainConversationRoute />} />
+    <Route path="resources" element={<ResourcesPage />} />
+    <Route path="knowledge" element={<KnowledgeScene />} />
+    <Route path="knowledge/:libraryId" element={<KnowledgeScene />} />
+    <Route
+      path="resources/plugins/catalog/:catalogKey"
+      element={<PluginCatalogDetailPage />}
+    />
+    <Route
+      path="resources/plugins/catalog/:catalogKey/skills/:skillKey"
+      element={<PluginSkillDetailPage />}
+    />
+    <Route path="resources/plugins/:pluginId" element={<PluginDetailPage />} />
+    <Route
+      path="resources/plugins/:pluginId/connectors/:connectorKey"
+      element={<PluginConnectorDetailPage />}
+    />
+    <Route
+      path="wakers/:wakerId/plugins/:pluginId/connectors/:connectorKey"
+      element={<PluginConnectorDetailPage />}
+    />
+    <Route
+      path="resources/plugins/catalog/:catalogKey/connectors/:connectorKey"
+      element={<PluginConnectorDetailPage />}
+    />
+    <Route path="resources/connectors/new" element={<ConnectorAddPage />} />
+    <Route
+      path="wakers/:wakerId/resources/connectors/new"
+      element={<ConnectorAddPage />}
+    />
+    <Route
+      path="wakers/:wakerId/connectors/new"
+      element={<ConnectorAddPage />}
+    />
+    <Route path="resources/skills/new" element={<SkillAddPage />} />
+    <Route
+      path="wakers/:wakerId/resources/skills/new"
+      element={<SkillAddPage />}
+    />
+    <Route path="wakers/:wakerId/skills/new" element={<SkillAddPage />} />
+    <Route path="resources/skills/:skillId" element={<SkillDetailPage />} />
+    <Route
+      path="resources/plugins/:pluginId/skills/:skillKey"
+      element={<PluginSkillDetailPage />}
+    />
+    <Route
+      path="resources/connectors/:connectorId"
+      element={<ConnectorDetailPage />}
+    />
+    <Route path="wakers/:wakerId/resources" element={<ResourcesPage />} />
+    <Route
+      path="wakers/:wakerId/plugins/:pluginId"
+      element={<PluginDetailPage />}
+    />
+    <Route
+      path="wakers/:wakerId/plugins/:pluginId/skills/:skillKey"
+      element={<PluginSkillDetailPage />}
+    />
+    <Route path="usage" element={<UsageScene />} />
+    <Route path="work-board" element={<WorkBoardPage />} />
+    <Route path="wakers" element={<PartnerManagementPage />} />
+    <Route path="wakers/new" element={<WakerCreatePage />} />
+    <Route path="wakers/:wakerId" element={<WakerDetailPage />} />
+    <Route path="workflows" element={<WorkflowListPage />} />
+    <Route path="workflows/:workflowId" element={<WorkflowDetailPage />}>
+      <Route index element={<></>} />
+      <Route path="runs/:runId" element={<></>} />
+    </Route>
+    <Route path="automatic-tasks" element={<AutomaticTaskListPage />} />
+    <Route
+      path="automatic-tasks/:taskId"
+      element={<AutomaticTaskDetailPage />}
+    />
+    <Route
+      path="wakers/:wakerId/automatic-tasks"
+      element={<LegacyAutomaticTaskRoute />}
+    />
+    <Route
+      path="wakers/:wakerId/automatic-tasks/:taskId"
+      element={<LegacyAutomaticTaskRoute />}
+    />
+    <Route path="wakers/:wakerId/projects" element={<ProjectListPage />} />
+    <Route
+      path="wakers/:wakerId/projects/:projectId"
+      element={<ProjectDetailPage />}
+    />
+    <Route path="wakers/:wakerId/memory" element={<WakerMemoryPage />} />
+    <Route path="wakers/:wakerId/skills" element={<WakerSkillsPage />} />
+    <Route
+      path="wakers/:wakerId/skills/:skillId"
+      element={<SkillDetailPage />}
+    />
+    <Route
+      path="wakers/:wakerId/connectors"
+      element={<WakerConnectorsPage />}
+    />
+    <Route
+      path="wakers/:wakerId/connectors/:connectorId"
+      element={<ConnectorDetailPage />}
+    />
+    <Route path="teams" element={<PartnerManagementPage />} />
+    <Route path="teams/:channelId" element={<TeamThreadPage />}>
+      <Route index element={<></>} />
+      <Route path="threads/:threadId" element={<></>} />
+    </Route>
+    <Route path="*" element={<Navigate to="/" replace />} />
+  </Route>,
+);
+
 /** 页面随工作台初始化就绪，重型编辑器、文件预览与弹窗在内容区按需加载。 */
 export function AppRouteScene({
   location,
   locationState,
   outletContext,
 }: AppRouteSceneProps) {
-  // Routes 内读取的是保留页签的地址，这里仍能核对前台 Router。
   const currentLocation = useLocation();
   const routeCurrent =
     location === `${currentLocation.pathname}${currentLocation.search}`;
-  const parsed = parsePath(location);
+  const parsed = useMemo(
+    () => ({ ...parsePath(location), state: locationState }),
+    [location, locationState],
+  );
+  const matched = useRoutes(sceneRoutes, parsed);
+  const context = useMemo(
+    () => ({ ...outletContext, renderPartnerSettings: PartnerSettingsPanel }),
+    [outletContext],
+  );
   const partnerSettingsHref = legacyPartnerSettingsHref(
     parsed.pathname ?? "",
     parsed.search ?? "",
@@ -136,135 +292,13 @@ export function AppRouteScene({
       <Navigate replace to={partnerSettingsHref} state={locationState} />
     ) : null;
   }
-  const defaultConversation =
-    (parsed.pathname === "/" || parsed.pathname === "/chat") &&
-    !new URLSearchParams(parsed.search).get("draftId");
   return (
-    <Routes location={{ ...parsed, state: locationState }}>
-      <Route element={<RouteSceneOutlet context={outletContext} />}>
-        <Route
-          element={
-            defaultConversation ? (
-              <MainConversationEntry current={routeCurrent} />
-            ) : (
-              <ChatEntryPage routeCurrent={routeCurrent} />
-            )
-          }
-        >
-          <Route index element={<></>} />
-          <Route path="chat" element={<></>} />
-          <Route path="chats/:chatId" element={<></>} />
-        </Route>
-        <Route path={mainConversationPath} element={<MainConversationPage />} />
-        <Route path="resources" element={<ResourcesPage />} />
-        <Route path="knowledge" element={<KnowledgeScene />} />
-        <Route path="knowledge/:libraryId" element={<KnowledgeScene />} />
-        <Route
-          path="resources/plugins/catalog/:catalogKey"
-          element={<PluginCatalogDetailPage />}
-        />
-        <Route
-          path="resources/plugins/catalog/:catalogKey/skills/:skillKey"
-          element={<PluginSkillDetailPage />}
-        />
-        <Route
-          path="resources/plugins/:pluginId"
-          element={<PluginDetailPage />}
-        />
-        <Route
-          path="resources/plugins/:pluginId/connectors/:connectorKey"
-          element={<PluginConnectorDetailPage />}
-        />
-        <Route
-          path="wakers/:wakerId/plugins/:pluginId/connectors/:connectorKey"
-          element={<PluginConnectorDetailPage />}
-        />
-        <Route
-          path="resources/plugins/catalog/:catalogKey/connectors/:connectorKey"
-          element={<PluginConnectorDetailPage />}
-        />
-        <Route path="resources/connectors/new" element={<ConnectorAddPage />} />
-        <Route
-          path="wakers/:wakerId/resources/connectors/new"
-          element={<ConnectorAddPage />}
-        />
-        <Route
-          path="wakers/:wakerId/connectors/new"
-          element={<ConnectorAddPage />}
-        />
-        <Route path="resources/skills/new" element={<SkillAddPage />} />
-        <Route
-          path="wakers/:wakerId/resources/skills/new"
-          element={<SkillAddPage />}
-        />
-        <Route path="wakers/:wakerId/skills/new" element={<SkillAddPage />} />
-        <Route path="resources/skills/:skillId" element={<SkillDetailPage />} />
-        <Route
-          path="resources/plugins/:pluginId/skills/:skillKey"
-          element={<PluginSkillDetailPage />}
-        />
-        <Route
-          path="resources/connectors/:connectorId"
-          element={<ConnectorDetailPage />}
-        />
-        <Route path="wakers/:wakerId/resources" element={<ResourcesPage />} />
-        <Route
-          path="wakers/:wakerId/plugins/:pluginId"
-          element={<PluginDetailPage />}
-        />
-        <Route
-          path="wakers/:wakerId/plugins/:pluginId/skills/:skillKey"
-          element={<PluginSkillDetailPage />}
-        />
-        <Route path="usage" element={<UsageScene />} />
-        <Route path="work-board" element={<WorkBoardPage />} />
-        <Route path="wakers" element={<PartnerManagementPage />} />
-        <Route path="wakers/new" element={<WakerCreatePage />} />
-        <Route path="wakers/:wakerId" element={<WakerDetailPage />} />
-        <Route path="workflows" element={<WorkflowListPage />} />
-        <Route path="workflows/:workflowId" element={<WorkflowDetailPage />}>
-          <Route index element={<></>} />
-          <Route path="runs/:runId" element={<></>} />
-        </Route>
-        <Route path="automatic-tasks" element={<AutomaticTaskListPage />} />
-        <Route
-          path="automatic-tasks/:taskId"
-          element={<AutomaticTaskDetailPage />}
-        />
-        <Route
-          path="wakers/:wakerId/automatic-tasks"
-          element={<LegacyAutomaticTaskRoute />}
-        />
-        <Route
-          path="wakers/:wakerId/automatic-tasks/:taskId"
-          element={<LegacyAutomaticTaskRoute />}
-        />
-        <Route path="wakers/:wakerId/projects" element={<ProjectListPage />} />
-        <Route
-          path="wakers/:wakerId/projects/:projectId"
-          element={<ProjectDetailPage />}
-        />
-        <Route path="wakers/:wakerId/memory" element={<WakerMemoryPage />} />
-        <Route path="wakers/:wakerId/skills" element={<WakerSkillsPage />} />
-        <Route
-          path="wakers/:wakerId/skills/:skillId"
-          element={<SkillDetailPage />}
-        />
-        <Route
-          path="wakers/:wakerId/connectors"
-          element={<WakerConnectorsPage />}
-        />
-        <Route
-          path="wakers/:wakerId/connectors/:connectorId"
-          element={<ConnectorDetailPage />}
-        />
-        <Route path="teams" element={<PartnerManagementPage />} />
-        <Route path="teams/:channelId" element={<TeamThreadPage />}>
-          <Route index element={<></>} />
-          <Route path="threads/:threadId" element={<></>} />
-        </Route>
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+    <CurrentRouteKeyContext.Provider
+      value={routeCurrent ? currentLocation.key : null}
+    >
+      <SceneOutletContext.Provider value={context}>
+        {matched}
+      </SceneOutletContext.Provider>
+    </CurrentRouteKeyContext.Provider>
   );
 }

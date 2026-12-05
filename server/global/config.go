@@ -493,7 +493,7 @@ func loadMemory(ctx context.Context, configuration *Configuration) error {
 	MemoryService = service
 	if err := MemoryService.CleanupOrphanPartners(
 		ctx,
-		memory.NewPartnerExistsResolver(WakerControllerManager),
+		memory.NewOwnerExistsResolver(WakerControllerManager, ChannelControllerManager),
 	); err != nil {
 		logx.Warnf("clean up orphaned memories: error=%v", err)
 	}
@@ -809,6 +809,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 			}
 			return ScheduleService.AgentReportBinding(ctx, chat, executionID, runID)
 		},
+		TeamMemoryBindings: bindTeamMemory,
 		AgentBindings: func(chat models.Chat, executionID string, roots []string, automaticRunID, imReplyLinkID string) []capability.Binding {
 			var bindings []capability.Binding
 			if MemoryService != nil {

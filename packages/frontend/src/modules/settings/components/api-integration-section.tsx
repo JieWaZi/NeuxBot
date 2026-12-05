@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { deleteIntegrationKey } from "@/shared/api/integration-service";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsIntegrationKey as APIKey } from "@/shared/api/generated/types.gen";
@@ -17,7 +17,11 @@ import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { Pagination } from "@/shared/ui/pagination";
 import { StatusPill } from "@/shared/ui/status-pill";
 import { Skeleton } from "@/shared/ui/skeleton";
-import { apiKeysOptions, apiKeysQueryKey } from "../api/integration-queries";
+import {
+  apiKeysOptions,
+  apiKeysQueryKey,
+  type IntegrationServiceRead,
+} from "../api/integration-queries";
 import { SettingsContentShell, SettingsGroup } from "./settings-section-layout";
 import { APIServiceSettings } from "./api-service-settings";
 
@@ -68,7 +72,7 @@ function APIKeyDeleteDialog({
           </Button>
           <Button
             variant="danger"
-            disabled={deletion.isPending}
+            loading={deletion.isPending}
             onClick={() => deletion.mutate()}
           >
             {t("confirmDelete")}
@@ -79,7 +83,9 @@ function APIKeyDeleteDialog({
   );
 }
 
-export function APIIntegrationSection() {
+export function APIIntegrationSection({
+  service,
+}: { service?: IntegrationServiceRead } = {}) {
   const t = useIntegrationCopy();
   const [params, setParams] = useSearchParams();
   const page = Math.max(1, Number(params.get("keysPage")) || 1);
@@ -93,13 +99,16 @@ export function APIIntegrationSection() {
     action: "edit" | "delete" | "create";
     entry?: APIKey;
   }>();
+  const formatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }),
+    [],
+  );
   const date = (value: number | undefined) =>
-    value
-      ? new Intl.DateTimeFormat(undefined, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        }).format(value)
-      : "";
+    value ? formatter.format(value) : "";
   function pagination(patch: Record<string, string>) {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(patch)) next.set(key, value);
@@ -107,7 +116,7 @@ export function APIIntegrationSection() {
   }
   return (
     <SettingsContentShell showHeader={false}>
-      <APIServiceSettings />
+      <APIServiceSettings service={service} />
       <SettingsGroup
         title={t("keys")}
         trailing={

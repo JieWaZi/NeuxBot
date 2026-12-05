@@ -2,7 +2,28 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useId, useState } from "react";
 import { expect, it, vi } from "vitest";
-import { ResourcePageFooter, ResourcePageSurface } from "./resource-page";
+import {
+  PageAction,
+  ResourcePageFooter,
+  ResourcePageSurface,
+} from "./resource-page";
+
+it("keeps the action label and link when a slotted page action starts loading", () => {
+  const view = (loading: boolean) => (
+    <PageAction asChild intent="primary" label="开始会话" loading={loading}>
+      <a href="#chat" />
+    </PageAction>
+  );
+  const { rerender } = render(view(false));
+  const link = screen.getByRole("link", { name: "开始会话" });
+  expect(link).toHaveTextContent("开始会话");
+  rerender(view(true));
+  expect(screen.getByRole("link", { name: "开始会话" })).toBe(link);
+  expect(link).toHaveTextContent("开始会话");
+  expect(
+    link.querySelector('[data-slot="button-spinner"]'),
+  ).toBeInTheDocument();
+});
 
 it("keeps footer drafts and submissions within their own page pane", async () => {
   const user = userEvent.setup();

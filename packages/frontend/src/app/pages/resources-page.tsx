@@ -1,7 +1,7 @@
 import { PartnerPicker, WakerDetailLayout } from "@/modules/waker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Package, Sparkles, Cable, Plus } from "lucide-react";
-import { useState, type ChangeEvent } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useLocation,
@@ -23,6 +23,8 @@ import {
   ResourcePageHeader,
 } from "@/shared/ui/resource-page";
 import { SearchField } from "@/shared/ui/search-field";
+import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { SceneBreadcrumbs } from "@/shared/ui/scene-breadcrumbs";
 import { StatusNotice } from "@/shared/ui/status-notice";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
@@ -57,6 +59,7 @@ function ResourcesContent({ wakerId }: { wakerId: string }) {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const active = useRouteSceneActive();
   const category = resourceCategoryFromParams(params, wakerId);
   const search = params.get("search") ?? "";
   const skillCategory = params.get("skillCategory");
@@ -88,11 +91,11 @@ function ResourcesContent({ wakerId }: { wakerId: string }) {
     return `${location.pathname}?${next}`;
   };
   const [installation, setInstallation] = useState<Installation | null>(null);
-  const setParam = (key: string, value: string) =>
+  const commitSearch = (value: string) =>
     setParams((current) => {
       const next = new URLSearchParams(current);
-      if (value) next.set(key, value);
-      else next.delete(key);
+      if (value) next.set("search", value);
+      else next.delete("search");
       next.delete("page");
       next.delete("componentPage");
       next.delete("source");
@@ -109,15 +112,24 @@ function ResourcesContent({ wakerId }: { wakerId: string }) {
         : category === "connectors"
           ? t("connector:search")
           : t("workflow:search");
-  const searchProps = {
-    value: search,
-    "aria-label": searchLabel,
-    placeholder: searchLabel,
-    onChange: (event: ChangeEvent<HTMLInputElement>) =>
-      setParam("search", event.target.value),
-  };
   const searchField = (
-    <SearchField appearance="catalog" size="md" width="full" {...searchProps} />
+    <RouteSearchDraft
+      active={active}
+      routeKey={location.key}
+      value={search}
+      onCommit={commitSearch}
+    >
+      {(input) => (
+        <SearchField
+          appearance="catalog"
+          size="md"
+          width="full"
+          aria-label={searchLabel}
+          placeholder={searchLabel}
+          {...input}
+        />
+      )}
+    </RouteSearchDraft>
   );
   const addResourceAction = (kind: "skills" | "connectors") => (
     <Button
@@ -458,7 +470,11 @@ function IndependentInstallDialog({
             {t(done ? "close" : "cancel")}
           </Button>
           {!done && (
-            <Button disabled={!canInstall} onClick={() => void install()}>
+            <Button
+              disabled={!canInstall}
+              loading={pending}
+              onClick={() => void install()}
+            >
               {t("install")}
             </Button>
           )}

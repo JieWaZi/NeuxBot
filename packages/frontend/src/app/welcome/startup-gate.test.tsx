@@ -173,6 +173,12 @@ it("首次探测时即可选择 CLI，各项保留检测中状态直到自身完
   expect(
     screen.getByRole("button", { name: "Grok Build" }),
   ).toHaveAccessibleDescription("正在检测…");
+  expect(
+    client
+      .getQueryCache()
+      .find({ queryKey: ["runtimes"] })
+      ?.getObserversCount(),
+  ).toBe(1);
   act(() => client.setQueryData(["runtimes"], missing));
   expect(
     await screen.findByRole("heading", { name: "设置智能体" }),
@@ -210,6 +216,12 @@ it("已有安装证据时自动进入，后续后台变化不抢走工作区", a
   });
   const client = mount();
   expect(await screen.findByText("工作区")).toBeVisible();
+  expect(
+    client
+      .getQueryCache()
+      .find({ queryKey: ["runtimes"] })
+      ?.getObserversCount(),
+  ).toBe(0);
   act(() => client.setQueryData(["runtimes"], missing));
   expect(screen.getByText("工作区")).toBeVisible();
   expect(api.refresh).not.toHaveBeenCalled();

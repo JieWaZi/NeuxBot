@@ -36,9 +36,6 @@ vi.mock("@/modules/skill/pages/skill-add-page", () => ({
 vi.mock("@/modules/skill/pages/skill-detail-page", () => ({
   SkillDetailPage: () => <div>技能详情已就绪</div>,
 }));
-vi.mock("@/modules/memory/pages/waker-memory-page", () => ({
-  WakerMemoryPage: () => <div>记忆页面已就绪</div>,
-}));
 vi.mock("./pages/resources-page", () => ({
   ResourcesPage: () => <div>资源库已就绪</div>,
 }));
@@ -91,6 +88,7 @@ describe("公共路由加载", () => {
     workflowPageMounts.current = 0;
     const { rerender } = render(routeScene("/workflows/flow-1"));
     await screen.findByText("工作流定义已就绪");
+    await waitFor(() => expect(workflowPageMounts.current).toBe(1));
     const initial = workflowPageMounts.current;
     rerender(routeScene("/workflows/flow-1/runs/run-1?result=1"));
     await screen.findByText("工作流运行已就绪");
@@ -103,14 +101,17 @@ describe("公共路由加载", () => {
     ["/workflows/new", "工作流定义已就绪"],
     ["/workflows/workflow-1", "工作流定义已就绪"],
     ["/workflows/workflow-1/runs/run-1", "工作流运行已就绪"],
-  ])("工作流入口 %s 首次渲染立即挂载页面", async (location, readyText) => {
-    render(routeScene(location));
+  ])(
+    "工作流入口 %s 使用局部加载边界并显示正文",
+    async (location, readyText) => {
+      render(routeScene(location));
 
-    expect(screen.getByText(readyText)).toBeVisible();
-    expect(
-      screen.queryByRole("status", { name: "正在载入页面" }),
-    ).not.toBeInTheDocument();
-  });
+      expect(
+        screen.queryByRole("status", { name: "正在载入页面" }),
+      ).not.toBeInTheDocument();
+      expect(await screen.findByText(readyText)).toBeVisible();
+    },
+  );
 
   it.each([
     "/resources/skills/new",
@@ -155,8 +156,8 @@ describe("公共路由加载", () => {
     expect(await screen.findByText("技能详情已就绪")).toBeVisible();
     expect(container.querySelector("[data-route-loading-frame]")).toBeNull();
 
-    rerender(routeScene("/wakers/waker-1/memory"));
-    await screen.findByText("记忆页面已就绪");
+    rerender(routeScene("/wakers/waker-1/connectors/connector-1"));
+    await screen.findByText("连接器详情已就绪");
     const states = observeRenderedState(container, () =>
       Boolean(screen.queryByRole("status", { name: "正在载入页面" })),
     );

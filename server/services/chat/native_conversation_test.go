@@ -107,8 +107,8 @@ func TestNativeQuestionHistoryPagesAtRequestAndReadsLateResolution(t *testing.T)
 		t.Fatalf("question identity, revision or reading state = %+v", first)
 	}
 	assertSafeQuestionResult(t, marshalData(first))
-	byExecution, err := chats.ReadResolvedExecutionQuestions(ctx, id, []string{"other-exec", "exec"})
-	if err != nil || !reflect.DeepEqual(byExecution["exec"], []messageview.MessageQuestion{*first.Question, *latest.Resources[0].Question}) ||
+	byExecution, err := chats.ReadExecutionQuestionMessages(ctx, id, []string{"other-exec", "exec"})
+	if err != nil || !reflect.DeepEqual(byExecution["exec"], []messageview.Message{first, latest.Resources[0]}) ||
 		len(byExecution) != 1 {
 		t.Fatalf("execution-scoped question history differs from ordinary timeline: %+v, err=%v", byExecution, err)
 	}

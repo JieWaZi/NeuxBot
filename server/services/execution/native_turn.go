@@ -173,6 +173,18 @@ func allowsTeamRuleManagement(input pendingMessage, state messageChat) bool {
 		input.message.Workflow == nil && input.entryPoint == ""
 }
 
+// teamMemoryID 优先读取已接纳工作的团队归属，再使用 Chat 持久保存的团队。
+func teamMemoryID(chat models.Chat, input pendingMessage) string {
+	switch input.ticket.OwnerKind {
+	case "team":
+		return input.ticket.OwnerID
+	case "waker":
+		return ""
+	default:
+		return chat.TeamID
+	}
+}
+
 // nativeUsageSource classifies the host entry point from admission evidence.
 func nativeUsageSource(input pendingMessage, state messageChat) string {
 	switch input.message.Actor {
@@ -269,6 +281,7 @@ func (m *service) startNativeExecution(
 	instructions, contextInstructions := nativeInstructionInputs(request, files)
 	message := nativeMessage(request, files)
 	agentRequest := request
+	agentRequest.teamMemoryThreadID = state.threadWorkspaceID
 	if m.wakerController != nil {
 		waker, err := m.wakerController.Get(ctx, state.chat.WakerID)
 		if err != nil {
@@ -340,7 +353,10 @@ func (m *service) startNativeExecution(
 		request.admission == constants.ExecutionAdmissionCommitAtQueuedNativeGate) &&
 		state.chat.HiddenFromWakerHistory && request.message.Actor == "user" &&
 		(request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint)
-	if agentRequest.entryPoint == WorkbenchEntryPoint && !agentRequest.builtinMemoryDisabled {
+	thread.CoreMemoryOwner = grant.teamMemoryOwner
+	thread.RequiresMemoryScope = grant.teamMemoryOwner != ""
+	if teamMemoryID(state.chat, agentRequest) == "" && state.threadWorkspaceID == "" &&
+		agentRequest.entryPoint == WorkbenchEntryPoint && !agentRequest.builtinMemoryDisabled {
 		thread.CoreMemoryOwner = state.chat.WakerID
 	}
 	thread.Connection.Launch.BotCLIContextFile = grant.cliContextFile
@@ -391,7 +407,7 @@ func (m *service) startNativeExecution(
 		snapshot, err := m.coreMemory(memoryCtx, thread.CoreMemoryOwner)
 		cancel()
 		if err == nil && snapshot.Revision != 0 {
-			nativeInput.CoreMemory = &agent.CoreMemoryContext{Revision: snapshot.Revision, JSON: snapshot.JSON}
+			nativeInput.CoreMemory = &agent.CoreMemoryContext{Owner: thread.CoreMemoryOwner, Revision: snapshot.Revision, JSON: snapshot.JSON}
 		} else if err != nil && ctx.Err() == nil {
 			logx.Warnf("read core memory snapshot: chat_id=%s error=%v", state.chat.ID, err)
 		}
@@ -636,8 +652,6 @@ func (work *nativeExecutionWork) admission(invocationID string) chatservice.Star
 func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 	chatID, executionID := work.chat.ID, work.execution.ID
 	var live *chatservice.NativeLiveMessage
-	var stopMainProgress func()
-	var answerVisible atomic.Bool
 	ports := agent.TurnPorts{
 		Admit: func(ctx context.Context, admitted agent.TurnAdmission) (agent.ConversationBatch, error) {
 			work.admissionFacts = work.admission(admitted.Input.HostInvocationID)
@@ -690,9 +704,6 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 			live.Checkpoint(ctx, receipt, change)
 		},
 		FinishLive: func() {
-			if stopMainProgress != nil {
-				stopMainProgress()
-			}
 			if live != nil {
 				live.Close()
 			}
@@ -734,11 +745,10 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 					}
 				}
 				m.executions.startWatchdog(chatID, executionID, guard)
-				stopMainProgress = work.startMainProgress(ctx, answerVisible.Load)
 			}
 			return revoke, err
 		}
-		preview := work.mainAnswerPreview(m.events, func() { answerVisible.Store(true) })
+		preview := work.mainAnswerPreview(m.events)
 		ports.Observe = func(ctx context.Context, _ agent.AgentScope, event agent.AgentEvent) error {
 			m.executions.observeWatchdog(chatID, executionID, event)
 			if preview != nil {
@@ -746,13 +756,7 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 			}
 			return nil
 		}
-		ports.PromptReturned = func() {
-			if stopMainProgress != nil {
-				stopMainProgress()
-				stopMainProgress = nil
-			}
-			m.executions.finishWatchdog(chatID, executionID)
-		}
+		ports.PromptReturned = func() { m.executions.finishWatchdog(chatID, executionID) }
 	}
 	if work.input.admission == constants.ExecutionAdmissionCommitAtQueuedNativeGate {
 		ports.CommitAdmission = func(ctx context.Context, commit func(context.Context) error) error {

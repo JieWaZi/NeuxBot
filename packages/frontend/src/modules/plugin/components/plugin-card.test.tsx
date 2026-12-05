@@ -37,20 +37,28 @@ it("opens the actual installed resource and preserves search and partner", () =>
     "/resources?search=办公&partner=w1",
   );
 });
-it("keeps the browse dark icon when the summary also provides a single-icon fallback", () => {
+it("uses the browse dark icon as the card's only image in a dark document", () => {
   const light = "data:image/png;base64,light";
   const dark = "data:image/png;base64,dark";
-  render(
-    <MemoryRouter>
-      <PluginCard
-        entry={{ ...installed, icon: light, icons: { default: light, dark } }}
-      />
-    </MemoryRouter>,
-  );
-  const images = screen.getByRole("article").querySelectorAll("img");
-  expect(images).toHaveLength(2);
-  expect(images[1]).toHaveAttribute("src", dark);
-  expect(images[1]).toHaveClass("dark:block");
+  const root = document.documentElement;
+  const theme = root.getAttribute("data-theme");
+  root.dataset.theme = "dark";
+  try {
+    render(
+      <MemoryRouter>
+        <PluginCard
+          entry={{ ...installed, icon: light, icons: { default: light, dark } }}
+        />
+      </MemoryRouter>,
+    );
+    const images = screen.getByRole("article").querySelectorAll("img");
+    expect(images).toHaveLength(1);
+    expect(images[0]).toHaveAttribute("src", dark);
+    expect(images[0]).toHaveAttribute("loading", "lazy");
+  } finally {
+    if (theme === null) root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", theme);
+  }
 });
 it("uses a separate text install action and routes uninstalled entries through the catalog", () => {
   const install = vi.fn();

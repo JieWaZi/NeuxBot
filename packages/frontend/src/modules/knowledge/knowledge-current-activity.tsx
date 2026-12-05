@@ -6,6 +6,11 @@ import { isKnowledgeJobBusy } from "./knowledge-transfer";
 import { useCopy } from "./use-extended-copy";
 import { localizedDateTimeFormat } from "@/shared/i18n/format";
 
+const formatter = localizedDateTimeFormat({
+  dateStyle: "short",
+  timeStyle: "medium",
+});
+
 /** 当前任务读取核心快照，与不可变活动历史分别展示，不合成完成记录。 */
 export function KnowledgeCurrentActivity({
   job,
@@ -82,10 +87,7 @@ export function KnowledgeCurrentActivity({
                     ? "activityAcceptedAt"
                     : "activityCreatedAt",
                   {
-                    time: localizedDateTimeFormat({
-                      dateStyle: "short",
-                      timeStyle: "medium",
-                    }).format(timestamp),
+                    time: formatter.format(timestamp),
                   },
                 )}
               </p>

@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useId,
   type Dispatch,
   type SetStateAction,
@@ -20,6 +22,14 @@ export type TeamReportGroupRow = {
     views: ChatMessageView[];
   }>;
 };
+
+export const TeamReportExpansion = createContext<
+  | {
+      expanded: ReadonlySet<string>;
+      setExpanded: Dispatch<SetStateAction<ReadonlySet<string>>>;
+    }
+  | undefined
+>(undefined);
 
 /** 只归组已加载的非直达报告；用户输入与负责人回复划定边界，不修改权威消息。 */
 export function groupTeamReports(
@@ -57,16 +67,15 @@ export function groupTeamReports(
 export function TeamReportGroup({
   group,
   renderMessage,
-  expanded,
-  setExpanded,
 }: {
   group: TeamReportGroupRow;
   renderMessage: (view: ChatMessageView) => ReactNode;
-  expanded: ReadonlySet<string>;
-  setExpanded: Dispatch<SetStateAction<ReadonlySet<string>>>;
 }) {
   const { t } = useTranslation("chat");
   const panelId = useId();
+  const expansion = useContext(TeamReportExpansion);
+  if (!expansion) return null;
+  const { expanded, setExpanded } = expansion;
   return (
     <div className="min-w-0">
       <div className="text-content-secondary type-ui my-3 flex min-w-0 flex-wrap items-center justify-center gap-1 px-6">
@@ -120,7 +129,8 @@ function TeamReportPartners({
           <TeamPartnerButton
             key={member.id}
             name={member.author.name}
-            avatar={member.author.avatar}
+            avatar={member.author.avatar ?? undefined}
+            identityReady={member.author.avatar !== null}
             className={cn("max-w-full min-w-0", open && "bg-surface-panel")}
             aria-label={t(
               open ? "team.collapseMessages" : "team.expandMessages",

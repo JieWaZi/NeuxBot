@@ -144,7 +144,11 @@ func (c capturedReceipts) PublicReadingMessage(_ context.Context, chatID, messag
 	return &result, nil
 }
 
-func (c capturedReceipts) ReadResolvedExecutionQuestions(context.Context, string, []string) (map[string][]messageview.MessageQuestion, error) {
+func (c capturedReceipts) ReadQuestionMessagesSince(context.Context, string, int64) (map[string][]messageview.Message, error) {
+	return nil, nil
+}
+
+func (c capturedReceipts) ReadExecutionQuestionMessages(context.Context, string, []string) (map[string][]messageview.Message, error) {
 	return nil, nil
 }
 

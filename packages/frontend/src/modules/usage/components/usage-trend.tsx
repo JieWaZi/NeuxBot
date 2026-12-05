@@ -1,7 +1,8 @@
-import { useId, useState, type KeyboardEvent } from "react";
+import { useId, useMemo, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ListUsageGroupsResponse } from "@/shared/api/generated/types.gen";
+import { localizedDateTimeFormat } from "@/shared/i18n/format";
 import { cn } from "@/shared/lib/cn";
 import { Skeleton } from "@/shared/ui/skeleton";
 import {
@@ -25,6 +26,9 @@ const dayMilliseconds = 86_400_000;
 const plotWidth = 1000;
 const plotHeight = 280;
 const gridSteps = 4;
+const dateParts = { month: "short", day: "numeric", timeZone: "UTC" } as const;
+const date = localizedDateTimeFormat(dateParts);
+const dateWithYear = localizedDateTimeFormat({ ...dateParts, year: "numeric" });
 
 function dayPosition(index: number, count: number) {
   return (index + 0.5) / count;
@@ -97,10 +101,9 @@ export function UsageTrend({
   projectionPartial?: boolean;
   pending?: boolean;
 }) {
-  const { t, i18n } = useTranslation("usage");
+  const { t } = useTranslation("usage");
   const gradient = useId();
   const [focusedDay, setFocusedDay] = useState<string>();
-  const locale = i18n.resolvedLanguage;
   const start = Date.parse(from);
   const rangeEnd = Date.parse(to);
   const lastLoaded = Date.parse(groups.at(-1)?.key ?? "");
@@ -108,46 +111,51 @@ export function UsageTrend({
     hasMore && lastLoaded >= start && lastLoaded <= rangeEnd
       ? lastLoaded
       : rangeEnd;
-  const dates = new Intl.DateTimeFormat(locale, {
-    year: from.slice(0, 4) !== to.slice(0, 4) ? "numeric" : undefined,
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
-  const metricsByDate = new Map(
-    groups.map(({ key, metrics }) => [key, metrics]),
-  );
-  const days = Array.from(
-    { length: (end - start) / dayMilliseconds + 1 },
-    (_, index) => {
-      const date = new Date(start + index * dayMilliseconds);
-      const key = date.toISOString().slice(0, 10);
-      const recorded = metricsByDate.has(key);
-      // 完整日期查询省略的是无调用日；已记录调用中缺失的计数仍然未知。
-      const idle = !pending && !projectionPartial && !recorded;
-      const metrics = pending
-        ? undefined
-        : idle
-          ? zeroMetrics
-          : metricsByDate.get(key);
-      return { key, date, observed: !pending && (recorded || idle), metrics };
-    },
-  );
-  const series = usageSeries.flatMap((item) => {
-    const hasData = days.some(
-      ({ metrics }) => metrics?.knownTokens?.[item.key] != null,
+  const dates = from.slice(0, 4) === to.slice(0, 4) ? date : dateWithYear;
+  const { days, series, maximum, ceiling } = useMemo(() => {
+    const metricsByDate = new Map(
+      groups.map(({ key, metrics }) => [key, metrics]),
     );
-    if (!hasData) return [];
-    const values = days.map(
-      ({ metrics }) => metrics?.knownTokens?.[item.key] ?? null,
+    const days = Array.from(
+      { length: (end - start) / dayMilliseconds + 1 },
+      (_, index) => {
+        const date = new Date(start + index * dayMilliseconds);
+        const key = date.toISOString().slice(0, 10);
+        const recorded = metricsByDate.has(key);
+        // 完整日期查询省略的是无调用日；已记录调用中缺失的计数仍然未知。
+        const idle = !pending && !projectionPartial && !recorded;
+        const metrics = pending
+          ? undefined
+          : idle
+            ? zeroMetrics
+            : metricsByDate.get(key);
+        return { key, date, observed: !pending && (recorded || idle), metrics };
+      },
     );
-    return [{ ...item, values }];
-  });
-  const maximum = Math.max(
-    0,
-    ...series.flatMap(({ values }) => values.map((value) => value ?? 0)),
-  );
-  const ceiling = plotCeiling(maximum);
+    let maximum = 0;
+    const availableSeries = usageSeries.flatMap((item) => {
+      const values = days.map(({ metrics }) => {
+        const value = metrics?.knownTokens?.[item.key] ?? null;
+        maximum = Math.max(maximum, value ?? 0);
+        return value;
+      });
+      return values.some((value) => value !== null)
+        ? [{ ...item, values }]
+        : [];
+    });
+    const ceiling = plotCeiling(maximum);
+    const series = availableSeries.map(({ key, color, values }) => ({
+      key,
+      color,
+      paths: pointRuns(values, ceiling).map((points) => ({
+        firstX: points[0].x,
+        lastX: points.at(-1)?.x ?? points[0].x,
+        line: curve(points),
+        single: points.length === 1,
+      })),
+    }));
+    return { days, series, maximum, ceiling };
+  }, [end, groups, pending, projectionPartial, start]);
   const title = t("dailyTokens");
   const tabStop =
     days.find(({ key, observed }) => observed && key === focusedDay)?.key ??
@@ -194,9 +202,7 @@ export function UsageTrend({
           ) : series.length ? (
             Array.from({ length: gridSteps + 1 }, (_, index) => {
               const value = (ceiling * (gridSteps - index)) / gridSteps;
-              return (
-                <span key={value}>{formatUsageTokens(value, locale)}</span>
-              );
+              return <span key={value}>{formatUsageTokens(value)}</span>;
             })
           ) : null}
         </div>
@@ -240,31 +246,26 @@ export function UsageTrend({
                 </linearGradient>
               ))}
             </defs>
-            {[...series].reverse().map(({ key, color, values }) => (
+            {[...series].reverse().map(({ key, color, paths }) => (
               <g key={key} className={color}>
-                {pointRuns(values, ceiling).map((points) => {
-                  const first = points[0];
-                  const last = points.at(-1) ?? first;
-                  const line = curve(points);
-                  return (
-                    <g key={first.x}>
-                      {points.length > 1 ? (
-                        <path
-                          d={`${line} L ${last.x} ${plotHeight} H ${first.x} Z`}
-                          fill={`url(#${gradient}-${key})`}
-                        />
-                      ) : null}
+                {paths.map(({ firstX, lastX, line, single }) => (
+                  <g key={firstX}>
+                    {!single ? (
                       <path
-                        d={points.length > 1 ? line : `${line} h 0.01`}
-                        fill="none"
-                        stroke="currentColor"
-                        style={{ strokeWidth: points.length > 1 ? 1.75 : 5 }}
-                        strokeLinecap="round"
-                        vectorEffect="non-scaling-stroke"
+                        d={`${line} L ${lastX} ${plotHeight} H ${firstX} Z`}
+                        fill={`url(#${gradient}-${key})`}
                       />
-                    </g>
-                  );
-                })}
+                    ) : null}
+                    <path
+                      d={single ? `${line} h 0.01` : line}
+                      fill="none"
+                      stroke="currentColor"
+                      style={{ strokeWidth: single ? 5 : 1.75 }}
+                      strokeLinecap="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </g>
+                ))}
               </g>
             ))}
           </svg>
@@ -288,7 +289,7 @@ export function UsageTrend({
                           ? "recordedTokenAmount"
                           : "tokenAmount",
                         {
-                          value: formatUsageTokens(value, locale),
+                          value: formatUsageTokens(value),
                         },
                       );
                 const label = t("dailyTokenValue", {
@@ -329,7 +330,7 @@ export function UsageTrend({
                               <dd className="tabular-nums">
                                 {count == null
                                   ? t("unknown")
-                                  : formatUsageTokens(count, locale)}
+                                  : formatUsageTokens(count)}
                               </dd>
                             </div>
                           );

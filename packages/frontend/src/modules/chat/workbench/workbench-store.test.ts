@@ -5,7 +5,11 @@ import {
   reduceWorkbench,
   workbenchPaneById,
 } from "./workbench-model";
-import { restoreWorkbenchState, WorkbenchStore } from "./workbench-store";
+import {
+  restoreWorkbenchState,
+  WorkbenchStore,
+  workbenchDefaultWidth,
+} from "./workbench-store";
 import { workbenchDocumentBuffers } from "./document-buffers";
 
 function persistedState() {
@@ -37,8 +41,6 @@ function persistedState() {
       layout: split.layout,
       focusedPaneId: split.focusedPaneId,
       fullscreen: split.fullscreen,
-      width: split.width,
-      customWidth: split.customWidth,
     },
   };
 }
@@ -159,7 +161,6 @@ describe("工作台状态恢复", () => {
       title: "浏览器",
       newTab: true,
     });
-    store.dispatch(draft, { type: "set-width", width: 520 });
     const before = store.getSnapshot(draft);
     store.bindScope(draft, chat);
     expect(store.getSnapshot(chat)).toBe(before);
@@ -169,8 +170,6 @@ describe("工作台状态恢复", () => {
       before.tabs.map((tab) => tab.id),
     );
     expect(reopened.layout).toEqual(before.layout);
-    expect(reopened.width).toBe(520);
-    expect(reopened.customWidth).toBe(true);
     expect(localStorage.getItem(`bot.right-workbench.${draft}`)).toBeNull();
     localStorage.removeItem(`bot.right-workbench.${chat}`);
   });
@@ -231,14 +230,30 @@ describe("工作台状态恢复", () => {
     ).toBeUndefined();
   });
 
-  it("恢复超过旧固定上限的工作台宽度", () => {
+  it("旧布局恢复原有标签，全局宽度独立保存和重载", () => {
     const persisted = persistedState();
-    expect(
-      restoreWorkbenchState({
+    const oldKey = "bot.right-workbench.chat:legacy-width";
+    const widthKey = "bot.right-workbench-width";
+    localStorage.setItem(
+      oldKey,
+      JSON.stringify({
         ...persisted,
-        state: { ...persisted.state, width: 1_080 },
-      })?.width,
-    ).toBe(1_080);
+        state: { ...persisted.state, width: 600, customWidth: true },
+      }),
+    );
+    try {
+      const store = new WorkbenchStore();
+      const oldLayout = store.getSnapshot("chat:legacy-width");
+      expect(oldLayout.tabs).toHaveLength(2);
+      expect(oldLayout).not.toHaveProperty("width");
+      expect(store.getWidth()).toBe(workbenchDefaultWidth);
+      store.setWidth(1_080);
+      expect(store.getSnapshot("chat:legacy-width")).toBe(oldLayout);
+      expect(new WorkbenchStore().getWidth()).toBe(1_080);
+    } finally {
+      localStorage.removeItem(oldKey);
+      localStorage.removeItem(widthKey);
+    }
   });
 
   it("旧状态默认工作台在右侧，新状态恢复左侧布局", () => {

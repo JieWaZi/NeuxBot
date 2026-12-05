@@ -2,6 +2,7 @@ package main_conversations
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -10,13 +11,107 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/apis/chats"
 	"github.com/JieWaZi/NeuxBot/server/constants"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"github.com/gin-gonic/gin"
 )
 
-func TestMainConversationRouterRoutesDefaultAndDispatchesWithoutKeywordGate(t *testing.T) {
+func TestPartnerRestartKeepsTimelineAndStartsFreshNativeContext(t *testing.T) {
+	root := t.TempDir()
+	configureNativeMainConversationAt(t, root, "", true)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	queue := newNativeMainQueueFixture(t, root)
+	if err := queue.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const partner = "native-main-partner"
+	request, _ := gin.CreateTestContext(httptest.NewRecorder())
+	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+	page := func(before int64, limit int) MainConversationResponse {
+		t.Helper()
+		raw, err := (&GetMainConversation{SubjectType: "waker", SubjectID: partner, BeforeSequence: before, Limit: limit}).Output(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw.(MainConversationResponse)
+	}
+	restart := func(snapshot MainConversationResponse) error {
+		t.Helper()
+		_, err := (&ChangePartnerConversationHistory{SubjectType: "waker", SubjectID: partner, Body: ChangePartnerConversationHistoryRequest{
+			Action: "restart", HistoryVersion: *snapshot.HistoryVersion, DefaultSourceID: snapshot.HistoryDefaultSourceID,
+		}}).Output(request)
+		return err
+	}
+	send := func(submission, content string) {
+		t.Helper()
+		_, err := (&SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
+			Body: MainConversationInput{SubmissionID: submission, Content: content}}).Output(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitMainQueueFixture(t, ctx, func() bool {
+			p := page(0, 1)
+			return p.DefaultSource != nil && len(p.Messages) == 1 && p.Messages[0].Role == "assistant" &&
+				p.Messages[0].ReplyToMessageID == mainconversation.UserMessageID(p.ID, submission) &&
+				len(p.ActiveWork) == 0 && len(p.PendingInputs) == 0
+		})
+	}
+	empty := page(0, 1)
+	if err := restart(empty); err != nil || len(page(0, 1).Messages) != 0 {
+		t.Fatalf("empty restart produced history: %v", err)
+	}
+	send("before-reset", "fixture persistent default first")
+	old := page(0, 10)
+	if err := restart(old); err != nil {
+		t.Fatal(err)
+	}
+	head := page(0, 1)
+	if head.ID != old.ID || head.HistoryDefaultSourceID == old.HistoryDefaultSourceID || !head.HasMore || len(head.Messages) != 1 {
+		t.Fatalf("restart lost the main address, history, or new source: %+v", head)
+	}
+	marker := head.Messages[0]
+	if marker.Role != constants.MainConversationContextResetRole || marker.Readable || marker.CreatedAt == 0 {
+		t.Fatalf("unexpected timeline marker: %+v", marker)
+	}
+	if err := restart(old); !errors.Is(err, status_error.CreateRequestConflict) {
+		t.Fatalf("stale confirmation: %v", err)
+	}
+	if err := restart(head); err != nil {
+		t.Fatal(err)
+	}
+	if again := page(0, 1); *again.HistoryVersion != *head.HistoryVersion || again.HistoryDefaultSourceID != head.HistoryDefaultSourceID {
+		t.Fatalf("repeated restart changed the empty segment: %+v", again)
+	}
+	staleID := mainconversation.UserMessageID(head.ID, "prepared-before-reset")
+	_, err := queue.Enqueue(ctx, models.MainConversationInput{
+		ConversationID: head.ID, WorkChatID: old.HistoryDefaultSourceID, PublicMessageID: staleID, ExecutionID: staleID,
+		RequestHash: "stale-input", Input: workinput.Input{SubmissionID: "prepared-before-reset", Content: "prepared on the retired source"},
+	}, nil)
+	if !errors.Is(err, status_error.CreateRequestConflict) {
+		t.Fatalf("input prepared before restart entered the retired source: %v", err)
+	}
+	previous := page(head.NextBeforeSequence, 10)
+	if len(previous.Messages) != 2 || previous.Messages[0].ID != old.Messages[0].ID || previous.Messages[1].ID != old.Messages[1].ID ||
+		previous.Messages[1].SourceChatID != old.HistoryDefaultSourceID {
+		t.Fatalf("previous messages lost their identities or source: %+v", previous)
+	}
+	history, pending, err := global.MainConversationService.RouterContext(ctx, old.ID, 0, models.MainConversationMessage{})
+	if err != nil || len(history) != 0 || pending.QuestionID != "" {
+		t.Fatalf("fresh context includes previous history: %+v %+v %v", history, pending, err)
+	}
+	send("after-reset", "fixture persistent default second")
+	latest := page(0, 10)
+	if len(latest.Messages) != 5 || latest.Messages[2].ID != marker.ID || latest.Messages[3].SourceChatID != head.HistoryDefaultSourceID ||
+		latest.Messages[4].SourceChatID != head.HistoryDefaultSourceID || latest.Messages[4].Content != "Default session changed." {
+		t.Fatalf("next turn did not use a fresh session below the divider: %+v", latest)
+	}
+}
+
+func TestMainConversationRoutesRepliesAndDispatchesThroughCapability(t *testing.T) {
 	root := t.TempDir()
 	configureNativeMainConversationAt(t, root, "", true)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -40,13 +135,18 @@ func TestMainConversationRouterRoutesDefaultAndDispatchesWithoutKeywordGate(t *t
 			id = accepted.QueuedInput.ID
 		}
 		var reply MainConversationTimelineMessage
+		anchors := map[string]bool{id: true}
 		waitMainQueueFixture(t, ctx, func() bool {
 			raw, err := (&GetMainConversation{SubjectType: "waker", SubjectID: partner}).Output(request)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, message := range raw.(MainConversationResponse).Messages {
-				if message.Role == "assistant" && (message.ReplyToMessageID == id || message.SourceExecutionID == id) {
+				if message.Role == models.MainConversationAssignmentRole && message.ReplyToMessageID == id {
+					anchors[message.ID] = true
+				}
+				if message.Role == "assistant" && !message.ProgressOnly &&
+					(anchors[message.ReplyToMessageID] || anchors[message.SourceExecutionID]) {
 					reply = message
 					return true
 				}
@@ -82,7 +182,8 @@ func TestMainConversationRouterRoutesDefaultAndDispatchesWithoutKeywordGate(t *t
 			t.Fatalf("%s was not resumed from the same submission: %+v", sample.SubmissionID, replay)
 		}
 		work, err := global.MainConversationService.Source(ctx, "waker", partner, report.SourceChatID)
-		if err != nil || mainconversation.RoutedWorkTicketID(work.ScopeKey) != id {
+		if err != nil || report.ReplyToMessageID == id ||
+			mainconversation.RoutedWorkTicketID(work.ScopeKey) != report.ReplyToMessageID {
 			t.Fatalf("work source not isolated to submission %s: %+v, %v", id, work, err)
 		}
 		_, continuation := send(MainConversationInput{

@@ -13,6 +13,8 @@ export {
   listWorkflowRunsOptions,
   listWorkflowRunsInfiniteOptions,
   listWorkflowRunsQueryKey,
+  listWorkflowChatHistoryOptions,
+  listWorkflowChatHistoryQueryKey,
   startWorkflowRunMutation,
   saveWorkflowSourceMutation,
   deleteWorkflowRevisionMutation,

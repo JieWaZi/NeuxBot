@@ -1,5 +1,5 @@
 import { MessageCircle, Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -30,7 +30,6 @@ const supportedPlatforms = ["weixin", "feishu", "wecom"] as const;
 export function IMPage() {
   const { t } = useTranslation("im");
   const query = useIMConnections();
-  const bindings = useIMBindings();
   const [params, setParams] = useSearchParams();
   const requested = params.get("platform");
   const selectedPlatform =
@@ -38,6 +37,28 @@ export function IMPage() {
     query.data?.resources?.find((item) => item.id === params.get("connection"))
       ?.platform;
   const selected = supportedPlatforms.find((item) => item === selectedPlatform);
+  const bindings = useIMBindings(
+    "",
+    Boolean(selected) && !params.has("connection"),
+  );
+  const connections = useMemo(
+    () =>
+      query.data?.resources?.filter(
+        (connection) => connection.platform === selected,
+      ) ?? [],
+    [query.data?.resources, selected],
+  );
+  const pendingAuthorization = useMemo(
+    () =>
+      new Set(
+        (bindings.data ?? []).flatMap((binding) =>
+          binding.connectionId && binding.state !== "approved"
+            ? [binding.connectionId]
+            : [],
+        ),
+      ),
+    [bindings.data],
+  );
   useEffect(() => {
     if (!requested && selected && params.has("connection")) {
       const next = new URLSearchParams(params);
@@ -149,28 +170,22 @@ export function IMPage() {
                   <Skeleton className="h-4 w-1/3" />
                   <Skeleton className="h-row-detail w-full" />
                 </div>
-              ) : query.data?.resources?.filter(
-                  (connection) => connection.platform === selected,
-                ).length ? (
-                query.data.resources
-                  .filter((connection) => connection.platform === selected)
-                  .map((connection) => (
-                    <ConnectionSettingsRow
-                      key={connection.id}
-                      connection={connection}
-                      bindings={
-                        bindings.data?.filter(
-                          (binding) => binding.connectionId === connection.id,
-                        ) || []
-                      }
-                      onView={() => {
-                        const next = new URLSearchParams(params);
-                        next.set("connection", connection.id || "");
-                        next.set("platform", selected);
-                        setParams(next);
-                      }}
-                    />
-                  ))
+              ) : connections.length ? (
+                connections.map((connection) => (
+                  <ConnectionSettingsRow
+                    key={connection.id}
+                    connection={connection}
+                    pendingAuthorization={pendingAuthorization.has(
+                      connection.id || "",
+                    )}
+                    onView={() => {
+                      const next = new URLSearchParams(params);
+                      next.set("connection", connection.id || "");
+                      next.set("platform", selected);
+                      setParams(next);
+                    }}
+                  />
+                ))
               ) : !query.error ? (
                 <p className="type-body text-content-secondary px-4 py-3">
                   {t("empty.platformConnections", { platform: t(selected) })}
@@ -221,7 +236,7 @@ export function IMPage() {
           ))}
         </div>
       )}
-      {bindings.error ? (
+      {selected && bindings.error ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p role="alert" className="type-body text-destructive">
             {localApiErrorMessage(bindings.error, t("authorizationReadFailed"))}

@@ -26,6 +26,7 @@ export type RouteSceneLabels = {
   workflow?: string;
   chat: string;
   mainConversation?: string;
+  defaultConversation?: string;
   detail: string;
   newChat: string;
   newWaker?: string;
@@ -159,6 +160,7 @@ export function routeSceneForLocation(
     location,
     labels.mainConversation || labels.chat,
     labels.newChat,
+    labels.defaultConversation,
   );
   if (main) return main;
   const chat = /^\/chats\/([^/]+)$/.exec(pathname);

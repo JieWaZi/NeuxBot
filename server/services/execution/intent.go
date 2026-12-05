@@ -35,8 +35,6 @@ type ToolCapability struct {
 	canSteerBeforeReply func() bool
 	// canPreviewFinal 表明当前回合尚未通过发言工具交付实质结果。
 	canPreviewFinal func() bool
-	// publishPendingProgress 在公开回合尚无交付时补发开工确认。
-	publishPendingProgress func(context.Context) error
 	// finishTurn 让工单记录已持久化的本轮终态，生命周期仍由执行宿主管理。
 	finishTurn func(context.Context, eventlog.ExecutionFinishedData) error
 }

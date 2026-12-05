@@ -18,6 +18,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { localizedDateTimeFormat } from "@/shared/i18n/format";
 import { Link, useLocation } from "react-router-dom";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention as Attention } from "@/shared/api/generated/types.gen";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -42,6 +43,7 @@ import {
 import { workspaceAttentionResource } from "@/shared/api/reading-queries";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { WorkExecutorAvatar } from "./work-executor-avatar";
+import { MarkViewedDialog } from "./mark-viewed-dialog";
 import {
   mainConversationWorkOwner,
   workAttentionHref,
@@ -57,15 +59,20 @@ import {
   TableCell,
 } from "@/shared/ui/table";
 
+const compactTime = localizedDateTimeFormat({
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+const fullTime = localizedDateTimeFormat({
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 function ResultTime({ at, compact }: { at?: number; compact?: boolean }) {
-  const { i18n } = useTranslation("workBoard");
   if (!at) return null;
-  const absolute = new Intl.DateTimeFormat(
-    i18n.language,
-    compact
-      ? { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }
-      : { dateStyle: "medium", timeStyle: "short" },
-  ).format(at);
+  const absolute = (compact ? compactTime : fullTime).format(at);
   return (
     <time dateTime={new Date(at).toISOString()} className="whitespace-nowrap">
       {absolute}
@@ -393,7 +400,6 @@ function WorkBoardFocusPanel({
   const label = t(isAction ? "needsAction" : "results");
   const client = useQueryClient();
   const focusOptions = workBoardFocusOptions(focusMode);
-  const focusQuery = useInfiniteQuery({ ...focusOptions, enabled: false });
   const { dataUpdateCount = 0, errorUpdateCount = 0 } =
     client.getQueryState(focusOptions.queryKey) ?? {};
   const [expansion, setExpansion] = useState<{
@@ -408,6 +414,11 @@ function WorkBoardFocusPanel({
   const paged = Boolean(
     inScene && (canExpand || deep || summary?.complete !== true),
   );
+  const focusQuery = useInfiniteQuery({
+    ...focusOptions,
+    enabled: false,
+    subscribed: active && paged,
+  });
   if (expansion && !paged) setExpansion(undefined);
   const listRef = useRef<HTMLUListElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
@@ -466,10 +477,10 @@ function WorkBoardFocusPanel({
     if (viewportRef.current) viewportRef.current.scrollTop = 0;
   }, [openToken, sceneActive]);
   useLayoutEffect(() => {
-    const rows = [...(listRef.current?.children ?? [])].slice(
-      0,
-      focusVisibleRows,
-    );
+    if (!active) return;
+    const rows = Array.from({ length: focusVisibleRows }, (_, index) =>
+      listRef.current?.children.item(index),
+    ).filter((row): row is Element => Boolean(row));
     const last = rows[focusVisibleRows - 1];
     const viewport = viewportRef.current;
     if (!last || !viewport) {
@@ -493,7 +504,7 @@ function WorkBoardFocusPanel({
     if (listRef.current) observer.observe(listRef.current);
     for (const row of rows) observer.observe(row);
     return () => observer.disconnect();
-  }, [rowCount, summary, focusError, focusQuery.dataUpdatedAt]);
+  }, [active, rowCount, summary, focusError, focusQuery.dataUpdatedAt]);
 
   const loading = pending || waitingForFocus;
   return (
@@ -538,23 +549,34 @@ function WorkBoardFocusPanel({
               <span className="inline-block h-4 w-6" />
             ) : null}
           </h3>
-          {canExpand && !paged ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={(event) => {
-                if (event.detail === 0)
-                  viewportRef.current?.focus({ preventScroll: true });
-                setExpansion({
-                  openToken,
-                  dataUpdateCount,
-                  errorUpdateCount,
-                  deep: false,
-                });
-              }}
-            >
-              {t("more")}
-            </Button>
+          {!isAction || (canExpand && !paged) ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {!isAction ? (
+                <MarkViewedDialog
+                  active={active}
+                  visible={(count ?? 0) > 0}
+                  confirm={false}
+                />
+              ) : null}
+              {canExpand && !paged ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={(event) => {
+                    if (event.detail === 0)
+                      viewportRef.current?.focus({ preventScroll: true });
+                    setExpansion({
+                      openToken,
+                      dataUpdateCount,
+                      errorUpdateCount,
+                      deep: false,
+                    });
+                  }}
+                >
+                  {t("more")}
+                </Button>
+              ) : null}
+            </div>
           ) : null}
         </div>
         {focusError || focusIncomplete ? (

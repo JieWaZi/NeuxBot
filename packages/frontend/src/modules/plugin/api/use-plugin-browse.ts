@@ -4,8 +4,14 @@ import { browsePlugins } from "@/shared/api/generated/sdk.gen";
 import { browsePluginsQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useQueryEvents } from "@/shared/api/use-query-events";
+import type { GlobalEventFrame } from "@/shared/api/global-events";
 import type { BrowsePluginsResponse } from "@/shared/api/generated/types.gen";
 import { pluginLocale } from "../model/plugin-view";
+
+/** 浏览行不展示当前执行的原生占用。安装与授权等目录事实仍沿原事件刷新。 */
+export function pluginBrowseChanged({ type }: GlobalEventFrame) {
+  return type !== "plugins.usage.changed";
+}
 
 /** 有限目录分批读取公开摘要；完整成功后才发布分类和数量，不扫描管理详情。 */
 export function usePluginBrowse({
@@ -26,6 +32,7 @@ export function usePluginBrowse({
   const query = useQuery({
     queryKey,
     enabled: active,
+    subscribed: active,
     queryFn: async ({ signal }) => {
       let first: BrowsePluginsResponse | undefined;
       const entries = new Map<
@@ -61,6 +68,7 @@ export function usePluginBrowse({
     resource: { kind: "global" },
     queryKeys: [queryKey],
     active,
+    eventFilter: pluginBrowseChanged,
   });
   return {
     ...query,
@@ -88,6 +96,7 @@ export function usePluginBrowsePages({
   const query = useInfiniteQuery({
     queryKey,
     enabled: active,
+    subscribed: active,
     initialPageParam: 1,
     queryFn: async ({ signal, pageParam }) => {
       const { data } = await browsePlugins(
@@ -108,6 +117,7 @@ export function usePluginBrowsePages({
     resource: { kind: "global" },
     queryKeys: [queryKey],
     active,
+    eventFilter: pluginBrowseChanged,
   });
   const entries = new Map<
     string | undefined,

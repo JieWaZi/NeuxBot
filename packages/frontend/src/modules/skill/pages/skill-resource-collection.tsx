@@ -1,7 +1,7 @@
 import { InstalledResourceGroup } from "@/modules/settings";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { listLibrarySkillsQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
@@ -56,13 +56,17 @@ export function usePartnerSkillResources(wakerId: string, search = "") {
     ...options,
     enabled: active && Boolean(wakerId),
   });
+  const skills = useMemo(
+    () => matchingSkills(installed.data ?? [], search),
+    [installed.data, search],
+  );
   useQueryEvents({
     topic: "resources",
     resource: { kind: "global" },
     queryKeys: [skillLibraryKey(search), options.queryKey],
     active,
   });
-  return { ...installed, skills: matchingSkills(installed.data ?? [], search) };
+  return { ...installed, skills };
 }
 
 function useSkillSwitch(wakerId: string) {
@@ -164,18 +168,23 @@ export function SkillResourceCollection({
   });
   const installed = usePartnerSkillResources(wakerId, search);
   const query = wakerId ? installed : library;
-  const skills = wakerId
-    ? installed.skills
-    : matchingSkills(library.data ?? [], search);
+  const librarySkills = useMemo(
+    () => (wakerId ? [] : matchingSkills(library.data ?? [], search)),
+    [library.data, search, wakerId],
+  );
+  const skills = wakerId ? installed.skills : librarySkills;
   const { toggle, setEnabled, toggleError } = useSkillSwitch(wakerId);
-  const count =
-    category === null
-      ? skills.length
-      : skills.filter((skill) =>
-          category === ""
-            ? !skill.categories?.length
-            : skill.categories?.includes(category),
-        ).length;
+  const count = useMemo(
+    () =>
+      !wakerId || category === null
+        ? skills.length
+        : skills.filter((skill) =>
+            category === ""
+              ? !skill.categories?.length
+              : skill.categories?.includes(category),
+          ).length,
+    [category, skills, wakerId],
+  );
   return (
     <div className="grid min-w-0 gap-8">
       <div className="flex min-w-0 flex-wrap items-center gap-2">{filters}</div>

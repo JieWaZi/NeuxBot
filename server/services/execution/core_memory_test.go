@@ -325,3 +325,65 @@ func TestWorkbenchSkillCatalogErrorKeepsProjectionUntilConfirmedEmpty(t *testing
 		t.Fatalf("confirmed empty catalogue kept a disabled skill: %v", err)
 	}
 }
+
+func TestTeamCoreMemoryIsSentOnlyToTeamWork(t *testing.T) {
+	ctx := t.Context()
+	fixture := newNativeProductFixture(t, ctx, "codex", "TestNativeExecutionCodexChild", constants.PermissionLevelAuto)
+	core, _, store, closeRuntime := fixture.open()
+	defer closeRuntime()
+	manager := core.(*service)
+	grantFixture := agentPreparationFixture(t)
+	manager.agent = grantFixture.agent
+	manager.agentEndpoint = grantFixture.agentEndpoint
+	manager.systemSkillDirectory = grantFixture.systemSkillDirectory
+
+	memories, err := memory.NewService(memory.ServiceConfig{DBPath: filepath.Join(t.TempDir(), "team-memory.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(memories.Close)
+	const team = "test-team"
+	const teammate = "native-waker"
+	const teamMemory = "shared-team-memory-fixture"
+	const partnerMemory = "private-partner-memory-fixture"
+	for owner, content := range map[string]string{teammate: partnerMemory, memory.TeamOwnerKey(team): teamMemory} {
+		saved, err := memories.Write(ctx, memory.Context{PartnerID: owner}, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := memories.SetCore(ctx, owner, saved.Memory.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager.coreMemory = memories.CoreSnapshot
+	manager.teamMemoryBindings = func(_ context.Context, chat models.Chat, executionID, teamID, threadID string) (string, []capability.Binding, error) {
+		if chat.WakerID != teammate || teamID != team || threadID != "" {
+			t.Fatalf("unexpected team scope: chat=%+v team=%q legacy thread=%q", chat, teamID, threadID)
+		}
+		owner := memory.TeamOwnerKey(teamID)
+		return owner, memories.AgentBindings(memory.Context{RunID: executionID, ChatID: chat.ID, PartnerID: owner}), nil
+	}
+	run := func(teamID, submission string) {
+		t.Helper()
+		work, err := core.Start(ctx, WorkIntent{
+			ClientRequestID: submission,
+			Chat:            ChatTarget{Create: &CreateChatSpec{WakerID: teammate, TeamID: teamID}},
+			Input:           WorkInput{Actor: "user", Content: submission},
+			Options:         WorkOptions{RuntimeID: "codex", Model: "fixture-model", PermissionLevel: constants.PermissionLevelAuto, EntryPoint: WorkbenchEntryPoint},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitNativeProductStatus(t, ctx, store, work, constants.ExecutionStatusCompleted)
+	}
+	run(team, "team-memory-native-turn")
+	trace, err := os.ReadFile(fixture.trace)
+	if err != nil || !strings.Contains(string(trace), teamMemory) || strings.Contains(string(trace), partnerMemory) {
+		t.Fatalf("team turn received an incorrect core snapshot: %v", err)
+	}
+	run("", "partner-memory-native-turn")
+	wire, err := os.ReadFile(fixture.trace)
+	if err != nil || len(wire) <= len(trace) || !strings.Contains(string(wire[len(trace):]), partnerMemory) || strings.Contains(string(wire[len(trace):]), teamMemory) {
+		t.Fatalf("personal turn received an incorrect core snapshot: %v", err)
+	}
+}

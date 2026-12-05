@@ -73,6 +73,8 @@ type WorkTicket struct {
 	DelegationModel *WakerDefaultModel `gorm:"type:text;serializer:json" json:"-"`
 	// DelegationPermissionExplicit 标记同一子单采用了伙伴配置的默认权限。
 	DelegationPermissionExplicit bool `gorm:"not null;default:false" json:"-"`
+	// DelegationPublicReplyID 仅用于核对历史上已公开的子单回件和只读来源。
+	DelegationPublicReplyID string `gorm:"size:32;not null;default:'';uniqueIndex:ux_work_ticket_delegation_public_reply,where:delegation_public_reply_id <> ''" json:"-"`
 	// QuestionOnly 允许父单继续消化已失败的问答子单，普通子单仍须成功。
 	QuestionOnly bool `gorm:"not null;default:false" json:"-"`
 	// DelegationFailed 指示这轮子单已有确定失败终态并已回传失败。

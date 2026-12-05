@@ -550,7 +550,7 @@ func TestThreadNativeChild(t *testing.T) {
 	out := json.NewEncoder(os.Stdout)
 	session := "fixture-thread"
 	uniqueCodexSession := provider == "codex" && os.Getenv("THREAD_FIXTURE_UNIQUE_CODEX_SESSION") == "1"
-	if uniqueCodexSession {
+	if uniqueCodexSession || os.Getenv("THREAD_FIXTURE_UNIQUE_SESSION") == "1" {
 		session = fmt.Sprintf("fixture-thread-%d", os.Getpid())
 	}
 	for _, arg := range os.Args {
@@ -790,6 +790,12 @@ func fixtureClaudeFrame(out *json.Encoder, frame map[string]any, session, cwd st
 			os.Exit(0)
 		}
 		usage := map[string]any{"input_tokens": 43, "output_tokens": 7, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+		if strings.Contains(fmt.Sprint(frame["message"]), "/compact") {
+			emit(map[string]any{"type": "system", "subtype": "compact_boundary", "compact_metadata": map[string]any{"trigger": "manual"}})
+			emit(map[string]any{"type": "result", "subtype": "success", "uuid": "compact-" + fmt.Sprint(frame["uuid"]),
+				"result_index": 0, "user_message_uuid": frame["uuid"], "local_command": "compact", "usage": usage})
+			return
+		}
 		if strings.Contains(fmt.Sprint(frame["message"]), "fixture disconnect after observed input") {
 			emit(map[string]any{"type": "assistant", "user_message_uuid": frame["uuid"], "parent_tool_use_id": nil,
 				"message": map[string]any{"id": "partial-native", "model": "sonnet", "usage": usage,
@@ -1261,6 +1267,127 @@ func TestThreadTurnCompactUsesExistingNativeOwner(t *testing.T) {
 	if err != nil || strings.Count(string(data), `"method":"thread/start"`) != 1 ||
 		strings.Count(string(data), `"method":"turn/start"`) != 1 || strings.Count(string(data), `"method":"thread/compact/start"`) != 1 {
 		t.Fatalf("compaction did not use existing owner: %s %v", data, err)
+	}
+}
+
+func TestThreadCompactsColdNativeSessions(t *testing.T) {
+	for _, provider := range []string{constants.RuntimeIDCodex, constants.RuntimeIDClaude} {
+		t.Run(provider, func(t *testing.T) {
+			lifecycle, store, req, trace := newTurnFixture(t, provider)
+			configureThreadFixture(&req, trace)
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			input := chatTurn(0, "before native compaction")
+			turn, err := lifecycle.Prepare(ctx, req, input, chatPorts(req.ChatID, input, true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := turn.Run(ctx)
+			if first.Outcome == nil || first.StorageError != nil || first.OperationError != nil {
+				t.Fatalf("initial run = %+v", first)
+			}
+			if err := lifecycle.CloseThread(ctx, req.ChatID); err != nil {
+				t.Fatal(err)
+			}
+			if !lifecycle.CanCompact(ctx, req.ChatID) {
+				t.Fatal("cold durable session did not offer compaction")
+			}
+			result, err := lifecycle.CompactContext(ctx, req.ChatID, "", func(_ context.Context, binding agent.NativeBinding) (agent.ThreadRequest, error) {
+				if binding.Session != first.Binding.Session {
+					t.Fatalf("restore targeted %v instead of %v", binding.Session, first.Binding.Session)
+				}
+				return req, nil
+			})
+			if err != nil || result.Turn == nil || result.Status != acpmeta.NativeTurnCompleted {
+				t.Fatalf("native compact = %+v, %v", result, err)
+			}
+			key := agent.NativeResultKey{Session: first.Binding.Session, InvocationID: result.Turn.InvocationID}
+			if _, err := store.ReadNativeResult(ctx, key); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(trace)
+			if err != nil || provider == constants.RuntimeIDCodex && !strings.Contains(string(body), `"method":"thread/compact/start"`) ||
+				provider == constants.RuntimeIDClaude && (!strings.Contains(string(body), `"text":"/compact"`) || !strings.Contains(string(body), "--resume="+first.Binding.Session.SessionID)) {
+				t.Fatalf("native compaction wire = %s (%v)", body, err)
+			}
+		})
+	}
+}
+
+func TestThreadCompactionHandsOffOnNextInput(t *testing.T) {
+	lifecycle, store, req, trace := newTurnFixture(t, constants.RuntimeIDCursor)
+	configureThreadFixture(&req, trace)
+	req.Connection.Launch.Environment["THREAD_FIXTURE_UNIQUE_SESSION"] = "1"
+	ctx := t.Context()
+	run := func(index int, text string) agent.TurnResult {
+		t.Helper()
+		input := chatTurn(index, text)
+		turn, err := lifecycle.Prepare(ctx, req, input, chatPorts(req.ChatID, input, index == 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := turn.Run(ctx)
+		if result.Outcome == nil || result.OperationError != nil || result.StorageError != nil || result.CleanupError != nil {
+			t.Fatalf("turn %d = %+v", index, result)
+		}
+		return result
+	}
+	first := run(0, "original objective "+strings.Repeat("较长历史 ", 275)+" omit-this-middle "+strings.Repeat("较长历史 ", 275)+"keep this requirement")
+	if err := lifecycle.CloseThread(ctx, req.ChatID); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.ReadVersion(ctx, req.ChatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit(ctx, agent.ConversationBatch{ChatID: req.ChatID, Key: "finished-before-compaction", ExpectedVersion: before, Changes: []agent.ConversationChange{{Fact: &agent.ChatFact{
+		Type: constants.ChatEventTypeExecutionCompleted, ExecutionID: "execution-0", MessageID: "assistant-0",
+	}}}}); err != nil {
+		t.Fatal(err)
+	}
+	compact := func() {
+		t.Helper()
+		if !lifecycle.CanCompact(ctx, req.ChatID) {
+			t.Fatal("Cursor session did not offer compaction")
+		}
+		result, err := lifecycle.CompactContext(ctx, req.ChatID, "", func(context.Context, agent.NativeBinding) (agent.ThreadRequest, error) {
+			t.Fatal("host handoff tried to open the old CLI session")
+			return agent.ThreadRequest{}, nil
+		})
+		if err != nil || result.Status != acpmeta.NativeTurnCompleted {
+			t.Fatalf("host compaction = %+v, %v", result, err)
+		}
+	}
+	compact()
+	version, err := store.ReadVersion(ctx, req.ChatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact()
+	if after, err := store.ReadVersion(ctx, req.ChatID); err != nil || after != version {
+		t.Fatalf("repeated compaction wrote another marker: %d, %v", after, err)
+	}
+	second := run(1, "continue after compaction")
+	third := run(2, "no repeated handoff")
+	if first.Binding.Session == second.Binding.Session || second.Binding.Session != third.Binding.Session {
+		t.Fatalf("wrong native session sequence: %v, %v, %v", first.Binding.Session, second.Binding.Session, third.Binding.Session)
+	}
+	body, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.Contains(line, "continue after compaction") && (!strings.Contains(line, "Private handoff") ||
+			!strings.Contains(line, "original objective") || !strings.Contains(line, "keep this requirement") || strings.Contains(line, "omit-this-middle")) {
+			t.Fatalf("next input did not carry the bounded handoff: %s", line)
+		}
+		if strings.Contains(line, "no repeated handoff") && strings.Contains(line, "Private handoff") {
+			t.Fatal("compaction handoff replayed after consumption")
+		}
+	}
+	message, err := store.ReadMessage(ctx, req.ChatID, "user-host-0")
+	if err != nil || !strings.Contains(message.Text, "omit-this-middle") {
+		t.Fatalf("compaction changed public history: %v", err)
 	}
 }
 

@@ -20,6 +20,7 @@
 import { createElement } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import katex from "katex";
+import "katex/dist/katex.min.css";
 
 /**
  * Convert one inline `style` attribute string into React's style object.
@@ -68,10 +69,13 @@ function domToReact(node: ChildNode, key: number): ReactNode {
  * @returns KaTeX's element tree, or the error span when the source does not
  * parse (colored with KaTeX's stock `errorColor`, matching rehype-katex).
  */
-export function renderTexToReact(
-  value: string,
-  displayMode: boolean,
-): ReactNode {
+export default function TypesetMath({
+  value,
+  displayMode,
+}: {
+  value: string;
+  displayMode: boolean;
+}): ReactNode {
   let html: string;
   try {
     html = katex.renderToString(value, {

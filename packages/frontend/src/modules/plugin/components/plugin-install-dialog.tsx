@@ -12,7 +12,7 @@ import {
   useEffectEvent,
   useRef,
 } from "react";
-import { Link2, LoaderCircle, Plus } from "lucide-react";
+import { Link2, Plus } from "lucide-react";
 import type {
   GetPluginAuthorizationResponse,
   StartPluginAuthorizationResponse,
@@ -579,10 +579,11 @@ export function PluginInstallDialog({
                     />
                   </div>
                   <Button
-                    aria-busy={catalogRead?.pending || undefined}
+                    loading={
+                      pending || (catalogUnavailable && catalogRead?.pending)
+                    }
                     disabled={
                       catalogUnavailable ||
-                      pending ||
                       query.isError ||
                       query.isFetching ||
                       (authorizeOnly
@@ -591,12 +592,6 @@ export function PluginInstallDialog({
                     }
                     onClick={() => void submit()}
                   >
-                    {catalogRead?.pending && (
-                      <LoaderCircle
-                        aria-hidden="true"
-                        className="motion-safe:animate-spin"
-                      />
-                    )}
                     {pending
                       ? t("busy")
                       : authorizeOnly

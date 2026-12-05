@@ -147,7 +147,8 @@ function CleanupConfirmation({
           <Button
             size="settings"
             variant="danger"
-            disabled={disabled || submit.isPending}
+            disabled={disabled}
+            loading={submit.isPending}
             onClick={() => submit.mutate()}
           >
             {t("clear")}
@@ -194,11 +195,13 @@ export function StorageCleanup({
     host.preview_desktop_storage && host.clear_desktop_storage,
   );
   const desktop = useQueries({
-    queries: desktopStorageCategories.map((category) => ({
-      queryKey: [...storageKeys.cleanup, category],
-      queryFn: () => previewDesktopCleanup(category),
-      enabled: active && desktopAvailable,
-    })),
+    queries:
+      active && desktopAvailable
+        ? desktopStorageCategories.map((category) => ({
+            queryKey: [...storageKeys.cleanup, category],
+            queryFn: () => previewDesktopCleanup(category),
+          }))
+        : [],
   });
   const loading =
     active &&

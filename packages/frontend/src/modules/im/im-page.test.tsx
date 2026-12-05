@@ -400,20 +400,29 @@ it("行上新对话入口打开单层确认，取消不改变聊天指针", asyn
       totalSize: 1,
     },
   });
-  show();
-  await openPlatform();
-  await userEvent.click(
-    await screen.findByRole("button", { name: "我的微信" }),
-  );
+  show("/im/connection");
   const create = await screen.findByRole("button", { name: "新建对话" });
+  await waitFor(() => expect(create).toBeEnabled());
+  expect(api.bindings).toHaveBeenCalledTimes(1);
   await userEvent.click(create);
   const dialog = await screen.findByRole("dialog", { name: "新建对话" });
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(api.bindings).toHaveBeenCalledTimes(1);
   expect(api.selectConversation).not.toHaveBeenCalled();
   await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(api.selectConversation).not.toHaveBeenCalled();
   await waitFor(() => expect(create).toHaveFocus());
+});
+
+it("平台总览先读连接，进入平台后才读取授权状态", async () => {
+  const client = show();
+  await waitFor(() =>
+    expect(client.getQueryData(imQueryKeys.connections)).toBeDefined(),
+  );
+  expect(api.bindings).not.toHaveBeenCalled();
+  await openPlatform();
+  await waitFor(() => expect(api.bindings).toHaveBeenCalledOnce());
 });
 
 it("详情保留历史团队路由及当前对话指针，同时隐藏全部变更操作", async () => {

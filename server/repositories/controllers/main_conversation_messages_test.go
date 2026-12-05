@@ -44,6 +44,59 @@ func TestDefaultMessagesKeepRouterExchangeAndExcludeReports(t *testing.T) {
 	}
 }
 
+func TestMainConversationMessageWindowUsesCursorIndexes(t *testing.T) {
+	db := newTestDB(t)
+	const total = 2400
+	rows := make([]models.MainConversationMessage, 0, total)
+	for i := 1; i <= total; i++ {
+		rows = append(rows, models.MainConversationMessage{
+			ID: fmt.Sprintf("message-%d", i), Sequence: int64(i), Role: "assistant", ConversationID: "main",
+		})
+	}
+	if err := db.CreateInBatches(rows, 50).Error; err != nil {
+		t.Fatal(err)
+	}
+	log := &repositoryQueryLog{Interface: logger.Discard}
+	observed := db.Session(&gorm.Session{Logger: log})
+	store := NewMainConversationController(observed)
+	tx := NewTransactionController(dbhelper.NewGormTransactionManager(observed))
+	var around, after MainConversationMessageWindow
+	if err := tx.Transaction(t.Context(), func(ctx context.Context) error {
+		var err error
+		around, err = store.MessagesAround(ctx, "main", "message-1200", 50, false)
+		if err != nil {
+			return err
+		}
+		after, err = store.MessagesAfter(ctx, "main", 1224, 50, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(around.Messages) != 50 || around.Messages[25].ID != "message-1200" || !around.HasMore || !around.HasNewer ||
+		len(after.Messages) != 50 || after.Messages[0].Sequence != 1225 || !after.HasMore || !after.HasNewer {
+		t.Fatal("expected two adjacent bounded windows")
+	}
+	if len(log.Statements) != 5 {
+		t.Fatalf("position and two pages used %d queries, expected 5", len(log.Statements))
+	}
+	for i, statement := range log.Statements {
+		var plan []struct {
+			// Detail 是 SQLite 的查询步骤。
+			Detail string
+		}
+		if err := db.Raw("EXPLAIN QUERY PLAN " + statement).Scan(&plan).Error; err != nil {
+			t.Fatal(err)
+		}
+		index := "ux_main_timeline"
+		if i == 0 {
+			index = "sqlite_autoindex_main_conversation_messages_1"
+		}
+		if len(plan) != 1 || !strings.HasPrefix(plan[0].Detail, "SEARCH main_conversation_messages ") || !strings.Contains(plan[0].Detail, index) {
+			t.Fatalf("query %d expected lookup by %s, got %+v", i, index, plan)
+		}
+	}
+}
+
 func TestWorkPublicationsUseIndexedPageLookups(t *testing.T) {
 	db := newTestDB(t)
 	const turnCount = 500
@@ -183,5 +236,47 @@ func TestMainConversationFailureCandidatesUseIndexedPageLookups(t *testing.T) {
 				t.Errorf("%d inputs did not use lookup by %s: %+v", n, key, plan)
 			}
 		}
+	}
+}
+
+func TestDispatchHistoryKeepsHandoffIdentityAndFindsOtherUnansweredInput(t *testing.T) {
+	db := newTestDB(t)
+	ctx := t.Context()
+	rows := []models.MainConversationMessage{
+		{ID: "first", Sequence: 1, Role: "user", ConversationID: "main", SourceChatID: "default", SourceExecutionID: "execution"},
+		{ID: "second", Sequence: 2, Role: "user", ConversationID: "main", SourceChatID: "default", SourceExecutionID: "execution"},
+		{ID: "assignment", Sequence: 3, Role: "assistant", ConversationID: "main", ReplyToMessageID: "first", ProgressOnly: true, AdmissionSubmissionID: "request", Content: "internal brief"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	store := NewMainConversationController(db)
+	page, _, err := store.ToolMessages(ctx, "main", 0, 10, 100)
+	if err != nil || len(page) != 3 {
+		t.Fatalf("model history: %+v, %v", page, err)
+	}
+	assignment := page[2]
+	if assignment.ID != "assignment" || assignment.Role != models.MainConversationAssignmentRole ||
+		assignment.ReplyToMessageID != "first" || assignment.Content != "" {
+		t.Fatalf("model history exposed the brief or lost the handoff: %+v", assignment)
+	}
+	if body, err := store.VisibleMessageContent(ctx, "main", "assignment", 0, 100); err != nil || body != "" {
+		t.Fatalf("read handoff body: %q, %v", body, err)
+	}
+	if accepted, err := store.HasDispatchResponse(ctx, "main", "default", "execution", true); err != nil || !accepted {
+		t.Fatalf("the first input's dispatch is missing: accepted=%t, %v", accepted, err)
+	}
+	target, err := store.UndeliveredDispatchInput(ctx, "main", "default", "execution")
+	if err != nil || target != "second" {
+		t.Fatalf("unanswered input: %q, %v", target, err)
+	}
+	if err := db.Create(&models.MainConversationMessage{
+		ID: "answer", Sequence: 4, Role: "assistant", ConversationID: "main", SourceChatID: "default",
+		SourceExecutionID: "execution", ReplyToMessageID: "second", Content: "Answer to the second input",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if target, err := store.UndeliveredDispatchInput(ctx, "main", "default", "execution"); err != nil || target != "" {
+		t.Fatalf("every input was handled: target=%q, %v", target, err)
 	}
 }

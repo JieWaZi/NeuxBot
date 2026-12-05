@@ -77,7 +77,7 @@ export function SkipWorkerControl({
             >
               {t("close")}
             </Button>
-            <Button disabled={skip.isPending} onClick={() => void submit()}>
+            <Button loading={skip.isPending} onClick={() => void submit()}>
               {t("skipWorker")}
             </Button>
           </DialogFooter>

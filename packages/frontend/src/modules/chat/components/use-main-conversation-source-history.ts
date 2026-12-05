@@ -36,6 +36,7 @@ export function useMainConversationSourceHistory(
   const history = useInfiniteQuery({
     ...options,
     enabled: active,
+    subscribed: active,
     retry: false,
   });
   const sourcePage = history.data?.pages[0];

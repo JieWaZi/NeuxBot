@@ -1,5 +1,6 @@
 import { Pencil } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import { useId, useMemo, type ReactNode } from "react";
+import { useWorkExecutors } from "@/shared/hooks/use-work-executors";
 import { QueryState } from "@/shared/ui/query-state";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { useTranslation } from "react-i18next";
@@ -27,17 +28,60 @@ import {
 import { useIMBindings, useIMConnections } from "./queries";
 import type { IMBinding } from "./types";
 
-export function IMConnectionDetails({
-  connectionId,
-  initialBindingId,
-  conversationAction,
-  deleteAction,
-  configurationAction,
-  configurationContent,
+function BindingRows({
+  bindings,
+  actionId,
+  title,
+  editAction,
   editingBindingId,
-  onEditBinding,
-  editDisabled,
+  authorizationDisabled,
+  manageAuthorization,
+  closeEditor,
+  refresh,
 }: {
+  bindings: IMBinding[];
+  actionId: string;
+  title: (binding: IMBinding) => string;
+  editAction: (binding: IMBinding) => ReactNode;
+  editingBindingId?: string;
+  authorizationDisabled: boolean;
+  manageAuthorization: boolean;
+  closeEditor: (id?: string) => void;
+  refresh: () => Promise<unknown>;
+}) {
+  const executors = useWorkExecutors();
+  return bindings.map((binding) => (
+    <article
+      key={binding.id}
+      aria-labelledby={`${actionId}-title-${binding.id}`}
+      className="before:bg-border-subtle relative grid min-w-0 gap-3 px-4 py-3 before:absolute before:inset-x-4 before:top-0 before:h-px first:before:hidden"
+    >
+      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h4
+          id={`${actionId}-title-${binding.id}`}
+          className="type-body min-w-0 font-medium [overflow-wrap:anywhere]"
+        >
+          {title(binding)}
+        </h4>
+        <div className="flex shrink-0 items-center gap-2">
+          <BindingStatus binding={binding} />
+          {bindings.length === 1 ? null : editAction(binding)}
+        </div>
+      </header>
+      <BindingForm
+        binding={binding}
+        executors={executors}
+        readOnly={!binding.id || editingBindingId !== binding.id}
+        manageAuthorization={Boolean(binding.id && manageAuthorization)}
+        authorizationDisabled={authorizationDisabled}
+        onClose={() => closeEditor(binding.id)}
+        refreshBindings={refresh}
+      />
+    </article>
+  ));
+}
+
+type IMConnectionDetailsProps = {
   connectionId: string;
   initialBindingId?: string;
   conversationAction?: ReactNode;
@@ -47,6 +91,35 @@ export function IMConnectionDetails({
   editingBindingId?: string;
   onEditBinding?: (id: string | undefined) => void;
   editDisabled?: boolean;
+};
+
+export function IMConnectionDetails(props: IMConnectionDetailsProps) {
+  const connections = useIMConnections();
+  const bindings = useIMBindings(props.connectionId);
+  return (
+    <IMConnectionDetailsContent
+      {...props}
+      connectionsQuery={connections}
+      bindingsQuery={bindings}
+    />
+  );
+}
+
+export function IMConnectionDetailsContent({
+  connectionId,
+  initialBindingId,
+  conversationAction,
+  deleteAction,
+  configurationAction,
+  configurationContent,
+  editingBindingId,
+  onEditBinding,
+  editDisabled,
+  connectionsQuery: query,
+  bindingsQuery,
+}: IMConnectionDetailsProps & {
+  connectionsQuery: ReturnType<typeof useIMConnections>;
+  bindingsQuery: ReturnType<typeof useIMBindings>;
 }) {
   const bindingActionId = useId();
   const closeBindingEditor = (id?: string) => {
@@ -56,15 +129,17 @@ export function IMConnectionDetails({
     );
   };
   const { t, i18n } = useTranslation("im");
-  const query = useIMConnections();
-  const bindingsQuery = useIMBindings(connectionId);
-  const bindings = initialBindingId
-    ? [...(bindingsQuery.data || [])].sort(
-        (left, right) =>
-          Number(right.id === initialBindingId) -
-          Number(left.id === initialBindingId),
-      )
-    : bindingsQuery.data || [];
+  const bindings = useMemo(
+    () =>
+      initialBindingId
+        ? [...(bindingsQuery.data ?? [])].sort(
+            (left, right) =>
+              Number(right.id === initialBindingId) -
+              Number(left.id === initialBindingId),
+          )
+        : (bindingsQuery.data ?? []),
+    [bindingsQuery.data, initialBindingId],
+  );
   const connection = query.data?.resources?.find(
     (item) => item.id === connectionId,
   );
@@ -216,34 +291,17 @@ export function IMConnectionDetails({
               {bindingsQuery.isPending ? (
                 <ConnectionDetailSkeleton label={t("loading")} />
               ) : bindings.length ? (
-                bindings.map((item) => (
-                  <article
-                    key={item.id}
-                    aria-labelledby={`${bindingActionId}-title-${item.id}`}
-                    className="before:bg-border-subtle relative grid min-w-0 gap-3 px-4 py-3 before:absolute before:inset-x-4 before:top-0 before:h-px first:before:hidden"
-                  >
-                    <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                      <h4
-                        id={`${bindingActionId}-title-${item.id}`}
-                        className="type-body min-w-0 font-medium [overflow-wrap:anywhere]"
-                      >
-                        {chatLabel(item)}
-                      </h4>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <BindingStatus binding={item} />
-                        {singleBinding ? null : bindingEditAction(item)}
-                      </div>
-                    </header>
-                    <BindingForm
-                      binding={item}
-                      readOnly={!item.id || editingBindingId !== item.id}
-                      manageAuthorization={Boolean(item.id && onEditBinding)}
-                      authorizationDisabled={bindingsQuery.isError}
-                      onClose={() => closeBindingEditor(item.id)}
-                      refreshBindings={bindingsQuery.refresh}
-                    />
-                  </article>
-                ))
+                <BindingRows
+                  bindings={bindings}
+                  actionId={bindingActionId}
+                  title={chatLabel}
+                  editAction={bindingEditAction}
+                  editingBindingId={editingBindingId}
+                  authorizationDisabled={bindingsQuery.isError}
+                  manageAuthorization={Boolean(onEditBinding)}
+                  closeEditor={closeBindingEditor}
+                  refresh={bindingsQuery.refresh}
+                />
               ) : !bindingsQuery.isError ? (
                 <p className="text-content-secondary type-body px-4 py-3">
                   {t(

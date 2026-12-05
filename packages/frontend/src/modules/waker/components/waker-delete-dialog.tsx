@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { withLocalErrorMutation } from "@/shared/api/local-error-surface";
-import { LoaderCircle, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -97,14 +97,10 @@ export function WakerDeleteDialog({
           <Button
             type="button"
             variant="danger"
-            disabled={
-              remove.isPending || confirmationName !== expectedName || !waker.id
-            }
+            disabled={confirmationName !== expectedName || !waker.id}
+            loading={remove.isPending}
             onClick={() => void confirmDelete()}
           >
-            {remove.isPending ? (
-              <LoaderCircle className="animate-spin" />
-            ) : null}
             {t("deletion.title")}
           </Button>
         </DialogFooter>

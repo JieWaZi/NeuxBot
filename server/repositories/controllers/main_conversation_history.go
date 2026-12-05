@@ -6,6 +6,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"gorm.io/gorm"
 )
@@ -69,6 +70,77 @@ func (c *MainConversationController) PartnerDefaultChatIDs(ctx context.Context, 
 	return sources, nil
 }
 
+// TeamDefaultWorks 枚举同一团队会话各成员的默认来源，可同时读取已结束的上下文。
+func (c *MainConversationController) TeamDefaultWorks(ctx context.Context, conversationID string, includeRetired bool) ([]models.MainConversationWork, error) {
+	var works []models.MainConversationWork
+	query := controllerDB(ctx, c.db).Where("conversation_id = ?", conversationID)
+	if includeRetired {
+		query = query.Where("(scope_key = ? OR scope_key LIKE ?)", models.MainConversationDefaultScope, models.MainConversationDefaultScope+":retired:%")
+	} else {
+		query = query.Where("scope_key = ?", models.MainConversationDefaultScope)
+	}
+	if err := query.Order("work_chat_id").Find(&works).Error; err != nil {
+		return nil, databaseError("list_team_default_history", conversationID, err)
+	}
+	return works, nil
+}
+
+// RestartPartnerHistory 在已核对快照的事务内切换执行来源，并在原时间线末尾保存分隔记录。
+func (c *MainConversationController) RestartPartnerHistory(ctx context.Context, conv models.MainConversation, work models.MainConversationWork) error {
+	var works []models.MainConversationWork
+	if work.WorkChatID != "" {
+		works = append(works, work)
+	}
+	return c.RestartHistory(ctx, conv, works)
+}
+
+// RestartHistory 一次退出当前默认来源并记录公开时间线的上下文分界。
+func (c *MainConversationController) RestartHistory(ctx context.Context, conv models.MainConversation, works []models.MainConversationWork) error {
+	db := controllerDB(ctx, c.db)
+	var last models.MainConversationMessage
+	if err := db.Select("role").Where("conversation_id = ? AND removed_at = 0 AND admission_pending = 0", conv.ID).
+		Order("sequence DESC").Limit(1).Find(&last).Error; err != nil {
+		return databaseError("last_partner_history_message", conv.ID, err)
+	}
+	addMarker := last.Role != "" && last.Role != constants.MainConversationContextResetRole
+	if !addMarker {
+		// 空页或末尾已有分隔时，仅有实际工作记录的默认 Chat 仍需结束上下文。
+		var count int64
+		if len(works) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(works))
+		for _, work := range works {
+			ids = append(ids, work.WorkChatID)
+		}
+		if err := db.Model(&models.Chat{}).Where("id IN ?", ids).Count(&count).Error; err != nil {
+			return databaseError("check_partner_history_source", conv.ID, err)
+		}
+		if count == 0 {
+			return nil
+		}
+	}
+	for _, work := range works {
+		if err := c.GuardPartnerQueue(ctx, conv.ID, work.WorkChatID); err != nil {
+			return err
+		}
+		if _, err := c.ReplaceDefaultWork(ctx, work); err != nil {
+			return err
+		}
+	}
+	if err := c.advancePartnerHistoryGeneration(ctx, conv.ID); err != nil {
+		return err
+	}
+	if !addMarker {
+		c.PublishPartnerDefaultChanged(ctx, conv)
+		return nil
+	}
+	_, _, err := c.Append(ctx, models.MainConversationMessage{
+		ID: util.New(), ConversationID: conv.ID, Role: constants.MainConversationContextResetRole,
+	}, conv.SubjectType, conv.SubjectID)
+	return err
+}
+
 // ClearPartnerHistory 在 Chat 删除事务内移除时间线可见内容并保留原提交身份。
 func (c *MainConversationController) ClearPartnerHistory(ctx context.Context, conversation models.MainConversation, version int64) error {
 	db := controllerDB(ctx, c.db)
@@ -84,13 +156,20 @@ func (c *MainConversationController) ClearPartnerHistory(ctx context.Context, co
 		Updates(map[string]any{"history_removed": true, "public_content": "", "input": gorm.Expr("json_object('submissionId', COALESCE(json_extract(input, '$.submissionId'), ''))")}).Error; err != nil {
 		return databaseError("clear_main_input_history", conversation.ID, err)
 	}
-	if err := db.Model(&models.MainConversation{}).Where("id = ?", conversation.ID).
-		UpdateColumn("history_generation", gorm.Expr("history_generation + 1")).Error; err != nil {
-		return databaseError("clear_main_history_generation", conversation.ID, err)
+	if err := c.advancePartnerHistoryGeneration(ctx, conversation.ID); err != nil {
+		return err
 	}
 	publishCommittedChange(ctx, c.db, "reading", eventsResource(string(constants.WorkOwnerKindMainConversation), conversation.ID))
 	c.PublishPartnerDefaultChanged(ctx, conversation)
 	c.publishReadingAttention(ctx, conversation.ID, conversation.SubjectType, conversation.SubjectID)
+	return nil
+}
+
+func (c *MainConversationController) advancePartnerHistoryGeneration(ctx context.Context, conversationID string) error {
+	if err := controllerDB(ctx, c.db).Model(&models.MainConversation{}).Where("id = ?", conversationID).
+		UpdateColumn("history_generation", gorm.Expr("history_generation + 1")).Error; err != nil {
+		return databaseError("advance_main_history_generation", conversationID, err)
+	}
 	return nil
 }
 

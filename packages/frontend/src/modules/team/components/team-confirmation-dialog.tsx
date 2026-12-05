@@ -1,4 +1,4 @@
-import { LoaderCircle } from "lucide-react";
+import type { ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/shared/ui/button";
@@ -9,6 +9,7 @@ type TeamConfirmationDialogProps = {
   description: string;
   errorMessage?: string;
   isPending?: boolean;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>["onCloseAutoFocus"];
   onConfirm: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -20,6 +21,7 @@ export function TeamConfirmationDialog({
   description,
   errorMessage,
   isPending = false,
+  onCloseAutoFocus,
   onConfirm,
   onOpenChange,
   open,
@@ -34,7 +36,12 @@ export function TeamConfirmationDialog({
         if (!isPending) onOpenChange(nextOpen);
       }}
     >
-      <DialogContent size="sm" title={title} description={description}>
+      <DialogContent
+        size="sm"
+        title={title}
+        description={description}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         {errorMessage ? (
           <p role="alert" className="text-destructive type-caption px-6 pb-3">
             {errorMessage}
@@ -52,10 +59,9 @@ export function TeamConfirmationDialog({
           <Button
             type="button"
             variant="danger"
-            disabled={isPending}
+            loading={isPending}
             onClick={() => void onConfirm()}
           >
-            {isPending ? <LoaderCircle className="animate-spin" /> : null}
             {confirmLabel}
           </Button>
         </DialogFooter>

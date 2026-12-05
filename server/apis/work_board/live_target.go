@@ -102,16 +102,10 @@ func (d *GetWorkBoardLiveTarget) Output(ctx *gin.Context) (interface{}, error) {
 		}
 		return value, nil
 	}
-	var owner models.WorkBoardEntry
-	var err error
-	if d.WorkKind == constants.WorkOwnerKindChat {
-		if d.ChatID != d.WorkID {
-			return WorkBoardLiveTarget{}, nil
-		}
-		owner, err = global.WorkBoardControllerManager.ResolveChatOutcome(request, d.ChatID)
-	} else {
-		owner, err = global.WorkBoardControllerManager.ResolveWorkRef(request, work)
+	if d.WorkKind == constants.WorkOwnerKindChat && d.ChatID != d.WorkID {
+		return WorkBoardLiveTarget{}, nil
 	}
+	owner, err := global.WorkBoardControllerManager.ResolveLiveOutcome(request, work, d.ExecutionID)
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}

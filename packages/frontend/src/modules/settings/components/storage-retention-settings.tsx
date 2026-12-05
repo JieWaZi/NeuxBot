@@ -80,7 +80,8 @@ function RetentionConfirm({
             <Button
               size="settings"
               variant="danger"
-              disabled={disabled || submit.isPending}
+              disabled={disabled}
+              loading={submit.isPending}
               onClick={() => submit.mutate()}
             >
               {t(

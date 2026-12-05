@@ -47,7 +47,7 @@ func loadPartnerReview(ctx context.Context, configuration *Configuration, skills
 			if err != nil {
 				return reviewstate.ChatAccess{}, err
 			}
-			if item.HiddenFromWakerHistory {
+			if item.HiddenFromWakerHistory || item.TeamID != "" {
 				return reviewstate.ChatAccess{}, status_error.ChatNotFound
 			}
 			return reviewstate.ChatAccess{WakerID: item.WakerID, ProjectID: item.ProjectID,

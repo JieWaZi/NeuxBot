@@ -139,8 +139,10 @@ type service struct {
 	bindLocalWorkflowTurn func(context.Context, models.Chat, string, *workinput.WorkflowReference, string) (WorkflowTurnBinding, error)
 	// acquireTeamChatInput 将团队成员 Chat 的直接输入纳入团队聚合接纳边界。
 	acquireTeamChatInput func(context.Context, string, bool) (context.Context, func(), error)
-	// coreMemory 读取伙伴当前的有界核心记忆快照。
+	// coreMemory 读取已授权归属的有界核心记忆快照。
 	coreMemory func(context.Context, string) (memory.CoreSnapshot, error)
+	// teamMemoryBindings 核验工作归属并返回已绑定的团队记忆范围和能力。
+	teamMemoryBindings func(context.Context, models.Chat, string, string, string) (string, []capability.Binding, error)
 	// accounts 为执行冻结账号并生成隔离配置。
 	accounts *aiaccount.Service
 	// threads 管理原生绑定与回合，与 journal 共用同一会话存储。
@@ -241,6 +243,8 @@ type Config struct {
 	AcquireTeamChatInput func(context.Context, string, bool) (context.Context, func(), error)
 	// CoreMemory 提供本地核心记忆读取；为空时跳过本轮上下文。
 	CoreMemory func(context.Context, string) (memory.CoreSnapshot, error)
+	// TeamMemoryBindings 根据 Chat、执行、团队和旧线程身份签发共享记忆能力。
+	TeamMemoryBindings func(context.Context, models.Chat, string, string, string) (string, []capability.Binding, error)
 	// Accounts 管理受管账号的使用租约和配置投射。
 	Accounts *aiaccount.Service
 	// Threads 管理原生回合，与 Chat 共用会话存储。
@@ -385,6 +389,7 @@ func New(config Config) (Core, error) {
 		automaticReportBinding:     config.AutomaticReportBinding,
 		resourceManagementBindings: config.ResourceManagementBindings,
 		coreMemory:                 config.CoreMemory,
+		teamMemoryBindings:         config.TeamMemoryBindings,
 		validateIntent:             config.ValidateIntent,
 		bindWorkflowTurn:           config.BindWorkflowTurn,
 		bindLocalWorkflowTurn:      config.BindLocalWorkflowTurn,

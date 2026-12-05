@@ -7,6 +7,7 @@ const shader = vi.hoisted(() => ({
   dispose: vi.fn(),
   color: vi.fn(() => [0, 0, 0, 1]),
 }));
+let notifyVisibility: (visible: boolean) => void;
 
 vi.mock("@paper-design/shaders", () => ({
   ShaderMount: class {
@@ -29,7 +30,9 @@ beforeEach(() => {
         private callback: (entries: { isIntersecting: boolean }[]) => void,
       ) {}
       observe() {
-        this.callback([{ isIntersecting: true }]);
+        notifyVisibility = (isIntersecting) =>
+          this.callback([{ isIntersecting }]);
+        notifyVisibility(true);
       }
       disconnect() {}
     },
@@ -83,4 +86,24 @@ it("keeps the CSS fallback when reduced motion is requested", async () => {
     expect.stringContaining("var(--resource-artwork-"),
   );
   expect(shader.mount).not.toHaveBeenCalled();
+});
+
+it("releases the shader offscreen and in a hidden window, then restores it on return", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const { container } = render(<ResourceGradient seed="Feishu" />);
+  await waitFor(() => expect(shader.mount).toHaveBeenCalledTimes(1));
+  const gradient = container.firstElementChild;
+
+  notifyVisibility(false);
+  expect(shader.dispose).toHaveBeenCalledTimes(1);
+  expect(gradient).toHaveClass("catalog-try-gradient");
+  notifyVisibility(true);
+  await waitFor(() => expect(shader.mount).toHaveBeenCalledTimes(2));
+
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(shader.dispose).toHaveBeenCalledTimes(2);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(shader.mount).toHaveBeenCalledTimes(3));
 });

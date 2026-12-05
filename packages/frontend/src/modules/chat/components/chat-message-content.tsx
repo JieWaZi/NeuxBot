@@ -227,6 +227,7 @@ const markdownClassName = cn(
 
 export type AssistantMarkdownProps = {
   text: string;
+  leadingText?: string;
   isTerminal?: boolean;
   renderImage?: (props: ComponentPropsWithoutRef<"img">) => ReactNode;
   allowFileReferences?: boolean;
@@ -234,6 +235,7 @@ export type AssistantMarkdownProps = {
 /** 聊天正文直接消费唯一节点文本；不再排队逐字追赶服务器内容。 */
 function MarkdownBody({
   text,
+  leadingText,
   isTerminal = true,
   renderImage: CustomImage,
   allowFileReferences = true,
@@ -281,6 +283,7 @@ function MarkdownBody({
   return (
     <MarkdownText
       text={text}
+      leadingText={leadingText}
       streaming={!isTerminal}
       labels={labels}
       className={cn(

@@ -165,6 +165,7 @@ it.each([
     expect(onOpenFile).not.toHaveBeenCalled();
     expect(bridge.resolve).toHaveBeenCalledTimes(1);
     expect(bridge.read).toHaveBeenCalledTimes(1);
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
   },
 );
 

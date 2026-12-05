@@ -1,8 +1,27 @@
-import { render } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { MarkdownText } from "./MarkdownText";
 
 describe("Markdown 语法与安全边界", () => {
+  it("将来源前缀放在段首作为纯文本，并保留开头的 Markdown 块", () => {
+    const view = render(
+      <MarkdownText leadingText="**lumi**:" text="你好，**我是 Lumi**。" />,
+    );
+    expect(view.container.querySelector("p")).toHaveTextContent(
+      "**lumi**: 你好，我是 Lumi。",
+    );
+    expect(view.container.querySelector("strong")).toHaveTextContent(
+      "我是 Lumi",
+    );
+    view.rerender(
+      <MarkdownText leadingText="lumi:" text={"## 检查结果\n\n- 第一项"} />,
+    );
+    expect(
+      view.container.querySelector("h2")?.previousElementSibling,
+    ).toHaveTextContent("lumi:");
+    expect(view.container.querySelector("li")).toHaveTextContent("第一项");
+  });
+
   it("保留中文标点强调、嵌套列表、表格列对齐和双波浪删除", () => {
     const { container } = render(
       <MarkdownText
@@ -18,7 +37,7 @@ describe("Markdown 语法与安全边界", () => {
     expect(container.textContent).toContain("10~20");
   });
 
-  it("完成时恢复跨冻结边界的引用、脚注、美元和 TeX 分隔公式", () => {
+  it("完成时恢复跨冻结边界的引用、脚注、美元和 TeX 分隔公式", async () => {
     const text =
       "[报告][target] 与注释[^n]。\n\n第一段。\n\n第二段。\n\n$E=mc^2$ 和 \\(x+1\\)。\n\n[target]: https://example.com/report\n\n[^n]: 完整脚注";
     const view = render(<MarkdownText text={text.slice(0, 30)} streaming />);
@@ -31,7 +50,9 @@ describe("Markdown 语法与安全边界", () => {
     expect(
       view.container.querySelector("[data-footnotes]")?.textContent,
     ).toContain("完整脚注");
-    expect(view.container.querySelectorAll(".katex")).toHaveLength(2);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".katex")).toHaveLength(2),
+    );
   });
 
   it("默认不解析原始 HTML、不加载远程图像，拒绝可执行链接", () => {

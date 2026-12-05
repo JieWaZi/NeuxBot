@@ -47,6 +47,8 @@ type ChatController interface {
 	ReplaceProjection(ctx context.Context, chat models.Chat) error
 	// Get 按标识返回 Chat 索引。
 	Get(ctx context.Context, id string) (models.Chat, error)
+	// ListNavigationChats 批量读取已校验来源的会话导航字段。
+	ListNavigationChats(ctx context.Context, ids []string) ([]models.Chat, error)
 	// ListByWakerBefore 按稳定活动游标返回一位伙伴更早的 Chat。
 	ListByWakerBefore(ctx context.Context, wakerID string, beforeUpdatedAt int64, beforeID string, limit int, titleQuery ...string) ([]models.Chat, error)
 	// ListByTeamBefore 按同一活动游标返回团队所属的普通 Chat。
@@ -215,6 +217,10 @@ func (c *chatController) Get(
 		"chat_id="+id,
 		err,
 	)
+}
+
+func (c *chatController) ListNavigationChats(ctx context.Context, ids []string) ([]models.Chat, error) {
+	return readRelatedRows[models.Chat](controllerDB(ctx, c.db), "id", "id, waker_id, title, updated_at, last_runtime_id, last_model, active_execution_id, waiting_approval, waiting_elicitation", ids)
 }
 
 // ListByWakerBefore 按稳定活动游标返回一位伙伴更早的 Chat。

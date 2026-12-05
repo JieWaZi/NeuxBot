@@ -15,7 +15,7 @@ import (
 
 func (s *service) agentTeamBindings(endpoint, leaseID string) []capability.Binding {
 	scope, _ := s.capabilities.Resolve(endpoint)
-	operations := []string{"team.members.list", "team.tasks.list", "team.tasks.get"}
+	operations := []string{constants.TeamMembersListOperation, "team.tasks.list", "team.tasks.get"}
 	if scope.Role == constants.ChannelCapabilityRoleMember {
 		operations = []string{"team.reports.submit"}
 	} else if scope.AllowMutations {
@@ -30,7 +30,7 @@ func (s *service) agentTeamBindings(endpoint, leaseID string) []capability.Bindi
 			if err != nil {
 				return capability.Result{}, err
 			}
-			if id == "team.members.list" {
+			if id == constants.TeamMembersListOperation {
 				members, err := s.currentThreadMemberProfiles(ctx, authorized.thread.ID)
 				items := make([]map[string]any, 0, len(members))
 				for _, member := range members {

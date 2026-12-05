@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useCallback, useContext, useMemo } from "react";
 import {
   useIsMutating,
   useMutation,
@@ -102,7 +102,8 @@ export function messageForkTargets(
 }
 
 type ForkControls = {
-  targets: ForkTarget[];
+  targets: ReadonlyMap<string, ForkTarget>;
+  latestTarget?: ForkTarget;
   pending: boolean;
   busy: boolean;
   fork: (executionId: string) => Promise<void>;
@@ -132,7 +133,7 @@ export function useChatFork({
   const queryClient = useQueryClient();
   const active = Boolean(chatId) && enabled;
   const mutationKey = ["chat-fork", chatId];
-  const mutation = useMutation({ ...forkChatMutation(), mutationKey });
+  const { mutateAsync } = useMutation({ ...forkChatMutation(), mutationKey });
   const pending = useIsMutating({ mutationKey }) > 0;
   let operation = operations.get(queryClient);
   if (!operation) {
@@ -143,11 +144,21 @@ export function useChatFork({
     operations.set(queryClient, operation);
   }
 
-  return {
-    targets: active ? messageForkTargets(messages, latestExecutionId) : [],
-    pending,
-    busy,
-    fork: async (executionId) => {
+  const targets = useMemo(() => {
+    const byExecution = new Map<string, ForkTarget>();
+    if (active) {
+      for (const target of messageForkTargets(messages, latestExecutionId)) {
+        if (!byExecution.has(target.executionId))
+          byExecution.set(target.executionId, target);
+      }
+    }
+    return byExecution;
+  }, [active, latestExecutionId, messages]);
+  const latestTarget = latestExecutionId
+    ? targets.get(latestExecutionId)
+    : undefined;
+  const fork = useCallback(
+    async (executionId: string) => {
       if (!chatId || busy || operation.pending.has(chatId)) return;
       operation.pending.add(chatId);
       const key = `${chatId}:${executionId}`;
@@ -158,7 +169,7 @@ export function useChatFork({
       operation.requests.set(key, clientRequestId);
       saveRequestId(key, clientRequestId);
       try {
-        const result = await mutation.mutateAsync({
+        const result = await mutateAsync({
           path: { chatId },
           body: { executionId, clientRequestId },
         });
@@ -177,7 +188,12 @@ export function useChatFork({
         operation.pending.delete(chatId);
       }
     },
-  };
+    [busy, chatId, mutateAsync, navigate, operation, queryClient, t, wakerId],
+  );
+  return useMemo(
+    () => ({ targets, latestTarget, pending, busy, fork }),
+    [targets, latestTarget, pending, busy, fork],
+  );
 }
 
 export function MessageForkAction({ message }: { message: ChatMessage }) {
@@ -185,15 +201,16 @@ export function MessageForkAction({ message }: { message: ChatMessage }) {
   const controls = useContext(ChatForkContext);
   const id = message.inherited ? message.id : message.executionId || message.id;
   const status = message.status;
-  const target = controls?.targets.find((item) => item.executionId === id);
   if (
     !controls ||
     controls.busy ||
-    !target ||
+    !id ||
     !status ||
     !["completed", "failed", "canceled"].includes(status)
   )
     return null;
+  const target = controls.targets.get(id);
+  if (!target) return null;
   const reason = target.available
     ? t("forkHere")
     : forkUnavailableReason(target.reasonCode, t);
@@ -246,7 +263,7 @@ function ForkMenuAction({
   busy?: boolean;
 }) {
   const { t } = useTranslation("chat");
-  const target = controls?.targets.find((item) => item.latest);
+  const target = controls?.latestTarget;
   return (
     <span
       className="block"

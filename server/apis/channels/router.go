@@ -11,6 +11,8 @@ func init() {
 	Router.Register(&CreateChannel{})
 	Router.Register(&GetChannel{})
 	Router.Register(&UpdateChannel{})
+	Router.Register(&UpdateChannelSettings{})
+	Router.Register(&UpdateChannelFolders{})
 	Router.Register(&DeleteChannel{})
 	Router.Register(&ListChannelThreads{})
 	Router.Register(&CreateChannelThread{})

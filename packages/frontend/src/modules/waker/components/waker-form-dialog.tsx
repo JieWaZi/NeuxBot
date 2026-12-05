@@ -1,6 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -15,9 +14,10 @@ import {
   isCompanionAvatar,
 } from "@/shared/companion/appearance";
 import { cn } from "@/shared/lib/cn";
+import { useAutosave } from "@/shared/hooks/use-autosave";
 import { Button } from "@/shared/ui/button";
 import { CompanionPicker } from "@/shared/ui/companion-picker";
-import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
+import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import { FieldLabel } from "@/shared/ui/field-label";
 import { Input } from "@/shared/ui/input";
 import { Textarea } from "@/shared/ui/textarea";
@@ -37,6 +37,7 @@ type Props = {
 export function WakerFormDialog(props: Props) {
   return props.open ? (
     <WakerIdentityForm
+      key={props.waker.id}
       waker={props.waker}
       close={() => props.onOpenChange(false)}
     />
@@ -52,7 +53,7 @@ function identityValues(waker: Waker) {
   };
 }
 
-/** 基础资料始终一起提交，侧栏与伙伴编辑弹窗共享校验和保存。 */
+/** 基础资料始终一起提交，侧栏与伙伴编辑弹窗共享校验和自动保存。 */
 export function WakerIdentityForm({
   close,
   portraitAction,
@@ -83,61 +84,56 @@ export function WakerIdentityForm({
   const form = useForm({
     resolver: zodResolver(schema),
     defaultValues: saved,
-    values: inline ? saved : undefined,
-    resetOptions: inline ? { keepDirtyValues: true } : undefined,
+    mode: "onBlur",
+    values: saved,
+    resetOptions: { keepDirtyValues: true },
+    shouldFocusError: false,
   });
   const avatar = useWatch({ control: form.control, name: "avatar" });
   const name = useWatch({ control: form.control, name: "name" });
   const update = useMutation(withLocalErrorMutation(updateWakerMutation()));
-  const pending = form.formState.isSubmitting;
-  const errors = form.formState.errors;
-  const { dirtyFields, isDirty } = form.formState;
-
-  const submit = form.handleSubmit(async (values) => {
-    if (!waker.id) return;
-    const wakerQuery = getWakerQueryKey({ path: { wakerId: waker.id } });
-    try {
-      await update.mutateAsync({
-        path: { wakerId: waker.id },
-        body: values,
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: wakerQuery }),
-        queryClient.invalidateQueries({ queryKey: listWakersQueryKey() }),
-      ]);
-      if (close) close();
-      else form.reset(values, { keepDirtyValues: false });
-    } catch {
-      // Mutation 在当前表单展示保存错误。
-    }
-  });
-
-  const actions = (
-    <>
-      <Button type="submit" disabled={pending}>
-        {pending ? <LoaderCircle className="motion-safe:animate-spin" /> : null}
-        {t("form.save")}
-      </Button>
-      <Button
-        type="button"
-        variant="secondary"
-        disabled={pending}
-        onClick={() => {
-          if (close) close();
-          else {
-            update.reset();
-            form.reset(saved, { keepDirtyValues: false });
-          }
-        }}
-      >
-        {t("common:cancel")}
-      </Button>
-    </>
+  const { errors, dirtyFields } = form.formState;
+  const autosave = useAutosave(
+    `waker-identity:${waker.id}`,
+    saved,
+    async (values) => {
+      if (!waker.id) return;
+      const wakerQuery = getWakerQueryKey({ path: { wakerId: waker.id } });
+      await update.mutateAsync({ path: { wakerId: waker.id }, body: values });
+      await queryClient.cancelQueries({ queryKey: wakerQuery });
+      queryClient.setQueriesData<Waker>({ queryKey: wakerQuery }, (current) =>
+        current ? { ...current, ...values } : current,
+      );
+      void queryClient.invalidateQueries({ queryKey: listWakersQueryKey() });
+    },
   );
+  const save = (delay = 0) => {
+    const result = schema.safeParse(form.getValues());
+    if (result.success) autosave.save(result.data, delay);
+    else autosave.cancelPending();
+  };
 
   const editor = (
     <form
-      onSubmit={submit}
+      onSubmit={(event) => {
+        event.preventDefault();
+        save();
+      }}
+      onChange={(event) => {
+        if (!(
+          "isComposing" in event.nativeEvent && event.nativeEvent.isComposing
+        ))
+          save(650);
+      }}
+      onCompositionEnd={() => save(650)}
+      onBlur={(event) => {
+        if (
+          Object.keys(dirtyFields).length > 0 &&
+          (event.target instanceof HTMLInputElement ||
+            event.target instanceof HTMLTextAreaElement)
+        )
+          save();
+      }}
       className={cn(
         "flex min-w-0 flex-col",
         !inline && "min-h-0 flex-1 overflow-hidden",
@@ -148,19 +144,20 @@ export function WakerIdentityForm({
           inline ? undefined : "min-h-0 flex-1 overflow-y-auto px-6 pb-5"
         }
       >
-        <fieldset disabled={pending} className="grid min-w-0 gap-4">
+        <fieldset className="grid min-w-0 gap-4">
           <CompanionPicker
             label={t("form.avatar")}
             name={name || t("form.avatar")}
             value={avatar}
             portrait={inline}
             portraitAction={portraitAction}
-            onChange={(value) =>
+            onChange={(value) => {
               form.setValue("avatar", value, {
                 shouldDirty: true,
                 shouldValidate: true,
-              })
-            }
+              });
+              save(250);
+            }}
           />
           {errors.avatar?.message ? (
             <p role="alert" className="text-destructive type-caption">
@@ -217,21 +214,22 @@ export function WakerIdentityForm({
             ) : null}
           </div>
         </fieldset>
-        {update.error ? (
-          <p role="alert" className="text-destructive type-body mt-3">
-            {localApiErrorMessage(update.error, t("form.saveError"))}
-          </p>
+        {autosave.error ? (
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <p role="alert" className="text-destructive type-body">
+              {localApiErrorMessage(autosave.error, t("form.saveError"))}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={autosave.retry}
+            >
+              {t("common:retry")}
+            </Button>
+          </div>
         ) : null}
       </div>
-      {inline ? (
-        (isDirty && Object.keys(dirtyFields).length > 0) ||
-        pending ||
-        update.isError ? (
-          <div className="mt-3 flex flex-wrap justify-end gap-2">{actions}</div>
-        ) : null
-      ) : (
-        <DialogFooter>{actions}</DialogFooter>
-      )}
     </form>
   );
 
@@ -239,7 +237,10 @@ export function WakerIdentityForm({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !pending) close();
+        if (!open) {
+          save();
+          close();
+        }
       }}
     >
       <DialogContent layout="content" size="md" title={t("form.edit")}>

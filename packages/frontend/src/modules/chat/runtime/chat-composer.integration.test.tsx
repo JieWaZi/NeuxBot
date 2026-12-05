@@ -142,9 +142,47 @@ vi.mock("@/shared/api/events", () => ({
 }));
 
 class ResizeObserverStub {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
+  private static active = new Set<ResizeObserverStub>();
+  private readonly targets = new Set<Element>();
+  constructor(private readonly callback: ResizeObserverCallback) {}
+  observe(target: Element) {
+    this.targets.add(target);
+    ResizeObserverStub.active.add(this);
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target);
+    if (this.targets.size === 0) ResizeObserverStub.active.delete(this);
+  }
+  disconnect() {
+    this.targets.clear();
+    ResizeObserverStub.active.delete(this);
+  }
+  static deliver(viewport: HTMLElement) {
+    const column = viewport.querySelector("[data-chat-message-column]");
+    if (!column) throw new Error("缺少消息列");
+    const dimensions = (
+      target: Element,
+      height: number,
+    ): ResizeObserverEntry => ({
+      target,
+      contentRect: new DOMRectReadOnly(0, 0, 800, height),
+      contentBoxSize: [{ blockSize: height, inlineSize: 800 }],
+      borderBoxSize: [{ blockSize: height, inlineSize: 800 }],
+      devicePixelContentBoxSize: [{ blockSize: height, inlineSize: 800 }],
+    });
+    const entries = [
+      dimensions(viewport, viewport.clientHeight),
+      dimensions(column, viewport.scrollHeight),
+    ];
+    act(() => {
+      for (const observer of this.active) {
+        const observed = entries.filter(({ target }) =>
+          observer.targets.has(target),
+        );
+        if (observed.length) observer.callback(observed, observer);
+      }
+    });
+  }
 }
 
 const originalScrollTo = HTMLElement.prototype.scrollTo;
@@ -633,6 +671,8 @@ function ChatThreadLayoutHarness({
   pendingElicitations,
   messages = [],
   composerDraft,
+  composerLayout,
+  renderComposerContextStrip,
   requestedInteractionId,
   presentation,
   onResolveElicitation,
@@ -656,6 +696,10 @@ function ChatThreadLayoutHarness({
   >["pendingElicitations"];
   messages?: ChatMessage[];
   composerDraft?: string;
+  composerLayout?: ComponentProps<typeof ChatThread>["composerLayout"];
+  renderComposerContextStrip?: ComponentProps<
+    typeof ChatThread
+  >["renderComposerContextStrip"];
   requestedInteractionId?: string;
   presentation?: ComponentProps<typeof ChatThread>["presentation"];
   onResolveElicitation?: ComponentProps<
@@ -714,12 +758,15 @@ function ChatThreadLayoutHarness({
       messages={timeline}
       wakerName="测试伙伴"
       emptyState={<div>空对话</div>}
-      renderComposerContextStrip={() => (
-        <div data-chat-composer-context-strip>
-          <span data-testid="composer-workspace-control" />
-          <span data-testid="composer-permission-control" />
-        </div>
-      )}
+      renderComposerContextStrip={
+        renderComposerContextStrip ??
+        (() => (
+          <div data-chat-composer-context-strip>
+            <span data-testid="composer-workspace-control" />
+            <span data-testid="composer-permission-control" />
+          </div>
+        ))
+      }
       renderComposerSettings={(simplified) => (
         <>
           {simplified ? (
@@ -730,6 +777,7 @@ function ChatThreadLayoutHarness({
       )}
       composerClearRevision={clearRevision}
       composerDraft={composerDraft}
+      composerLayout={composerLayout}
       pendingApprovals={pendingApprovals}
       pendingElicitations={pendingElicitations}
       requestedInteractionId={requestedInteractionId}
@@ -2277,6 +2325,7 @@ describe("chat composer", () => {
     const { rerender } = render(view());
     const input = await screen.findByRole("textbox", { name: "message" });
     await user.type(input, "解释这段代码");
+    expect(onCodeReferencesChange).not.toHaveBeenCalled();
     rerender(view(reference));
     await waitFor(() => {
       expect(input).toHaveTextContent("解释这段代码");
@@ -2293,6 +2342,8 @@ describe("chat composer", () => {
       [expect.objectContaining(reference)],
       false,
     );
+    await user.type(input, "abcdef");
+    expect(onCodeReferencesChange).toHaveBeenCalledTimes(1);
   });
 
   it("删除代码引用后发送不再携带已删除的引用", async () => {
@@ -3165,7 +3216,7 @@ describe("chat composer", () => {
       clientHeight: { configurable: true, value: 400 },
       scrollHeight: { configurable: true, value: 1_200 },
     });
-    fireEvent.scroll(viewport);
+    ResizeObserverStub.deliver(viewport);
 
     const turnNavigator = await screen.findByRole("slider", {
       name: "对话轮次导航",
@@ -3234,7 +3285,7 @@ describe("chat composer", () => {
       clientHeight: { configurable: true, value: 400 },
       scrollHeight: { configurable: true, value: 4_000 },
     });
-    fireEvent.scroll(viewport);
+    ResizeObserverStub.deliver(viewport);
 
     const turnNavigator = await screen.findByRole("slider", {
       name: "对话轮次导航",
@@ -3244,6 +3295,82 @@ describe("chat composer", () => {
     expect(
       turnNavigator.querySelectorAll("[data-chat-turn-marker]"),
     ).toHaveLength(40);
+
+    const scan = vi.spyOn(viewport, "querySelectorAll");
+    const nextFrame = () =>
+      act(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          ),
+      );
+    for (let index = 0; index < 3; index += 1) {
+      fireEvent.scroll(viewport);
+      await nextFrame();
+    }
+    const scans = () =>
+      scan.mock.calls.filter(([selector]) => selector === "[data-message-id]");
+    expect(scans()).toHaveLength(0);
+
+    const row = viewport.querySelector('[data-message-id="user-1"]');
+    if (!row) throw new Error("缺少首条用户消息");
+    row.setAttribute("data-message-id", "replaced-user-1");
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+    });
+    expect(scans()).toHaveLength(1);
+  });
+
+  it("keeps ordinary keystrokes local while updating the saved draft", async () => {
+    const user = userEvent.setup();
+    const onPluginSelectionChange = vi.fn();
+    const onSkillSelectionChange = vi.fn();
+    const onConnectorSelectionChange = vi.fn();
+    const onCodeReferencesChange = vi.fn();
+    const onContextReferencesChange = vi.fn();
+    const onMemberMentionChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const saveDraft = vi.fn();
+    render(
+      <ChatQueueProvider>
+        <ComposerHarness send={vi.fn()}>
+          <ChatComposerInput
+            placeholder="输入消息"
+            ariaLabel="message"
+            onPluginSelectionChange={onPluginSelectionChange}
+            onSkillSelectionChange={onSkillSelectionChange}
+            onConnectorSelectionChange={onConnectorSelectionChange}
+            onCodeReferencesChange={onCodeReferencesChange}
+            onContextReferencesChange={onContextReferencesChange}
+            onMemberMentionChange={onMemberMentionChange}
+            workflowPicker={{
+              onSelectionChange,
+              saveDraft,
+              preserveTextDraft: true,
+            }}
+          />
+        </ComposerHarness>
+      </ChatQueueProvider>,
+    );
+    const input = await screen.findByRole("textbox", { name: "message" });
+    await user.type(input, "abcdef");
+    expect(input).toHaveValue("abcdef");
+    expect(saveDraft).toHaveBeenLastCalledWith({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "abcdef" }] },
+      ],
+    });
+    expect(onPluginSelectionChange).not.toHaveBeenCalled();
+    expect(onSkillSelectionChange).not.toHaveBeenCalled();
+    expect(onConnectorSelectionChange).not.toHaveBeenCalled();
+    expect(onCodeReferencesChange).not.toHaveBeenCalled();
+    expect(onContextReferencesChange).not.toHaveBeenCalled();
+    expect(onMemberMentionChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
   });
 
   it("keeps typed text and enables sending", async () => {
@@ -3285,6 +3412,63 @@ describe("chat composer", () => {
         permissionLevel: "auto",
       }),
     );
+  });
+
+  it("keeps composer controls stable during English typing and Chinese composition while a reply streams", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn<SendMessage>();
+    const renderContext = vi.fn(() => <span>工作范围</span>);
+    const running: ChatMessage = {
+      id: "composer-live",
+      executionId: "execution-1",
+      role: "assistant",
+      status: "running",
+      revision: 1,
+      displayParts: [{ type: "text", text: "正在处理" }],
+    };
+    render(
+      <ChatQueueProvider>
+        <ChatThreadLayoutHarness
+          send={send}
+          messages={[running]}
+          activeExecutionId="execution-1"
+          composerLayout="tall"
+          renderComposerContextStrip={renderContext}
+        />
+      </ChatQueueProvider>,
+    );
+    await screen.findByText("正在处理", {}, { timeout: 5000 });
+    expect(screen.getByText("工作范围")).toBeVisible();
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    await user.type(input, "a");
+    expect(screen.getByRole("button", { name: "加入发送队列" })).toBeEnabled();
+    renderContext.mockClear();
+    await user.type(input, "bcdef你好");
+    fireEvent.compositionStart(input);
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, {
+      key: "Enter",
+      code: "Enter",
+      isComposing: false,
+    });
+    expect(input).toHaveValue("abcdef你好");
+    expect(send).not.toHaveBeenCalled();
+    expect(renderContext).not.toHaveBeenCalled();
+
+    act(() => {
+      chatSubscription.onEvent?.({
+        type: "runtime.event",
+        transient: true,
+        message: {
+          ...running,
+          revision: 2,
+          displayParts: [{ type: "text", text: "继续处理原消息" }],
+        },
+      });
+    });
+    await screen.findByText("继续处理原消息", {}, { timeout: 5000 });
+    expect(input).toHaveValue("abcdef你好");
+    expect(screen.getByRole("button", { name: "加入发送队列" })).toBeEnabled();
   });
 
   it("does not send when Enter confirms an IME composition", () => {

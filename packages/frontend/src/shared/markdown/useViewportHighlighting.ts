@@ -4,7 +4,7 @@ import { useCallback, useContext, useEffect, useState } from "react";
 import type { RefObject } from "react";
 import { MarkdownVisibility } from "./visibility";
 import { observeViewportActivation } from "@/shared/lib/viewport-activation";
-import { supportsHighlighting } from "./highlight.ts";
+import { supportsHighlighting } from "./highlight-languages";
 
 /**
  * Activate one supported code surface when it first intersects the viewport.

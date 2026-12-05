@@ -13,6 +13,7 @@ import {
   getMainConversationSource,
 } from "@/shared/api/generated/sdk.gen";
 import type {
+  GetMainConversationData,
   GetMainConversationResponse,
   GetMainConversationSourceResponse,
 } from "@/shared/api/generated/types.gen";
@@ -273,6 +274,42 @@ function mainConversationKey(
   ] as const;
 }
 
+function shareMainHistory(previous: unknown, incoming: unknown) {
+  return replaceEqualDeep(
+    previous,
+    preserveHistoryAuthority(
+      previous as InfiniteData<MainConversationPage> | undefined,
+      incoming as InfiniteData<MainConversationPage>,
+    ),
+  );
+}
+
+async function readMainPage(
+  subject: ConversationSubject,
+  query: NonNullable<GetMainConversationData["query"]>,
+  signal: AbortSignal,
+) {
+  return (
+    await getMainConversation(
+      withLocalErrorSurface({
+        ...conversationRequest(subject),
+        query: {
+          limit: 50,
+          ...query,
+          ...(subject.conversationId
+            ? { conversationId: subject.conversationId }
+            : {}),
+        },
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(historyReadTimeoutMs),
+        ]),
+        throwOnError: true,
+      }),
+    )
+  ).data;
+}
+
 export function mainConversationOptions(
   subject: ConversationSubject,
   defaultConversation = false,
@@ -281,14 +318,7 @@ export function mainConversationOptions(
     queryKey: mainConversationKey(subject, defaultConversation),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: earlier,
-    structuralSharing: (previous, incoming) =>
-      replaceEqualDeep(
-        previous,
-        preserveHistoryAuthority(
-          previous as InfiniteData<MainConversationPage> | undefined,
-          incoming as InfiniteData<MainConversationPage>,
-        ),
-      ),
+    structuralSharing: shareMainHistory,
     queryFn: ({
       pageParam,
       signal,
@@ -299,30 +329,86 @@ export function mainConversationOptions(
         client,
         queryKey,
         signal,
-        async () =>
-          (
-            await getMainConversation(
-              withLocalErrorSurface({
-                ...conversationRequest(subject),
-                query: {
-                  limit: 50,
-                  beforeSequence: pageParam,
-                  ...(subject.conversationId
-                    ? { conversationId: subject.conversationId }
-                    : {}),
-                  ...(defaultConversation ? { defaultConversation: true } : {}),
-                },
-                signal: AbortSignal.any([
-                  signal,
-                  AbortSignal.timeout(historyReadTimeoutMs),
-                ]),
-                throwOnError: true,
-              }),
-            )
-          ).data,
+        () =>
+          readMainPage(
+            subject,
+            {
+              beforeSequence: pageParam,
+              ...(defaultConversation ? { defaultConversation: true } : {}),
+            },
+            signal,
+          ),
         revokedHistory,
         {
           key: mainConversationKey(subject, !defaultConversation),
+          formatDenial: revokedHistory,
+          recheckAfterGrant: true,
+        },
+      ),
+  });
+}
+
+type LocatedPageCursor =
+  | { aroundMessageId: string }
+  | { beforeSequence: number }
+  | { afterSequence: number; olderPage: LocatedPageCursor };
+
+/** 定位窗口独立双向翻页，与最新时间线共用同一授权事实。 */
+export function locatedMainConversationOptions(
+  subject: ConversationSubject,
+  messageId: string,
+  revokedAt: number,
+) {
+  return infiniteQueryOptions({
+    queryKey: [
+      "main-conversation-location",
+      ...conversationKeyParts(subject),
+      messageId,
+      revokedAt,
+    ] as const,
+    initialPageParam: { aroundMessageId: messageId } as LocatedPageCursor,
+    getNextPageParam: (
+      last: MainConversationPage,
+      _pages,
+      cursor,
+    ): LocatedPageCursor | undefined => {
+      // 刷新从第一页重放分页。向新读取时保留通往原定位页的游标。
+      if (cursor && "olderPage" in cursor) return cursor.olderPage;
+      const earlierSequence = earlier(last);
+      return earlierSequence === undefined
+        ? undefined
+        : { beforeSequence: earlierSequence };
+    },
+    getPreviousPageParam: (
+      first: MainConversationPage,
+      _pages,
+      cursor,
+    ): LocatedPageCursor | undefined =>
+      cursor && first.hasNewer && first.nextAfterSequence !== undefined
+        ? { afterSequence: first.nextAfterSequence, olderPage: cursor }
+        : undefined,
+    structuralSharing: shareMainHistory,
+    queryFn: ({
+      client,
+      queryKey,
+      pageParam,
+      signal,
+    }): Promise<MainConversationPage> =>
+      readConversation(
+        client,
+        queryKey,
+        signal,
+        () =>
+          readMainPage(
+            subject,
+            pageParam && "afterSequence" in pageParam
+              ? { afterSequence: pageParam.afterSequence }
+              : (pageParam ?? { aroundMessageId: messageId }),
+            signal,
+          ),
+        revokedHistory,
+        {
+          key: mainConversationKey(subject, false),
           formatDenial: revokedHistory,
           recheckAfterGrant: true,
         },
@@ -335,14 +421,23 @@ export function refreshMainConversationHistory(
   client: QueryClient,
   options: ReturnType<typeof mainConversationOptions>,
   visibleTarget: () => string | undefined,
+  canReleaseOlderPages?: (oldestHeadMessageId: string) => boolean,
 ) {
   const { queryKey } = options;
   const targetId = visibleTarget();
-  const current = targetId ? client.getQueryData(queryKey) : undefined;
-  const sequence = current?.pages
-    .flatMap((page) => page.messages ?? [])
-    .find((row) => row.id === targetId)?.sequence;
-  if (!current || sequence === undefined)
+  const current = client.getQueryData(queryKey);
+  let sequence: number | undefined;
+  if (targetId) {
+    for (const page of current?.pages ?? []) {
+      sequence = page.messages?.find((row) => row.id === targetId)?.sequence;
+      if (sequence !== undefined) break;
+    }
+  }
+  if (
+    !current ||
+    (sequence === undefined &&
+      (targetId || !canReleaseOlderPages || current.pages.length < 2))
+  )
     return client.refetchQueries(
       { queryKey, exact: true, type: "active" },
       { cancelRefetch: false },
@@ -354,11 +449,20 @@ export function refreshMainConversationHistory(
     staleTime: 0,
     pages: loadedPages + 20,
     getNextPageParam: (page, pages) => {
-      const oldest = page.messages?.[0]?.sequence;
+      const first = page.messages?.[0];
+      // 权威首页返回后才检查阅读位置，保留请求期间上翻的窗口。
+      if (
+        !targetId &&
+        pages.length === 1 &&
+        first?.id &&
+        canReleaseOlderPages?.(first.id)
+      )
+        return undefined;
       if (
         pages.length >= loadedPages &&
-        (visibleTarget() !== targetId ||
-          (oldest !== undefined && oldest <= sequence))
+        (sequence === undefined ||
+          visibleTarget() !== targetId ||
+          (first?.sequence !== undefined && first.sequence <= sequence))
       )
         return undefined;
       return earlier(page);

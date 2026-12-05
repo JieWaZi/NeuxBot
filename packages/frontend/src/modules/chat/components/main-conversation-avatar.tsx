@@ -1,4 +1,12 @@
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
+import { observeViewportActivation } from "@/shared/lib/viewport-activation";
 import { Avatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import { companionAttention } from "@/shared/ui/conversation-attention";
@@ -18,6 +26,8 @@ export function MainConversationAvatar({
   openSource,
   openRecord,
   defaultConversation = false,
+  deferImage = false,
+  identityReady = true,
 }: {
   name: string;
   src?: string;
@@ -26,13 +36,39 @@ export function MainConversationAvatar({
   openSource?: OpenMainConversationSource;
   openRecord?: () => void;
   defaultConversation?: boolean;
+  deferImage?: boolean;
+  identityReady?: boolean;
 }) {
   const { t } = useTranslation("chat");
+  const host = useRef<HTMLElement>(null);
+  const attachHost = useCallback((element: HTMLElement | null) => {
+    host.current = element;
+  }, []);
+  const [activated, setActivated] = useState(
+    () =>
+      !deferImage ||
+      Boolean(activity) ||
+      typeof IntersectionObserver === "undefined",
+  );
+  const immediate = !deferImage || Boolean(activity);
+  const showImage = activated || immediate;
+  if (immediate && !activated) setActivated(true);
+  useEffect(() => {
+    if (showImage) return;
+    if (host.current)
+      return observeViewportActivation(host.current, () => {
+        startTransition(() => setActivated(true));
+      });
+  }, [showImage]);
   const request = activity === "working" ? undefined : activity;
   const attention = request
     ? companionAttention({ kind: "action", request })
     : activity && companionAttention({ kind: "working" });
-  const avatar = (
+  const onOpen =
+    workChatId && openSource
+      ? (trigger: HTMLElement) => openSource(workChatId, trigger)
+      : openRecord;
+  const avatar = showImage && identityReady ? (
     <Avatar
       name={name}
       src={src}
@@ -42,11 +78,13 @@ export function MainConversationAvatar({
       attention={attention}
       interactive={false}
     />
+  ) : (
+    <span
+      ref={onOpen ? undefined : attachHost}
+      aria-hidden="true"
+      className="size-avatar-sm inline-flex shrink-0"
+    />
   );
-  const onOpen =
-    workChatId && openSource
-      ? (trigger: HTMLElement) => openSource(workChatId, trigger)
-      : openRecord;
   if (!onOpen) return avatar;
   const label = t(
     defaultConversation ? "openDefaultConversation" : "openSource",
@@ -62,6 +100,7 @@ export function MainConversationAvatar({
     );
   const button = (
     <Button
+      ref={attachHost}
       type="button"
       size="icon"
       variant="plain"
@@ -69,6 +108,7 @@ export function MainConversationAvatar({
       title={label}
       aria-label={label}
       aria-description={description}
+      onFocus={() => setActivated(true)}
       onClick={(event) => onOpen(event.currentTarget)}
     >
       {avatar}

@@ -13,12 +13,12 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 )
 
-// CoreMemoryBudget 是伙伴最新核心快照序列化为 UTF-8 后的最大字节数。
+// CoreMemoryBudget 是每个记忆范围的核心快照序列化为 UTF-8 后的最大字节数。
 const CoreMemoryBudget = 8 * 1024
 
 const emptyCoreMemory = `{"items":[]}`
 
-// CoreSnapshot 是同一伙伴的一版完整核心上下文。
+// CoreSnapshot 是同一记忆范围的一版完整核心上下文。
 type CoreSnapshot struct {
 	// Revision 在内容或选择实际改变后推进。
 	Revision uint64
@@ -54,7 +54,7 @@ func (s *Service) CoreSnapshot(ctx context.Context, partnerID string) (CoreSnaps
 	return result, nil
 }
 
-// SetCore 按伙伴权限调整分类，在同一事务中更新条目和核心快照。
+// SetCore 按属主权限调整分类，在同一事务中更新条目和核心快照。
 func (s *Service) SetCore(ctx context.Context, partnerID, memoryID string, core bool) error {
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()

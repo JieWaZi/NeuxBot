@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 import type * as GeneratedQueries from "@/shared/api/generated/@tanstack/react-query.gen";
 import type * as RuntimeQueries from "@/shared/api/runtime-queries";
+import type * as SceneWorkspace from "@/shared/workspace/app-scene-workspace";
 import type { Waker, WakerDefaultModel } from "../model/types";
 import { WakerDetailPage } from "./waker-detail-page";
 
@@ -22,14 +23,20 @@ const fixture = vi.hoisted(() => {
     basicSave: vi.fn(),
     runtimes: vi.fn(),
     accounts: vi.fn(),
+    detail: vi.fn<() => Promise<Waker>>(),
+    workRecord: vi.fn(async () => ({
+      activeToday: false,
+      totalAutomaticTasks: 3,
+    })),
     errorToast: vi.fn(),
+    sceneActive: true,
   };
 });
 
 vi.mock("../api/waker-queries", () => ({
   getWakerOptions: ({ path }: { path: { wakerId: string } }) => ({
     queryKey: ["partner", path.wakerId],
-    queryFn: async () => fixture.waker,
+    queryFn: fixture.detail,
   }),
   getWakerQueryKey: ({ path }: { path: { wakerId: string } }) => [
     "partner",
@@ -38,7 +45,7 @@ vi.mock("../api/waker-queries", () => ({
   listWakersQueryKey: () => ["wakers"],
   getWakerWorkRecordOptions: () => ({
     queryKey: ["work-record"],
-    queryFn: async () => ({ activeToday: false }),
+    queryFn: fixture.workRecord,
   }),
   listWakerSkillsOptions: () => ({
     queryKey: ["skills"],
@@ -95,6 +102,10 @@ vi.mock(
 );
 
 vi.mock("@/shared/api/use-query-events", () => ({ useQueryEvents: () => {} }));
+vi.mock("@/shared/workspace/app-scene-workspace", async (original) => ({
+  ...(await original<typeof SceneWorkspace>()),
+  useRouteSceneActive: () => fixture.sceneActive,
+}));
 vi.mock("@/shared/ui/avatar", () => ({ Avatar: () => null }));
 vi.mock("@/shared/ui/sonner", () => ({
   toast: { error: fixture.errorToast },
@@ -105,27 +116,32 @@ vi.mock("@/modules/automatic-task", () => ({
 vi.mock("../components/waker-profile-section", () => ({
   WakerProfileSection: () => null,
 }));
-vi.mock("../components/waker-work-record-section", () => ({
-  WakerWorkRecordSection: () => null,
-}));
 
-function openDetail() {
+function openDetail(active = true) {
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false },
     },
   });
-  render(
+  fixture.sceneActive = active;
+  const page = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/wakers/partner"]}>
         <Routes>
           <Route path="/wakers/:wakerId" element={<WakerDetailPage />} />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return client;
+  const view = render(page());
+  return {
+    client,
+    activate: () => {
+      fixture.sceneActive = true;
+      view.rerender(page());
+    },
+  };
 }
 
 beforeEach(() => {
@@ -141,6 +157,8 @@ beforeEach(() => {
     },
   };
   fixture.save.mockReset();
+  fixture.detail.mockReset().mockImplementation(async () => fixture.waker);
+  fixture.workRecord.mockClear();
   fixture.basicSave.mockReset();
   fixture.runtimes.mockClear();
   fixture.accounts.mockClear();
@@ -154,9 +172,36 @@ beforeEach(() => {
   });
 });
 
+it("概览在伙伴资料返回前读取工作记录，标题和统计共用一次读取", async () => {
+  let finishDetail: (waker: Waker) => void = () => {};
+  fixture.detail.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishDetail = resolve;
+      }),
+  );
+  openDetail();
+  await waitFor(() => expect(fixture.workRecord).toHaveBeenCalledOnce());
+  finishDetail(fixture.waker);
+  expect(await screen.findByRole("heading", { name: /Ada/ })).toBeVisible();
+  expect(screen.getByText("自动任务")).toBeVisible();
+  expect(screen.getByText("3")).toBeVisible();
+  expect(fixture.workRecord).toHaveBeenCalledOnce();
+});
+
+it("隐藏伙伴概览不读取详情或工作记录，激活后开始一次读取", async () => {
+  const { activate } = openDetail(false);
+  expect(fixture.detail).not.toHaveBeenCalled();
+  expect(fixture.workRecord).not.toHaveBeenCalled();
+  activate();
+  expect(await screen.findByRole("heading", { name: /Ada/ })).toBeVisible();
+  expect(fixture.detail).toHaveBeenCalledOnce();
+  expect(fixture.workRecord).toHaveBeenCalledOnce();
+});
+
 it("places the default model between editing and chat and saves directly from its shared picker", async () => {
   const user = userEvent.setup();
-  const client = openDetail();
+  const { client } = openDetail();
   const heading = await screen.findByRole("heading", { name: /Ada/ });
   const header = heading.closest("header");
   expect(header).not.toBeNull();
@@ -210,7 +255,7 @@ it("places the default model between editing and chat and saves directly from it
 
 it("resets the partner model to the global default through the same narrow update", async () => {
   const user = userEvent.setup();
-  const client = openDetail();
+  const { client } = openDetail();
   await user.click(await screen.findByRole("button", { name: "默认模型" }));
   const reset = await screen.findByRole("button", { name: "跟随全局默认" });
   await waitFor(() => expect(reset).toBeEnabled());
@@ -231,7 +276,7 @@ it("resets the partner model to the global default through the same narrow updat
 it("keeps the saved model and reports a failed change without saving basic profile fields", async () => {
   fixture.save.mockRejectedValueOnce(new Error("write failed"));
   const user = userEvent.setup();
-  const client = openDetail();
+  const { client } = openDetail();
   await user.click(await screen.findByRole("button", { name: "默认模型" }));
   await user.click(await screen.findByRole("radio", { name: "Partner Model" }));
   await waitFor(() =>

@@ -18,6 +18,7 @@ import (
 )
 
 type finalReplyPublisher struct {
+	// MainConversationMessages 提供该用例不调用的发言能力。
 	MainConversationMessages
 	// chatID 是获授权的来源对话。
 	chatID string
@@ -33,6 +34,10 @@ type finalReplyPublisher struct {
 	automaticReceipt bool
 	// notify 登记公开提交后唤醒订阅者的事件。
 	notify func()
+	// openDispatchInput 是混合回合仍待答复的公开输入。
+	openDispatchInput string
+	// finalReceipt 记录兜底正文是否已经提交。
+	finalReceipt bool
 }
 
 func (p *finalReplyPublisher) HasAutomaticTaskReceipt(_ context.Context, chatID, executionID string) (bool, error) {
@@ -43,12 +48,37 @@ func (p *finalReplyPublisher) HasWorkReply(_ context.Context, chatID, executionI
 	return p.hasReply && chatID == p.chatID && executionID == p.executionID, nil
 }
 
+func (p *finalReplyPublisher) HasDispatchResponse(_ context.Context, chatID, executionID string, _ bool) (bool, error) {
+	return p.openDispatchInput != "" && chatID == p.chatID && executionID == p.executionID, nil
+}
+
+func (p *finalReplyPublisher) UndeliveredDispatchInput(_ context.Context, chatID, executionID string) (string, error) {
+	if chatID != p.chatID || executionID != p.executionID {
+		return "", errors.New("wrong dispatch scope")
+	}
+	return p.openDispatchInput, nil
+}
+
+func (p *finalReplyPublisher) Published(_ context.Context, chatID, executionID, key string) (models.MainConversationMessage, bool, error) {
+	if chatID != p.chatID || executionID != p.executionID {
+		return models.MainConversationMessage{}, false, errors.New("wrong receipt scope")
+	}
+	return models.MainConversationMessage{ID: "post"}, p.finalReceipt && key == defaultMainAnswerReceipt, nil
+}
+
 func (p *finalReplyPublisher) PublishWithReceipt(ctx context.Context, chatID, executionID, key, content, replyID string) (models.MainConversationMessage, bool, error) {
 	if p.reject {
 		return models.MainConversationMessage{}, false, status_error.AgentOperationForbidden
 	}
-	if replyID != "input" || chatID != p.chatID || executionID != p.executionID {
+	expectedReply := "input"
+	if p.openDispatchInput != "" {
+		expectedReply = p.openDispatchInput
+	}
+	if replyID != expectedReply || chatID != p.chatID || executionID != p.executionID {
 		return models.MainConversationMessage{}, false, errors.New("wrong destination")
+	}
+	if key == defaultMainAnswerReceipt {
+		p.finalReceipt = true
 	}
 	p.writes = append(p.writes, content)
 	p.hasReply = true
@@ -78,12 +108,16 @@ func TestMainConversationFinalUsesOnlyUnpublishedAnswer(t *testing.T) {
 				if op.Operation != constants.ConversationMessagePostOperation || attempt == "none" {
 					continue
 				}
-				op.Attempt()
+				request := capability.Request{RequestID: "send", Params: map[string]any{"content": "published", "progressOnly": attempt == "progress"}}
+				op.Attempt(request)
 				if attempt != "invalid" {
 					publisher.reject = attempt == "denied"
-					_, _ = op.Call(t.Context(), capability.Request{RequestID: "send", Params: map[string]any{"content": "published", "progressOnly": attempt == "progress"}})
+					_, _ = op.Call(t.Context(), request)
 					publisher.reject = false
 				}
+			}
+			if want := attempt == "none" || attempt == "progress"; grant.canSteerBeforeReply() != want {
+				t.Fatalf("steering after %s = %v, want %v", attempt, grant.canSteerBeforeReply(), want)
 			}
 			err := grant.publishFinal(t.Context(), func(context.Context) (string, error) {
 				if attempt == "posted" {
@@ -104,6 +138,23 @@ func TestMainConversationFinalUsesOnlyUnpublishedAnswer(t *testing.T) {
 				t.Fatalf("unexpected deliveries: %v", publisher.writes)
 			}
 		})
+	}
+}
+
+func TestMainConversationFinalDeliversOtherInputAfterDispatch(t *testing.T) {
+	publisher := &finalReplyPublisher{chatID: "source", executionID: "work", openDispatchInput: "steered"}
+	grant := MainConversationTools("source", "work", "dispatched", publisher)[0]
+	if err := grant.publishFinal(t.Context(), func(context.Context) (string, error) { return "answer", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := grant.publishFinal(t.Context(), func(context.Context) (string, error) {
+		t.Fatal("read the final answer again after committing its receipt")
+		return "", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(publisher.writes) != 1 || publisher.writes[0] != "answer" {
+		t.Fatalf("unexpected deliveries: %v", publisher.writes)
 	}
 }
 

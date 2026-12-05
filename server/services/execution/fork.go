@@ -114,7 +114,13 @@ func (m *service) prepareNativeFork(ctx context.Context, input chatservice.Nativ
 	}
 	key := sessionResourceKey(frozen.key, string(metadata), enabledConnectors)
 	thread := nativeThreadRequest(input.ChatID, workspace, instructions, request, environment, selection, key)
-	if config.EntryPoint == WorkbenchEntryPoint && !state.chat.HiddenFromWakerHistory && !state.profileOptimization {
+	if state.chat.TeamID != "" && m.teamMemoryBindings != nil {
+		owner, _, err := m.teamMemoryBindings(ctx, state.chat, "", state.chat.TeamID, "")
+		if err != nil {
+			return fail(err)
+		}
+		thread.CoreMemoryOwner = owner
+	} else if config.EntryPoint == WorkbenchEntryPoint && !state.chat.HiddenFromWakerHistory && !state.profileOptimization {
 		thread.CoreMemoryOwner = state.chat.WakerID
 		if m.wakerController != nil {
 			waker, err := m.wakerController.Get(ctx, state.chat.WakerID)

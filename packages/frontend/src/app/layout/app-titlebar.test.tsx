@@ -7,20 +7,18 @@ import { TooltipProvider } from "@/shared/ui/tooltip";
 import {
   AppNavigationHistoryControls,
   pageOwnsSceneHeader,
-  useAppNavigationHistory,
 } from "./app-titlebar";
 
 function Harness() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const history = useAppNavigationHistory(
+  const onPageBack =
     pathname === "/settings/detail"
       ? () => navigate("/settings", { replace: true })
-      : undefined,
-  );
+      : undefined;
   return (
     <TooltipProvider>
-      <AppNavigationHistoryControls {...history} />
+      <AppNavigationHistoryControls onPageBack={onPageBack} />
       <output>{pathname}</output>
       <button onClick={() => navigate("/chat/main/waker/two")}>另一伙伴</button>
       <button onClick={() => navigate("/usage")}>使用量</button>

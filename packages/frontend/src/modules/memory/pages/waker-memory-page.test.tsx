@@ -7,6 +7,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "@/shared/ui/tooltip";
+import { AppSceneWorkspaceContextProvider } from "@/shared/workspace/app-scene-workspace";
 import { client } from "@/shared/api/generated/client.gen";
 import { WakerMemoryPage } from "./waker-memory-page";
 import "@/shared/i18n";
@@ -33,6 +34,57 @@ afterEach(() => {
   readProjects.mockClear();
 });
 afterAll(() => server.close());
+
+it("隐藏的记忆页释放两个列表观察者，重新显示时恢复", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const reads = vi.fn();
+  server.use(
+    http.get(path, () => {
+      reads();
+      return HttpResponse.json({ pageNum: 1, resources: [], totalSize: 0 });
+    }),
+  );
+  const scene = (activeTabId: string) => (
+    <QueryClientProvider client={client}>
+      <AppSceneWorkspaceContextProvider
+        value={{
+          routeSceneId: "memory",
+          snapshot: { activeTabId, tabs: [] },
+          dispatch: () => {},
+          syncWorkspace: () => {},
+        }}
+      >
+        <TooltipProvider>
+          <MemoryRouter initialEntries={["/wakers/waker-1/memory"]}>
+            <Routes>
+              <Route
+                path="/wakers/:wakerId/memory"
+                element={<WakerMemoryPage />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </AppSceneWorkspaceContextProvider>
+    </QueryClientProvider>
+  );
+  const view = render(scene("other"));
+  expect(reads).not.toHaveBeenCalled();
+  view.rerender(scene("memory"));
+  await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+  const queries = client
+    .getQueryCache()
+    .findAll({
+      predicate: ({ queryKey }) =>
+        (queryKey[0] as { _id?: string })?._id === "listMemories",
+    });
+  expect(queries.map((query) => query.getObserversCount())).toEqual([1, 1]);
+  view.rerender(scene("other"));
+  expect(queries.map((query) => query.getObserversCount())).toEqual([0, 0]);
+  view.rerender(scene("memory"));
+  expect(queries.map((query) => query.getObserversCount())).toEqual([1, 1]);
+});
 
 function renderPage(search = "") {
   const queryClient = new QueryClient({

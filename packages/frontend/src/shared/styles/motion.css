@@ -296,9 +296,13 @@
   }
 
   .work-board-avatar-piece[data-falling] {
-    bottom: var(--pile-live-y);
-    left: var(--pile-live-x);
-    rotate: var(--pile-live-angle);
+    inset: 0 auto auto 0;
+    translate: none;
+    rotate: none;
+  }
+
+  [data-pile-moving] > .work-board-avatar-piece {
+    will-change: transform;
   }
 }
 
@@ -317,6 +321,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .work-board-avatar-piece[data-falling] {
+    transform: none !important;
+  }
+
   *,
   *::before,
   *::after {

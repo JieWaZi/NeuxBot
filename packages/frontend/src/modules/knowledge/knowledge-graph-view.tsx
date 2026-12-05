@@ -1,4 +1,12 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListFilter, Network } from "lucide-react";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
@@ -35,6 +43,7 @@ import { knowledgeAdapter } from "@/shared/api/knowledge";
 import { useGraphCopy } from "./use-graph-copy";
 
 const emptyAnchors: string[] = [];
+const GraphCanvas = memo(KnowledgeGraphCanvas);
 
 /** 参考本地 WeKnora WikiBrowser 图谱视图：画布铺满，控件与详情按需悬浮。 */
 export function KnowledgeGraphView({
@@ -66,24 +75,31 @@ export function KnowledgeGraphView({
   const expansionSelection =
     expanded.center === center ? expanded.selection : "";
   const deferredSearch = useDeferredValue(search.trim());
+  const readLocal = active && !remoteGraph;
+  const readRemote = active && remoteGraph;
+  const readExpansion = readRemote && anchors.length > 0;
+  const readSearch = readRemote && deferredSearch.length >= 2 && searchFocused;
   const local = useQuery({
     ...localGraphPagesOptions(resource),
     select: buildLocalGraph,
-    enabled: active && !remoteGraph,
+    enabled: readLocal,
+    subscribed: readLocal,
   });
   const remote = useQuery({
     ...remoteGraphOptions(resource, center),
-    enabled: active && remoteGraph,
+    enabled: readRemote,
+    subscribed: readRemote,
   });
   const query = !remoteGraph ? local : remote;
   const expansion = useQuery({
     ...remoteGraphExpansionOptions(resource, anchors, client),
-    enabled: active && remoteGraph && anchors.length > 0,
+    enabled: readExpansion,
+    subscribed: readExpansion,
   });
   const searchQuery = useQuery({
     ...remoteGraphSearchOptions(resource, deferredSearch),
-    enabled:
-      active && remoteGraph && deferredSearch.length >= 2 && searchFocused,
+    enabled: readSearch,
+    subscribed: readSearch,
   });
   const merged = useMemo(() => {
     const data = query.data;
@@ -103,10 +119,14 @@ export function KnowledgeGraphView({
         (edge) => slugs.has(edge.source) && slugs.has(edge.target),
       ),
     };
-    const base = graphNeighborhood(filtered, center, 1);
+    const neighbors =
+      center || anchors.length ? graphAdjacency(filtered) : undefined;
+    const neighborhood = (slug: string) =>
+      graphNeighborhood(filtered, slug, 1, undefined, neighbors);
+    const base = neighborhood(center);
     return mergeGraphData(
       base,
-      anchors.map((slug) => graphNeighborhood(filtered, slug, 1)),
+      anchors.map(neighborhood),
       new Set([center, expansionSelection, anchors.at(-1) ?? ""]),
     );
   }, [
@@ -119,7 +139,7 @@ export function KnowledgeGraphView({
     anchors,
   ]);
   const graph = useMemo(() => {
-    if (!merged) return undefined;
+    if (!merged || !remoteGraph || !hiddenTypes.size) return merged;
     const nodes = merged.nodes.filter(
       (node) => !hiddenTypes.has(node.page_type),
     );
@@ -132,78 +152,101 @@ export function KnowledgeGraphView({
       ),
       meta: { ...merged.meta, returned: nodes.length },
     };
-  }, [merged, hiddenTypes]);
-  const selected = selectedSlug
-    ? query.data?.nodes.find((node) => node.slug === selectedSlug) ||
-      merged?.nodes.find((node) => node.slug === selectedSlug) || {
-        slug: selectedSlug,
-        title: selectedSlug,
-        page_type: "concept",
-        link_count: -1,
-      }
-    : undefined;
-  const searchNodes =
-    remoteGraph && deferredSearch.length >= 2
-      ? (searchQuery.data ?? []).flatMap((page) =>
-          page.slug
-            ? [
-                {
-                  slug: page.slug,
-                  title: page.title || page.slug,
-                  pageId: page.id,
-                  page_type: page.pageType || "concept",
-                  link_count: 0,
-                },
-              ]
-            : [],
-        )
-      : (query.data?.nodes ?? []);
-  const remoteSearch = remoteGraph && deferredSearch.length >= 2;
-  const matches = searchNodes.filter(
-    (node) =>
-      !hiddenTypes.has(node.page_type) &&
-      ((remoteGraph && deferredSearch.length >= 2) ||
-        `${node.title} ${node.slug}`
-          .toLowerCase()
-          .includes(search.trim().toLowerCase())),
+  }, [merged, hiddenTypes, remoteGraph]);
+  const selected = useMemo(
+    () =>
+      selectedSlug
+        ? query.data?.nodes.find((node) => node.slug === selectedSlug) ||
+          merged?.nodes.find((node) => node.slug === selectedSlug) || {
+            slug: selectedSlug,
+            title: selectedSlug,
+            page_type: "concept",
+            link_count: -1,
+          }
+        : undefined,
+    [selectedSlug, query.data, merged],
   );
-  const adjacency = graph
-    ? graphAdjacency(graph)
-    : new Map<string, Set<string>>();
-  const frontier = graph && center ? graphFrontier(graph, center) : [];
-  function select(slug: string) {
+  const remoteSearch = remoteGraph && deferredSearch.length >= 2;
+  const matches = useMemo(() => {
+    const results: { slug: string; title: string }[] = [];
+    if (!searchFocused) return results;
+    if (remoteSearch) {
+      for (const page of searchQuery.data ?? []) {
+        if (page.slug && !hiddenTypes.has(page.pageType || "concept"))
+          results.push({ slug: page.slug, title: page.title || page.slug });
+        if (results.length === 20) break;
+      }
+    } else {
+      const term = search.trim().toLowerCase();
+      for (const node of query.data?.nodes ?? []) {
+        if (
+          !hiddenTypes.has(node.page_type) &&
+          `${node.title} ${node.slug}`.toLowerCase().includes(term)
+        )
+          results.push(node);
+        if (results.length === 20) break;
+      }
+    }
+    return results;
+  }, [
+    searchFocused,
+    remoteSearch,
+    searchQuery.data,
+    query.data,
+    search,
+    hiddenTypes,
+  ]);
+  const adjacency = useMemo(
+    () => (graph ? graphAdjacency(graph) : new Map<string, Set<string>>()),
+    [graph],
+  );
+  const frontier = useMemo(
+    () => (graph && center ? graphFrontier(graph, center, adjacency) : []),
+    [graph, center, adjacency],
+  );
+  const types = useMemo(
+    () =>
+      [...new Set(query.data?.nodes.map((node) => node.page_type))].toSorted(),
+    [query.data],
+  );
+  const select = useCallback((slug: string) => {
     if (slug) setSelected(slug);
     setReaderVisible(Boolean(slug));
-  }
-  function focus(slug: string) {
-    setSelected(slug);
-    setExpanded({ center: slug, anchors: [], selection: slug });
-    onCenter(slug);
-  }
+  }, []);
+  const focus = useCallback(
+    (slug: string) => {
+      setSelected(slug);
+      setExpanded({ center: slug, anchors: [], selection: slug });
+      onCenter(slug);
+    },
+    [onCenter],
+  );
   function jump(slug: string) {
     if (!graph?.nodes.some((node) => node.slug === slug)) focus(slug);
     select(slug);
   }
-  function bloom(slugs: string[]) {
-    if (!center) {
-      if (slugs[0]) focus(slugs[0]);
-      return;
-    }
-    setExpanded({
-      center,
-      anchors: [...new Set([...anchors, ...slugs])],
-      selection: selectedSlug,
-    });
-  }
+  const bloom = useCallback(
+    (slugs: string[]) => {
+      if (!center) {
+        if (slugs[0]) focus(slugs[0]);
+        return;
+      }
+      setExpanded({
+        center,
+        anchors: [...new Set([...anchors, ...slugs])],
+        selection: selectedSlug,
+      });
+    },
+    [anchors, center, focus, selectedSlug],
+  );
+  const bloomNode = useCallback((slug: string) => bloom([slug]), [bloom]);
   useEffect(() => {
     if (readerVisible && selectedSlug) controls.current?.focus(selectedSlug);
   }, [readerVisible, selectedSlug, graph]);
   const legend = graph ? (
     <KnowledgeGraphLegend
       graph={graph}
-      types={[
-        ...new Set(query.data?.nodes.map((node) => node.page_type)),
-      ].toSorted()}
+      types={types}
       hiddenTypes={hiddenTypes}
       onToggleType={(type) => {
         setHiddenTypes((current) => {
@@ -234,14 +277,15 @@ export function KnowledgeGraphView({
       aria-label={t("graph")}
     >
       {graph?.nodes.length ? (
-        <KnowledgeGraphCanvas
+        <GraphCanvas
           key={`${center}:${[...hiddenTypes].sort().join(",")}`}
           graph={graph}
+          adjacency={adjacency}
           selected={selectedSlug}
           onSelect={select}
           onFocus={focus}
           center={center}
-          onBloom={(slug) => bloom([slug])}
+          onBloom={bloomNode}
           showArrows={showArrows}
           controlsRef={controls}
         />
@@ -309,7 +353,7 @@ export function KnowledgeGraphView({
                   />
                 )}
                 {matches.length ? (
-                  matches.slice(0, 20).map((node) => (
+                  matches.map((node) => (
                     <Button
                       key={node.slug}
                       variant="ghost"

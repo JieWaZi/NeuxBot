@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -28,12 +32,16 @@ import {
 } from "vitest";
 import "@/shared/i18n";
 import { client } from "@/shared/api/generated/client.gen";
+import {
+  listWorkflowsInfiniteOptions,
+  listWorkflowsOptions,
+} from "@/shared/api/generated/@tanstack/react-query.gen";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowDefinition } from "@/shared/api/generated/types.gen";
 import { SearchField } from "@/shared/ui/search-field";
 import {
   WorkflowListPage,
   WorkflowResourceCollection,
-} from "./workflow-list-page";
+} from "../workflow-route-entry";
 
 vi.mock("@/shared/api/global-events", () => ({
   subscribeGlobalEvents: () => () => undefined,
@@ -173,10 +181,12 @@ function Location() {
   return <output>{JSON.stringify(location)}</output>;
 }
 
-function renderList(entry = "/resources?category=workflows") {
-  const queryClient = new QueryClient({
+function renderList(
+  entry = "/resources?category=workflows",
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  }),
+) {
   render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
@@ -190,6 +200,40 @@ function renderList(entry = "/resources?category=workflows") {
   );
   return queryClient;
 }
+
+it("打开工作流目录只对账当前列表，同时保留已有缓存", async () => {
+  const searches: string[] = [];
+  server.use(
+    http.get(`${origin}/api/v1/workflows`, ({ request }) => {
+      searches.push(new URL(request.url).searchParams.get("search") ?? "");
+      return HttpResponse.json({ items: [definition] });
+    }),
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const picker = listWorkflowsOptions({
+    query: { search: "聊天选择器", limit: 10 },
+  });
+  queryClient.setQueryData(picker.queryKey, { items: [] });
+  const pickerObserver = new QueryObserver(queryClient, picker);
+  const release = pickerObserver.subscribe(() => {});
+  const filters = { query: { search: "", limit: 24 } };
+  queryClient.setQueryData(listWorkflowsInfiniteOptions(filters).queryKey, {
+    pages: [{ items: [{ ...definition, title: "缓存目录" }] }],
+    pageParams: [filters],
+  });
+  try {
+    renderList(undefined, queryClient);
+    expect(
+      await screen.findByRole("link", { name: "周会准备流程" }),
+    ).toBeVisible();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(searches).toEqual([""]);
+  } finally {
+    release();
+  }
+});
 
 it("目录条目只保留名称和说明，详情链接保留资源搜索上下文", async () => {
   const user = userEvent.setup();

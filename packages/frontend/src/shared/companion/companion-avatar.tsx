@@ -1,13 +1,27 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { useReducedMotionPreference } from "@/shared/hooks/use-reduced-motion-preference";
 import { BotEngine } from "@neuxbot/bloub/engine";
+import { subscribeAvatarFrames } from "./avatar-frames";
 import type { ExpressionId } from "@neuxbot/bloub/expressions";
 import { avatarExpressionById as EXPRESSION_BY_ID } from "./avatar-expressions";
 import { SHAPE_BY_ID } from "@neuxbot/bloub/skins";
 import { POSES, type StateId } from "@neuxbot/bloub/states";
 import { usePreparedAppearance } from "./prepared-appearance";
-import { materialViewBox } from "./materials";
+import { materialViewBox, type CompanionTextureResolution } from "./materials";
 import type { CompanionActivity, CompanionAttention } from "./activity";
-import { companionPlayback, companionPresentation } from "./playback";
+import type { CompanionAppearance } from "./appearance";
+import {
+  companionPlayback,
+  companionPresentation,
+  type AvatarPresentation,
+} from "./playback";
 import { nextHoverFace, type HoverFace } from "./interaction-expressions";
 import { avatarDrawing } from "@neuxbot/bloub/drawing";
 import { enlargedEyes } from "@neuxbot/bloub/eyes";
@@ -23,6 +37,10 @@ export function CompanionAvatar({
   interactive = true,
   terminalHover = false,
   preview = false,
+  textureResolution = "full",
+  deferTextureUntilVisible = false,
+  previewTextureWhileLoading = false,
+  showTextureFallback = textureResolution === "full",
   onReady,
   onError,
   animation: requestedAnimation,
@@ -35,6 +53,12 @@ export function CompanionAvatar({
   interactive?: boolean;
   terminalHover?: boolean;
   preview?: boolean;
+  textureResolution?: CompanionTextureResolution;
+  deferTextureUntilVisible?: boolean;
+  /** 高清图集读取期间可启动共享缩略图解码，先展示同一外观。 */
+  previewTextureWhileLoading?: boolean;
+  /** 纹理读取失败时显示原形状与眼睛。导航头像使用透明槽位。 */
+  showTextureFallback?: boolean;
   animation?: StateId;
   expression?: ExpressionId;
   onReady?: () => void;
@@ -44,7 +68,15 @@ export function CompanionAvatar({
     requestedAnimation === "sleep" ? "idle" : requestedAnimation;
   const host = useRef<HTMLSpanElement>(null);
   const id = useId().replace(/:/g, "");
-  const prepared = usePreparedAppearance(avatar);
+  const [visible, setVisible] = useState(
+    typeof IntersectionObserver === "undefined",
+  );
+  const prepared = usePreparedAppearance(
+    avatar,
+    textureResolution,
+    previewTextureWhileLoading,
+    !deferTextureUntilVisible || visible,
+  );
   const { appearance } = prepared;
   const [hover, setHover] = useState<{
     pointer: boolean;
@@ -57,14 +89,8 @@ export function CompanionAvatar({
   // 通知参考使用 Bloub 自带的斜卵石；其余有身体的状态保留伙伴形状。
   const renderedShape =
     (animation ?? presentation.state) === "notify" ? "galet" : appearance.shape;
-  const [visible, setVisible] = useState(
-    typeof IntersectionObserver === "undefined",
-  );
   const [foreground, setForeground] = useState(!document.hidden);
-  const [reduced, setReduced] = useState(
-    () =>
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false,
-  );
+  const reduced = useReducedMotionPreference(animated);
   const playing = animated && visible && foreground && !reduced;
   const fixedPose = !animated || reduced;
   const decorativeExpression =
@@ -175,16 +201,19 @@ export function CompanionAvatar({
   }, [onReady, onError]);
 
   useEffect(() => {
-    if (prepared.request !== avatar || prepared.status === "pending") return;
+    if (
+      prepared.request !== avatar ||
+      prepared.status === "pending" ||
+      prepared.status === "preview"
+    )
+      return;
     if (prepared.status === "ready") callbacks.current.onReady?.();
     else callbacks.current.onError?.();
-  }, [avatar, prepared.request, prepared.status]);
+  }, [avatar, prepared.request, prepared.status, prepared.texture]);
 
   useEffect(() => {
-    if (!animated) return;
-    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!animated && !deferTextureUntilVisible) return;
     const visibility = () => setForeground(!document.hidden);
-    const preference = () => setReduced(media?.matches ?? false);
     const observer =
       typeof IntersectionObserver === "undefined"
         ? undefined
@@ -193,15 +222,12 @@ export function CompanionAvatar({
           );
     if (host.current) observer?.observe(host.current);
     document.addEventListener("visibilitychange", visibility);
-    media?.addEventListener("change", preference);
     visibility();
-    preference();
     return () => {
       observer?.disconnect();
       document.removeEventListener("visibilitychange", visibility);
-      media?.removeEventListener("change", preference);
     };
-  }, [animated]);
+  }, [animated, deferTextureUntilVisible]);
 
   useLayoutEffect(() => {
     const timelineKey = `${animation ?? presentation.state}:${animation ? "preview" : "business"}`;
@@ -298,13 +324,16 @@ export function CompanionAvatar({
 
   useEffect(() => {
     if (!playing) return;
-    let raf = 0;
+    let stopFrames: (() => void) | undefined;
     let previous = performance.now();
     let painted = previous;
     const interval = 1000 / 30;
     const tolerance = 0.0001;
+    const stop = () => {
+      stopFrames?.();
+      stopFrames = undefined;
+    };
     const tick = (time: number) => {
-      raf = 0;
       clock.current += Math.min(Math.max((time - previous) / 1000, 0), 0.1);
       previous = time;
       const settled = !motion.current.continuous && engine.quiet(clock.current);
@@ -334,64 +363,118 @@ export function CompanionAvatar({
         painted += Math.floor((elapsed + tolerance) / interval) * interval;
       }
       // 完成 morph 与眨眼后才停稳，保留当前姿态和可暂停时钟。
-      if (!settled) raf = requestAnimationFrame(tick);
+      if (settled) stop();
     };
     const wake = () => {
-      if (raf) return;
+      if (stopFrames) return;
       previous = performance.now();
       painted = previous;
-      raf = requestAnimationFrame(tick);
+      stopFrames = subscribeAvatarFrames(tick);
     };
     wakePlayback.current = wake;
     wake();
     return () => {
       wakePlayback.current = undefined;
-      if (raf) cancelAnimationFrame(raf);
+      stop();
     };
   }, [engine, playing]);
 
   const renderedAttention = frame.notif?.attention?.kind ?? attentionState;
   return (
     <span ref={host} className="relative block size-full" aria-hidden="true">
-      <svg
-        visibility={prepared.status === "pending" ? "hidden" : undefined}
-        data-companion-avatar
-        data-texture-state={prepared.status}
-        data-material={appearance.material}
-        data-shape={appearance.shape}
-        data-activity={shown}
-        data-motion={presentation.motion}
-        data-expression={expression}
-        data-animation={nativeState}
-        viewBox={materialViewBox()}
-        width="100%"
-        height="100%"
-        overflow="visible"
-      >
-        {avatarDrawing(
-          // 小头像仍需清晰的眼睛；沿用原生扩眼以保留眨眼和脸部余量。
-          { ...frame, eyes: enlargedEyes(frame.eyes, 1.3) },
-          appearance.material,
-          appearance.color,
-          id,
-          prepared.texture,
-          [],
-          [],
-          undefined,
-          renderedShape,
-          sampleTime,
-          {
-            notificationColor:
-              renderedAttention === "unread"
-                ? "var(--accent-secondary-hover)"
-                : renderedAttention
-                  ? appearance.color
-                  : "var(--accent-default)",
-            unreadCount:
-              attention?.kind === "unread" ? attention.count : undefined,
-          },
-        ).map(renderDrawing)}
-      </svg>
+      <CompanionAvatarDrawing
+        {...appearance}
+        id={id}
+        frame={frame}
+        renderedShape={renderedShape}
+        sampleTime={sampleTime}
+        activity={shown}
+        motion={presentation.motion}
+        expression={expression}
+        animation={nativeState}
+        texture={prepared.texture}
+        textureState={prepared.status}
+        hidden={
+          prepared.status === "pending" ||
+          (!showTextureFallback &&
+            prepared.status === "error" &&
+            !prepared.texture)
+        }
+        notificationColor={
+          renderedAttention === "unread"
+            ? "var(--accent-secondary-hover)"
+            : renderedAttention
+              ? appearance.color
+              : "var(--accent-default)"
+        }
+        unreadCount={attention?.kind === "unread" ? attention.count : undefined}
+      />
     </span>
   );
 }
+
+// 父级刷新时仍核对共享纹理，只有可见外观或播放帧变化才重建 SVG。
+const CompanionAvatarDrawing = memo(function CompanionAvatarDrawing({
+  id,
+  frame,
+  material,
+  color,
+  shape,
+  renderedShape,
+  sampleTime,
+  activity,
+  motion,
+  expression,
+  animation,
+  texture,
+  textureState,
+  hidden,
+  notificationColor,
+  unreadCount,
+}: CompanionAppearance & {
+  id: string;
+  frame: ReturnType<BotEngine["sample"]>;
+  renderedShape: CompanionAppearance["shape"];
+  sampleTime: number;
+  activity: CompanionActivity;
+  motion: AvatarPresentation["motion"];
+  animation: StateId;
+  texture?: string;
+  textureState: ReturnType<typeof usePreparedAppearance>["status"];
+  hidden: boolean;
+  notificationColor: string;
+  unreadCount?: number;
+}) {
+  return (
+    <svg
+      visibility={hidden ? "hidden" : undefined}
+      data-companion-avatar
+      data-texture-state={textureState}
+      data-material={material}
+      data-shape={shape}
+      data-activity={activity}
+      data-motion={motion}
+      data-expression={expression}
+      data-animation={animation}
+      viewBox={materialViewBox()}
+      width="100%"
+      height="100%"
+      overflow="visible"
+    >
+      {avatarDrawing(
+        // 小头像仍需清晰的眼睛；沿用原生扩眼以保留眨眼和脸部余量。
+        { ...frame, eyes: enlargedEyes(frame.eyes, 1.3) },
+        material,
+        color,
+        id,
+        texture,
+        [],
+        [],
+        undefined,
+        renderedShape,
+        sampleTime,
+        { notificationColor, unreadCount },
+      ).map(renderDrawing)}
+    </svg>
+  );
+});

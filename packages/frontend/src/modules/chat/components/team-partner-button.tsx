@@ -1,32 +1,70 @@
-import type { ComponentProps, CSSProperties } from "react";
+import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import {
   companionAppearance,
   companionAvatar,
 } from "@/shared/companion/appearance";
+import type { CompanionActivity } from "@/shared/companion/activity";
 import { CompanionAvatar } from "@/shared/companion/companion-avatar";
 import { cn } from "@/shared/lib/cn";
-import { Button } from "@/shared/ui/button";
+import { Button, buttonVariants } from "@/shared/ui/button";
+
+function TeamPartnerAvatar({
+  name,
+  avatar,
+  activity,
+  interactive,
+  identityReady,
+}: {
+  name: string;
+  avatar?: string;
+  activity?: CompanionActivity;
+  interactive: boolean;
+  identityReady: boolean;
+}) {
+  return (
+    <span className="size-avatar-xs inline-flex shrink-0" aria-hidden="true">
+      {identityReady && (
+        <CompanionAvatar
+          avatar={companionAvatar(avatar, name)}
+          textureResolution="thumbnail"
+          animated={interactive || Boolean(activity)}
+          activity={activity}
+          interactive={interactive}
+        />
+      )}
+    </span>
+  );
+}
 
 export function TeamPartnerIdentity({
   name,
   avatar,
+  activity,
   interactive = false,
+  identityReady = true,
+  renderAvatar,
 }: {
   name: string;
   avatar?: string;
+  activity?: CompanionActivity;
   interactive?: boolean;
+  identityReady?: boolean;
+  renderAvatar?: (avatar: ReactNode) => ReactNode;
 }) {
+  const icon = (
+    <TeamPartnerAvatar
+      name={name}
+      avatar={avatar}
+      activity={activity}
+      interactive={interactive}
+      identityReady={identityReady}
+    />
+  );
   return (
     <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
-      <span className="size-avatar-xs inline-flex shrink-0" aria-hidden="true">
-        <CompanionAvatar
-          avatar={companionAvatar(avatar, name)}
-          animated={interactive}
-          interactive={interactive}
-        />
-      </span>
+      {renderAvatar ? renderAvatar(icon) : icon}
       <span className="truncate">{name}</span>
     </span>
   );
@@ -36,18 +74,87 @@ export function TeamPartnerIdentity({
 export function TeamPartnerButton({
   name,
   avatar,
+  activity,
+  linkAvatarOnly = false,
+  identityReady = true,
   className,
+  sourceAnchorId,
   to,
   ...props
 }: Omit<
   ComponentProps<typeof Button>,
   "asChild" | "size" | "variant" | "children" | "style"
-> & { name: string; avatar?: string; to?: string }) {
+> & {
+  name: string;
+  avatar?: string;
+  activity?: CompanionActivity;
+  linkAvatarOnly?: boolean;
+  identityReady?: boolean;
+  sourceAnchorId?: string;
+  to?: string;
+}) {
   const resolvedAvatar = companionAvatar(avatar, name);
   const appearance = companionAppearance(resolvedAvatar);
-  const identity = (
-    <TeamPartnerIdentity name={name} avatar={resolvedAvatar} interactive />
+  const partner = {
+    name,
+    avatar: resolvedAvatar,
+    activity,
+    interactive: true,
+    identityReady,
+  };
+  const surfaceClass = cn(
+    "max-w-full min-w-0 hover:bg-(--companion-hover-surface) hover:text-(--companion-hover-content) focus-visible:bg-(--companion-hover-surface) focus-visible:text-(--companion-hover-content)",
+    className,
   );
+  const style = identityReady
+    ? ({
+        "--companion-hover-surface": `color-mix(in srgb, ${appearance.color} 16%, transparent)`,
+        "--companion-hover-content": `color-mix(in srgb, ${appearance.color} 45%, var(--foreground))`,
+      } as CSSProperties)
+    : undefined;
+  const link = (content: ReactNode) =>
+    to ? (
+      <Link
+        to={to}
+        preventScrollReset
+        data-chat-source-link={
+          sourceAnchorId ? JSON.stringify([sourceAnchorId, to]) : undefined
+        }
+      >
+        {content}
+      </Link>
+    ) : (
+      content
+    );
+  if (linkAvatarOnly && to) {
+    // 头像保留图标按钮的命中区，横向占位与完整伙伴入口的头像槽相同。
+    return (
+      <span
+        className={cn(
+          buttonVariants({ variant: "ghost", size: "sm" }),
+          surfaceClass,
+          "has-[:focus-visible]:bg-(--companion-hover-surface) has-[:focus-visible]:text-(--companion-hover-content)",
+        )}
+        style={style}
+        data-avatar-hover
+      >
+        <TeamPartnerIdentity
+          {...partner}
+          renderAvatar={(icon) => (
+            <Button
+              {...props}
+              asChild
+              variant="plain"
+              size="icon"
+              className="-mx-1.5"
+            >
+              {link(icon)}
+            </Button>
+          )}
+        />
+      </span>
+    );
+  }
   return (
     <Button
       {...props}
@@ -55,25 +162,11 @@ export function TeamPartnerButton({
       type={to ? undefined : "button"}
       variant="ghost"
       size="sm"
-      className={cn(
-        "max-w-full min-w-0 hover:bg-(--companion-hover-surface) hover:text-(--companion-hover-content) focus-visible:bg-(--companion-hover-surface) focus-visible:text-(--companion-hover-content)",
-        className,
-      )}
-      style={
-        {
-          "--companion-hover-surface": `color-mix(in srgb, ${appearance.color} 16%, transparent)`,
-          "--companion-hover-content": `color-mix(in srgb, ${appearance.color} 45%, var(--foreground))`,
-        } as CSSProperties
-      }
+      className={surfaceClass}
+      style={style}
       data-avatar-hover
     >
-      {to ? (
-        <Link to={to} preventScrollReset>
-          {identity}
-        </Link>
-      ) : (
-        identity
-      )}
+      {link(<TeamPartnerIdentity {...partner} />)}
     </Button>
   );
 }

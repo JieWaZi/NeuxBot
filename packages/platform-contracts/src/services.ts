@@ -259,7 +259,7 @@ export type WorkspaceCommands = {
     result: boolean;
   };
   list_chat_workspace_files: {
-    args: { chatId: string; root: string };
+    args: { chatId: string; root: string; signal?: AbortSignal };
     result: ChatWorkspaceFiles;
   };
   download_chat_workspace_file: {

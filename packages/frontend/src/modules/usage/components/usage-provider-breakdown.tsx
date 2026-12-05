@@ -1,7 +1,8 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ListUsageGroupsResponse } from "@/shared/api/generated/types.gen";
+import { localizedNumberFormat } from "@/shared/i18n/format";
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { Button } from "@/shared/ui/button";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
@@ -11,6 +12,10 @@ import { formatUsageTokens } from "../model/usage-format";
 type Group = NonNullable<ListUsageGroupsResponse["groups"]>[number];
 
 const previewCount = 4;
+const percent = localizedNumberFormat({
+  style: "percent",
+  maximumFractionDigits: 1,
+});
 
 export function UsageProviderBreakdown({
   groups,
@@ -23,20 +28,23 @@ export function UsageProviderBreakdown({
   pending?: boolean;
   emptyLabel?: string;
 }) {
-  const { t, i18n } = useTranslation("usage");
+  const { t } = useTranslation("usage");
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
-  const percent = new Intl.NumberFormat(i18n.resolvedLanguage, {
-    style: "percent",
-    maximumFractionDigits: 1,
-  });
-  const rows = groups
-    .map(({ key, metrics }) => ({
-      id: key,
-      label: runtimeDisplayName({ id: key }) || t("unknown"),
-      tokens: metrics?.totalWithCacheRead ?? metrics?.knownTotalWithCacheRead,
-    }))
-    .sort((a, b) => (b.tokens ?? -1) - (a.tokens ?? -1));
+  const rows = useMemo(
+    () =>
+      pending
+        ? []
+        : groups
+            .map(({ key, metrics }) => ({
+              id: key,
+              label: runtimeDisplayName({ id: key }) || t("unknown"),
+              tokens:
+                metrics?.totalWithCacheRead ?? metrics?.knownTotalWithCacheRead,
+            }))
+            .sort((a, b) => (b.tokens ?? -1) - (a.tokens ?? -1)),
+    [groups, pending, t],
+  );
   const visible = expanded ? rows : rows.slice(0, previewCount);
   const lines = visible.map(({ tokens }) =>
     tokens != null && total != null && total > 0 ? 2 : 1,
@@ -106,9 +114,7 @@ export function UsageProviderBreakdown({
               ) : null}
             </div>
             <span className="type-body shrink-0 text-right font-medium tabular-nums">
-              {tokens == null
-                ? t("unknown")
-                : formatUsageTokens(tokens, i18n.resolvedLanguage)}
+              {tokens == null ? t("unknown") : formatUsageTokens(tokens)}
             </span>
           </li>
         ))}

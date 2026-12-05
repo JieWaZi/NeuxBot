@@ -1,5 +1,6 @@
 import { useDialogFocusRestore } from "./use-dialog-focus-restore";
 import { useQueryEvents } from "@/shared/api/use-query-events";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { QRCodeSVG } from "@/shared/ui/qr-code";
@@ -63,6 +64,7 @@ export function ConnectionConfigurationForm({
   dismissRef?: RefObject<(() => void) | null>;
 }) {
   const { t } = useTranslation("im");
+  const active = useRouteSceneActive();
   const id = useId();
   const [value, setValue] = useState<ConnectionConfiguration>({
     name: connection?.name || t(connection?.platform || platform),
@@ -103,13 +105,16 @@ export function ConnectionConfigurationForm({
           }),
         )
       ).data,
-    enabled: Boolean(login?.id),
+    enabled: active && Boolean(login?.id),
+    subscribed: active && Boolean(login?.id),
   });
   useQueryEvents({
     topic: "im",
     resource: { kind: "login", id: login?.id || "" },
     queryKeys: [imQueryKeys.login(login?.id)],
     enabled: Boolean(login?.id),
+    eventTypes: ["im.login.updated"],
+    active,
   });
   const current = progress.data || login;
   const confirmed = current?.status === "confirmed";

@@ -41,7 +41,11 @@ export function WakerDetailPage() {
   const navigate = useNavigate();
   const active = useRouteSceneActive();
   const wakerOptions = getWakerOptions({ path: { wakerId } });
-  const query = useQuery(wakerOptions);
+  const query = useQuery({
+    ...wakerOptions,
+    enabled: active && Boolean(wakerId),
+    subscribed: active,
+  });
   useQueryEvents({
     topic: "entities",
     resource: { kind: "waker", id: wakerId },
@@ -51,19 +55,23 @@ export function WakerDetailPage() {
     active,
   });
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const workRecordQuery = useQuery(
-    getWakerWorkRecordOptions({
+  const workRecordQuery = useQuery({
+    ...getWakerWorkRecordOptions({
       path: { wakerId },
       query: { timezone },
     }),
-  );
+    enabled: active && Boolean(wakerId),
+    subscribed: active,
+  });
   const skillsQuery = useQuery({
     ...listWakerSkillsOptions({ path: { wakerId } }),
-    enabled: Boolean(wakerId),
+    enabled: active && Boolean(wakerId),
+    subscribed: active,
   });
   const connectorsQuery = useQuery({
     ...listWakerConnectorsOptions({ path: { wakerId } }),
-    enabled: Boolean(wakerId),
+    enabled: active && Boolean(wakerId),
+    subscribed: active,
   });
   const waker = query.data;
 
@@ -227,7 +235,7 @@ export function WakerDetailPage() {
               ) : null}
               <AutomaticTaskAttentionSection wakerId={wakerId} />
               <WakerWorkRecordSection
-                wakerId={wakerId}
+                workRecordQuery={workRecordQuery}
                 createdAt={waker.createdAt}
               />
 

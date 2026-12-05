@@ -251,7 +251,9 @@ function formatMemoryDate(value?: number) {
   return `${month}/${day}`;
 }
 
+const memoryWeekday = localizedDateTimeFormat({ weekday: "short" });
+
 function formatMemoryWeekday(value?: number) {
   if (!value) return "";
-  return localizedDateTimeFormat({ weekday: "short" }).format(new Date(value));
+  return memoryWeekday.format(value);
 }

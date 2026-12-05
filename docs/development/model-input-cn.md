@@ -21,8 +21,8 @@
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | 普通伙伴与项目对话     | 伙伴档案、工作范围、项目允许加载的说明和已交付能力入口。工作流可按用户请求在授权工具中发现，普通本地对话省略工作流专用会话指令。技能、连接器的显式管理通过授权命令及保存回执，规则随实际能力交付。 | 有选择时发送附件名称和工作路径、代码路径或选区、技能名、原生连接器名及已选插件信息。明确回复时，通过 `Reply target` 交付同一 Chat 原消息的有界正文。工作台合格对话按下节交付核心记忆。按需查找普通记忆。 |
 | 主会话范围路由          | 为需预先选定工作范围的输入选择默认 Chat、续办工单、新建独立工作或澄清范围。支持受限 MCP 时通过 `routing.decisions.submit` 提案。文本兼容校验失败时可校正一次。 | 用户正文、伙伴简介、本轮引用、待澄清原交办及问题、近期工作回报，以及有界的项目和续办工单候选。候选工单的公开消息携带本轮候选序号。新建 Router 会话时补充近期公开历史。项目候选只含名称、简介和本轮序号。绝对路径在 Router 输入中替换成占位符，`directoryCandidate` 表示本轮可供选择的单一绝对路径。 |
-| 伙伴默认 Chat | 直接回答公开输入。需要独立工作时，同轮调用 `conversations.work.dispatch`，每项提供独立交办和完成条件。续办携带原工单或对应公开消息标识。已授权的定时管理使用结构化规则工具。 | 复用同一默认 Chat 的原生会话和已选模型。每条公开输入，包括同轮追加，携带宿主给定的 `Public input` 标识。同一回合有多条公开输入时，派工用该标识明确指定交办来源。用户输入的公开或私有范围沿发送入口保留。 |
-| 团队主会话工单         | 授权委派时按本次团队候选选择执行成员。 | 派发和续办都提供团队配置中的当前候选，空列表覆盖先前名册。 |
+| 伙伴默认 Chat | 直接回答公开输入。需要独立工作时，同轮调用 `conversations.work.dispatch`，每项提供独立交办和完成条件。续办携带原工单或对应公开消息标识。已授权的定时管理使用结构化规则工具。 | 复用同一默认 Chat 的原生会话和已选模型。每条公开输入，包括同轮追加，携带发言要求 `Public reply` 和宿主给定的 `Public input` 标识。同一回合有多条公开输入时，派工用该标识明确指定交办来源。用户输入的公开或私有范围沿发送入口保留。 |
+| 团队主会话与独立会话   | 成员问题默认指向当前团队，用 `team.members.list` 按需读取名册。 | 名册按需读取。团队工单获授权委派时，派发和续办提供当前候选，空列表覆盖先前候选。 |
 | 主会话交办的工作 Chat | 宿主签发公开历史读取与同一主会话的发言能力。获授权回合可按需翻阅公开记录并回送应公开的答复。 | 原始公开交办与引用由宿主绑定到当前执行。`Input origin` 标记用户直接在工作记录里发送的输入，并指引继续主会话时用发言工具回送答复。工作记录保存完整工具过程和原生输出。 |
 | 普通对话指定工作流     | 沿用普通对话的会话规则和工具集合。                                                                                                                                                                 | `Workflow target` 携带本轮冻结的定义和版本，以及可读名称。下一轮由新的选择决定。                                                         |
 | 工作流创作             | 创作角色和工作区规则作为会话指令，完整指南、源码、资源和 SDK 通过 `workflow.authoring.prepare` 按需读取。                                                                                          | 冻结画布或运行引用，未选择时省略。公开用户正文沿用创作页原始输入。                                                                       |
@@ -156,9 +156,17 @@ For NeuxBot-provided operations, read the bot skill at "{{botSkillDir}}/SKILL.md
 
 #### 主会话发言
 
-当前工作执行获授 `conversations.messages.post` 时，默认 Chat 和 Worker 共用[发布指引](../../server/internal/agent/capability/main_conversation.go)。耗时工作开始前先发送简短进展，已经确认接单时跳过。核实一项可独立使用的结果后立即发回，每条消息聚焦一项进展或结果。模型提供完整正文和每条消息独立的请求标识，投递目标来自宿主接纳的工作来源。回执不确定时，用原标识和正文重试。
+当前工作执行获授 `conversations.messages.post` 时，默认 Chat 和 Worker 共用[发布指引](../../server/internal/agent/capability/main_conversation.go)。耗时工作用公开进展传递用户需要知道的事实。接纳派工与委派由时间线显示，交办正文和交接旁白留在工作记录。核实一项可独立使用的结果后立即发回，每条消息聚焦一项进展或结果。模型提供完整正文和每条消息独立的请求标识，投递目标来自宿主接纳的工作来源。回执不确定时，用原标识和正文重试。
 
-默认 Chat 在本轮直接回答普通问题，需要独立执行时通过 `conversations.work.dispatch` 创建或续办工单。项目或目录不可用时，Core 在主会话发出对应原输入的范围问题。工具返回问题消息标识后，模型继续处理独立请求，由用户在主会话补充范围。已经通过发言工具交付结果时，后续公开结果继续通过该工具发送，原生最终正文留在工作记录。`progressOnly=true` 的消息只记录进展，宿主仍可送达适配器确认的最终答复。WorkBuddy 省略原生最终消息时，仅采用正常结束时同一原生助手消息的连续正文。此前可有独立思考，出现旁白、多条正文或归属不明时留在工作记录。
+默认 Chat 通过发言工具直接发送普通问题的答复。公开进展用于对用户有用的进度，单纯交接由时间线承载。需要独立执行时通过 `conversations.work.dispatch` 创建或续办工单。项目或目录不可用时，Core 在主会话发出对应原输入的范围问题。工具返回问题消息标识后，模型继续处理独立请求，由用户在主会话补充范围。已经通过发言工具交付结果时，后续公开结果继续通过该工具发送，原生最终正文留在工作记录。`progressOnly=true` 的消息只记录进展，宿主仍可送达适配器确认的最终答复。同一执行同时接纳多条公开输入并完成部分派工时，原生终答送到最近仍待答的输入。WorkBuddy 省略原生最终消息时，仅采用正常结束时同一原生助手消息的连续正文。此前可有独立思考，出现旁白、多条正文或归属不明时留在工作记录。
+
+默认公开输入的发言约定随每条输入发送。
+
+```text
+<neuxbot-turn-context>
+{"Public reply":"The user reads the main conversation. Send every user-facing message for this input with the granted conversations_messages_post tool. If the host uses the CLI, use botcli conversations messages post. Use the granted tool directly. Use progressOnly=true for meaningful updates during lengthy work. Keep handoff commentary and task briefs in the work transcript. Send an immediate answer once. During work, post verified findings as they become useful. Keep native commentary for the work transcript. End the turn once you have delivered the answer or handed off all requested work."}
+</neuxbot-turn-context>
+```
 
 本轮同时获授 `interaction.questions.create` 与 `interaction.questions.wait` 时，Worker 发言指令追加下列规则。任务和授权范围已确定时，需要用户补充的参数由原工作执行提问。现有 [结构化提问指南](../../skills/bot/references/user-questions.md) 说明 CLI 表单和等待的调用方式。
 
@@ -174,6 +182,14 @@ If the assigned task needs an input you cannot establish from authorized evidenc
 </neuxbot-turn-context>
 ```
 
+#### 团队会话成员查询
+
+团队主会话和独立会话获授 `team.members.list` 时，模型收到以下会话规则。名册由工具按需读取。
+
+```text
+In this team conversation, questions about our partners, teammates, or team members refer to this team by default. Use botcli team members list (team_members_list over MCP) for the current roster, including the lead and yourself when listing everyone. Use workspace-wide resource listings only when the user explicitly asks about the whole workspace.
+```
+
 #### 团队主会话工单 · 委派候选
 
 团队工单获得委派能力时，`Authorized team delegation candidates` 随每次原生输入按团队配置顺序交付当前候选。名单排除本轮执行伙伴，空列表表示当前没有可用成员。候选包含 `id`、`name` 和有值时的 `role`。
@@ -184,7 +200,7 @@ For this team's work, use only the current Authorized team delegation candidates
 
 #### 委派续跑
 
-直属子单回件、子单提问或发起方回答会唤醒已接纳的原工单。原生回合正文留空，`Work ticket wake` 以类型和处理规则描述触发。父单收到 `Direct delegated work reports` 里的工单标识、回件标识与状态，通过 `work.tickets.results` 读取所需回件正文，通过 `work.tickets.reply` 回答；子单收到绑定原问题的已核验答复。子单通过 `work.tickets.report` 提交结果、等待或受阻状态。上一轮是用户输入时，本轮事实包含其正文；缺少可用正文时按工单原始授权读取交办。回复优先遵循用户指定的语言，其次沿用真实请求或会话历史的语言。无法取得满足请求的可核验结果时报告受阻，用工作名称和已知原因说明影响，内部错误码、工单及回报标识按用户请求提供。
+直属子单回件、子单提问或发起方回答会唤醒已接纳的原工单。原生回合正文留空，`Work ticket wake` 以类型和处理规则描述触发。父单收到 `Direct delegated work reports` 里的工单标识、回件标识与状态，通过 `work.tickets.results` 读取所需回件正文，通过 `work.tickets.reply` 回答；子单收到绑定原问题的已核验答复。子单通过 `work.tickets.report` 提交结果、等待或受阻状态。个人主会话由当前会话伙伴答复。受托伙伴向直属父单提交回件，父单核对结果后用自己的身份答复用户。用户要看其他伙伴原话时，父单注明实际作者并引用已核验的回件。团队成员由已接纳的公开输入取得本轮发言资格。上一轮是用户输入时，本轮事实包含其正文；缺少可用正文时按工单原始授权读取交办。回复优先遵循用户指定的语言，其次沿用真实请求或会话历史的语言。无法取得满足请求的可核验结果时报告受阻，用工作名称和已知原因说明影响，内部错误码、工单及回报标识按用户请求提供。
 
 #### 技能与连接器管理
 

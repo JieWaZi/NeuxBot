@@ -6,6 +6,9 @@ import { SEQUENCE } from "@neuxbot/bloub/states";
 import { BotEngine } from "@neuxbot/bloub/engine";
 import { SHAPE_BY_ID } from "@neuxbot/bloub/skins";
 import { enlargedEyes } from "@neuxbot/bloub/eyes";
+import * as drawing from "@neuxbot/bloub/drawing";
+import type { CompanionActivity } from "./activity";
+
 vi.mock("./prepared-appearance", async () => {
   const { companionAppearance } = await import("./appearance");
   return {
@@ -21,6 +24,34 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it("父级的无关更新跳过绘制，活动变化仍在原头像上呈现", () => {
+  const avatarDrawing = vi.spyOn(drawing, "avatarDrawing");
+  const page = (heading: string, activity: CompanionActivity) => (
+    <div>
+      <h1>{heading}</h1>
+      <CompanionAvatar
+        avatar={defaultCompanionAvatar}
+        activity={activity}
+        animated={false}
+      />
+    </div>
+  );
+  const view = render(page("正文", "idle"));
+  const avatar = view.container.querySelector("svg[data-companion-avatar]");
+  avatarDrawing.mockClear();
+
+  view.rerender(page("更新的正文", "idle"));
+  expect(view.getByRole("heading", { name: "更新的正文" })).toBeVisible();
+  expect(avatarDrawing).not.toHaveBeenCalled();
+
+  view.rerender(page("更新的正文", "working"));
+  expect(avatarDrawing).toHaveBeenCalled();
+  expect(view.container.querySelector("svg[data-companion-avatar]")).toBe(
+    avatar,
+  );
+  expect(avatar).toHaveAttribute("data-animation", "thinking");
 });
 
 it("装饰表情沿用原生morph，保持头像与纹理节点且不重启动作", () => {

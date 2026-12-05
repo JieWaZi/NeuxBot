@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 const initialSidebarWidth = 240;
 export const fileTreeSidebarRatio = 0.4;
@@ -56,9 +56,9 @@ export function WorkspaceDetailSplit({
   const width = clampWidth(sidebarWidth ?? defaultWidth, containerWidth);
   const { minimum, maximum } = widthBounds(containerWidth);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || sidebarOnly || !sidebarOpen) return;
     const measure = () =>
       setContainerWidth(container.getBoundingClientRect().width);
     measure();
@@ -71,7 +71,7 @@ export function WorkspaceDetailSplit({
     });
     observer.observe(container);
     return () => observer.disconnect();
-  }, []);
+  }, [sidebarOnly, sidebarOpen]);
 
   const resize = (clientX: number) => {
     const previous = lastPointerX.current;

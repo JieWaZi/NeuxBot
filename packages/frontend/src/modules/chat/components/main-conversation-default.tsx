@@ -1,15 +1,11 @@
 import {
-  useExternalStoreRuntime,
-  type ThreadMessageLike,
-} from "@assistant-ui/react";
-import {
   useInfiniteQuery,
   useQueries,
   useQuery,
   useQueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
@@ -34,6 +30,12 @@ import {
   useMainConversationSubmissions,
 } from "../model/main-conversation-submission";
 import { mainConversationMessageGroups } from "../model/main-conversation-message-group";
+import {
+  partnerReplyAuthorId,
+  publicMessageProfileId,
+} from "../model/main-conversation-message-data";
+import { mainConversationQuestionEvents } from "../model/main-conversation-questions";
+import { useMainConversationRequestSnapshots } from "../model/use-main-conversation-interactions";
 import type {
   BotChatMessage,
   ChatReplyReference,
@@ -42,6 +44,7 @@ import type { ChatCodeReference } from "../runtime/chat-queue-store";
 import { NO_SEND_FAILURE } from "../runtime/chat-send-failure";
 import type { ChatFileOpenRequest } from "./chat-attachment";
 import { ChatConversation } from "./chat-conversation";
+import { useChatHistoryWindow } from "./use-chat-history-window";
 import type {
   ChatMessageAuthor,
   ChatTimelineEvent,
@@ -50,15 +53,18 @@ import type {
 import { MainConversationComposer } from "./main-conversation-composer";
 import {
   MainConversationDelegations,
+  partnerRepliesByMessage,
   useDelegationPartners,
 } from "./main-conversation-delegations";
-import { quotePublicMessage } from "./main-conversation-message";
+import {
+  MainConversationRestartMarker,
+  quotePublicMessage,
+} from "./main-conversation-message";
 import { MainConversationRequests } from "./main-conversation-requests";
+import { MainConversationQuestion } from "./main-conversation-question";
 import { MainConversationWait } from "./main-conversation-wait";
 import { SettledChatQuestion } from "./chat-timeline-interactions";
 import type { ChatCodeReferenceOpenScope } from "./use-chat-workspace-bindings";
-
-const emptyMessages: ThreadMessageLike[] = [];
 
 /** 默认会话读取 Router 记录，消息与操作沿用普通会话。 */
 export function MainConversationDefault({
@@ -97,18 +103,31 @@ export function MainConversationDefault({
     retry: false,
   });
   const recordId = record?.id;
+  const section = useRef<HTMLElement>(null);
+  const canReleaseOlderPages = useChatHistoryWindow(() =>
+    active && !reply && !recordId && !request
+      ? (section.current?.querySelector<HTMLElement>(
+          "[data-chat-scroll-viewport]",
+        ) ?? null)
+      : null,
+  );
   const read = useCallback(
     (queryKey: QueryKey) =>
       queryKey[0] === options.queryKey[0]
-        ? refreshMainConversationHistory(client, options, () => recordId)
+        ? refreshMainConversationHistory(
+            client,
+            options,
+            () => recordId,
+            canReleaseOlderPages,
+          )
         : client.refetchQueries(
             { queryKey, exact: true, type: "active" },
             { cancelRefetch: false },
           ),
-    [client, options, recordId],
+    [client, options, recordId, canReleaseOlderPages],
   );
   const actor =
-    record?.sourceWakerId || (subjectType === "waker" ? subjectId : "");
+    subjectType === "waker" ? subjectId : record?.sourceWakerId || "";
   const author = useQuery({
     ...getWakerOptions({ path: { wakerId: actor } }),
     enabled: active && Boolean(actor),
@@ -116,6 +135,11 @@ export function MainConversationDefault({
   const head = history.data?.pages[0];
   const conversationId = head?.id;
   const accessDenied = conversationAccessError(head, history.error);
+  const requestSnapshots = useMainConversationRequestSnapshots(
+    subject,
+    head?.activeWork,
+    active && !accessDenied,
+  );
   const historyError = accessDenied ?? history.error;
   if (accessDenied && reply) setReply(undefined);
   const sentDelegations = useMainConversationDelegations(
@@ -186,15 +210,19 @@ export function MainConversationDefault({
     observeConnection: false,
     read,
   });
+  const alternateAuthorId = (row: PublicMessage) => {
+    if (row.role !== "assistant") return;
+    const id =
+      partnerReplyAuthorId(subject, row) ??
+      publicMessageProfileId(subject, row);
+    if (id !== actor) return id;
+  };
   const alternateAuthors = [
     ...new Set(
-      visibleRows.flatMap((row) =>
-        row.role === "assistant" &&
-        row.sourceWakerId &&
-        row.sourceWakerId !== actor
-          ? [row.sourceWakerId]
-          : [],
-      ),
+      visibleRows.flatMap((row) => {
+        const id = alternateAuthorId(row);
+        return id ? [id] : [];
+      }),
     ),
   ];
   const authorQueries = useQueries({
@@ -209,21 +237,17 @@ export function MainConversationDefault({
   const messageAuthors = alternateAuthors.length
     ? Object.fromEntries(
         visibleRows.flatMap((row): [string, ChatMessageAuthor][] => {
-          if (
-            row.role !== "assistant" ||
-            !row.id ||
-            !row.sourceWakerId ||
-            row.sourceWakerId === actor
-          )
-            return [];
-          const profile = authors.get(row.sourceWakerId);
+          const authorId = alternateAuthorId(row);
+          if (!row.id || !authorId) return [];
+          const profile = authors.get(authorId);
           return [
             [
               row.id,
               {
-                wakerId: row.sourceWakerId,
+                wakerId: authorId,
                 name: profile?.name || t("wakerFallback"),
-                avatar: profile?.avatar ?? "",
+                avatar: profile ? profile.avatar : null,
+                displayAsPrefix: subjectType === "waker",
               },
             ],
           ];
@@ -275,10 +299,17 @@ export function MainConversationDefault({
   for (const input of head?.pendingInputs ?? []) {
     if (input.id && !input.failureCode) awaiting.add(input.id);
   }
-  const { rows: grouped, trailingWork } = mainConversationMessageGroups(
+  const {
+    rows: grouped,
+    trailingWork,
+    trailingWaits,
+  } = mainConversationMessageGroups(
     visibleRows,
     head?.activeWork,
     awaiting,
+    subjectType === "waker"
+      ? { waitingInputIds: head?.waitingReplyInputIds }
+      : undefined,
   );
   const requestAnchor = request
     ? head?.activeWork?.find((work) => work.workChatId === request.workChatId)
@@ -301,8 +332,43 @@ export function MainConversationDefault({
   }
   const timeline: ChatTimelineEvent[] = [];
   if (active && !accessDenied) {
+    const partnerReplies = partnerRepliesByMessage({
+      entries: sentDelegations,
+      subject,
+      partners: delegationPartners,
+      profiles: authors,
+      rows: grouped,
+    });
+    if (subjectType === "team") {
+      for (const { question, ...event } of mainConversationQuestionEvents(
+        history.data?.pages ?? [],
+        visibleRows.filter((row) => row.role !== "assignment"),
+      )) {
+        timeline.push({
+          ...event,
+          content: (
+            <MainConversationQuestion
+              subject={subject}
+              question={question}
+              snapshot={requestSnapshots.get(question.workChatId ?? "")}
+              active={active}
+              openSource={onOpenWork}
+            />
+          ),
+        });
+      }
+    }
     for (const { row, work, waitingWork, awaitingReply } of grouped) {
       if (!row.id) continue;
+      if (row.role === "contextReset") {
+        timeline.push({
+          id: row.id,
+          createdAt: row.createdAt ?? 0,
+          sequence: row.sequence,
+          content: <MainConversationRestartMarker row={row} />,
+        });
+        continue;
+      }
       const delegations = sentDelegations.get(row.id);
       if (delegations?.length) {
         timeline.push({
@@ -319,6 +385,7 @@ export function MainConversationDefault({
           ),
         });
       }
+      timeline.push(...(partnerReplies.get(row.id) ?? []));
       for (const question of row.questions ?? []) {
         timeline.push({
           id: `question:${row.id}:${question.elicitationId}`,
@@ -337,6 +404,7 @@ export function MainConversationDefault({
               subject={subject}
               active={active}
               work={work}
+              snapshot={requestSnapshots.get(work.workChatId ?? "")}
               continued={row.role === "assistant"}
               openSource={onOpenWork}
               requestedInteractionId={
@@ -360,6 +428,7 @@ export function MainConversationDefault({
             <MainConversationWait
               subject={subject}
               work={waitingWork}
+              memberWakerId={row.memberWakerId}
               openSource={onOpenWork}
             />
           ),
@@ -375,6 +444,7 @@ export function MainConversationDefault({
             subject={subject}
             active={active}
             work={work}
+            snapshot={requestSnapshots.get(work.workChatId ?? "")}
             openSource={onOpenWork}
             requestedInteractionId={
               work.workChatId === request?.workChatId
@@ -385,24 +455,30 @@ export function MainConversationDefault({
         ),
       });
     }
+    for (const work of trailingWaits) {
+      timeline.push({
+        id: `wait:${work.inputMessageId}`,
+        createdAt: Number.MAX_SAFE_INTEGER,
+        content: (
+          <MainConversationWait
+            subject={subject}
+            work={work}
+            openSource={onOpenWork}
+          />
+        ),
+      });
+    }
   }
   const latestInput = messages.findLast((message) => message.role === "user");
-  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
-    messages: emptyMessages,
-    convertMessage: (message) => message,
-    isDisabled: true,
-    onNew: async () => {},
-  });
-
   return (
     <section
+      ref={section}
       aria-label={t("defaultConversationTitle")}
       className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
       hidden={!active}
     >
       <ChatConversation
         active={active}
-        runtime={runtime}
         messages={active && !accessDenied ? messages : []}
         timelineEvents={accessDenied ? [] : timeline}
         replyGroupPositions={replyGroupPositions}
@@ -417,7 +493,7 @@ export function MainConversationDefault({
         presentationScopeKey={`main:${conversationKeyParts(subject).join(":")}:default`}
         wakerId={actor}
         wakerName={author.data?.name || t("wakerFallback")}
-        wakerAvatar={author.data?.avatar}
+        wakerAvatar={author.data ? author.data.avatar : null}
         messageAuthors={messageAuthors}
         presentUserMessage={(message) => {
           if (!message.sourceChatId) return;

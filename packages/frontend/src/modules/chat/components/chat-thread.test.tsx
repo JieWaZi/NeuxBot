@@ -231,6 +231,37 @@ function toolPart(
 }
 
 describe("chat work process", () => {
+  it("收起已展开的工具组时保留摘要，不重读实际工具记录", () => {
+    const readToolLabel = vi.fn();
+    const group: ChatToolGroup = {
+      key: "tool-history",
+      kind: "tools",
+      nodes: Array.from({ length: 100 }, (_, index) => ({
+        key: `tool-${index}`,
+        part: {
+          type: "tool",
+          toolCategory: "command",
+          toolStatus: "completed",
+          get toolLabel() {
+            readToolLabel();
+            return `命令 ${index}`;
+          },
+        },
+      })),
+    };
+    render(<PureWorkProcess group={group} terminal />);
+    const trigger = screen.getByRole("button", { expanded: false });
+    const summary = trigger.textContent;
+    fireEvent.click(trigger);
+    expect(screen.getByText("命令 99")).toBeVisible();
+    readToolLabel.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "收起" }));
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger.textContent).toBe(summary);
+    expect(trigger).toHaveFocus();
+    expect(readToolLabel.mock.calls.length).toBe(0);
+  });
+
   it("在原工作记录区分巡检停止请求与实际确认", () => {
     const pending = {
       id: "watchdog-message",
@@ -1781,6 +1812,47 @@ describe("团队成员消息折叠", () => {
     role: "assistant",
     status: "completed",
     displayParts: [{ type: "text", text: `负责人结果 ${id}` }],
+  });
+
+  it("展开和收起成员报告时不重新遍历普通消息历史", () => {
+    const visitHistory = vi.fn();
+    const history = Array.from({ length: 100 }, (_, index) => ({
+      id: `history-${index}`,
+      role: "user" as const,
+      content: `旧交办 ${index}`,
+    }));
+    const views = new Proxy(
+      projection.update([
+        ...history,
+        report("report-a", "本轮成员报告"),
+        leader(),
+      ]),
+      {
+        get(target, key, receiver) {
+          if (
+            typeof key === "string" &&
+            /^\d+$/.test(key) &&
+            Number(key) < history.length
+          )
+            visitHistory();
+          return Reflect.get(target, key, receiver);
+        },
+      },
+    );
+    render(
+      <ChatMessageList views={views} name="伙伴" messageAuthors={authors} />,
+    );
+    const previous = screen.getByText("旧交办 0").closest("[data-message-id]");
+    expect(previous).toBeInTheDocument();
+    visitHistory.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "展开 A 的消息" }));
+    expect(screen.getByText("本轮成员报告")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "收起 A 的消息" }));
+    expect(screen.queryByText("本轮成员报告")).not.toBeInTheDocument();
+    expect(screen.getByText("旧交办 0").closest("[data-message-id]")).toBe(
+      previous,
+    );
+    expect(visitHistory.mock.calls.length).toBe(0);
   });
 
   it("展开报告与普通伙伴回复共用悬停底栏并保留后续消息的间距", () => {

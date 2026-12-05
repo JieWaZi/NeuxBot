@@ -1,11 +1,12 @@
-/** Message order is monotonic, so locate the reading turn without measuring every row. */
-export function readingTurnIndex(
+const messageRowSelector = "[data-message-id]";
+
+export function indexTurnRows(
   viewport: HTMLElement,
   turnIds: readonly string[],
-): number {
+) {
   const byId = new Map(
     Array.from(
-      viewport.querySelectorAll<HTMLElement>("[data-message-id]"),
+      viewport.querySelectorAll<HTMLElement>(messageRowSelector),
       (element) => [element.dataset.messageId, element] as const,
     ),
   );
@@ -13,8 +14,29 @@ export function readingTurnIndex(
     const element = byId.get(id);
     return element ? [{ element, index }] : [];
   });
+  return { byId, rows };
+}
+
+export function changesTurnRows(record: MutationRecord): boolean {
+  return (
+    record.attributeName === "data-message-id" ||
+    [...record.addedNodes, ...record.removedNodes].some(
+      (node) =>
+        node instanceof Element &&
+        (node.matches(messageRowSelector) ||
+          node.querySelector(messageRowSelector)),
+    )
+  );
+}
+
+/** Message order is monotonic, so locate the reading turn without measuring every row. */
+export function readingTurnIndex(
+  viewport: HTMLElement,
+  rows: ReturnType<typeof indexTurnRows>["rows"],
+  viewportHeight = viewport.clientHeight,
+): number {
   const readingLine =
-    viewport.getBoundingClientRect().top + viewport.clientHeight * 0.3;
+    viewport.getBoundingClientRect().top + viewportHeight * 0.3;
   let low = 0;
   let high = rows.length - 1;
   let activeIndex = 0;

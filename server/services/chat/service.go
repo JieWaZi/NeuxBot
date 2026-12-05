@@ -54,8 +54,10 @@ type Service interface {
 	PublicReadingMessage(context.Context, string, string) (*messageview.Message, error)
 	// ReadExecutionMessages 返回指定执行的公开消息。
 	ReadExecutionMessages(context.Context, string, string) ([]messageview.Message, error)
-	// ReadResolvedExecutionQuestions 按回合返回原日志中已结束的问答。
-	ReadResolvedExecutionQuestions(context.Context, string, []string) (map[string][]messageview.MessageQuestion, error)
+	// ReadExecutionQuestionMessages 按回合返回原日志中的安全问答投影及其创建位置。
+	ReadExecutionQuestionMessages(context.Context, string, []string) (map[string][]messageview.Message, error)
+	// ReadQuestionMessagesSince 按创建时间返回原问答和处理结果。
+	ReadQuestionMessagesSince(context.Context, string, int64) (map[string][]messageview.Message, error)
 	// ReadExecutionOutcome 读取指定执行最后一次持久调用的终止和失败事实。
 	ReadExecutionOutcome(context.Context, string, string) (ExecutionOutcome, error)
 	// ReadExecution 按稳定身份读取任意已接纳回合的权威事实。

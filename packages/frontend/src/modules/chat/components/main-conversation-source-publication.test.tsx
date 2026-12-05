@@ -1,3 +1,4 @@
+import * as AssistantUI from "@assistant-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -5,12 +6,23 @@ import { MemoryRouter } from "react-router-dom";
 import { expect, it, onTestFinished, vi } from "vitest";
 import "@/shared/i18n";
 import { TooltipProvider } from "@/shared/ui/tooltip";
+import { listWorkTicketActivityQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
+import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
+import { readLayoutMotionTokens } from "@/shared/lib/ui-motion-tokens";
 import type * as SDK from "@/shared/api/generated/sdk.gen";
 import type * as ChatEvents from "@/shared/api/events";
 import { MainConversationSource } from "./main-conversation-source";
 
 const getSource = vi.hoisted(() => vi.fn());
 const getDelegation = vi.hoisted(() => vi.fn());
+vi.mock("@assistant-ui/react", async (original) => {
+  const assistant = await original<typeof AssistantUI>();
+  return {
+    ...assistant,
+    useExternalStoreRuntime: vi.fn(assistant.useExternalStoreRuntime),
+  };
+});
+vi.mock("@/shared/lib/ui-motion-tokens", { spy: true });
 vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
   ...(await original<typeof SDK>()),
   getMainConversationSource: getSource,
@@ -32,8 +44,8 @@ vi.mock("./main-conversation-composer", () => ({
 }));
 
 it.each([true, false])(
-  "shows only the accepted delegation input as a message from its sender (recent activity %s)",
-  async (recent) => {
+  "shows only the accepted delegation input as a message from its sender (cached ticket %s)",
+  async (cached) => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -81,6 +93,16 @@ it.each([true, false])(
       received: true,
       workChatId: "work",
     };
+    const query = {
+      subjectType: "waker",
+      subjectId: "partner",
+      ticketId: "child",
+    } as const;
+    if (cached)
+      client.setQueryData(
+        listWorkTicketActivityQueryKey(withLocalErrorSurface({ query })),
+        [delegation],
+      );
     getDelegation.mockResolvedValue({
       data: [{ ...delegation, workChatId: "unrelated" }, delegation],
     });
@@ -91,7 +113,6 @@ it.each([true, false])(
             <MainConversationSource
               subject={{ subjectType: "waker", subjectId: "partner" }}
               workChatId="work"
-              delegation={recent ? delegation : undefined}
               active
               onOpenFile={vi.fn()}
             />
@@ -99,13 +120,13 @@ it.each([true, false])(
         </QueryClientProvider>
       </MemoryRouter>,
     );
-    const label = await screen.findByText("消息来自");
+    const label = await screen.findByText(/^收到\s+的消息$/);
     const row = label.closest<HTMLElement>("[data-message-id]");
     if (!row) throw new Error("Missing received delegation row");
     expect(row).toHaveAttribute("data-message-id", "delegation-input");
-    expect(label.parentElement?.parentElement).toHaveClass("my-3", "px-6");
+    expect(label.parentElement).toHaveClass("my-3", "px-6");
     expect(
-      await within(row).findByRole("link", { name: "打开Nova的会话" }),
+      await within(row).findByRole("link", { name: "查看Nova的消息来源" }),
     ).toHaveAttribute("href", "/chat/main/waker/requester?message=original");
     const delegatedBubble = within(row)
       .getByText("已接纳的完整派单文本。")
@@ -115,23 +136,17 @@ it.each([true, false])(
       "justify-end",
     );
     expect(
-      within(row).queryByRole("button", { name: /展开.*委派消息/ }),
+      within(row).queryByRole("button", { name: /展开.*消息/ }),
     ).toBeNull();
     expect(
       screen
         .getByText("用户在工作记录里继续。")
         .closest("[data-chat-message-bubble]"),
     ).toBeInTheDocument();
-    if (recent) expect(getDelegation).not.toHaveBeenCalled();
+    if (cached) expect(getDelegation).not.toHaveBeenCalled();
     else
-      expect(getDelegation).toHaveBeenCalledWith(
-        expect.objectContaining({
-          query: {
-            subjectType: "waker",
-            subjectId: "partner",
-            ticketId: "child",
-          },
-        }),
+      expect(getDelegation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ query }),
       );
   },
 );
@@ -139,6 +154,8 @@ it.each([true, false])(
 it.each([true, false])(
   "工作回合优先展示完整原生结尾，只在没有结尾时使用该回合的公开发言（来源内续聊 %s）",
   async (privateContinuation) => {
+    vi.mocked(AssistantUI.useExternalStoreRuntime).mockClear();
+    vi.mocked(readLayoutMotionTokens).mockClear();
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -366,5 +383,7 @@ it.each([true, false])(
     expect(
       within(row).getByRole("button", { name: "已发布到对话" }),
     ).toBeVisible();
+    expect.soft(AssistantUI.useExternalStoreRuntime).not.toHaveBeenCalled();
+    expect.soft(readLayoutMotionTokens).not.toHaveBeenCalled();
   },
 );

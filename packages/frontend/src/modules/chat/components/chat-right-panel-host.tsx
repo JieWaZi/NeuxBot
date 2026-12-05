@@ -1,6 +1,12 @@
-import type { KeyboardEventHandler, ReactNode } from "react";
+import {
+  Suspense,
+  useState,
+  type KeyboardEventHandler,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/shared/lib/cn";
+import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 
 export type ChatRightPanel =
   "workspace" | { kind: "settings"; scopeKey: string };
@@ -40,6 +46,8 @@ export function ChatRightPanelHost({
   persistent = false,
 }: ChatRightPanelHostProps) {
   const { t } = useTranslation("chat");
+  const [opened, setOpened] = useState(false);
+  if (activePanel === "workspace" && !hidden && !opened) setOpened(true);
 
   return (
     <div
@@ -91,9 +99,22 @@ export function ChatRightPanelHost({
                 : "bg-[var(--window-solid-surface-panel,var(--surface-panel))]"),
             activePanel !== "workspace" && "pointer-events-none invisible",
           )}
+          role="region"
+          aria-label={t("workbench.title")}
           aria-hidden={activePanel !== "workspace"}
         >
-          {workspacePanel}
+          {opened ? (
+            <Suspense
+              fallback={
+                <ContentLoadingState
+                  label={t("common:pageLoading")}
+                  className="h-full"
+                />
+              }
+            >
+              {workspacePanel}
+            </Suspense>
+          ) : null}
         </div>
       </div>
     </div>

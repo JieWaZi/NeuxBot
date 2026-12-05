@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { listChatWorkflowRunsQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
@@ -21,6 +21,13 @@ vi.mock(
     return importOriginal();
   },
 );
+
+async function loadQuestionModule() {
+  await act(async () => {
+    questionModule.release();
+    await import("@/modules/workflow/components/human-request");
+  });
+}
 
 function Timeline({
   completed = false,
@@ -183,7 +190,7 @@ it("用局部骨架占位直至工作流回答卡加载完成", async () => {
     expect(screen.getByRole("button", { name: /代码评审/ })).toBeVisible();
     expect(screen.queryByText("确认评审结果")).not.toBeInTheDocument();
 
-    questionModule.release();
+    await loadQuestionModule();
     expect(await screen.findByText("确认评审结果")).toBeVisible();
     expect(loading).not.toBeInTheDocument();
   } finally {
@@ -293,7 +300,7 @@ it("父运行标记和子流程问题分别打开真实运行与节点", async (
       chatId: "chat-1",
     });
 
-    questionModule.release();
+    await loadQuestionModule();
     await user.click(await screen.findByRole("button", { name: "查看子运行" }));
     expect(
       JSON.parse(

@@ -73,6 +73,7 @@ export function WorkBoardIntro({ active }: { active: boolean }) {
   const wakers = useQuery({
     ...workBoardPartnerPageOptions(1),
     enabled: active,
+    subscribed: active,
   });
   const partners = (wakers.data?.resources ?? []).flatMap((waker) =>
     waker.id
@@ -87,6 +88,7 @@ export function WorkBoardIntro({ active }: { active: boolean }) {
   const detail = useQuery({
     ...detailOptions,
     enabled: active && Boolean(selectedId),
+    subscribed: active && Boolean(selectedId),
     initialData: () => partners.find((partner) => partner.id === selectedId),
     initialDataUpdatedAt: 0,
     retry: (failures, error) => !missingPartner(error) && failures < 2,

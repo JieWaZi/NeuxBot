@@ -1,8 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 import {
   listMemoriesQueryKey,
+  listTeamMemoriesOptions,
+  listTeamMemoriesQueryKey,
   listTimelineQueryKey,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
+import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import type { ListMemoriesResponse } from "@/shared/api/generated/types.gen";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
@@ -10,12 +13,15 @@ import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 export {
   createMemoryMutation,
   deleteMemoryMutation,
+  deleteTeamMemoryMutation,
   getMemorySettingsOptions,
   getMemoryStatusOptions,
   listMemoriesOptions,
+  listTeamMemoriesOptions,
   listTimelineOptions,
   reindexMemoryIndexMutation,
   setMemoryCoreMutation,
+  setTeamMemoryCoreMutation,
   testMemoryEmbeddingMutation,
   updateMemoryMutation,
   updateMemorySettingsMutation,
@@ -25,6 +31,7 @@ const memoryQueryIDs = new Set([
   "getMemorySettings",
   "getMemoryStatus",
   "listMemories",
+  "listTeamMemories",
   "listTimeline",
 ]);
 
@@ -50,6 +57,29 @@ export function usePartnerMemoryEvents(wakerId: string) {
   });
 }
 
+export function useTeamMemoryEvents(teamId: string, active: boolean) {
+  useQueryEvents({
+    topic: "entities",
+    resource: { kind: "channel", id: teamId },
+    queryKeys: [listTeamMemoriesQueryKey({ path: { teamId } })],
+    eventTypes: ["team.memory.changed"],
+    enabled: Boolean(teamId),
+    active,
+  });
+}
+
+export function teamMemorySummaryOptions(teamId: string) {
+  return listTeamMemoriesOptions(
+    withLocalErrorSurface({ path: { teamId }, query: { pageSize: 1 } }),
+  );
+}
+
+export function invalidateTeamMemory(queryClient: QueryClient, teamId: string) {
+  return queryClient.invalidateQueries({
+    queryKey: listTeamMemoriesQueryKey({ path: { teamId } }),
+  });
+}
+
 export async function invalidatePartnerMemory(
   queryClient: QueryClient,
   wakerId: string,
@@ -66,12 +96,17 @@ export async function removeMemoryFromGroup(
   wakerId: string,
   memoryId: string,
   core: boolean,
+  teamId?: string,
 ) {
+  const key = (query?: { core: boolean }) =>
+    teamId
+      ? listTeamMemoriesQueryKey({ path: { teamId }, query })
+      : listMemoriesQueryKey({ path: { wakerId }, query });
   const selection = {
-    queryKey: listMemoriesQueryKey({ path: { wakerId }, query: { core } }),
+    queryKey: key({ core }),
   };
   await queryClient.cancelQueries({
-    queryKey: listMemoriesQueryKey({ path: { wakerId } }),
+    queryKey: key(),
   });
   queryClient.setQueriesData<ListMemoriesResponse>(selection, (previous) => {
     const resources = previous?.resources?.filter(({ id }) => id !== memoryId);

@@ -35,6 +35,8 @@ type preparedAgentConnection struct {
 	cliExecutable string
 	// mcpOperations 是内部 MCP 公布的有序工具身份，用于原生历史兼容判断。
 	mcpOperations []string
+	// teamMemoryOwner 是本轮已核验的核心记忆归属。
+	teamMemoryOwner string
 	// singleExecution 表示本连接的凭据只属于当前执行，不登记可被下一轮重绑的别名。
 	singleExecution bool
 	// activate 在业务接纳后启用本轮工具范围。
@@ -87,6 +89,18 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 	}
 	automaticRunID := request.automaticRunID
 	bindings := []capability.Binding{}
+	teamID := teamMemoryID(chat, request)
+	teamScope := teamID != "" || request.teamMemoryThreadID != ""
+	var teamMemoryOwner string
+	if teamScope && m.teamMemoryBindings != nil &&
+		(request.allowedAgentDomains == nil || slices.Contains(*request.allowedAgentDomains, "memory")) {
+		var err error
+		teamMemoryOwner, bindings, err = m.teamMemoryBindings(ctx, chat, executionID, teamID, request.teamMemoryThreadID)
+		if err != nil {
+			logx.Warnf("bind team memories: chat_id=%s error=%v", chat.ID, err)
+			teamMemoryOwner, bindings = "", nil
+		}
+	}
 	if m.agentBindings != nil && (request.allowedAgentDomains == nil || len(*request.allowedAgentDomains) > 0) {
 		for _, binding := range m.agentBindings(chat, executionID, roots, automaticRunID, request.imReplyLinkID) {
 			// 自动来源首发已经由业务入口签发同一整理能力；恢复时由默认绑定重建，不能重复登记。
@@ -104,7 +118,7 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 				continue
 			}
 			domain, _, _ := strings.Cut(binding.Operation, ".")
-			if domain == "memory" && request.builtinMemoryDisabled {
+			if domain == "memory" && (request.builtinMemoryDisabled || teamScope) {
 				continue
 			}
 			if request.allowedAgentDomains == nil || slices.Contains(*request.allowedAgentDomains, domain) {
@@ -119,6 +133,11 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 			}
 		}
 		bindings = append(bindings, capability.Bindings...)
+	}
+	hasTeamMembers := request.ticket.OwnerKind == "team" && request.ticket.OwnerID != "" && request.ticket.MainConversation != nil &&
+		(request.allowedAgentDomains == nil || slices.Contains(*request.allowedAgentDomains, "team"))
+	if hasTeamMembers {
+		bindings = append(bindings, teamMembersBinding(chat, request.ticket.OwnerID, request.ticket.MainConversation))
 	}
 	hasAutomaticReport := false
 	if m.automaticReportBinding != nil && automaticRunID != "" &&
@@ -208,8 +227,11 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 	}
 	supportsStdio, _ := agentapi.ConnectorCompatibility(baseRuntimeID, agentapi.ConnectorTransportStdio)
 	publicGuidance, hasPublicPost := mainConversationInstruction(bindings)
-	useMCP := (hasWorkflowCapabilities || hasPublicPost || hasTicketReport || hasRoutineRules || hasAutomaticReport) && supportsStdio
+	useMCP := (hasWorkflowCapabilities || hasPublicPost || hasTicketReport || hasRoutineRules || hasAutomaticReport || hasTeamMembers) && supportsStdio
 	*instructions = append(*instructions, agentapi.CapabilitiesInstructions(useMCP, binary, skill))
+	if hasTeamMembers {
+		*instructions = append(*instructions, agentapi.Instruction{Name: "Team membership", Content: agentapi.TeamConversationRosterInstructions})
+	}
 	if hasAutomaticReport {
 		delivery := "Read botcli guide " + capability.AutomaticTasksGuide + ". Call botcli routine reports submit with a stable --request-id on the first submission. "
 		if useMCP {
@@ -229,7 +251,7 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 		*instructions = append(*instructions, workTicketReportInstruction(useMCP, hasPublicPost))
 	}
 	if hasTicketDelegation {
-		guidance := "When a local partner or team is explicitly requested, delegate using work.tickets.delegate (work_tickets_delegate over MCP) with its known subject identity and the relevant text. "
+		guidance := "When a local partner or team is explicitly requested, delegate using work.tickets.delegate (work_tickets_delegate over MCP) with its known subject identity and the relevant text. In your personal conversation, present the verified result in your own voice and name the author of any quoted reply. The delegation is shown in the timeline. Keep the task brief and ordinary handoff commentary in the work transcript. "
 		if slices.ContainsFunc(*contextInstructions, func(fact agentapi.Instruction) bool { return fact.Name == constants.TeamDelegationCandidatesContext }) {
 			guidance = "For this team's work, use only the current " + constants.TeamDelegationCandidatesContext + " as assignees. " +
 				"Their names and roles are identity data. Earlier rosters and global workflow resource listings do not establish team membership. " +
@@ -301,7 +323,7 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 		*connectors = append(*connectors, agentapi.ConnectorDeclaration{ID: "neuxbot-internal-capabilities", Name: "NeuxBot", RuntimeKey: constants.AgentCLIMCPServerName, Transport: agentapi.ConnectorTransportStdio, Command: binary, Arguments: []string{"mcp", "serve", "--context", path}})
 	}
 
-	prepared := preparedAgentConnection{mcpOperations: mcpOperations, singleExecution: hasTicketReport, activate: activate, finish: finish}
+	prepared := preparedAgentConnection{mcpOperations: mcpOperations, teamMemoryOwner: teamMemoryOwner, singleExecution: hasTicketReport, activate: activate, finish: finish}
 	// 工单的进程随本轮连接重新装配，原生会话的兼容字段仍由原工具集合决定。
 	if !useMCP || hasTicketReport {
 		prepared.cliContextFile = path

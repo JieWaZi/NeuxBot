@@ -31,6 +31,7 @@ import { KnowledgeGraphView } from "./knowledge-graph-view";
 import { knowledgeKeys } from "./knowledge-queries";
 import { localGraphPagesOptions } from "./knowledge-graph-queries";
 import { graphEngine } from "./knowledge-force-test-double";
+import * as graphModel from "./knowledge-graph-model";
 
 vi.mock("react-force-graph-2d", () => import("./knowledge-force-test-double"));
 
@@ -530,6 +531,16 @@ it("双击只聚焦一层邻域，Shift 单击和扩张边缘保留当前上下�
   let canvas = await screen.findByRole("group", { name: "知识关系图" });
   await user.dblClick(within(canvas).getByRole("button", { name: "甲" }));
   await waitFor(() => expect(onCenter).toHaveBeenCalledWith("a"));
+  const adjacency = vi.spyOn(graphModel, "graphAdjacency");
+  const frontier = vi.spyOn(graphModel, "graphFrontier");
+  const search = screen.getByRole("searchbox", { name: "搜索图谱页面…" });
+  const engineProps = graphEngine.props;
+  await user.type(search, "abc");
+  expect(graphEngine.props).toBe(engineProps);
+  expect(adjacency).not.toHaveBeenCalled();
+  expect(frontier).not.toHaveBeenCalled();
+  await user.clear(search);
+  await user.tab();
   canvas = screen.getByRole("group", { name: "知识关系图" });
   expect(
     within(canvas).queryByRole("button", { name: "丙" }),

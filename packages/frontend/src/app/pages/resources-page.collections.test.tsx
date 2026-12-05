@@ -13,7 +13,13 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "@/shared/i18n";
 import type * as ResourceSdk from "@/shared/api/generated/sdk.gen";
-import { browsePlugins, listPlugins } from "@/shared/api/generated/sdk.gen";
+import {
+  browsePlugins,
+  listLibraryConnectors,
+  listLibrarySkills,
+  listPlugins,
+  listWorkflows,
+} from "@/shared/api/generated/sdk.gen";
 import { ResourcesPage } from "./resources-page";
 
 const state = vi.hoisted(() => ({
@@ -211,6 +217,8 @@ vi.mock("@/shared/api/generated/sdk.gen", async (original) => {
         totalSize: 2,
       },
     })),
+    listResourceCategories: vi.fn(async () => ({ data: [] })),
+    listWorkflows: vi.fn(async () => ({ data: { items: [] } })),
     deleteLibrarySkill: vi.fn(
       async (options: Parameters<typeof sdk.deleteLibrarySkill>[0]) => {
         state.removeSkill(options);
@@ -236,7 +244,10 @@ vi.mock("@/shared/api/generated/sdk.gen", async (original) => {
 
 beforeEach(() => {
   vi.mocked(browsePlugins).mockClear();
+  vi.mocked(listLibraryConnectors).mockClear();
+  vi.mocked(listLibrarySkills).mockClear();
   vi.mocked(listPlugins).mockClear();
+  vi.mocked(listWorkflows).mockClear();
   state.failSecond = false;
   state.installedMode = false;
   state.failNextPage = false;
@@ -306,6 +317,55 @@ async function scrollNext() {
   });
 }
 
+it.each([
+  [
+    "plugins",
+    "搜索插件",
+    () =>
+      vi
+        .mocked(browsePlugins)
+        .mock.calls.map(([options]) => options?.query?.query),
+  ],
+  [
+    "skills",
+    "搜索技能",
+    () =>
+      vi
+        .mocked(listLibrarySkills)
+        .mock.calls.map(([options]) => options?.query?.query),
+  ],
+  [
+    "connectors",
+    "搜索连接器",
+    () =>
+      vi
+        .mocked(listLibraryConnectors)
+        .mock.calls.map(([options]) => options?.query?.query),
+  ],
+  [
+    "workflows",
+    "搜索工作流",
+    () =>
+      vi
+        .mocked(listWorkflows)
+        .mock.calls.map(([options]) => options?.query?.search),
+  ],
+] as const)(
+  "%s 资源目录连续输入只读取最终搜索",
+  async (category, label, searches) => {
+    mount(`?category=${category}`);
+    const input = await screen.findByRole("searchbox", { name: label });
+    await waitFor(() => expect(searches()).toContain(""));
+    const firstSearch = searches().length;
+    for (const value of ["r", "re", "rev", "revi", "revie", "review"])
+      fireEvent.change(input, { target: { value } });
+    expect(input).toHaveValue("review");
+    await waitFor(() =>
+      expect(searches().slice(firstSearch)).toEqual(["review"]),
+    );
+  },
+);
+
 it("技能分类页使用面包屑与分类内搜索，滚动追加且不重复展示插件技能", async () => {
   state.skillTotal = 31;
   mount("?category=skills&source=plugins");
@@ -357,17 +417,22 @@ it("技能分类页使用面包屑与分类内搜索，滚动追加且不重复�
     screen.queryByRole("button", { name: "全部分类" }),
   ).not.toBeInTheDocument();
   fireEvent.change(search, { target: { value: "独立技能2" } });
-  await screen.findByRole("link", { name: "查看技能 独立技能28" });
-  expect(screen.getAllByRole("article")).toHaveLength(10);
+  await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(10));
+  expect(
+    screen.getByRole("link", { name: "查看技能 独立技能28" }),
+  ).toBeVisible();
   expect(
     screen.queryByRole("link", { name: "查看技能 独立技能29" }),
   ).not.toBeInTheDocument();
-  fireEvent.change(search, { target: { value: "" } });
-  fireEvent.click(
-    within(screen.getByRole("navigation", { name: "技能" })).getByRole("link", {
-      name: "技能",
-    }),
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  const skillLibrary = within(screen.getByRole("navigation", { name: "技能" }));
+  await waitFor(() =>
+    expect(skillLibrary.getByRole("link", { name: "技能" })).toHaveAttribute(
+      "href",
+      "/resources?category=skills",
+    ),
   );
+  fireEvent.click(skillLibrary.getByRole("link", { name: "技能" }));
   expect(screen.getByRole("heading", { level: 1, name: "技能" })).toBeVisible();
   expect(screen.getAllByRole("article")).toHaveLength(9);
   expect(listPlugins).not.toHaveBeenCalled();
@@ -460,8 +525,8 @@ it("插件概览每类最多八项，更多进入单独的分类并在分类内�
   expect(screen.queryByRole("link", { name: "查看插件 目录1" })).toBeNull();
   const search = screen.getByRole("searchbox", { name: "在编程中搜索" });
   fireEvent.change(search, { target: { value: "目录1" } });
-  await screen.findByRole("link", { name: "查看插件 目录18" });
-  expect(screen.getAllByRole("article")).toHaveLength(5);
+  await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(5));
+  expect(screen.getByRole("link", { name: "查看插件 目录18" })).toBeVisible();
   expect(screen.queryByRole("link", { name: "查看插件 目录19" })).toBeNull();
   expect(
     within(screen.getByRole("navigation", { name: "插件" })).getByRole("link", {

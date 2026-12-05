@@ -1,5 +1,5 @@
 import { Check, Copy } from "lucide-react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FormEvent } from "react";
 import {
   integrationServiceOptions,
@@ -24,6 +24,10 @@ import {
   useSettingsDraftGuard,
 } from "@/modules/settings";
 import { useIntegrationCopy } from "../use-integration-copy";
+import {
+  useIntegrationService,
+  type IntegrationServiceRead,
+} from "../api/integration-queries";
 import { SettingsFieldGroup, SettingsFieldRow } from "./settings-field-group";
 import { SettingsGroup } from "./settings-section-layout";
 
@@ -34,12 +38,14 @@ type ServiceDraft = {
   publicURL: string;
 };
 
-export function APIServiceSettings() {
+export function APIServiceSettings({
+  service: sharedService,
+}: { service?: IntegrationServiceRead } = {}) {
   const t = useIntegrationCopy();
   const id = useId();
   const formId = `${id}-config`;
   const client = useQueryClient();
-  const service = useQuery(integrationServiceOptions());
+  const service = useIntegrationService(sharedService);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
   const [draft, setDraft] = useState<ServiceDraft>();

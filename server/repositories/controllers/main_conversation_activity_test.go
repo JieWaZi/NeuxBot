@@ -70,6 +70,20 @@ func TestMainActivityTracksQueuedAndReturningDelegation(t *testing.T) {
 	if err := tickets.CreateTicket(ctx, &parent); err != nil {
 		t.Fatal(err)
 	}
+	assignment := models.MainConversationMessage{
+		ID: "assignment", ConversationID: sender.ID, Sequence: 1, Role: "assistant",
+		SourceChatID: senderWork.WorkChatID, AdmissionSubmissionID: "dispatch", ProgressOnly: true,
+	}
+	if err := db.Create(&assignment).Error; err != nil {
+		t.Fatal(err)
+	}
+	confirmed := int64(1)
+	if err := db.Create(&models.WorkTicketInput{
+		ExecutionID: parent.CurrentExecutionID, TicketID: parent.ID, OriginKind: parent.OriginKind, OriginID: parent.OriginID,
+		WorkChatID: senderWork.WorkChatID, MessageID: assignment.ID, ConfirmedAt: &confirmed,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	board := hub.Subscribe("work-board", eventsResource("global", ""))
 	t.Cleanup(board.Close)
 	child := models.WorkTicket{ID: "child", ParentTicketID: parent.ID, OriginKind: constants.WorkTicketOriginMain, OriginID: recipient.ID,
@@ -113,6 +127,14 @@ func TestMainActivityTracksQueuedAndReturningDelegation(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true, true, 0)
+	ids, err := conversations.WaitingMainReplyInputs(ctx, sender.ID, false)
+	if err != nil || len(ids) != 1 || ids[0] != assignment.ID {
+		t.Fatalf("waiting root lost its main input: %v %v", ids, err)
+	}
+	ids, err = conversations.WaitingMainReplyInputs(ctx, sender.ID, true)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("waiting root leaked into the default conversation: %v %v", ids, err)
+	}
 
 	running := child
 	running.CurrentExecutionID, running.Generation = "run", 1
@@ -141,6 +163,10 @@ func TestMainActivityTracksQueuedAndReturningDelegation(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false, false, 0)
+	ids, err = conversations.WaitingMainReplyInputs(ctx, sender.ID, false)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("settled root remained waiting: %v %v", ids, err)
+	}
 }
 
 func TestMainActivityKeepsMainOriginAfterPublicInputRemoval(t *testing.T) {

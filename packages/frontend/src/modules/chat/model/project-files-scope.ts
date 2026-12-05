@@ -1,11 +1,13 @@
 /** 保留真实 cwd 与冻结项目目录的顺序，避免多个入口重复浏览同一根。 */
 export function chatFileRoots(
   workspaceDirectory: string,
-  additionalWorkingDirectories: readonly string[] = [],
+  additionalWorkingDirectories?: readonly string[] | null,
 ): string[] {
   return [
     ...new Set(
-      [workspaceDirectory, ...additionalWorkingDirectories].filter(Boolean),
+      [workspaceDirectory, ...(additionalWorkingDirectories ?? [])].filter(
+        Boolean,
+      ),
     ),
   ];
 }
@@ -13,7 +15,7 @@ export function chatFileRoots(
 /** 空间根不作为工作目录重复展示；保留每个真实目录的原始路径。 */
 export function workingDirectoryRoots(
   workspaceDirectory: string,
-  additionalWorkingDirectories: readonly string[] = [],
+  additionalWorkingDirectories?: readonly string[] | null,
 ): string[] {
   const pathKey = (path: string) => {
     const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -22,7 +24,7 @@ export function workingDirectoryRoots(
       : normalized;
   };
   const seen = new Set(workspaceDirectory ? [pathKey(workspaceDirectory)] : []);
-  return additionalWorkingDirectories.filter((path) => {
+  return (additionalWorkingDirectories ?? []).filter((path) => {
     const key = pathKey(path);
     if (!path || seen.has(key)) return false;
     seen.add(key);

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JieWaZi/NeuxBot/server/apis/work_tickets"
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
@@ -27,7 +28,154 @@ import (
 	"github.com/shrewx/ginx/pkg/dbhelper"
 )
 
-func TestDefaultMainPublishesProgressAndAsksForMissingProject(t *testing.T) {
+const (
+	fixturePartnerInvitation = "让 fixture-c 打个招呼"
+	fixturePartnerHandoff    = "fixture coordinate delegated reply"
+	fixturePartnerBrief      = "fixture guest report to coordinator"
+	fixturePartnerGreeting   = "你好，我是受托伙伴。"
+	fixtureCoordinatorReply  = "收到 fixture-c 的回复。\n\n> " + fixturePartnerGreeting
+)
+
+func TestDefaultMainPublishesDelegatedReplyAsTheConversationPartner(t *testing.T) {
+	t.Setenv("NEUX_DELEGATION_FIXTURE", "1")
+	t.Setenv("NEUX_PERSONAL_DELEGATION_FIXTURE", "1")
+	root := t.TempDir()
+	configureNativeMainConversationAt(t, root, "", true)
+	database, err := dbhelper.NewDB(conf.DB{Type: conf.Sqlite, DBName: filepath.Join(root, "main-delivery.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousDB := global.DB
+	global.DB = database.DB
+	t.Cleanup(func() {
+		global.DB = previousDB
+		if db, err := database.DB.DB(); err == nil {
+			_ = db.Close()
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	t.Setenv("NEUX_MAIN_COMBINED_FIXTURE", root)
+	if err := newNativeMainQueueFixture(t, root).Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const partner = "native-main-partner"
+	request, _ := gin.CreateTestContext(httptest.NewRecorder())
+	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+	raw, err := (&SendMainConversationMessage{SubjectType: "waker", SubjectID: partner, Body: MainConversationInput{
+		SubmissionID: "invited-partner-reply", Content: fixturePartnerInvitation,
+	}}).Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := raw.(MainConversationAcceptance).QueuedInput
+	if input == nil {
+		t.Fatalf("expected an accepted main input: %+v", raw)
+	}
+	var marker, reply MainConversationTimelineMessage
+	waitMainQueueFixture(t, ctx, func() bool {
+		raw, err := (&GetMainConversation{SubjectType: "waker", SubjectID: partner}).Output(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publications := 0
+		for _, row := range raw.(MainConversationResponse).Messages {
+			switch row.Role {
+			case models.MainConversationAssignmentRole:
+				marker = row
+				if row.Content != "" || row.Readable || row.ReplyToMessageID != input.ID {
+					t.Fatalf("unexpected assignment marker: %+v", row)
+				}
+			case "assistant":
+				publications++
+				reply = row
+				if row.Content != fixtureCoordinatorReply || row.SourceWakerID != partner || row.SourceReadOnly {
+					t.Fatalf("unexpected public reply identity or content: %+v", row)
+				}
+			}
+		}
+		if publications > 1 {
+			t.Fatalf("public reply was published %d times", publications)
+		}
+		if reply.ID == "" || marker.ID == "" {
+			return false
+		}
+		ticket, err := controllers.NewWorkTicketController(global.DB).Ticket(ctx, marker.ID)
+		return err == nil && ticket.Status == constants.WorkTicketStatusCompleted
+	})
+	activities, err := (&work_tickets.ListWorkTicketActivity{SubjectType: "waker", SubjectID: partner, RootMessageIDs: []string{input.ID}}).Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(activities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type activity struct {
+		// SourceMessageID anchors the delegation on the actual user input.
+		SourceMessageID string
+		// WorkChatID identifies the invited partner's actual source.
+		WorkChatID string
+		// ExecutorWakerID identifies the recipient on the delegation row.
+		ExecutorWakerID string
+		// TicketID locates the authorized exchange details.
+		TicketID string
+		// ReplyID identifies the committed reply shown in the conversation.
+		ReplyID string
+		// ReplyAt is when the reply was confirmed.
+		ReplyAt int64
+		// ReplyContent is included only when reading the individual exchange.
+		ReplyContent string
+	}
+	var entries []activity
+	if err := json.Unmarshal(encoded, &entries); err != nil {
+		t.Fatal(err)
+	}
+	var exchange activity
+	for _, entry := range entries {
+		if entry.SourceMessageID == input.ID && entry.ExecutorWakerID == "fixture-c" {
+			exchange = entry
+		}
+	}
+	guestWork := exchange.WorkChatID
+	if guestWork == "" || guestWork == reply.SourceChatID || marker.SourceChatID != reply.SourceChatID {
+		t.Fatalf("delegation and public reply did not preserve their distinct sources: %s %+v", encoded, reply)
+	}
+	if exchange.ReplyID == "" || exchange.ReplyAt <= 0 || exchange.ReplyContent != "" || exchange.ReplyID == reply.ID {
+		t.Fatalf("expected a separate receipt without its body in the activity list: %+v", exchange)
+	}
+	detail, err := (&work_tickets.ListWorkTicketActivity{SubjectType: "waker", SubjectID: partner, TicketID: exchange.TicketID}).Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var details []activity
+	if err := json.Unmarshal(encoded, &details); err != nil || len(details) != 1 ||
+		details[0].ReplyID != exchange.ReplyID || details[0].ReplyAt != exchange.ReplyAt || details[0].ReplyContent != fixturePartnerGreeting {
+		t.Fatalf("could not reopen the actual reply: %s, %v", encoded, err)
+	}
+	receiverDetail, err := (&work_tickets.ListWorkTicketActivity{SubjectType: "waker", SubjectID: "fixture-c", TicketID: exchange.TicketID}).Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(receiverDetail)
+	if err != nil || strings.Contains(string(encoded), "replyContent") || strings.Contains(string(encoded), "replyId") {
+		t.Fatalf("the sender's receipt was projected in the recipient's view: %s, %v", encoded, err)
+	}
+	source, err := (&GetMainConversationSource{SubjectType: "waker", SubjectID: "fixture-c", WorkChatID: guestWork}).Output(request)
+	if err != nil || source.(MainConversationSourceResponse).Chat.WakerID != "fixture-c" {
+		t.Fatalf("delegation avatar did not open the actual source: %+v %v", source, err)
+	}
+	reading, err := global.MainConversationControllerManager.Reading(ctx, constants.LocalReaderID, reply.ConversationID)
+	if err != nil || reading.UnreadMessageCount != 1 || reading.LatestReadableMessageID != reply.ID {
+		t.Fatalf("assignment changed the public reading cursor: %+v %v", reading, err)
+	}
+}
+
+func TestDefaultMainAsksForMissingProjectAndContinuesFromPath(t *testing.T) {
 	root := t.TempDir()
 	configureNativeMainConversationAt(t, root, "", true)
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
@@ -37,11 +185,7 @@ func TestDefaultMainPublishesProgressAndAsksForMissingProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("NEUX_MAIN_COMBINED_FIXTURE", root)
-	t.Cleanup(func() {
-		for _, gate := range []string{"dispatch-missing", "finish-missing"} {
-			_ = os.WriteFile(filepath.Join(root, gate), nil, 0600)
-		}
-	})
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(root, "finish-missing"), nil, 0600) })
 	const partner = "native-main-partner"
 	request, _ := gin.CreateTestContext(httptest.NewRecorder())
 	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
@@ -83,25 +227,15 @@ func TestDefaultMainPublishesProgressAndAsksForMissingProject(t *testing.T) {
 	}
 
 	origin := send("feedback", "fixture feedback missing Gateway 排查")
+	var questionID string
 	wait(func(page MainConversationResponse) bool {
 		if len(page.Messages) < 2 {
 			return false
 		}
-		progress := page.Messages[1]
-		if !progress.ProgressOnly || progress.ReplyToMessageID != origin.ID ||
-			!strings.Contains(progress.Content, "已经开始处理") ||
-			!global.ExecutionService.IsExecutionActive(origin.WorkChatID, origin.ID) {
-			t.Fatalf("expected public progress during the active turn: %+v", progress)
+		if len(page.Messages) != 2 || !global.ExecutionService.IsExecutionActive(origin.WorkChatID, origin.ID) {
+			t.Fatalf("expected only the question while the default turn was active: %+v", page.Messages)
 		}
-		return true
-	})
-	advance("dispatch-missing")
-	var questionID string
-	wait(func(page MainConversationResponse) bool {
-		if len(page.Messages) < 3 {
-			return false
-		}
-		question := page.Messages[2]
+		question := page.Messages[1]
 		if question.ReplyToMessageID != origin.ID || !strings.Contains(question.Content, "项目文件夹的完整路径") ||
 			strings.Contains(question.Content, status_error.MainConversationProjectRequired.Key()) {
 			t.Fatalf("expected an actionable public question: %+v", question)
@@ -111,7 +245,7 @@ func TestDefaultMainPublishesProgressAndAsksForMissingProject(t *testing.T) {
 	})
 	advance("finish-missing")
 	wait(func(page MainConversationResponse) bool {
-		return len(page.Messages) == 4 && page.Messages[3].Content == "The other check is complete."
+		return len(page.Messages) == 3 && page.Messages[2].Content == "The other check is complete."
 	})
 
 	directory := t.TempDir()
@@ -271,8 +405,15 @@ func TestDefaultMainSingleTurnStreamsAndDispatchesIndependentWorkers(t *testing.
 	assignments := map[string]models.MainConversationMessage{}
 	results := map[string]models.MainConversationMessage{}
 	for _, row := range page.Messages {
-		if row.IsDispatchAssignment() {
-			assignments[row.Content] = row.MainConversationMessage
+		if row.Role == models.MainConversationAssignmentRole {
+			if row.Content != "" || row.Readable {
+				t.Fatalf("internal assignment is shaped like a public reply: %+v", row)
+			}
+			assignment, err := global.MainConversationService.Message(ctx, row.ConversationID, row.ID)
+			if err != nil || !assignment.IsDispatchAssignment() {
+				t.Fatalf("assignment lost its durable source: %+v %v", assignment, err)
+			}
+			assignments[assignment.Content] = assignment
 		} else if strings.HasSuffix(row.Content, " independently verified.") {
 			results[row.Content] = row.MainConversationMessage
 		}
@@ -301,7 +442,10 @@ func TestDefaultMainSingleTurnStreamsAndDispatchesIndependentWorkers(t *testing.
 		t.Fatalf("dispatch must use the saved model and return both reports within the still active main turn: %+v %v", execution, err)
 	}
 	writeGate("finish-dispatch")
-	waitMainQueueFixture(t, ctx, func() bool { return len(read().Messages) == 10 })
+	waitMainQueueFixture(t, ctx, func() bool { return !global.ExecutionService.IsExecutionActive(dispatch.WorkChatID, dispatch.ID) })
+	if len(read().Messages) != 9 {
+		t.Fatalf("internal handoff wrap-up appeared in the public conversation: %+v", read().Messages)
+	}
 	starts, err := os.ReadFile(filepath.Join(root, "combined-turns"))
 	if err != nil || strings.Count(string(starts), "default\n") != 2 ||
 		strings.Count(string(starts), "worker\n") != 2 || strings.Contains(string(starts), "router") {
@@ -349,6 +493,9 @@ func TestDefaultMainSingleTurnStreamsAndDispatchesIndependentWorkers(t *testing.
 
 	publication := send("combined-publication", "fixture combined publication")
 	publications := func() []string {
+		if failure, err := os.ReadFile(filepath.Join(root, "dispatch-error")); err == nil {
+			t.Fatalf("native publication fixture failed: %s", failure)
+		}
 		var posts []string
 		for _, row := range read().Messages {
 			if row.SourceExecutionID == publication.ID && row.Role == "assistant" {
@@ -506,7 +653,7 @@ func TestTeamDirectedMemberCanDispatchOwnWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, row := range current.(MainConversationResponse).Messages {
-			if row.IsDispatchAssignment() {
+			if row.Role == models.MainConversationAssignmentRole {
 				assignment = row.MainConversationMessage
 			}
 			if row.Content == "Steered task verified." {
@@ -562,6 +709,16 @@ func TestDefaultMainCanQueueContinuationBeforeWorkerAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, row := range raw.(MainConversationResponse).Messages {
+				if row.Role == models.MainConversationAssignmentRole {
+					assignment, err := global.MainConversationService.Message(ctx, row.ConversationID, row.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if assignment.Content == content {
+						message = assignment
+						return true
+					}
+				}
 				if row.Content == content {
 					message = row.MainConversationMessage
 					return true

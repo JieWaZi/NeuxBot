@@ -103,6 +103,8 @@ export function createFrontendViteConfig(options: {
       },
     },
     base: options.base,
+    // Markdown Worker 在首次使用时按语言加载语法模块。
+    worker: { format: "es" },
     build: {
       // 启动预算读取构建器生成的依赖图，涵盖启动时等待的工作台模块。
       manifest: true,

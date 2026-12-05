@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cancelChatExecutionMutation } from "@/shared/api/generated/@tanstack/react-query.gen";
 import {
@@ -27,21 +28,31 @@ export function CancelWorkflowInvocation({
   chatId: string;
 } & WorkflowInvocationStop) {
   const { t } = useTranslation("chat");
+  const [open, setOpen] = useState(false);
   const cancel = useMutation(
     withLocalErrorMutation(cancelChatExecutionMutation()),
   );
   const action = t(
     beforeStart ? "workflow.cancelInvocation" : "workflow.stopTurn",
   );
+  const error = cancel.error ? (
+    <p role="alert" className="text-destructive type-ui">
+      {localApiErrorMessage(cancel.error, t("workflow.cancelFailed"))}
+    </p>
+  ) : null;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Dialog>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!cancel.isPending) setOpen(next);
+        }}
+      >
         <DialogTrigger asChild>
           <Button
             type="button"
             variant="danger-quiet"
             size="sm"
-            loading={cancel.isPending}
             disabled={cancel.isSuccess}
           >
             {action}
@@ -56,31 +67,34 @@ export function CancelWorkflowInvocation({
           )}
           size="sm"
         >
+          {error ? <div className="px-6 pb-4">{error}</div> : null}
           <DialogFooter>
-            <DialogClose asChild>
-              <Button type="button" variant="secondary">
-                {t("common:cancel")}
-              </Button>
-            </DialogClose>
             <DialogClose asChild>
               <Button
                 type="button"
-                variant="danger"
-                onClick={() =>
-                  cancel.mutate({ path: { chatId }, query: { executionId } })
-                }
+                variant="secondary"
+                disabled={cancel.isPending}
               >
-                {action}
+                {t("common:cancel")}
               </Button>
             </DialogClose>
+            <Button
+              type="button"
+              variant="danger"
+              loading={cancel.isPending}
+              onClick={() =>
+                cancel.mutate(
+                  { path: { chatId }, query: { executionId } },
+                  { onSuccess: () => setOpen(false) },
+                )
+              }
+            >
+              {action}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {cancel.error ? (
-        <p role="alert" className="text-destructive type-ui">
-          {localApiErrorMessage(cancel.error, t("workflow.cancelFailed"))}
-        </p>
-      ) : null}
+      {open ? null : error}
     </div>
   );
 }

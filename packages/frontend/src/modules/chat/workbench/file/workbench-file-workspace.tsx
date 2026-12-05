@@ -718,7 +718,7 @@ function ChatFileRow({
             </Button>
             <Button
               variant="danger"
-              disabled={deleting}
+              loading={deleting}
               onClick={() => {
                 if (!onDelete) return;
                 setDeleting(true);

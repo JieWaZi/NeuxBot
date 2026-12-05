@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { ExternalLink, LoaderCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,6 +13,7 @@ import {
   checkRuntimeUpdatesMutation,
   installRuntimeMutation,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
+import type { GetRuntimeInstallationResponse } from "@/shared/api/generated/types.gen";
 import { registerCoreConnectionRecovery } from "@/shared/api/global-events";
 import { applicationErrorMessage } from "@/shared/api/error-presentation";
 import {
@@ -36,6 +42,7 @@ export type RuntimeInstallationControlsProps = {
   installed: boolean;
   disabled?: boolean;
   version?: string;
+  snapshot?: UseQueryResult<GetRuntimeInstallationResponse>;
   onRuntimeChanged?: () => Promise<void>;
 };
 
@@ -62,6 +69,7 @@ export function RuntimeInstallationControls({
   runtimeId,
   baseRuntimeId,
   installed,
+  snapshot: sharedSnapshot,
   disabled = false,
   onRuntimeChanged,
 }: RuntimeInstallationControlsProps) {
@@ -75,10 +83,13 @@ export function RuntimeInstallationControls({
   const delivering = useRef("");
   const [officialOpenFailed, setOfficialOpenFailed] = useState(false);
   const official = cliInstallation(baseRuntimeId || runtimeId, "unknown");
-  const snapshot = useQuery({
+  const readSnapshot = active && Boolean(runtimeId) && !sharedSnapshot;
+  const localSnapshot = useQuery({
     ...options,
-    enabled: active && Boolean(runtimeId),
+    enabled: readSnapshot,
+    subscribed: readSnapshot,
   });
+  const snapshot = sharedSnapshot ?? localSnapshot;
   useQueryEvents({
     topic: "runtimes",
     resource: { kind: "global" },

@@ -37,6 +37,8 @@ type GetMainConversationSource struct {
 
 // 工作来源记录
 type MainConversationSourceResponse struct {
+	// 所属主会话标识
+	ConversationID string `json:"conversationId,omitempty"`
 	// 输入默认留在当前来源
 	PrivateContinuation bool `json:"privateContinuation,omitempty"`
 	// 已保存模型
@@ -111,7 +113,9 @@ func (g *GetMainConversationSource) Output(ctx *gin.Context) (interface{}, error
 			source.PendingApprovals, source.PendingElicitations = nil, nil
 		}
 	}
-	response := MainConversationSourceResponse{Chat: source, MessageHistoryPage: page, PrivateContinuation: true}
+	response := MainConversationSourceResponse{
+		ConversationID: work.ConversationID, Chat: source, MessageHistoryPage: page, PrivateContinuation: true,
+	}
 	if g.SubjectType == "waker" && source.LastRuntimeID != "" {
 		before := g.BeforeSequence
 		if before == 0 {
@@ -131,7 +135,7 @@ func (g *GetMainConversationSource) Output(ctx *gin.Context) (interface{}, error
 		return nil, ginx.WithStack(err)
 	}
 	if g.BeforeSequence == 0 && global.MainConversationInputQueue != nil {
-		response.PendingInputs, err = readPendingMainInputs(request, work.ConversationID, work.WorkChatID, nil, work.IsDefaultSource())
+		response.PendingInputs, err = readPendingMainInputs(request, work.ConversationID, work.WorkChatID, nil, work.IsDefaultSource(), nil)
 		if err != nil {
 			return nil, ginx.WithStack(err)
 		}

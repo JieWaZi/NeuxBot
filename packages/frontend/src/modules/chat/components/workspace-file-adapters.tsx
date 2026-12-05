@@ -1,9 +1,19 @@
-import { lazy, Suspense, type ReactNode } from "react";
-import type { WorkspaceFileContent } from "@/shared/platform";
+import {
+  lazy,
+  Suspense,
+  useContext,
+  useEffect,
+  useRef,
+  type ReactNode,
+} from "react";
+import { useVisibleScene } from "@/shared/api/chat-reading";
+import { ContentVisibility } from "@/shared/lib/content-visibility";
 import type { WorkspaceFileView } from "@/shared/workspace/workspace-tab";
+import { bindWorkspaceImageSource } from "@/shared/workspace/workspace-image-source";
 import { WorkspaceHTMLPreview } from "./workspace-html-preview";
 import { Spinner } from "@/shared/ui/spinner";
 import { WorkspaceMarkdownPreview } from "../workbench/editor/workspace-markdown-preview";
+import type { WorkspaceFilePreviewContent } from "../workbench/scoped-file-loader";
 
 const PdfPreview = lazy(() =>
   import("../workbench/pdfjs/pdfjs-preview").then((module) => ({
@@ -28,7 +38,7 @@ const ExcelPreview = lazy(() =>
 
 type FilePreviewProps = {
   active?: boolean;
-  file: WorkspaceFileContent;
+  file: WorkspaceFilePreviewContent;
   path: string;
   rootPath: string;
   refreshToken: number;
@@ -38,7 +48,7 @@ type FilePreviewProps = {
 };
 
 type FileViewAdapter = {
-  matches: (path: string, file?: WorkspaceFileContent) => boolean;
+  matches: (path: string, file?: WorkspaceFilePreviewContent) => boolean;
   views: readonly WorkspaceFileView[];
   defaultView: WorkspaceFileView;
   canEdit?: boolean;
@@ -46,6 +56,37 @@ type FileViewAdapter = {
   canZoom?: boolean;
   renderPreview?: (props: FilePreviewProps) => ReactNode;
 };
+
+function WorkspaceImagePreview({
+  file,
+  active = true,
+  imageScale,
+}: Pick<FilePreviewProps, "file" | "active" | "imageScale">) {
+  const contentVisible = useContext(ContentVisibility);
+  const sceneVisible = useVisibleScene();
+  const visible = active && contentVisible && sceneVisible;
+  const image = useRef<HTMLImageElement>(null);
+  const source = file.image ?? file.dataUrl;
+  useEffect(() => {
+    if (visible && source && image.current)
+      return bindWorkspaceImageSource(image.current, source);
+  }, [visible, source]);
+  return (
+    <div className="grid min-h-full min-w-full place-items-center p-4">
+      <img
+        ref={image}
+        alt={file.name}
+        decoding="async"
+        className="max-w-none select-none"
+        draggable={false}
+        style={{
+          transform: `scale(${imageScale})`,
+          transformOrigin: "center",
+        }}
+      />
+    </div>
+  );
+}
 
 const fileViewAdapters: readonly FileViewAdapter[] = [
   {
@@ -158,19 +199,12 @@ const fileViewAdapters: readonly FileViewAdapter[] = [
     views: ["preview"],
     defaultView: "preview",
     canZoom: true,
-    renderPreview: ({ file, imageScale }) => (
-      <div className="grid min-h-full min-w-full place-items-center p-4">
-        <img
-          alt={file.name}
-          src={file.dataUrl}
-          className="max-w-none select-none"
-          draggable={false}
-          style={{
-            transform: `scale(${imageScale})`,
-            transformOrigin: "center",
-          }}
-        />
-      </div>
+    renderPreview: ({ file, active, imageScale }) => (
+      <WorkspaceImagePreview
+        file={file}
+        active={active}
+        imageScale={imageScale}
+      />
     ),
   },
 ];
@@ -185,7 +219,7 @@ const textAdapter: FileViewAdapter = {
 /** 类型差异集中在适配器；查看器只消费模式、工具能力与渲染入口。 */
 export function resolveFileViewAdapter(
   path: string,
-  file?: WorkspaceFileContent,
+  file?: WorkspaceFilePreviewContent,
 ): FileViewAdapter {
   return (
     fileViewAdapters.find((adapter) => adapter.matches(path, file)) ??

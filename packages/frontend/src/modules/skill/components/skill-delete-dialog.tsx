@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { withLocalErrorMutation } from "@/shared/api/local-error-surface";
-import { LoaderCircle, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -153,10 +153,10 @@ export function SkillDeleteDialog({
           <Button
             type="button"
             variant="danger"
-            disabled={isDeleting || remainingSkills.length === 0}
+            disabled={remainingSkills.length === 0}
+            loading={isDeleting}
             onClick={() => void confirm()}
           >
-            {isDeleting ? <LoaderCircle className="animate-spin" /> : null}
             {t(
               removingRelations
                 ? failedCount > 0

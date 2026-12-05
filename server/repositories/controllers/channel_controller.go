@@ -30,6 +30,10 @@ type ChannelController interface {
 	NameExists(ctx context.Context, name string, excludeID string) (bool, error)
 	// Update 原子事务内更新团队主体并完整替换成员配置。
 	Update(ctx context.Context, channel models.Channel, members []models.ChannelMember) error
+	// UpdateIdentity 保存团队名称和说明。
+	UpdateIdentity(ctx context.Context, channel models.Channel) error
+	// UpdateFolders 仅保存团队目录选择，不改写成员或已接纳的工作范围。
+	UpdateFolders(ctx context.Context, channelID string, folders []string) error
 	// CountActiveWork 统计仍拥有团队对话的任务、负责人输入、Chat 执行和工作流。
 	CountActiveWork(ctx context.Context, channelID string) (int64, error)
 	// ListMainWorkChatIDs 返回此团队主会话拥有的隐藏工作 Chat。
@@ -46,6 +50,30 @@ type ChannelController interface {
 	RemoveMember(ctx context.Context, channelID string, wakerID string) error
 	// UpdateLead 更新团队负责人。
 	UpdateLead(ctx context.Context, channelID string, leadWakerID string, updatedAt int64) error
+}
+
+// UpdateIdentity 保存团队资料并发布配置变化。
+func (c *channelController) UpdateIdentity(ctx context.Context, channel models.Channel) error {
+	err := controllerDB(ctx, c.db).Model(&models.Channel{ID: channel.ID}).
+		Select("Name", "Description", "UpdatedAt").Updates(channel).Error
+	if err != nil {
+		if dbhelper.IsDuplicateError(err) {
+			return status_error.ChannelNameConflict
+		}
+		return databaseError("update_channel_identity", channel.ID, err)
+	}
+	publishCommittedChange(ctx, c.db, "entities", eventsResource("channel", channel.ID))
+	return nil
+}
+
+// UpdateFolders 保存团队文件夹并发布已提交的配置变化。
+func (c *channelController) UpdateFolders(ctx context.Context, channelID string, folders []string) error {
+	if err := controllerDB(ctx, c.db).Model(&models.Channel{ID: channelID}).
+		Select("Folders", "UpdatedAt").Updates(models.Channel{Folders: folders}).Error; err != nil {
+		return databaseError("update_channel_folders", channelID, err)
+	}
+	publishCommittedChange(ctx, c.db, "entities", eventsResource("channel", channelID))
+	return nil
 }
 
 // channelController 使用 GORM 实现团队持久化。
@@ -404,6 +432,9 @@ func (c *channelController) Delete(ctx context.Context, channelID string) error 
 	}
 	if err := db.Where("channel_id = ?", channelID).Delete(&models.ChannelMember{}).Error; err != nil {
 		return databaseError("delete_channel_members", "channel_id="+channelID, err)
+	}
+	if err := db.Where("channel_id = ?", channelID).Delete(&models.TeamProjectSelection{}).Error; err != nil {
+		return databaseError("delete_channel_project_selections", channelID, err)
 	}
 	if err := db.Where("id = ?", channelID).Delete(&models.Channel{}).Error; err != nil {
 		return databaseError("delete_channel", "channel_id="+channelID, err)

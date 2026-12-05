@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Power, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 
 import {
   listRuntimesOptions,
@@ -100,6 +101,7 @@ function RuntimeDetail({
 }) {
   const { t } = useTranslation(["aiAccounts", "common"]);
   const queryClient = useQueryClient();
+  const readRuntime = useRouteSceneActive() && Boolean(runtime.id);
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: listRuntimesQueryKey() });
   const update = useMutation({
@@ -130,11 +132,17 @@ function RuntimeDetail({
     ...withLocalErrorMutation(restartRuntimeMutation()),
     onSuccess: invalidate,
   });
-  const installation = useQuery(runtimeInstallationOptions(runtime.id ?? ""));
+  const installation = useQuery({
+    ...runtimeInstallationOptions(runtime.id ?? ""),
+    enabled: readRuntime,
+    subscribed: readRuntime,
+  });
   const programInstalled = installation.data?.installed ?? runtime.installed;
+  const readAuthentication = readRuntime && Boolean(programInstalled);
   const authentication = useQuery({
     ...runtimeAuthenticationOptions(runtime.id ?? ""),
-    enabled: Boolean(programInstalled),
+    enabled: readAuthentication,
+    subscribed: readAuthentication,
   });
   const installing = installation.data?.state === "installing";
   const authenticatingSystem = Boolean(
@@ -287,6 +295,7 @@ function RuntimeDetail({
       ) : null}
       {programInstalled ? (
         <AIAccountsSection
+          authentication={authentication}
           runtime={runtime}
           disabled={pending}
           onSelectAccount={(defaultAccountId) =>
@@ -334,6 +343,7 @@ function RuntimeDetail({
               </Select>
             ) : null}
             <RuntimeInstallationControls
+              snapshot={installation}
               runtimeId={runtime.id ?? ""}
               baseRuntimeId={runtime.baseRuntimeId}
               installed={programInstalled ?? false}

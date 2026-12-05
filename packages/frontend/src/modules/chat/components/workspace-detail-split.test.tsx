@@ -103,9 +103,9 @@ it("收起时保留侧栏以完成统一布局动效，并阻止隐藏区域交�
 
 it("左侧会话拖动方向与键盘一致，居中输入和收起不重建子组件", () => {
   vi.stubGlobal("ResizeObserver", undefined);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 900, 600),
-  );
+  const measure = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 900, 600));
   const props = {
     main: <main>画布</main>,
     sidebar: <input aria-label="共享输入" defaultValue="未发送" />,
@@ -117,9 +117,12 @@ it("左侧会话拖动方向与键盘一致，居中输入和收起不重建子�
   const { container, rerender } = render(
     <WorkspaceDetailSplit {...props} sidebarOnly />,
   );
+  const split = container.querySelector("[data-workspace-detail-split]");
+  expect(measure.mock.contexts).not.toContain(split);
   const input = screen.getByRole("textbox", { name: "共享输入" });
   expect(screen.queryByRole("main")).toBeNull();
   rerender(<WorkspaceDetailSplit {...props} />);
+  expect(measure.mock.contexts).toContain(split);
   expect(screen.getByRole("textbox", { name: "共享输入" })).toBe(input);
   const divider = screen.getByRole("separator", { name: "调整会话" });
   expect(divider).toHaveAttribute("aria-valuenow", "300");

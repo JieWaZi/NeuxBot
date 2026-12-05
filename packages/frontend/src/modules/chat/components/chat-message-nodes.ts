@@ -84,22 +84,21 @@ export function timelineEventsInMessageWindow<
   hasEarlierMessages: boolean,
 ): readonly T[] {
   if (
-    !hasEarlierMessages &&
-    events.every((event) => !event.beforeMessageId && !event.afterMessageId)
+    events.length === 0 ||
+    (!hasEarlierMessages &&
+      events.every((event) => !event.beforeMessageId && !event.afterMessageId))
   )
     return events;
-  const messageIds = new Set(messages.map((message) => message.id));
-  const earliest = messages.reduce(
-    (oldest, message) => Math.min(oldest, message.createdAt ?? Infinity),
-    Infinity,
-  );
-  const earliestSequence = messages.reduce(
-    (oldest, message) =>
-      (message.createdSequence ?? 0) > 0
-        ? Math.min(oldest, message.createdSequence ?? Infinity)
-        : oldest,
-    Infinity,
-  );
+  const messageIds = new Set<string>();
+  let earliest = Infinity;
+  let earliestSequence = Infinity;
+  for (const { id, createdAt, createdSequence } of messages) {
+    if (id) messageIds.add(id);
+    if (!hasEarlierMessages) continue;
+    earliest = Math.min(earliest, createdAt ?? Infinity);
+    if (createdSequence !== undefined && createdSequence > 0)
+      earliestSequence = Math.min(earliestSequence, createdSequence);
+  }
   return events.filter((event) => {
     const anchor = event.beforeMessageId ?? event.afterMessageId;
     if (anchor) return messageIds.has(anchor);

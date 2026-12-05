@@ -11,9 +11,9 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { SettingsContentShell } from "@/modules/settings";
 import { Button } from "@/shared/ui/button";
 import { ConnectionConfigurationForm } from "./components/connection-dialog";
-import { ConnectionNewConversationDialog } from "./components/connection-new-conversation-dialog";
+import { ConnectionNewConversationDialogContent } from "./components/connection-new-conversation-dialog";
 import { ConnectionDeleteDialog } from "./components/connection-delete-dialog";
-import { IMConnectionDetails } from "./im-connection-details";
+import { IMConnectionDetailsContent } from "./im-connection-details";
 import { useIMBindings, useIMConnections } from "./queries";
 import type { IMPlatform } from "./types";
 
@@ -77,8 +77,10 @@ function ConnectionPage({
   const back = () => onBack(connection?.platform || undefined);
   return (
     <SettingsContentShell showHeader={false}>
-      <IMConnectionDetails
+      <IMConnectionDetailsContent
         connectionId={connectionId}
+        connectionsQuery={query}
+        bindingsQuery={bindingQuery}
         initialBindingId={initialBindingId}
         editingBindingId={editingBindingId}
         onEditBinding={setEditingBindingId}
@@ -148,8 +150,8 @@ function ConnectionPage({
         </span>
       ) : null}
       {action === "new" ? (
-        <ConnectionNewConversationDialog
-          connectionId={connectionId}
+        <ConnectionNewConversationDialogContent
+          bindingsQuery={bindingQuery}
           onSaved={refresh}
           onClose={() => setAction(undefined)}
         />

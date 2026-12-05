@@ -91,7 +91,7 @@ export function ConnectorDeleteDialog({
           </DialogClose>
           <Button
             variant="danger"
-            disabled={deleteConnector.isPending}
+            loading={deleteConnector.isPending}
             onClick={() => void remove()}
           >
             {deleteConnector.isPending

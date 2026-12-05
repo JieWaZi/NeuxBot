@@ -13,6 +13,12 @@ import (
 // MainConversationDispatchAcknowledgmentKey is reserved for an admission notice, not a result.
 const MainConversationDispatchAcknowledgmentKey = "\x00dispatch-ack"
 
+// MainConversationAssignmentRole identifies an assignment marker in the client timeline.
+const MainConversationAssignmentRole = "assignment"
+
+// MainConversationDispatchAssignmentPredicate identifies the durable internal assignment rows.
+const MainConversationDispatchAssignmentPredicate = "role = 'assistant' AND progress_only = 1 AND admission_submission_id <> ''"
+
 // MainConversationMessageID uses JSON string boundaries so caller keys cannot alias another identity.
 func MainConversationMessageID(parts ...string) string {
 	data, _ := json.Marshal(parts)
@@ -52,7 +58,7 @@ type MainConversation struct {
 	UpdatedAt int64 `gorm:"not null;default:0;autoUpdateTime:false" json:"-"`
 	// RemovedAt 保留已删除会话的地址，避免旧页签重新建立该会话。
 	RemovedAt int64 `gorm:"not null;default:0" json:"-"`
-	// HistoryGeneration 隔离清理历史前后的私有 Router 上下文。
+	// HistoryGeneration 隔离手动开始新对话或清理历史前后的私有 Router 上下文。
 	HistoryGeneration int64 `gorm:"not null;default:0" json:"-"`
 }
 
@@ -195,7 +201,7 @@ func (m MainConversationMessage) IsDispatchAssignment() bool {
 
 // IsReadablePublication 判断伙伴发言是否仍可在主会话阅读。
 func (m MainConversationMessage) IsReadablePublication() bool {
-	return m.Role == string(constants.MessageRoleAssistant) && m.RemovedAt == 0
+	return m.Role == string(constants.MessageRoleAssistant) && m.RemovedAt == 0 && !m.IsDispatchAssignment()
 }
 
 // 主会话阅读游标

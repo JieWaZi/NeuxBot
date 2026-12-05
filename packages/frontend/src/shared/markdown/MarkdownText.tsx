@@ -13,7 +13,14 @@
  * full parse self-heals it.
  */
 
-import { memo, useMemo, type HTMLAttributes, type ReactNode } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  memo,
+  useMemo,
+  type HTMLAttributes,
+  type ReactNode,
+} from "react";
 import { cn } from "@/shared/lib/cn";
 import { IncrementalMarkdownParser } from "./incremental";
 import { parseGfm, parseGfmWithMath } from "./parse";
@@ -31,7 +38,6 @@ import type {
   MarkdownRenderContext,
   ReferenceTargets,
 } from "./render";
-import "katex/dist/katex.min.css";
 export type {
   MarkdownComponents,
   MarkdownCodeProps,
@@ -187,6 +193,7 @@ export const MarkdownText = memo(function MarkdownText({
   streaming = false,
   labels = defaultLabels,
   components = emptyComponents,
+  leadingText,
   className,
   ...props
 }: HTMLAttributes<HTMLDivElement> & {
@@ -194,6 +201,7 @@ export const MarkdownText = memo(function MarkdownText({
   streaming?: boolean;
   labels?: MarkdownLabels;
   components?: MarkdownComponents;
+  leadingText?: string;
 }) {
   // 缓存对象只保存可丢弃的解析投影；非追加输入自行复位，重渲染可幂等重放。
   const renderer = useMemo(
@@ -207,6 +215,23 @@ export const MarkdownText = memo(function MarkdownText({
         : renderSettled(text, labels, components, false),
     [text, streaming, renderer, labels, components],
   );
+  let blocks = children;
+  if (leadingText) {
+    // 段落内直接排署名，标题、列表等块之前单独显示署名。
+    const [first, ...rest] = children;
+    blocks =
+      isValidElement<{ children?: ReactNode }>(first) && first.type === "p"
+        ? [
+            cloneElement(
+              first,
+              undefined,
+              `${leadingText} `,
+              first.props.children,
+            ),
+            ...rest,
+          ]
+        : [<p key="leading-text">{leadingText}</p>, ...children];
+  }
   return (
     <div
       className={cn(
@@ -215,7 +240,7 @@ export const MarkdownText = memo(function MarkdownText({
       )}
       {...props}
     >
-      {children}
+      {blocks}
     </div>
   );
 });

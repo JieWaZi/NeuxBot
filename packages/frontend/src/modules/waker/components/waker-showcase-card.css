@@ -59,7 +59,7 @@
   box-shadow: var(--elevation-md);
 }
 
-.bot-holo-card[data-reveal="true"] .bot-holo-card__rotator {
+.bot-holo-card[data-phase="opening"] .bot-holo-card__rotator {
   animation: bot-holo-flip-in var(--duration-slow) var(--ease-ui) both;
 }
 
@@ -370,7 +370,7 @@
   .bot-holo-card[data-phase="closing"] .bot-holo-card__translater,
   .bot-holo-card[data-phase="closed"] .bot-holo-card__translater,
   .bot-holo-card__rotator,
-  .bot-holo-card[data-reveal="true"] .bot-holo-card__rotator {
+  .bot-holo-card[data-phase="opening"] .bot-holo-card__rotator {
     animation: none;
     transition: none;
     transform: translate3d(0, 0, 0.01px) scale(1);

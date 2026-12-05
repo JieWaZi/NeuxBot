@@ -57,6 +57,9 @@ export function PluginPresentation({
   );
   const active = useRouteSceneActive();
   const pluginId = detail?.plugin?.id;
+  const checkingSelection = Boolean(
+    active && pluginId && prompt && selected[0],
+  );
   const current = useQuery({
     ...getPluginOptions(
       withLocalErrorSurface({
@@ -64,7 +67,8 @@ export function PluginPresentation({
         query: { wakerId: selected[0] },
       }),
     ),
-    enabled: Boolean(pluginId && prompt && selected[0]),
+    enabled: checkingSelection,
+    subscribed: checkingSelection,
   });
   const selectedDetail = current.data ?? detail;
   const selectedUnsupported = selectedDetail?.packageStatus === "unsupported";
@@ -218,7 +222,7 @@ export function PluginPresentation({
           wakerId={selected[0]}
           onClose={() => {
             setInstalling(false);
-            void current.refetch();
+            if (checkingSelection) void current.refetch();
           }}
         />
       )}

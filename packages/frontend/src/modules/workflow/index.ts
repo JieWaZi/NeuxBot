@@ -1,10 +1,11 @@
 import { lazy } from "react";
 
 export {
+  WorkflowDetailPage,
   WorkflowListPage,
   WorkflowResourceCollection,
-} from "./pages/workflow-list-page";
-export { WorkflowDetailPage } from "./pages/workflow-detail-page";
+} from "./workflow-route-entry";
+
 export { WorkflowRequestLoadingState } from "./components/query-feedback";
 export { workflowStatusAppearance } from "./model/status-presentation";
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useReducedMotion } from "motion/react";
+import { useReducedMotionPreference } from "@/shared/hooks/use-reduced-motion-preference";
 
 type Spark = {
   x: number;
@@ -15,13 +15,12 @@ type Spark = {
 /** 沿用输入框的装饰层；最高档输入时增强粒子，隐藏或减少动态时停止绘制。 */
 export function ChatEffortEffects({ active }: { active: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useReducedMotionPreference(active);
   useEffect(() => {
     const canvas = canvasRef.current;
     const surface = canvas?.closest("[data-chat-composer-surface]");
     if (!active || reducedMotion || !canvas || !surface) return;
-    const context = canvas.getContext("2d");
-    if (!context) return;
+    let context: CanvasRenderingContext2D | null = null;
     let width = 0,
       height = 0,
       frame = 0,
@@ -29,21 +28,14 @@ export function ChatEffortEffects({ active }: { active: boolean }) {
       due = 0,
       energy = 0,
       pulse = 0,
-      speed = 1;
+      speed = 1,
+      pixelRatio = 0;
     let color = "";
-    let intersecting = true;
+    let intersecting = typeof IntersectionObserver === "undefined";
+    let disposed = false;
     const sparks: Spark[] = [];
     const readColor = () => {
-      color = getComputedStyle(canvas).color;
-    };
-    const resize = () => {
-      const rect = canvas.getBoundingClientRect();
-      const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-      width = rect.width;
-      height = rect.height;
-      canvas.width = Math.round(width * pixelRatio);
-      canvas.height = Math.round(height * pixelRatio);
-      context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+      if (context) color = getComputedStyle(canvas).color;
     };
     const spawn = (initial = false) => {
       sparks.push({
@@ -58,6 +50,8 @@ export function ChatEffortEffects({ active }: { active: boolean }) {
       });
     };
     const tick = (now: number) => {
+      frame = 0;
+      if (!context) return;
       const elapsed = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
       energy *= Math.exp(-elapsed / 0.8);
@@ -113,11 +107,44 @@ export function ChatEffortEffects({ active }: { active: boolean }) {
       }
       frame = requestAnimationFrame(tick);
     };
+    const stop = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (!context) return;
+      context = null;
+      pixelRatio = 0;
+      // CSS 固定显示尺寸，释放像素缓冲不会改变输入框布局。
+      canvas.width = 0;
+      canvas.height = 0;
+    };
     const syncVisibility = () => {
-      if (document.hidden || !intersecting || width <= 0 || height <= 0) {
-        cancelAnimationFrame(frame);
-        frame = 0;
+      if (disposed) return;
+      if (document.hidden || !intersecting) {
+        stop();
         return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        stop();
+        return;
+      }
+      if (!context) {
+        context = canvas.getContext("2d");
+        if (!context) return;
+        readColor();
+      }
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      if (
+        width !== rect.width ||
+        height !== rect.height ||
+        pixelRatio !== ratio
+      ) {
+        width = rect.width;
+        height = rect.height;
+        pixelRatio = ratio;
+        canvas.width = Math.round(width * pixelRatio);
+        canvas.height = Math.round(height * pixelRatio);
+        context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
       }
       if (!frame) {
         if (!sparks.length) {
@@ -129,6 +156,7 @@ export function ChatEffortEffects({ active }: { active: boolean }) {
     };
     const onInput = (event: Event) => {
       if (
+        !context ||
         !(event.target instanceof Element) ||
         !event.target.closest("[data-chat-composer-input]")
       )
@@ -136,13 +164,11 @@ export function ChatEffortEffects({ active }: { active: boolean }) {
       energy = Math.min(1.6, energy + 0.22);
       pulse = 1;
     };
-    readColor();
-    resize();
-    const resizeObserver = new ResizeObserver(() => {
-      resize();
-      syncVisibility();
-    });
-    resizeObserver.observe(canvas);
+    const resizeObserver =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(syncVisibility);
+    resizeObserver?.observe(canvas);
     const intersectionObserver =
       typeof IntersectionObserver === "undefined"
         ? undefined
@@ -157,16 +183,18 @@ export function ChatEffortEffects({ active }: { active: boolean }) {
       attributeFilter: ["data-theme"],
     });
     document.addEventListener("visibilitychange", syncVisibility);
+    window.addEventListener("resize", syncVisibility);
     surface.addEventListener("input", onInput);
     syncVisibility();
     return () => {
-      cancelAnimationFrame(frame);
-      resizeObserver.disconnect();
+      disposed = true;
+      stop();
+      resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
       themeObserver.disconnect();
       document.removeEventListener("visibilitychange", syncVisibility);
+      window.removeEventListener("resize", syncVisibility);
       surface.removeEventListener("input", onInput);
-      context.clearRect(0, 0, width, height);
     };
   }, [active, reducedMotion]);
   return (

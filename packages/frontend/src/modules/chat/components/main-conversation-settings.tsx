@@ -4,26 +4,21 @@ import {
   Cpu,
   BookOpen,
   Clock3,
-  Crown,
   Folder,
   LibraryBig,
-  Pencil,
   ScrollText,
   ShieldCheck,
   SlidersHorizontal,
-  UsersRound,
   type LucideIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
   SettingsCard,
   SettingsGroup,
   SettingsNavigationRow,
-  SettingsRow,
 } from "@/modules/settings";
-import { getChannelOptions, TeamFormDialog } from "@/modules/team";
 import {
   WakerDefaultModelAction,
   WakerDelegationModels,
@@ -33,24 +28,29 @@ import {
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useQueryEvents } from "@/shared/api/use-query-events";
-import { cn } from "@/shared/lib/cn";
 import type {
   PartnerSettingsPaneComponent,
   PartnerSettingsSection,
 } from "@/shared/lib/partner-settings-navigation";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
-import { StaticAvatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import {
   SettingsPaneBody,
   SettingsPaneHeader,
 } from "@/shared/ui/settings-pane";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
+import { ResourceLoadingState } from "@/shared/ui/resource-loading-state";
 import {
   PartnerExecutionSettings,
   type PartnerHistorySnapshot,
 } from "./partner-execution-settings";
 import type { ConversationSubject } from "../api/main-conversation";
+
+const TeamConversationSettings = lazy(() =>
+  import("./team-conversation-settings").then((module) => ({
+    default: module.TeamConversationSettings,
+  })),
+);
 
 const settingsScrollClassName =
   "scrollbar-hidden min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pt-5 pb-6";
@@ -92,11 +92,17 @@ export function MainConversationSettingsContent({
           historyBusy={historyBusy}
         />
       ) : (
-        <TeamSettings
-          key={subject.subjectId}
-          id={subject.subjectId}
-          active={active}
-        />
+        <Suspense fallback={<ResourceLoadingState layout="rows" />}>
+          <TeamConversationSettings
+            key={subject.conversationId ?? subject.subjectId}
+            subject={subject}
+            active={active}
+            history={historySnapshot}
+            busy={Boolean(historyBusy)}
+            section={section}
+            onSectionChange={onSectionChange}
+          />
+        </Suspense>
       )}
     </section>
   );
@@ -134,6 +140,7 @@ function PartnerSettings({
   const query = useQuery({
     ...wakerOptions,
     enabled: active,
+    subscribed: active,
   });
   useQueryEvents({
     topic: "entities",
@@ -218,7 +225,7 @@ function PartnerSettings({
                     variant="ghost"
                     shape="circle"
                     size="icon-sm"
-                    className="bg-surface-panel text-content-secondary"
+                    className="text-content-secondary"
                   >
                     <Link
                       to={`/wakers/${id}`}
@@ -301,109 +308,5 @@ function PartnerSettings({
         />
       ) : null}
     </>
-  );
-}
-
-function TeamSettings({ id, active }: { id: string; active: boolean }) {
-  const { t } = useTranslation("team");
-  const [editing, setEditing] = useState(false);
-  const query = useQuery({
-    ...getChannelOptions(withLocalErrorSurface({ path: { channelId: id } })),
-    enabled: active,
-  });
-  const detail = query.data;
-  if (!detail)
-    return active ? (
-      <div className={settingsScrollClassName}>
-        <QueryState
-          pending={query.isPending}
-          error={query.error ?? undefined}
-          onRetry={() => void query.refetch()}
-        />
-      </div>
-    ) : null;
-  return (
-    <div className={cn(settingsScrollClassName, "grid content-start gap-5")}>
-      {query.isRefetchError && (
-        <QueryRefreshError
-          error={query.error}
-          pending={query.isFetching}
-          onRetry={() => void query.refetch()}
-        />
-      )}
-      <div className="grid min-w-0 justify-items-center gap-2 text-center">
-        <Button
-          type="button"
-          variant="ghost"
-          shape="circle"
-          className="bg-surface-panel size-avatar-hero hover:bg-surface-subtle relative"
-          aria-label={t("edit")}
-          title={t("edit")}
-          onClick={() => setEditing(true)}
-        >
-          <UsersRound
-            aria-hidden="true"
-            className="size-icon-xl"
-            strokeWidth={1.5}
-          />
-          <span className="bg-surface-panel text-content-secondary size-control-sm absolute right-0 bottom-0 grid place-items-center rounded-full">
-            <Pencil
-              aria-hidden="true"
-              className="size-icon-xs"
-              strokeWidth={1.5}
-            />
-          </span>
-        </Button>
-        <h2 className="type-label min-w-0 font-semibold break-words">
-          {detail.channel?.name}
-        </h2>
-        {detail.channel?.description && (
-          <p className="type-ui text-content-secondary break-words">
-            {detail.channel.description}
-          </p>
-        )}
-      </div>
-      <SettingsGroup title={t("membersAria")}>
-        <SettingsCard>
-          {(detail.members ?? []).flatMap((member) => {
-            const waker = member.waker;
-            if (!waker?.id) return [];
-            const lead = waker.id === detail.channel?.leadWakerId;
-            return (
-              <SettingsRow
-                key={waker.id}
-                grouped
-                inlineActions
-                className="px-3 py-1"
-                title={
-                  <span className="flex min-w-0 items-center gap-2">
-                    <StaticAvatar
-                      size="sm"
-                      name={waker.name ?? ""}
-                      src={waker.avatar}
-                    />
-                    <span className="truncate">{waker.name}</span>
-                  </span>
-                }
-              >
-                {lead && (
-                  <span className="type-caption text-content-secondary flex items-center gap-1">
-                    <Crown
-                      aria-hidden="true"
-                      className="size-icon-xs"
-                      strokeWidth={1.5}
-                    />
-                    {t("form.lead")}
-                  </span>
-                )}
-              </SettingsRow>
-            );
-          })}
-        </SettingsCard>
-      </SettingsGroup>
-      {editing && active && (
-        <TeamFormDialog detail={detail} open onOpenChange={setEditing} />
-      )}
-    </div>
   );
 }

@@ -33,7 +33,11 @@ export function KnowledgeWikiStructuredIndex({
   remarkPlugins: ComponentProps<typeof StaticMarkdown>["remarkPlugins"];
   actions?: ReactNode;
 }) {
-  const query = useQuery({ ...wikiIndexOptions(resource), enabled: active });
+  const query = useQuery({
+    ...wikiIndexOptions(resource),
+    enabled: active,
+    subscribed: active,
+  });
   if (query.isPending) return <KnowledgeWikiContentLoading />;
   if (query.error && !query.data)
     return (

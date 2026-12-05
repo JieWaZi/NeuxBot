@@ -1,6 +1,7 @@
-import { Slot } from "@radix-ui/react-slot";
+import { Slot, Slottable } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
-import type { ButtonHTMLAttributes } from "react";
+import { LoaderCircle } from "lucide-react";
+import { Children, isValidElement, type ComponentPropsWithRef } from "react";
 
 import { cn } from "@/shared/lib/cn";
 
@@ -101,16 +102,17 @@ export const buttonVariants = cva(
   },
 );
 
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
+type ButtonProps = ComponentPropsWithRef<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
-    /** 提交中保留键盘焦点，同时阻断重复激活。 */
+    /** 显示提交进度，保留键盘焦点并阻断重复激活。 */
     loading?: boolean;
   };
 
 export function Button({
   asChild = false,
   attached,
+  children,
   className,
   loading = false,
   onClickCapture,
@@ -120,6 +122,24 @@ export function Button({
   ...props
 }: ButtonProps) {
   const Component = asChild ? Slot : "button";
+  const content =
+    asChild && isValidElement(children) && children.type !== Slottable ? (
+      <Slottable>{children}</Slottable>
+    ) : (
+      children
+    );
+  const busyContent = loading
+    ? Children.toArray([
+        <LoaderCircle
+          key="spinner"
+          aria-hidden="true"
+          data-slot="button-spinner"
+          strokeWidth={1.5}
+          className="shrink-0 motion-safe:animate-spin"
+        />,
+        content,
+      ])
+    : children;
   return (
     <Component
       {...props}
@@ -139,6 +159,8 @@ export function Button({
         }
         onClickCapture?.(event);
       }}
-    />
+    >
+      {busyContent}
+    </Component>
   );
 }

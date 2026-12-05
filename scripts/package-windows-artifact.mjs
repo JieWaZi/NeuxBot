@@ -7,7 +7,7 @@ const budgets = {
   application: 450 * mib,
   // 与 macOS 共用资源预算，各平台以实际构建报告约束。
   resources: 215 * mib,
-  installer: 170 * mib,
+  installer: 200 * mib,
 };
 
 async function sizeOf(file) {

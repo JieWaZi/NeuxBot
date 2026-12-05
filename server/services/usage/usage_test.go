@@ -323,6 +323,79 @@ func TestUsageFiltersDSTPaginationAndMeasuredZero(t *testing.T) {
 	}
 }
 
+func TestUsageWakerGroupsMergeDeletedPartnersBeforePagination(t *testing.T) {
+	ctx := t.Context()
+	store, err := conversation.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "usage.sqlite")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.UsageRecord{}, &models.UsageCheckpoint{}, &models.Waker{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]models.Waker{{ID: "active-a", Name: "A"}, {ID: "active-b", Name: "B"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	projection := controllers.NewUsageController(db)
+	checkpoints, err := projection.Checkpoints(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UnixMilli()
+	zero, five, seven, eleven := int64(0), int64(5), int64(7), int64(11)
+	complete := func(id, waker string, output *int64) models.UsageRecord {
+		return models.UsageRecord{NativeID: []byte(id), RecordedAt: at, WakerID: waker,
+			Input: &zero, CacheRead: &zero, CacheWrite: &zero, Output: output, Complete: true}
+	}
+	rows := []models.UsageRecord{
+		complete("unknown", "", &five),
+		complete("live-a", "active-a", &five),
+		complete("live-b", "active-b", &five),
+		complete("deleted-complete", "former-a", &seven),
+		{NativeID: []byte("deleted-incomplete"), RecordedAt: at, WakerID: "former-b", Output: &eleven},
+		{NativeID: []byte("deleted-missing"), RecordedAt: at, WakerID: "former-b"},
+	}
+	if err := projection.Project(ctx, checkpoints[0].Generation, 0, 0, rows); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, projection)
+	filter := Filter{From: at - 1, To: at + 1, Timezone: "UTC"}
+	summary, err := service.Summary(ctx, filter, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Groups(ctx, filter, summary.Snapshot, "waker", "", 1)
+	if err != nil || !first.HasMore || first.TotalGroups != 4 || len(first.Groups) != 1 ||
+		first.Groups[0].Key != "" || first.Groups[0].Metrics.Invocations != 1 {
+		t.Fatalf("unexpected unknown partner page: %+v %v", first, err)
+	}
+	next, err := service.Groups(ctx, filter, summary.Snapshot, "waker", first.NextCursor, 3)
+	if err != nil || next.HasMore || next.TotalGroups != 4 || len(next.Groups) != 3 ||
+		next.Groups[0].Key != "active-a" || next.Groups[1].Key != "active-b" || next.Groups[2].Key != constants.UsageDeletedWakerGroupKey {
+		t.Fatalf("unexpected partner page: %+v %v", next, err)
+	}
+	metrics := next.Groups[2].Metrics
+	if metrics.Invocations != 3 || metrics.MissingUsageInvocations != 1 || metrics.IncompleteUsageInvocations != 1 ||
+		metrics.TotalWithCacheRead != nil || metrics.KnownTotalWithCacheRead == nil || *metrics.KnownTotalWithCacheRead != 18 {
+		t.Fatalf("unexpected deleted partner usage: %+v", metrics)
+	}
+	if err := db.Delete(&models.Waker{}, "id = ?", "active-b").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Groups(ctx, filter, summary.Snapshot, "waker", first.NextCursor, 3); !errors.Is(err, status_error.Conflict) {
+		t.Fatalf("expected a fresh page after partner deletion, got %v", err)
+	}
+	updated, err := service.Groups(ctx, filter, summary.Snapshot, "waker", "", 3)
+	if err != nil || updated.HasMore || updated.TotalGroups != 3 || len(updated.Groups) != 3 ||
+		updated.Groups[2].Key != constants.UsageDeletedWakerGroupKey || updated.Groups[2].Metrics.Invocations != 4 {
+		t.Fatalf("unexpected usage after partner deletion: %+v %v", updated, err)
+	}
+}
+
 func TestUsageModelGroupsSeparateProviders(t *testing.T) {
 	ctx := t.Context()
 	store, err := conversation.NewStore(t.TempDir())

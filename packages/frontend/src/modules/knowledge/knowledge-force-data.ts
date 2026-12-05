@@ -39,6 +39,7 @@ export function buildForceGraphData(
   width: number,
   height: number,
   prior?: ForceGraphData,
+  adjacency = graphAdjacency(graph),
 ): ForceGraphData {
   const incremental = graph.meta.mode === "ego";
   const positions = new Map(prior?.nodes.map((node) => [node.slug, node]));
@@ -103,7 +104,7 @@ export function buildForceGraphData(
     nodes,
     links,
     bySlug,
-    adjacency: graphAdjacency(graph),
+    adjacency,
     clusters: incremental ? [] : layout.clusters,
   };
 }

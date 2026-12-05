@@ -20,9 +20,12 @@ export type UsageFilters = {
 };
 
 const day = 86_400_000;
+let cachedFormatter:
+  { timezone: string; value: Intl.DateTimeFormat } | undefined;
 
 function dateFormatter(timeZone: string) {
-  return new Intl.DateTimeFormat("en-CA", {
+  if (cachedFormatter?.timezone === timeZone) return cachedFormatter.value;
+  const value = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     calendar: "iso8601",
     numberingSystem: "latn",
@@ -30,6 +33,8 @@ function dateFormatter(timeZone: string) {
     month: "2-digit",
     day: "2-digit",
   });
+  cachedFormatter = { timezone: timeZone, value };
+  return value;
 }
 
 function isoDate(value: number, formatter: Intl.DateTimeFormat) {
@@ -92,14 +97,30 @@ export function rangeFromUsageDates(
 }
 
 function timezoneValue(value: string | null) {
-  const local = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  if (!value || /^[+-]/.test(value) || value === "Local") return local;
-  try {
-    dateFormatter(value);
-    return value;
-  } catch {
-    return local;
+  if (value && !/^[+-]/.test(value) && value !== "Local") {
+    try {
+      dateFormatter(value);
+      return value;
+    } catch {
+      // 无效时区使用系统当前设置。
+    }
   }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+let recent:
+  | { today: string; timezone: string; range: { from: number; to: number } }
+  | undefined;
+function recentUsageRange(now: Date, timezone: string) {
+  const today = usageDate(now.getTime(), timezone);
+  if (recent?.today === today && recent.timezone === timezone)
+    return recent.range;
+  const range = {
+    from: dayStart(dateShift(today, -29), timezone),
+    to: dayStart(dateShift(today, 1), timezone),
+  };
+  recent = { today, timezone, range };
+  return range;
 }
 
 function attributionFilter(value: string | null) {
@@ -115,7 +136,6 @@ export function parseUsageFilters(
   now = new Date(),
 ): UsageFilters {
   const timezone = timezoneValue(search.get("timezone"));
-  const today = usageDate(now.getTime(), timezone);
   const from = Number(search.get("from"));
   const to = Number(search.get("to"));
   const group = search.get("groupBy");
@@ -130,12 +150,7 @@ export function parseUsageFilters(
     Date.parse(usageDate(to - 1, timezone)) -
       Date.parse(usageDate(from, timezone)) <
       366 * day;
-  const range = valid
-    ? { from, to }
-    : {
-        from: dayStart(dateShift(today, -29), timezone),
-        to: dayStart(dateShift(today, 1), timezone),
-      };
+  const range = valid ? { from, to } : recentUsageRange(now, timezone);
   return {
     ...range,
     timezone,

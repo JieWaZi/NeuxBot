@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -16,6 +17,8 @@ type CreateProject struct {
 	ginx.MethodPost
 	// 同时选用项目的伙伴标识
 	SelectionWakerID string `in:"query" name:"selectionWakerId" validate:"max=32"`
+	// 同时选用项目的团队标识
+	SelectionTeamID string `in:"query" name:"selectionTeamId" validate:"max=32"`
 	// 请求体
 	Body ProjectInput `in:"body"`
 }
@@ -31,6 +34,9 @@ func (c *CreateProject) Path() string { return "" }
 
 // Validate 校验项目输入并规范化文本。
 func (c *CreateProject) Validate(*gin.Context) error {
+	if c.SelectionWakerID != "" && c.SelectionTeamID != "" {
+		return ginx.WithStack(status_error.BadRequest)
+	}
 	input, err := normalizeProjectInput(c.Body)
 	if err != nil {
 		return ginx.WithStack(err)
@@ -40,6 +46,7 @@ func (c *CreateProject) Validate(*gin.Context) error {
 }
 
 // Output 原子创建项目、目录关联与可选的伙伴选用关系。
+// @err[ChannelNotFound][40400000012][团队不存在]
 func (c *CreateProject) Output(ctx *gin.Context) (interface{}, error) {
 	directories, err := resolveProjectDirectories(c.Body)
 	if err != nil {
@@ -58,6 +65,11 @@ func (c *CreateProject) Output(ctx *gin.Context) (interface{}, error) {
 		return global.TransactionControllerManager.Transaction(ctx, func(transactionContext context.Context) error {
 			if c.SelectionWakerID != "" {
 				if _, err := global.WakerControllerManager.Get(transactionContext, c.SelectionWakerID); err != nil {
+					return err
+				}
+			}
+			if c.SelectionTeamID != "" {
+				if _, err := global.ChannelControllerManager.Get(transactionContext, c.SelectionTeamID); err != nil {
 					return err
 				}
 			}
@@ -83,6 +95,9 @@ func (c *CreateProject) Output(ctx *gin.Context) (interface{}, error) {
 			}
 			if c.SelectionWakerID != "" {
 				return global.ProjectControllerManager.SetSelected(transactionContext, c.SelectionWakerID, project.ID, true)
+			}
+			if c.SelectionTeamID != "" {
+				return global.ProjectControllerManager.SetTeamSelected(transactionContext, c.SelectionTeamID, project.ID, true)
 			}
 			return nil
 		})

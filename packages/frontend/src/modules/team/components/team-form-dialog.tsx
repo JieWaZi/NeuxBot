@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { CircleAlert, Crown, Trash2 } from "lucide-react";
-import { useDeferredValue, useId, useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
@@ -26,11 +26,10 @@ import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/input";
 import { FieldLabel } from "@/shared/ui/field-label";
 import { SearchField } from "@/shared/ui/search-field";
+import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { useExecutionSelection } from "@/shared/hooks/use-execution-selection";
-import {
-  defaultNewChatPermission,
-  permissionLevelOf,
-} from "@/shared/lib/runtime-permissions";
+import { defaultNewChatPermission } from "@/shared/lib/runtime-permissions";
 import { ExecutionConfigurationFields } from "@/shared/ui/execution-configuration-fields";
 import { Textarea } from "@/shared/ui/textarea";
 
@@ -41,6 +40,11 @@ import {
   teamWakersInfiniteOptions,
   updateChannelMutation,
 } from "../api/channel-queries";
+import { useTeamMembershipUpdate } from "../api/use-team-membership-update";
+import {
+  teamMemberLimits,
+  teamMembershipFromDetail,
+} from "../model/team-membership";
 
 const permissionLevelSchema = z.enum(["auto", "default", "full-access"]);
 const memberSchema = z.object({
@@ -52,12 +56,21 @@ const memberSchema = z.object({
   runtimeId: z.string().min(1),
   wakerId: z.string().min(1),
 });
-const teamFormSchema = z
-  .object({
-    description: z.string().trim().max(1000),
-    leadWakerId: z.string(),
-    members: z.array(memberSchema).min(2).max(5),
-    name: z.string().trim().min(1),
+const teamFormFields = z.object({
+  description: z.string().trim().max(1000),
+  leadWakerId: z.string(),
+  members: z.array(memberSchema),
+  name: z.string().trim().min(1),
+});
+const addMembersSchema = teamFormFields.extend({
+  members: z.array(memberSchema).min(1).max(teamMemberLimits.max),
+});
+const teamFormSchema = teamFormFields
+  .extend({
+    members: z
+      .array(memberSchema)
+      .min(teamMemberLimits.min)
+      .max(teamMemberLimits.max),
   })
   .superRefine((values, context) => {
     if (
@@ -77,52 +90,43 @@ type TeamMemberValues = TeamFormValues["members"][number];
 
 type TeamFormDialogProps = {
   detail?: ChannelDetail;
+  membersOnly?: boolean;
   onOpenChange: (open: boolean) => void;
   open: boolean;
 };
 
-function initialValues(detail?: ChannelDetail): TeamFormValues {
+function initialValues(
+  detail?: ChannelDetail,
+  membersOnly = false,
+): TeamFormValues {
+  const membership = teamMembershipFromDetail(detail);
   return {
     name: detail?.channel?.name ?? "",
     description: detail?.channel?.description ?? "",
-    leadWakerId: detail?.channel?.leadWakerId ?? "",
-    members: (detail?.members ?? []).flatMap((member) =>
-      member.waker?.id
-        ? [
-            {
-              accountId: member.accountId ?? "",
-              wakerId: member.waker.id,
-              runtimeId: member.runtimeId ?? "",
-              model: member.model ?? "",
-              reasoning: member.reasoning ?? "",
-              fast: member.fast,
-              permissionLevel:
-                permissionLevelOf(member.permissionLevel) ??
-                defaultNewChatPermission,
-            },
-          ]
-        : [],
-    ),
+    ...membership,
+    members: membersOnly ? [] : membership.members,
   };
 }
 
 export function TeamFormDialog({
   detail,
+  membersOnly = false,
   onOpenChange,
   open,
 }: TeamFormDialogProps) {
   const { t } = useTranslation("team");
+  const sceneActive = useRouteSceneActive();
+  const active = sceneActive && open;
   const id = useId();
   const queryClient = useQueryClient();
   const channel = detail?.channel;
   const editing = Boolean(channel?.id);
   const form = useForm<TeamFormValues>({
-    defaultValues: initialValues(detail),
+    defaultValues: initialValues(detail, membersOnly),
     mode: "onChange",
-    resolver: zodResolver(teamFormSchema),
+    resolver: zodResolver(membersOnly ? addMembersSchema : teamFormSchema),
   });
   const [search, setSearch] = useState("");
-  const deferredSearch = useDeferredValue(search.trim());
   const [selectedWakers, setSelectedWakers] = useState<Map<string, Waker>>(
     () =>
       new Map(
@@ -141,27 +145,46 @@ export function TeamFormDialog({
     control: form.control,
     name: "description",
   });
-  const wakersQuery = useInfiniteQuery(
-    teamWakersInfiniteOptions(deferredSearch),
-  );
+  const wakersQuery = useInfiniteQuery({
+    ...teamWakersInfiniteOptions(search.trim()),
+    enabled: active,
+    subscribed: active,
+  });
   const defaultExecution = useExecutionSelection({
     value: { permissionLevel: defaultNewChatPermission },
+    enabled: active,
   });
   const runtimesQuery = defaultExecution.runtimesQuery;
   const create = useMutation(withLocalErrorMutation(createChannelMutation()));
   const update = useMutation(withLocalErrorMutation(updateChannelMutation()));
-  const mutation = editing ? update : create;
+  const updateMembers = useTeamMembershipUpdate(channel?.id ?? "");
+  const mutation = membersOnly ? updateMembers : editing ? update : create;
   const wakers = useMemo(
     () => wakersQuery.data?.pages.flatMap((page) => page.resources ?? []) ?? [],
     [wakersQuery.data?.pages],
   );
   const defaultRuntime = defaultExecution.runtime;
-  const wakerById = new Map([
-    ...selectedWakers,
-    ...wakers.flatMap((waker) =>
-      waker.id ? ([[waker.id, waker]] as const) : [],
-    ),
-  ]);
+  const wakerById = useMemo(
+    () =>
+      new Map([
+        ...selectedWakers,
+        ...wakers.flatMap((waker) =>
+          waker.id ? ([[waker.id, waker]] as const) : [],
+        ),
+      ]),
+    [selectedWakers, wakers],
+  );
+  const saved = teamMembershipFromDetail(detail);
+  const savedIds = new Set(saved.members.map(({ wakerId }) => wakerId));
+  const eligibleMembers = membersOnly
+    ? members.filter(({ wakerId }) => !savedIds.has(wakerId))
+    : members;
+  const totalMembers = membersOnly
+    ? saved.members.length + eligibleMembers.length
+    : members.length;
+  const choices = membersOnly
+    ? wakers.filter(({ id }) => id && !savedIds.has(id))
+    : wakers;
 
   const setMembers = (nextMembers: TeamMemberValues[]) => {
     form.setValue("members", nextMembers, {
@@ -176,6 +199,7 @@ export function TeamFormDialog({
     });
   };
   const toggleMember = (wakerId: string) => {
+    if (membersOnly && savedIds.has(wakerId)) return;
     if (members.some((member) => member.wakerId === wakerId)) {
       setMembers(members.filter((member) => member.wakerId !== wakerId));
       if (leadWakerId === wakerId) setLeadWakerId("");
@@ -186,13 +210,14 @@ export function TeamFormDialog({
       });
       return;
     }
-    if (members.length >= 5 || !defaultRuntime) return;
+    if (totalMembers >= teamMemberLimits.max || !defaultRuntime) return;
     const waker = wakerById.get(wakerId);
     if (waker) {
       setSelectedWakers((selected) => new Map(selected).set(wakerId, waker));
     }
     setMembers([...members, { wakerId, ...defaultExecution.selection }]);
-    if (!members.length && !leadWakerId) setLeadWakerId(wakerId);
+    if (!membersOnly && !members.length && !leadWakerId)
+      setLeadWakerId(wakerId);
   };
   const updateMember = (wakerId: string, patch: Partial<TeamMemberValues>) => {
     setMembers(
@@ -205,13 +230,12 @@ export function TeamFormDialog({
     mutation.reset();
     onOpenChange(false);
   };
-  const canSubmit = teamFormSchema.safeParse({
-    name,
-    description,
-    leadWakerId,
-    members,
-  }).success;
+  const canSubmit = membersOnly
+    ? eligibleMembers.length > 0 && totalMembers <= teamMemberLimits.max
+    : teamFormSchema.safeParse({ name, description, leadWakerId, members })
+        .success;
   const submit = form.handleSubmit(async (values) => {
+    if (!canSubmit || mutation.isPending) return;
     const body: ChannelInput = {
       name: values.name.trim(),
       description: values.description.trim(),
@@ -220,6 +244,24 @@ export function TeamFormDialog({
     };
     try {
       if (editing && channel?.id) {
+        if (membersOnly) {
+          await updateMembers.mutateAsync({
+            path: { channelId: channel.id },
+            body: {
+              membership: {
+                leadWakerId: saved.leadWakerId,
+                members: [
+                  ...saved.members,
+                  ...values.members.filter(
+                    ({ wakerId }) => !savedIds.has(wakerId),
+                  ),
+                ],
+              },
+            },
+          });
+          close();
+          return;
+        }
         await update.mutateAsync({ path: { channelId: channel.id }, body });
         await queryClient.invalidateQueries({
           queryKey: teamQueryKeys.channels(),
@@ -243,8 +285,14 @@ export function TeamFormDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
       <DialogContent
-        title={editing ? t("edit") : t("create")}
-        description={t("form.description")}
+        title={
+          membersOnly
+            ? t("chat:teamSettingsAddMember")
+            : editing
+              ? t("edit")
+              : t("create")
+        }
+        description={membersOnly ? undefined : t("form.description")}
         size="xl"
         layout="form"
       >
@@ -253,54 +301,69 @@ export function TeamFormDialog({
           onSubmit={submit}
         >
           <div className="flex min-h-0 flex-1 flex-col px-6 pb-5">
-            <div className="grid items-start gap-4 md:grid-cols-2">
-              <div className="grid gap-2">
-                <FieldLabel htmlFor={`${id}-name`} required>
-                  {t("form.name")}
-                </FieldLabel>
-                <Input
-                  {...form.register("name")}
-                  id={`${id}-name`}
-                  required
-                  size="md"
-                  placeholder={t("form.namePlaceholder")}
-                  autoFocus
-                />
-                {form.formState.errors.name ? (
-                  <span role="alert" className="text-destructive type-caption">
-                    {t("form.nameRequired")}
-                  </span>
-                ) : null}
+            {!membersOnly ? (
+              <div className="grid items-start gap-4 md:grid-cols-2">
+                <div className="grid gap-2">
+                  <FieldLabel htmlFor={`${id}-name`} required>
+                    {t("form.name")}
+                  </FieldLabel>
+                  <Input
+                    {...form.register("name")}
+                    id={`${id}-name`}
+                    required
+                    size="md"
+                    placeholder={t("form.namePlaceholder")}
+                    autoFocus
+                  />
+                  {form.formState.errors.name ? (
+                    <span
+                      role="alert"
+                      className="text-destructive type-caption"
+                    >
+                      {t("form.nameRequired")}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="grid gap-2">
+                  <FieldLabel htmlFor={`${id}-description`}>
+                    {t("form.teamDescription")}
+                  </FieldLabel>
+                  <Textarea
+                    {...form.register("description")}
+                    id={`${id}-description`}
+                    size="sm"
+                    placeholder={t("form.descriptionPlaceholder")}
+                    maxLength={1000}
+                  />
+                </div>
               </div>
-              <div className="grid gap-2">
-                <FieldLabel htmlFor={`${id}-description`}>
-                  {t("form.teamDescription")}
-                </FieldLabel>
-                <Textarea
-                  {...form.register("description")}
-                  id={`${id}-description`}
-                  size="sm"
-                  placeholder={t("form.descriptionPlaceholder")}
-                  maxLength={1000}
-                />
-              </div>
-            </div>
+            ) : null}
 
-            <div className="mt-5 grid min-h-0 flex-1 gap-4 md:grid-cols-2">
+            <div
+              className={`grid min-h-0 flex-1 gap-4 md:grid-cols-2 ${membersOnly ? "" : "mt-5"}`}
+            >
               <section className="border-border bg-surface flex min-h-0 flex-col rounded-lg border">
                 <div className="border-border border-b p-3">
                   <div className="type-label mb-2 flex justify-between">
                     <span>{t("form.selectMembers")}</span>
                     <span className="text-muted-foreground">
-                      {members.length}/5
+                      {totalMembers}/{teamMemberLimits.max}
                     </span>
                   </div>
-                  <SearchField
+                  <RouteSearchDraft
                     value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder={t("form.searchMembers")}
-                    aria-label={t("form.searchMembers")}
-                  />
+                    routeKey={search}
+                    active={active}
+                    onCommit={setSearch}
+                  >
+                    {(input) => (
+                      <SearchField
+                        placeholder={t("form.searchMembers")}
+                        aria-label={t("form.searchMembers")}
+                        {...input}
+                      />
+                    )}
+                  </RouteSearchDraft>
                 </div>
                 <div className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto p-2">
                   {wakersQuery.isPending ? (
@@ -326,8 +389,14 @@ export function TeamFormDialog({
                         {t("retryLoad")}
                       </Button>
                     </div>
+                  ) : membersOnly &&
+                    !choices.length &&
+                    !wakersQuery.hasNextPage ? (
+                    <p className="text-muted-foreground type-caption py-8 text-center">
+                      {t("memberActions.noAvailableMembers")}
+                    </p>
                   ) : (
-                    wakers.map((waker) => {
+                    choices.map((waker) => {
                       const id = waker.id ?? "";
                       const checked = members.some(
                         (member) => member.wakerId === id,
@@ -341,7 +410,8 @@ export function TeamFormDialog({
                             checked={checked}
                             disabled={
                               !checked &&
-                              (members.length >= 5 || !defaultRuntime)
+                              (totalMembers >= teamMemberLimits.max ||
+                                !defaultRuntime)
                             }
                             onCheckedChange={() => toggleMember(id)}
                           />
@@ -363,7 +433,7 @@ export function TeamFormDialog({
                       );
                     })
                   )}
-                  {wakersQuery.hasNextPage ? (
+                  {active && wakersQuery.hasNextPage ? (
                     <Button
                       type="button"
                       size="sm"
@@ -383,9 +453,11 @@ export function TeamFormDialog({
               <section className="border-border bg-surface flex min-h-0 flex-col rounded-lg border">
                 <div className="border-border border-b p-3">
                   <div className="type-label">{t("form.selectedMembers")}</div>
-                  <p className="text-muted-foreground type-caption mt-1">
-                    {t("form.leadHelp")}
-                  </p>
+                  {!membersOnly && (
+                    <p className="text-muted-foreground type-caption mt-1">
+                      {t("form.leadHelp")}
+                    </p>
+                  )}
                   {runtimesQuery.isPending ? (
                     <p
                       role="status"
@@ -411,7 +483,7 @@ export function TeamFormDialog({
                   ) : null}
                 </div>
                 <div className="scrollbar-hidden min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
-                  {members.map((member) => {
+                  {eligibleMembers.map((member) => {
                     const waker = wakerById.get(member.wakerId);
                     const memberName = waker?.name ?? t("member");
                     const isLead = leadWakerId === member.wakerId;
@@ -429,27 +501,31 @@ export function TeamFormDialog({
                           <span className="type-body min-w-0 flex-1 truncate font-medium">
                             {memberName}
                           </span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={isLead ? "primary" : "secondary"}
-                            onClick={() => setLeadWakerId(member.wakerId)}
-                          >
-                            <Crown />
-                            {isLead ? t("form.lead") : t("form.setLead")}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            className="hover:text-destructive"
-                            aria-label={t("form.removeMember", {
-                              name: memberName,
-                            })}
-                            onClick={() => toggleMember(member.wakerId)}
-                          >
-                            <Trash2 />
-                          </Button>
+                          {!membersOnly && (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={isLead ? "primary" : "secondary"}
+                                onClick={() => setLeadWakerId(member.wakerId)}
+                              >
+                                <Crown />
+                                {isLead ? t("form.lead") : t("form.setLead")}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="icon-sm"
+                                variant="ghost"
+                                className="hover:text-destructive"
+                                aria-label={t("form.removeMember", {
+                                  name: memberName,
+                                })}
+                                onClick={() => toggleMember(member.wakerId)}
+                              >
+                                <Trash2 />
+                              </Button>
+                            </>
+                          )}
                         </div>
                         <div className="mt-4">
                           <MemberConfiguration
@@ -463,7 +539,7 @@ export function TeamFormDialog({
                       </div>
                     );
                   })}
-                  {!members.length ? (
+                  {!eligibleMembers.length ? (
                     <p className="text-muted-foreground type-caption py-8 text-center">
                       {t("form.selectEmpty")}
                     </p>
@@ -473,11 +549,15 @@ export function TeamFormDialog({
             </div>
           </div>
           <DialogFooter>
-            {members.length > 0 && members.length < 2 ? (
+            {!membersOnly &&
+            members.length > 0 &&
+            members.length < teamMemberLimits.min ? (
               <p role="alert" className="text-destructive type-caption mr-auto">
                 {t("form.minMembers")}
               </p>
-            ) : members.length >= 2 && !leadWakerId ? (
+            ) : !membersOnly &&
+              members.length >= teamMemberLimits.min &&
+              !leadWakerId ? (
               <p role="alert" className="text-destructive type-caption mr-auto">
                 {t("form.leadRequired")}
               </p>
@@ -494,15 +574,21 @@ export function TeamFormDialog({
                 )}
               </p>
             ) : null}
-            <Button type="button" variant="secondary" onClick={close}>
+            <Button
+              type="button"
+              variant={membersOnly ? "ghost" : "secondary"}
+              onClick={close}
+            >
               {t("common:cancel")}
             </Button>
             <Button type="submit" disabled={!canSubmit || mutation.isPending}>
               {mutation.isPending
                 ? t("form.processing")
-                : editing
-                  ? t("form.save")
-                  : t("create")}
+                : membersOnly
+                  ? t("common:save")
+                  : editing
+                    ? t("form.save")
+                    : t("create")}
             </Button>
           </DialogFooter>
         </form>

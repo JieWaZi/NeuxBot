@@ -34,8 +34,10 @@ type ThreadRequest struct {
 	ChatID string
 	// textSession identifies a retained private text thread without a public Chat.
 	textSession string
-	// CoreMemoryOwner scopes native history that can have received one partner's core memories.
+	// CoreMemoryOwner scopes native history that can have received a partner's or team's core memories.
 	CoreMemoryOwner string
+	// RequiresMemoryScope also scopes history that can contain shared memory tool results.
+	RequiresMemoryScope bool
 	// Connection describes the actual executable, account and resource selection.
 	Connection ProviderConnectionRequest
 	// Session describes native settings scoped to this session.
@@ -419,7 +421,7 @@ func (l *ThreadLifecycle) openTurn(t *Turn, request ThreadRequest, closeFiles fu
 			return err
 		}
 	}
-	if t.input.CoreMemory == nil && (stored == nil || stored.coreMemoryOwner() == "") {
+	if !request.RequiresMemoryScope && t.input.CoreMemory == nil && (stored == nil || stored.coreMemoryOwner() == "") {
 		request.CoreMemoryOwner = ""
 	}
 	cfg, err := freezeThreadSettings(&request)
@@ -446,8 +448,15 @@ func (l *ThreadLifecycle) openTurn(t *Turn, request ThreadRequest, closeFiles fu
 	}
 	processConfiguration := threadProcessConfiguration(request)
 	sharesHistoryScope := stored != nil && (stored.coreMemoryOwner() == "" || stored.coreMemoryOwner() == request.CoreMemoryOwner)
+	rotateForCompaction := request.Fork == nil && stored != nil && compactionPending(*stored)
 	var replacementHandoff *NativeHandoff
-	if state.chatID != "" && sharesHistoryScope && request.Fork == nil {
+	if rotateForCompaction {
+		compatible = false
+		newReason = "compacted_history"
+		if sharesHistoryScope {
+			replacementHandoff = stored.Handoff
+		}
+	} else if state.chatID != "" && sharesHistoryScope && request.Fork == nil {
 		replacementHandoff, err = l.settledHandoffForReplacement(ctx, state, *stored)
 		if err != nil {
 			return err
@@ -675,6 +684,9 @@ func (l *ThreadLifecycle) openTurn(t *Turn, request ThreadRequest, closeFiles fu
 		t.binding.Handoff = replacementHandoff
 		return t.applyHandoff(t.binding.Handoff)
 	}
+	if rotateForCompaction {
+		return nil
+	}
 	if summary != nil {
 		t.binding.Handoff = &NativeHandoff{Summary: summary}
 		return t.applyHandoff(t.binding.Handoff)
@@ -820,7 +832,7 @@ type threadConfiguration struct {
 	Instructions string `json:"instructions"`
 	// Resources identifies the declared tools and skill versions, independently of process startup.
 	Resources string `json:"resources"`
-	// CoreMemoryOwner separates history that may contain private partner data from other entry points.
+	// CoreMemoryOwner isolates native history that may contain memories from a different owner.
 	CoreMemoryOwner string `json:"coreMemoryOwner,omitempty"`
 }
 

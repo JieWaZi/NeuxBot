@@ -1,14 +1,17 @@
 import {
   queryOptions,
+  type UseQueryResult,
   useQuery,
   useQueries,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useMemo } from "react";
 import {
   getExecutorAttention,
   getWorkspaceAttention,
 } from "@/shared/api/generated/sdk.gen";
 import type {
+  GetExecutorAttentionResponse,
   GetWorkspaceAttentionResponse,
   GithubComJieWaZiNeuxBotServerRepositoriesModelsExecutorAttentionChat,
   GithubComJieWaZiNeuxBotServerRepositoriesModelsExecutorAttentionSummary,
@@ -81,10 +84,26 @@ export type ExecutorAttention =
 
 const executorAttentionKey = ["workspace-attention-executors"] as const;
 
+function executorAttentionById(
+  queries: readonly Pick<
+    UseQueryResult<GetExecutorAttentionResponse>,
+    "data"
+  >[],
+) {
+  return new Map(
+    queries.flatMap(
+      (query) =>
+        query.data?.resources?.flatMap((entry) =>
+          entry.executorId ? [[entry.executorId, entry] as const] : [],
+        ) ?? [],
+    ),
+  );
+}
+
 export function useExecutorAttention(executorIds: readonly string[]) {
-  const ids = [...new Set(executorIds)].sort();
-  const queries = useQueries({
-    queries: Array.from({ length: Math.ceil(ids.length / 128) }, (_, index) => {
+  const batches = useMemo(() => {
+    const ids = [...new Set(executorIds)].sort();
+    return Array.from({ length: Math.ceil(ids.length / 128) }, (_, index) => {
       const batch = ids.slice(index * 128, (index + 1) * 128).join(",");
       return queryOptions({
         queryKey: [...executorAttentionKey, batch],
@@ -105,22 +124,19 @@ export function useExecutorAttention(executorIds: readonly string[]) {
           );
         },
       });
-    }),
+    });
+  }, [executorIds]);
+  const attention = useQueries({
+    queries: batches,
+    combine: executorAttentionById,
   });
   useQueryEvents({
     topic: "work-board",
     resource: workspaceAttentionResource,
     queryKeys: [executorAttentionKey],
     authority: true,
-    enabled: Boolean(ids.length),
+    enabled: Boolean(batches.length),
     eventTypes: ["work-board.changed"],
   });
-  return new Map(
-    queries.flatMap(
-      (query) =>
-        query.data?.resources?.flatMap((entry) =>
-          entry.executorId ? [[entry.executorId, entry] as const] : [],
-        ) ?? [],
-    ),
-  );
+  return attention;
 }

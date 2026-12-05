@@ -52,6 +52,7 @@ const emptyForceData: ForceGraphData = {
 /** React 装配业务操作；Canvas 绘制、命中检测与布局时钟由第三方引擎管理。 */
 export function KnowledgeGraphCanvas({
   graph,
+  adjacency,
   selected,
   onSelect,
   onFocus,
@@ -61,6 +62,7 @@ export function KnowledgeGraphCanvas({
   onBloom,
 }: {
   graph: KnowledgeGraph;
+  adjacency?: ForceGraphData["adjacency"];
   center?: string;
   onBloom?: (slug: string) => void;
   showArrows?: boolean;
@@ -105,7 +107,13 @@ export function KnowledgeGraphCanvas({
   if (size.width && size.height && model?.graph !== graph)
     setModel({
       graph,
-      data: buildForceGraphData(graph, size.width, size.height, model?.data),
+      data: buildForceGraphData(
+        graph,
+        size.width,
+        size.height,
+        model?.data,
+        adjacency,
+      ),
     });
   const data = model?.data ?? emptyForceData;
   const painter = useMemo(

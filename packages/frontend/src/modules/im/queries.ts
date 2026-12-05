@@ -56,6 +56,8 @@ export function useIMConnections() {
           withLocalErrorSurface({ signal, throwOnError: true }),
         )
       ).data,
+    enabled: active,
+    subscribed: active,
   });
   return {
     ...query,
@@ -107,7 +109,8 @@ export function useIMBindings(connectionId = "", enabled = true) {
       }
       return resources;
     },
-    enabled,
+    enabled: active && enabled,
+    subscribed: active && enabled,
   });
   return {
     ...query,
@@ -130,21 +133,23 @@ export function useIMConversations(
   enabled: boolean,
 ) {
   const active = useRouteSceneActive();
-  const queryKey = imQueryKeys.conversations(connectionId, bindingIds);
+  const ids = [...new Set(bindingIds)];
+  const queryKey = imQueryKeys.conversations(connectionId, [...ids].sort());
   useQueryEvents({
     topic: "im",
     resource: { kind: "connection", id: connectionId },
     queryKeys: [queryKey],
     active,
-    enabled: enabled && Boolean(connectionId),
+    enabled: enabled && Boolean(connectionId) && ids.length > 0,
   });
   return useQuery({
     queryKey,
-    enabled,
+    enabled: active && enabled,
+    subscribed: active && enabled,
     queryFn: async ({ signal }) =>
       (
         await Promise.all(
-          bindingIds.map(async (bindingId) => {
+          ids.map(async (bindingId) => {
             const { data } = await listImConversations(
               withLocalErrorSurface({
                 path: { bindingId },
@@ -158,11 +163,6 @@ export function useIMConversations(
             }));
           }),
         )
-      )
-        .flat()
-        .sort(
-          (a, b) =>
-            (b.conversation.createdAt || 0) - (a.conversation.createdAt || 0),
-        ),
+      ).flat(),
   });
 }

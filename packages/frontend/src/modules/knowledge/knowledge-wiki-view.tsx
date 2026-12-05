@@ -127,8 +127,24 @@ export function KnowledgeWikiView({
     Math.max(224, Math.min(480, (splitRef.current?.clientWidth || 800) - 320));
   const clampWidth = (width: number) =>
     Math.max(224, Math.min(maxDirectoryWidth(), width));
-  const pages = useQuery({ ...wikiPagesOptions(resource), enabled: active });
-  const themes = useQuery({ ...wikiThemesOptions(resource), enabled: active });
+  const [folder, setFolder] = useState("");
+  const [editor, setEditor] = useState<{
+    kind: "folder" | "page" | "edit";
+    page?: WikiPage;
+    commandKey?: string;
+  }>();
+  const pages = useQuery({
+    ...wikiPagesOptions(resource),
+    enabled: active,
+    subscribed: active,
+  });
+  const showThemes = directoryTab !== "raw";
+  const readThemes = active && (showThemes || Boolean(editor));
+  const themes = useQuery({
+    ...wikiThemesOptions(resource),
+    enabled: readThemes,
+    subscribed: readThemes,
+  });
   const index = pages.data?.find((p) => p.pageType === "index");
   const summaryMode = directoryTab === "summaries";
   const selectedId =
@@ -137,24 +153,20 @@ export function KnowledgeWikiView({
       ? pages.data?.find((entry) => entry.pageType === "summary")?.id
       : index?.id) ||
     "";
+  const readPage =
+    active &&
+    content === undefined &&
+    Boolean(selectedId) &&
+    (adapter.revisionsIncludeContent || Boolean(pages.data));
   const page = useQuery({
     ...wikiPageOptions(
       resource,
       selectedId,
       pages.data?.find((entry) => entry.id === selectedId)?.slug,
     ),
-    enabled:
-      active &&
-      content === undefined &&
-      Boolean(selectedId) &&
-      (adapter.revisionsIncludeContent || Boolean(pages.data)),
+    enabled: readPage,
+    subscribed: readPage,
   });
-  const [folder, setFolder] = useState("");
-  const [editor, setEditor] = useState<{
-    kind: "folder" | "page" | "edit";
-    page?: WikiPage;
-    commandKey?: string;
-  }>();
   const [missingLink, setMissingLink] = useState(false);
   const [dialog, setDialog] = useState<{
     kind: "history" | "delete";
@@ -225,7 +237,13 @@ export function KnowledgeWikiView({
   const structuredIndex =
     !summaryMode &&
     (!pageId || pageId === index?.id || page.data?.pageType === "index");
-  const failed = pages.error || themes.error;
+  const failed = pages.error || (showThemes ? themes.error : null);
+  const directoryPending = pages.isPending || (showThemes && themes.isPending);
+  const hasDirectory = Boolean(pages.data && (!showThemes || themes.data));
+  function retryDirectory() {
+    void pages.refetch();
+    if (showThemes) void themes.refetch();
+  }
   const editable = Boolean(
     writable && !page.error && page.data?.id && page.data.pageType !== "index",
   );
@@ -347,16 +365,13 @@ export function KnowledgeWikiView({
                   })}
                 </Button>
               ))}
-            {failed && pages.data && themes.data && (
+            {failed && hasDirectory && (
               <KnowledgeReadFeedback
                 hasData
                 state={{
                   pending: false,
                   error: failed,
-                  retry: () => {
-                    void pages.refetch();
-                    void themes.refetch();
-                  },
+                  retry: retryDirectory,
                 }}
               />
             )}
@@ -368,17 +383,14 @@ export function KnowledgeWikiView({
               sourceQuery={sourceQuery}
               onSourceQuery={onSourceQuery}
               feedback={
-                pages.isPending || themes.isPending ? (
+                directoryPending ? (
                   <KnowledgeWikiDirectoryLoading />
-                ) : failed && (!pages.data || !themes.data) ? (
+                ) : failed && !hasDirectory ? (
                   <KnowledgeReadFeedback
                     state={{
                       pending: false,
                       error: failed,
-                      retry: () => {
-                        void pages.refetch();
-                        void themes.refetch();
-                      },
+                      retry: retryDirectory,
                     }}
                   />
                 ) : undefined
@@ -514,6 +526,10 @@ export function KnowledgeWikiView({
                         <KnowledgeWikiRemoteIndex
                           resource={resource}
                           active={active}
+                          directory={pages}
+                          indexPage={
+                            selectedId === index?.id ? page : undefined
+                          }
                           actions={pageActions}
                           onLink={(href) => {
                             void followIndex(href);

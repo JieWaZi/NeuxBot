@@ -22,7 +22,6 @@ type SceneChromePortalContextValue = {
   setPaneActionsTarget: RefCallback<HTMLDivElement>;
   accessoryTarget: HTMLDivElement | null;
   setAccessoryTarget: RefCallback<HTMLDivElement>;
-  accessoryWidth: number | null;
   accessoryFullscreen: boolean;
   accessorySide: "left" | "right";
   setAccessoryWidth: (
@@ -35,6 +34,7 @@ type SceneChromePortalContextValue = {
 
 const SceneChromePortalContext =
   createContext<SceneChromePortalContextValue | null>(null);
+const AccessoryWidthContext = createContext<number | null>(null);
 
 /** 新旧顶栏交接时，旧节点卸载不能清空新节点已登记的位置。 */
 function useChromeTarget() {
@@ -82,6 +82,8 @@ export function SceneChromePortalProvider({
       ),
     [],
   );
+  const accessoryFullscreen = accessory?.fullscreen ?? false;
+  const accessorySide = accessory?.side ?? "right";
   const value = useMemo(
     () => ({
       setTarget,
@@ -90,9 +92,8 @@ export function SceneChromePortalProvider({
       setPaneActionsTarget,
       accessoryTarget,
       setAccessoryTarget,
-      accessoryWidth: accessory?.width ?? null,
-      accessoryFullscreen: accessory?.fullscreen ?? false,
-      accessorySide: accessory?.side ?? "right",
+      accessoryFullscreen,
+      accessorySide,
       setAccessoryWidth,
     }),
     [
@@ -102,14 +103,17 @@ export function SceneChromePortalProvider({
       setPaneActionsTarget,
       accessoryTarget,
       setAccessoryTarget,
-      accessory,
+      accessoryFullscreen,
+      accessorySide,
       setAccessoryWidth,
     ],
   );
 
   return (
     <SceneChromePortalContext.Provider value={value}>
-      {children}
+      <AccessoryWidthContext.Provider value={accessory?.width ?? null}>
+        {children}
+      </AccessoryWidthContext.Provider>
     </SceneChromePortalContext.Provider>
   );
 }
@@ -211,7 +215,7 @@ export function useSceneChromeAccessoryTargetSetter() {
 }
 
 export function useSceneChromeAccessoryWidth() {
-  return useContext(SceneChromePortalContext)?.accessoryWidth ?? null;
+  return useContext(AccessoryWidthContext);
 }
 
 export function useSceneChromeAccessoryFullscreen() {

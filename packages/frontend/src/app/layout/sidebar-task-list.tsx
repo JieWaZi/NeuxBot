@@ -1,14 +1,18 @@
 import {
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
+  type ReactNode,
   type SetStateAction,
 } from "react";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useHref, useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
 import {
   ChatTaskDialog,
@@ -31,12 +35,14 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
 import type { Project } from "@/modules/project";
+import type { ChatAttention } from "@/modules/workspaceattention";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
 import { useOptionalAppSceneWorkspace } from "@/shared/workspace/app-scene-workspace";
 import type { NavigationEntity } from "./entity-navigation";
 import type { PartnerNavigationPreferences } from "./partner-navigation-preferences";
 import { SidebarPartnerTask } from "./sidebar-partner-task";
+import { useChatPanelNavigation } from "./use-chat-panel-navigation";
 import {
   groupSidebarTasks,
   SidebarTaskGroup,
@@ -48,6 +54,7 @@ import {
 } from "./use-sidebar-task-history";
 
 const taskGroupPreferenceKey = "tasks";
+const emptyIds: readonly string[] = [];
 
 type TaskRow = {
   id: string;
@@ -55,6 +62,8 @@ type TaskRow = {
   ownerId: string;
   projectId?: string;
   projectName?: string;
+  additionalWorkingDirectories?: readonly string[];
+  workspaceDirectory?: string;
   activityAt?: number;
   chat: Chat;
 };
@@ -67,6 +76,8 @@ type TaskAction = {
   teamId?: string;
   publicTeamId?: string;
 };
+
+type TaskGroup = ReturnType<typeof groupSidebarTasks<TaskRow>>[number];
 
 function TaskHistoryEvents({
   owner,
@@ -90,17 +101,19 @@ function TaskHistoryEvents({
   return null;
 }
 
-export function SidebarTaskList({
+export const SidebarTaskList = memo(function SidebarTaskList({
   activeChatId,
   owners,
-  preferences,
+  collapsedTaskGroups = emptyIds,
+  sidebarProjectIds = emptyIds,
   onPreferencesChange,
   onStartProjectTask,
   projectFocus,
 }: {
   activeChatId?: string;
   owners: readonly NavigationEntity[];
-  preferences: PartnerNavigationPreferences;
+  collapsedTaskGroups?: readonly string[];
+  sidebarProjectIds?: readonly string[];
   onPreferencesChange: Dispatch<SetStateAction<PartnerNavigationPreferences>>;
   onStartProjectTask?: (owner: NavigationEntity, projectId: string) => void;
   projectFocus?: { key: string };
@@ -108,52 +121,61 @@ export function SidebarTaskList({
   const { t, i18n } = useTranslation("common");
   const navigate = useNavigate();
   const client = useQueryClient();
+  const { openChatLink } = useChatPanelNavigation();
+  const rootHref = useHref("/");
+  const anchorPrefix = rootHref.endsWith("/") ? rootHref : `${rootHref}/`;
   const appScenes = useOptionalAppSceneWorkspace();
   const [taskAction, setTaskAction] = useState<TaskAction>();
   const histories = useSidebarConversationHistory(owners);
-  const rows = new Map<string, TaskRow>();
-  for (const history of histories) {
-    for (const page of history.result.data?.pages ?? []) {
-      for (const chat of page.resources ?? []) {
-        if (!chat.id) continue;
-        const rowKey = `${history.key}:${chat.id}`;
-        if (!rows.has(rowKey))
-          rows.set(rowKey, {
-            ...chat,
-            activityAt: chat.lastActivityAt || chat.updatedAt || chat.createdAt,
-            id: chat.id,
-            rowKey,
-            ownerId: history.id,
-            chat,
-          });
+  const rows = useMemo(() => {
+    const unique = new Map<string, TaskRow>();
+    for (const history of histories) {
+      for (const page of history.result.data?.pages ?? []) {
+        for (const chat of page.resources ?? []) {
+          if (!chat.id) continue;
+          const rowKey = `${history.key}:${chat.id}`;
+          if (!unique.has(rowKey))
+            unique.set(rowKey, {
+              ...chat,
+              activityAt:
+                chat.lastActivityAt || chat.updatedAt || chat.createdAt,
+              id: chat.id,
+              rowKey,
+              ownerId: history.id,
+              chat,
+            });
+        }
       }
     }
-  }
-  const addedProjectIds = preferences.sidebarProjectIds ?? [];
-  const { projects, projectsPending } = useSidebarProjects([
-    ...addedProjectIds,
-    ...[...rows.values()].flatMap(({ projectId }) =>
-      projectId ? [projectId] : [],
-    ),
-  ]);
-  const groups = groupSidebarTasks(
-    [...rows.values()],
-    projects,
-    addedProjectIds,
-    {
-      noProject: t("conversationGroups.noProject"),
-      unnamedProject: t("conversationGroups.unnamedProject"),
-    },
-    i18n.language,
+    return [...unique.values()];
+  }, [histories]);
+  const projectIds = useMemo(
+    () => [
+      ...sidebarProjectIds,
+      ...rows.flatMap(({ projectId }) => (projectId ? [projectId] : [])),
+    ],
+    [sidebarProjectIds, rows],
   );
-  const noProjects = !groups.some(({ project }) => project);
-  const collapsedGroups = new Set(
-    preferences.collapsedGroups[taskGroupPreferenceKey] ?? [],
+  const { projects, projectsPending } = useSidebarProjects(projectIds);
+  const groups = useMemo(
+    () =>
+      groupSidebarTasks(
+        rows,
+        projects,
+        sidebarProjectIds,
+        {
+          noProject: t("conversationGroups.noProject"),
+          unnamedProject: t("conversationGroups.unnamedProject"),
+        },
+        i18n.language,
+      ),
+    [rows, projects, sidebarProjectIds, t, i18n.language],
   );
-  const isActive = (row: TaskRow) => row.id === activeChatId;
-  const active = [...rows.values()].find(isActive);
+  const flat = !groups.some(({ kind }) => kind !== "ungrouped");
+  const collapsedGroups = new Set(collapsedTaskGroups);
+  const active = rows.find((row) => row.id === activeChatId);
   const activeGroupKey =
-    active && !noProjects
+    active && !flat
       ? (groups.find(({ tasks }) => tasks.includes(active))?.key ?? "")
       : "";
   const groupList = useRef<HTMLDivElement>(null);
@@ -190,22 +212,25 @@ export function SidebarTaskList({
       };
     });
   }, [activeGroupKey, activeMarker, onPreferencesChange]);
-  const toggleGroup = (groupKey: string) => {
-    onPreferencesChange((current) => {
-      const next = new Set(
-        current.collapsedGroups[taskGroupPreferenceKey] ?? [],
-      );
-      if (next.has(groupKey)) next.delete(groupKey);
-      else next.add(groupKey);
-      return {
-        ...current,
-        collapsedGroups: {
-          ...current.collapsedGroups,
-          [taskGroupPreferenceKey]: [...next],
-        },
-      };
-    });
-  };
+  const toggleGroup = useCallback(
+    (groupKey: string) => {
+      onPreferencesChange((current) => {
+        const next = new Set(
+          current.collapsedGroups[taskGroupPreferenceKey] ?? [],
+        );
+        if (next.has(groupKey)) next.delete(groupKey);
+        else next.add(groupKey);
+        return {
+          ...current,
+          collapsedGroups: {
+            ...current.collapsedGroups,
+            [taskGroupPreferenceKey]: [...next],
+          },
+        };
+      });
+    },
+    [onPreferencesChange],
+  );
   const statuses = histories.map(({ result }) => result);
   const failed = statuses.filter(({ isLoadingError }) => isLoadingError);
   const nextPages = statuses.filter(({ hasNextPage }) => hasNextPage);
@@ -214,15 +239,90 @@ export function SidebarTaskList({
   )?.error;
   const pending =
     projectsPending || statuses.some(({ isPending }) => isPending);
-  const showSkeleton = pending && !rows.size;
-  const attentionByOwner = new Map(
-    owners.map(({ key, attention }) => [key, attention?.chats]),
+  const showSkeleton = pending && !rows.length;
+  const ownersByKey = useMemo(
+    () => new Map(owners.map((owner) => [owner.key, owner])),
+    [owners],
   );
-  const prefetchChat = (chatId: string) => {
-    if (!chatId) return;
-    void client.prefetchQuery(getChatOptions({ path: { chatId } }));
-    void client.prefetchInfiniteQuery(chatMessagesInfiniteOptions(chatId));
-  };
+  const attentionByChat = useMemo(() => {
+    const entries = new Map<string, ChatAttention>();
+    for (const { key, attention } of owners) {
+      for (const entry of attention?.chats ?? []) {
+        if (!entry.work?.id) continue;
+        const chatKey = `${key}:${entry.work.id}`;
+        if (!entries.has(chatKey)) entries.set(chatKey, entry);
+      }
+    }
+    return entries;
+  }, [owners]);
+  const chooseAction = useCallback(
+    (chat: Chat, ownerId: string, mode: TaskAction["mode"]) => {
+      if (!chat.id) return;
+      setTaskAction({
+        mode,
+        ownerId,
+        teamId: chat.teamId,
+        publicTeamId: chat.teamConversation ? chat.teamId : undefined,
+        id: chat.id,
+        title: chat.title ?? "",
+      });
+    },
+    [],
+  );
+  const prefetchChat = useCallback(
+    (chat: Chat) => {
+      const chatId = chat.id;
+      if (!chatId) return;
+      if (chat.teamConversation && chat.teamId) {
+        void client.prefetchInfiniteQuery(
+          mainConversationOptions({
+            subjectType: "team",
+            subjectId: chat.teamId,
+            conversationId: chatId,
+          }),
+        );
+        return;
+      }
+      void client.prefetchQuery(getChatOptions({ path: { chatId } }));
+      void client.prefetchInfiniteQuery(chatMessagesInfiniteOptions(chatId));
+    },
+    [client],
+  );
+  const renderTask = useCallback(
+    (row: TaskRow, active: boolean) => {
+      const team = ownersByKey.get(`team:${row.ownerId}`);
+      const owner = row.chat.teamConversation
+        ? team
+        : (ownersByKey.get(`waker:${row.chat.wakerId || row.ownerId}`) ?? team);
+      return (
+        <SidebarPartnerTask
+          active={active}
+          activityAt={row.activityAt}
+          attention={attentionByChat.get(
+            `${row.chat.teamId ? "team" : "waker"}:${row.ownerId}:${row.id}`,
+          )}
+          chat={row.chat}
+          ownerId={row.chat.wakerId ?? row.ownerId}
+          waker={owner?.kind === "waker" ? owner.waker : undefined}
+          team={owner?.kind === "team" ? owner.team : undefined}
+          anchorPrefix={anchorPrefix}
+          openChatLink={openChatLink}
+          queryClient={client}
+          onAction={chooseAction}
+          onPrefetch={prefetchChat}
+        />
+      );
+    },
+    [
+      anchorPrefix,
+      attentionByChat,
+      chooseAction,
+      client,
+      openChatLink,
+      ownersByKey,
+      prefetchChat,
+    ],
+  );
   return (
     <>
       {histories.map(({ id, owner, key, queryKey }) => (
@@ -238,66 +338,21 @@ export function SidebarTaskList({
       ) : null}
       <div ref={groupList}>
         {groups.map((group) => (
-          <SidebarTaskGroup
+          <SidebarConversationGroup
             key={group.key}
             group={group}
-            flat={noProjects}
+            flat={flat}
             collapsed={collapsedGroups.has(group.key)}
-            onToggle={() => toggleGroup(group.key)}
-            emptyLabel={t("partnerNavigation.noTasksInProject")}
-            action={
-              onStartProjectTask &&
-              group.projects.some((project) => project.available) &&
-              owners.length ? (
-                <StartProjectTask
-                  name={group.label}
-                  projects={group.projects.filter(
-                    (project) => project.available,
-                  )}
-                  owners={owners}
-                  onSelect={onStartProjectTask}
-                />
-              ) : undefined
+            activeChatId={
+              activeChatId && group.tasks.some((row) => row.id === activeChatId)
+                ? activeChatId
+                : undefined
             }
-            renderTask={(row) => {
-              const attention = attentionByOwner
-                .get(`${row.chat.teamId ? "team" : "waker"}:${row.ownerId}`)
-                ?.find((entry) => entry.work?.id === row.id);
-              return (
-                <SidebarPartnerTask
-                  active={isActive(row)}
-                  activityAt={row.activityAt}
-                  attention={attention}
-                  chat={row.chat}
-                  ownerId={row.chat.wakerId ?? row.ownerId}
-                  onAction={(mode) =>
-                    setTaskAction({
-                      mode,
-                      ownerId: row.chat.wakerId ?? row.ownerId,
-                      teamId: row.chat.teamId,
-                      publicTeamId: row.chat.teamConversation
-                        ? row.chat.teamId
-                        : undefined,
-                      id: row.id,
-                      title: row.chat.title ?? "",
-                    })
-                  }
-                  onPrefetch={(id) => {
-                    if (row.chat.teamConversation && row.chat.teamId) {
-                      void client.prefetchInfiniteQuery(
-                        mainConversationOptions({
-                          subjectType: "team",
-                          subjectId: row.chat.teamId,
-                          conversationId: id,
-                        }),
-                      );
-                    } else {
-                      prefetchChat(id);
-                    }
-                  }}
-                />
-              );
-            }}
+            onToggle={toggleGroup}
+            emptyLabel={t("partnerNavigation.noTasksInProject")}
+            owners={owners}
+            onStartProjectTask={onStartProjectTask}
+            renderTask={renderTask}
           />
         ))}
       </div>
@@ -372,7 +427,51 @@ export function SidebarTaskList({
       )}
     </>
   );
-}
+});
+
+const SidebarConversationGroup = memo(function SidebarConversationGroup({
+  group,
+  flat,
+  collapsed,
+  activeChatId,
+  onToggle,
+  emptyLabel,
+  owners,
+  onStartProjectTask,
+  renderTask,
+}: {
+  group: TaskGroup;
+  flat: boolean;
+  collapsed: boolean;
+  activeChatId?: string;
+  onToggle: (groupKey: string) => void;
+  emptyLabel: string;
+  owners: readonly NavigationEntity[];
+  onStartProjectTask?: (owner: NavigationEntity, projectId: string) => void;
+  renderTask: (task: TaskRow, active: boolean) => ReactNode;
+}) {
+  const available = group.projects.filter((project) => project.available);
+  return (
+    <SidebarTaskGroup
+      group={group}
+      flat={flat}
+      collapsed={collapsed}
+      onToggle={() => onToggle(group.key)}
+      emptyLabel={emptyLabel}
+      renderTask={(task) => renderTask(task, task.id === activeChatId)}
+      action={
+        onStartProjectTask && available.length && owners.length ? (
+          <StartProjectTask
+            name={group.label}
+            projects={available}
+            owners={owners}
+            onSelect={onStartProjectTask}
+          />
+        ) : undefined
+      }
+    />
+  );
+});
 
 function StartProjectTask({
   name,
@@ -385,14 +484,8 @@ function StartProjectTask({
   owners: readonly NavigationEntity[];
   onSelect: (owner: NavigationEntity, projectId: string) => void;
 }) {
-  const { t } = useTranslation(["common", "project"]);
+  const { t } = useTranslation("common");
   const label = t("partnerNavigation.newTaskInProject", { name });
-  const ownerItems = (id: string) =>
-    owners.map((owner) => (
-      <DropdownMenuItem key={owner.key} onSelect={() => onSelect(owner, id)}>
-        {owner.kind === "waker" ? owner.waker.name : owner.team.channel?.name}
-      </DropdownMenuItem>
-    ));
   return (
     <DropdownMenu>
       <Tooltip>
@@ -406,31 +499,51 @@ function StartProjectTask({
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" aria-label={label}>
-        {projects.length === 1
-          ? ownerItems(projects[0]?.id ?? "")
-          : projects.map((project) => (
-              <DropdownMenuSub key={project.id}>
-                <DropdownMenuSubTrigger>
-                  <span className="grid min-w-0">
-                    {t(
-                      project.shared
-                        ? "project:catalog.shared"
-                        : "project:catalog.personal",
-                    )}
-                    <span className="type-caption text-content-secondary truncate">
-                      {
-                        project.sources?.find(({ isDefault }) => isDefault)
-                          ?.path
-                      }
-                    </span>
-                  </span>
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
-                  {ownerItems(project.id ?? "")}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            ))}
+        <ProjectTaskChoices
+          projects={projects}
+          owners={owners}
+          onSelect={onSelect}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function ProjectTaskChoices({
+  projects,
+  owners,
+  onSelect,
+}: {
+  projects: Project[];
+  owners: readonly NavigationEntity[];
+  onSelect: (owner: NavigationEntity, projectId: string) => void;
+}) {
+  const { t } = useTranslation("project");
+  const ownerItems = (id: string) =>
+    owners.map((owner) => (
+      <DropdownMenuItem key={owner.key} onSelect={() => onSelect(owner, id)}>
+        {owner.kind === "waker" ? owner.waker.name : owner.team.channel?.name}
+      </DropdownMenuItem>
+    ));
+  return (
+    <>
+      {projects.length === 1
+        ? ownerItems(projects[0]?.id ?? "")
+        : projects.map((project) => (
+            <DropdownMenuSub key={project.id}>
+              <DropdownMenuSubTrigger>
+                <span className="grid min-w-0">
+                  {t(project.shared ? "catalog.shared" : "catalog.personal")}
+                  <span className="type-caption text-content-secondary truncate">
+                    {project.sources?.find(({ isDefault }) => isDefault)?.path}
+                  </span>
+                </span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                {ownerItems(project.id ?? "")}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ))}
+    </>
   );
 }

@@ -8,7 +8,7 @@ import {
   deleteTeamConversation,
   renameTeamConversation,
 } from "@/shared/api/generated/sdk.gen";
-import { LoaderCircle, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -157,12 +157,10 @@ export function ChatTaskDialog({
           <Button
             type="button"
             variant={mode === "delete" ? "danger" : "primary"}
-            disabled={
-              disabled || pending || (mode === "rename" && !nextTitle.trim())
-            }
+            disabled={disabled || (mode === "rename" && !nextTitle.trim())}
+            loading={pending}
             onClick={() => void confirm()}
           >
-            {pending && <LoaderCircle className="animate-spin" />}
             {mode === "rename" ? t("saveTask") : t("deleteTask")}
           </Button>
         </DialogFooter>

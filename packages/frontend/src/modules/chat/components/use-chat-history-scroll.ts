@@ -5,16 +5,20 @@ import {
   useState,
   type RefObject,
   type UIEvent,
+  type WheelEvent,
 } from "react";
 
-import type { ScrollSession } from "./chat-history-anchor";
-
-const historyTopThreshold = 80;
+import {
+  loadChatHistoryWithAnchor,
+  restoreChatHistoryAnchor,
+  type ScrollSession,
+} from "./chat-history-anchor";
 
 /** 管理向前翻页的并发、滚动锚定和会话切换；不会在挂载时自动读完整历史。 */
 export function useChatHistoryScroll({
   scope,
   viewport,
+  revision,
   hasMore,
   loading = false,
   enabled = true,
@@ -23,6 +27,7 @@ export function useChatHistoryScroll({
 }: {
   scope: string;
   viewport: RefObject<HTMLDivElement | null>;
+  revision?: unknown;
   hasMore: boolean;
   loading?: boolean;
   enabled?: boolean;
@@ -30,6 +35,7 @@ export function useChatHistoryScroll({
   onError: (error: unknown) => void;
 }) {
   const sessionRef = useRef<ScrollSession>(null);
+  const [loadingSession, setLoadingSession] = useState<ScrollSession>();
   const [failure, setFailure] = useState<{ scope: string; error: unknown }>();
   const error = failure?.scope === scope ? failure.error : undefined;
   useLayoutEffect(() => {
@@ -40,8 +46,15 @@ export function useChatHistoryScroll({
     return () => {
       lifetime.abort();
       if (session.frame !== undefined) cancelAnimationFrame(session.frame);
+      session.layout = undefined;
+      session.anchor = undefined;
+      sessionRef.current = null;
     };
-  }, [enabled, scope]);
+  }, [enabled, scope, viewport]);
+  useLayoutEffect(() => {
+    const session = sessionRef.current;
+    if (session) restoreChatHistoryAnchor(session, viewport.current);
+  }, [hasMore, revision, viewport]);
 
   const loadEarlier = async () => {
     const session = sessionRef.current;
@@ -54,11 +67,9 @@ export function useChatHistoryScroll({
       return;
     if (session.pending) return session.pending;
     if (!hasMore || loading || session.frame !== undefined) return;
+    setLoadingSession(session);
     const request = (async () => {
       try {
-        const { loadChatHistoryWithAnchor } =
-          await import("./chat-history-anchor");
-        if (session.signal.aborted) return;
         await loadChatHistoryWithAnchor(session, viewport, () =>
           load(session.signal),
         );
@@ -68,11 +79,13 @@ export function useChatHistoryScroll({
       } catch (error) {
         if (session.signal.aborted) return;
         session.anchor = undefined;
+        session.layout = undefined;
         setFailure({ scope, error });
         onError(error);
         return false;
       } finally {
         session.pending = undefined;
+        if (!session.signal.aborted) setLoadingSession(undefined);
       }
     })();
     session.pending = request;
@@ -97,29 +110,55 @@ export function useChatHistoryScroll({
       session.anchor.offset -=
         container.scrollTop - (previous ?? container.scrollTop);
     }
+    if (previous !== undefined && container.scrollTop < previous)
+      loadNearTop(container);
+  };
+
+  const loadNearTop = (container: HTMLDivElement) => {
+    const threshold = Math.min(600, Math.max(80, container.clientHeight));
     if (
-      previous !== undefined &&
-      container.scrollTop < previous &&
-      container.scrollTop <= historyTopThreshold &&
-      container.scrollHeight > container.clientHeight &&
+      container.clientHeight > 0 &&
+      container.scrollTop <= threshold &&
       !error
     )
       void loadEarlier();
   };
+  const onWheel = (event: WheelEvent<HTMLDivElement>) => {
+    // 已到顶或内容较短时，上滚手势不会产生 scroll 事件。
+    if (
+      !event.ctrlKey &&
+      event.deltaY < 0 &&
+      Math.abs(event.deltaX) <= -event.deltaY
+    )
+      loadNearTop(event.currentTarget);
+  };
 
   const isAnchoring = useCallback(
     () =>
-      Boolean(sessionRef.current?.anchor && !sessionRef.current.signal.aborted),
+      Boolean(sessionRef.current?.layout && !sessionRef.current.signal.aborted),
     [],
   );
   const ignoreProgrammaticScroll = useCallback((top: number) => {
-    if (sessionRef.current) sessionRef.current.programmaticTop = top;
+    const session = sessionRef.current;
+    if (!session) return;
+    if (session.anchor)
+      session.anchor.offset -= top - (session.previousTop ?? top);
+    session.programmaticTop = top;
+    session.previousTop = top;
   }, []);
   return {
     isAnchoring,
     ignoreProgrammaticScroll,
     loadEarlier,
     onScroll,
+    onWheel,
+    loadingEarlier:
+      loading ||
+      Boolean(
+        enabled &&
+        loadingSession?.scope === scope &&
+        !loadingSession.signal.aborted,
+      ),
     error,
     clearError: () => setFailure(undefined),
   };

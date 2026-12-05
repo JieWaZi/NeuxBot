@@ -18,6 +18,7 @@ import {
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import { remarkWikiLinks } from "./knowledge-wiki-markdown";
 import { KnowledgeWikiView } from "./knowledge-wiki-view";
+import { wikiPageOptions, wikiPagesOptions } from "./knowledge-wiki-queries";
 
 const server = setupServer();
 const root = "http://bot.test/api/v1/knowledge/libraries";
@@ -325,19 +326,19 @@ it.each(["", "index"])(
       ),
     );
     const onPage = vi.fn();
+    const resource = {
+      backend: "integration",
+      connectionId: "remote",
+      knowledgeBaseId: "kb",
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
     render(
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
+      <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <KnowledgeWikiView
-            resource={{
-              backend: "integration",
-              connectionId: "remote",
-              knowledgeBaseId: "kb",
-            }}
+            resource={resource}
             pageId={pageId}
             onPage={onPage}
             writable={false}
@@ -354,6 +355,14 @@ it.each(["", "index"])(
       ),
     ).toBeVisible();
     expect(screen.getAllByText("远端知识库范围。")).toHaveLength(1);
+    for (const { queryKey } of [
+      wikiPagesOptions(resource),
+      wikiPageOptions(resource, "index", "index"),
+    ]) {
+      expect(
+        queryClient.getQueryCache().find({ queryKey })?.getObserversCount(),
+      ).toBe(1);
+    }
     expect(screen.queryByText("重复摘要")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "概念 (101)" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "摘要 (1)" })).toBeVisible();

@@ -263,6 +263,8 @@ type NativeHandoff struct {
 	History []HandoffPair `json:"history,omitempty"`
 	// Summary points to the optional canonical native summary.
 	Summary *NativeResultKey `json:"summary,omitempty"`
+	// CompactionSource selects bounded excerpts and requires a new session when still bound to this source.
+	CompactionSource *NativeSessionKey `json:"compactionSource,omitempty"`
 	// Claim names the admitted host input that attempted to send this handoff.
 	Claim *HandoffClaim `json:"claim,omitempty"`
 }

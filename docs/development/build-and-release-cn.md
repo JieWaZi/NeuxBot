@@ -38,7 +38,7 @@ NEUX_VERIFY_LOCAL_PLUGIN_ARTIFACTS=1 pnpm dev:native:plugins --plugins ../neux-p
 
 原生发布前将 Renderer 资源装配到 `desktop/dist-native`，对超过 1 KiB 的 JS、CSS、JSON、SVG 使用 Brotli 无损压缩。`bot` 协议恢复原字节与 MIME，HTML 保留 CSP 校验；开发模式仍使用原 `dist`。资源冒烟逐项比对压缩发布与原始构建字节。启动预算始终统计未压缩产物。
 
-首屏静态 JS 预算为 500,000 bytes，工作台启动 JS 预算为 4,500,000 bytes；统计包含启动前等待或预热的动态依赖。启动错误面板仅在失败时加载，Mermaid 引擎仅在实际绘图时加载。打包检查安装包 170 MiB、安装文件 450 MiB、Resources 215 MiB 的体积上限，输出机器可读报告。Resources 包含 Core、CLI、前端产物及必要原生模块；插件业务包由启动后台任务独立预取，安装缺包时才联网兜底。各平台体积以当前构建报告为准。Windows 即使超限也输出三项实测体积及最大的 30 个文件，失败构建的报告由发布工作流单独保存。实际文件名与默认平台以打包脚本为准。
+桌面 Renderer 现有回归预算为入口静态 JS 500,000 bytes、工作台启动 JS 4,500,000 bytes。Web 同口径输出实测体积。统计包含启动前等待或预热的动态依赖，并对共享文件去重。分别在两个宿主完成生产构建后执行 `node scripts/check-desktop-entry-budget.mjs --web` 与 `node scripts/check-desktop-entry-budget.mjs`。启动错误面板仅在失败时加载，Mermaid 引擎仅在实际绘图时加载。打包检查安装包 200 MiB、安装文件 450 MiB、Resources 215 MiB 的体积上限，输出机器可读报告。Resources 包含 Core、CLI、前端产物及必要原生模块；插件业务包由启动后台任务独立预取，安装缺包时才联网兜底。各平台体积以当前构建报告为准。Windows 即使超限也输出三项实测体积及最大的 30 个文件，失败构建的报告由发布工作流单独保存。实际文件名与默认平台以打包脚本为准。
 
 发布矩阵在原生 runner 上构建 macOS arm64、macOS x64（amd64）与 Windows x64 的桌面安装包，以及 Linux x64 的本机 Web 压缩包，并核对构建机架构。GitHub Release 提供 NeuxBot-mac-arm64.dmg、NeuxBot-mac-x64.dmg、NeuxBot-windows-x64.exe 和 NeuxBot-linux-x64.tar.gz，附带桌面体积报告及 SHA256SUMS。Linux 解压后通过 Node.js 22+ 启动。Actions 中以 NeuxBot 命名的 artifact 用于 CI 暂存与跨任务传输。代码签名、公证及签名密钥由发布环境管理，本地签名与发行签名分别验证。
 

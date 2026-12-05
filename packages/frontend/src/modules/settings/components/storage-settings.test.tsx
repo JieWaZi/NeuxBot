@@ -22,6 +22,7 @@ import {
 } from "@/shared/ui/scene-chrome-portal";
 import { SettingsScene } from "../pages/settings-scene";
 import { settingsSectionOf } from "../settings-navigation";
+import { storageKeys } from "../api/storage";
 
 const events = vi.hoisted(() => ({
   observers: new Set<GlobalEventObserver>(),
@@ -107,14 +108,15 @@ function RoutedStorageSettingsScene() {
   );
 }
 
-function openSettings(href = "/settings/storage") {
+function openSettings(
+  href = "/settings/storage",
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  }),
+) {
   const user = userEvent.setup();
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[href]}>
         <TestLocation />
         <SceneChromePortalProvider>
@@ -147,7 +149,10 @@ it("存储总览合并底层分类，只显示磁盘剩余容量", async () => {
       }),
     ),
   );
-  openSettings();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  openSettings(undefined, queryClient);
   const total = await screen.findByText("至少 8 KB");
   expect(total).toBeVisible();
   expect(total.closest('[data-slot="settings-card"]')).toBeNull();
@@ -161,6 +166,13 @@ it("存储总览合并底层分类，只显示磁盘剩余容量", async () => {
   expect(screen.queryByText(/\/(work|data)/)).toBeNull();
   expect(screen.queryByText("会话私有文件")).toBeNull();
   expect(screen.queryByText("桌面缓存")).toBeNull();
+  expect(
+    queryClient
+      .getQueryCache()
+      .findAll({ queryKey: storageKeys.cleanup })
+      .filter((query) => query.getObserversCount() > 0)
+      .map((query) => query.queryKey.at(-1)),
+  ).toEqual(["core"]);
 });
 
 it("仅在确认启用后取得策略令牌并写入原版本", async () => {
@@ -672,9 +684,14 @@ it("Core 离线时保留快照，禁用维护写入，关闭设置时释放订�
   expect(events.observers.size).toBe(0);
 });
 
-it("资源清理已接纳但维护状态尚未读回时，保留该运行的待确认提示", async () => {
+it("确认清理时显示转圈并拦截重复提交，接纳后继续等待维护状态", async () => {
+  let requests = 0;
   let accepted = false;
+  let accept: () => void = () => undefined;
   let release: () => void = () => undefined;
+  const requestGate = new Promise<void>((resolve) => {
+    accept = resolve;
+  });
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
@@ -683,7 +700,9 @@ it("资源清理已接纳但维护状态尚未读回时，保留该运行的待�
       if (accepted) await gate;
       return HttpResponse.json({});
     }),
-    http.post(root + "/cleanup", () => {
+    http.post(root + "/cleanup", async () => {
+      requests++;
+      await requestGate;
       accepted = true;
       return HttpResponse.json({ runId: "just-accepted" });
     }),
@@ -692,11 +711,26 @@ it("资源清理已接纳但维护状态尚未读回时，保留该运行的待�
   await user.click(await screen.findByRole("button", { name: "一键清理" }));
   const dialog = await screen.findByRole("dialog", { name: "清理所选资源？" });
   expect(dialog).toHaveTextContent("诊断日志");
-  await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
-  expect(
-    await screen.findByText("请求已接纳，正在读取维护状态。"),
-  ).toBeVisible();
-  release();
+  const confirm = within(dialog).getByRole("button", { name: "确认清理" });
+  try {
+    await user.click(confirm);
+    await waitFor(() => expect(confirm).toHaveAttribute("aria-busy", "true"));
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    expect(confirm).toHaveFocus();
+    expect(confirm.querySelector('[data-slot="button-spinner"]')).toBeVisible();
+    await user.click(confirm);
+    await user.keyboard("{Enter}{Escape}");
+    expect(dialog).toBeVisible();
+    expect(requests).toBe(1);
+    accept();
+    expect(
+      await screen.findByText("请求已接纳，正在读取维护状态。"),
+    ).toBeVisible();
+    expect(dialog).not.toBeInTheDocument();
+  } finally {
+    accept();
+    release();
+  }
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "一键清理" })).toBeEnabled(),
   );

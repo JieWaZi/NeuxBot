@@ -2,6 +2,7 @@ import { createHash, webcrypto } from "node:crypto";
 import {
   onlineManager,
   QueryClient,
+  QueryObserver,
   QueryClientProvider,
 } from "@tanstack/react-query";
 import {
@@ -492,6 +493,7 @@ it.each(["迟到拒绝", "迟到成功", "更新历史仍在读取"])(
           ? denied()
           : HttpResponse.json({
               chat,
+              conversationId,
               privateContinuation: true,
               latestSequence: 8,
               resources: [
@@ -516,6 +518,7 @@ it.each(["迟到拒绝", "迟到成功", "更新历史仍在读取"])(
       },
     );
     const user = userEvent.setup();
+    let releaseScope: (() => void) | undefined;
     try {
       const row = (
         await screen.findByText(quoted.content)
@@ -523,6 +526,11 @@ it.each(["迟到拒绝", "迟到成功", "更新历史仍在读取"])(
       if (!row) throw new Error("缺少公开答复");
       await user.click(within(row).getByRole("button", { name: "回复" }));
       const oldSignal = await summaryStarted.promise;
+      if (mode === "更新历史仍在读取")
+        releaseScope = new QueryObserver(
+          client,
+          sourceScopeOptions(subject, workChatId),
+        ).subscribe(() => {});
       act(() => {
         void navigate(`/chat/main/waker/${subjectId}?source=${workChatId}`);
       });
@@ -556,11 +564,12 @@ it.each(["迟到拒绝", "迟到成功", "更新历史仍在读取"])(
       }
       expect(await screen.findByText(sourceText)).toBeVisible();
       await user.type(
-        screen.getByRole("textbox", { name: "输入消息" }),
+        await screen.findByRole("textbox", { name: "输入消息" }),
         "继续工作",
       );
       expect(screen.getByRole("button", { name: "发送消息" })).toBeEnabled();
     } finally {
+      releaseScope?.();
       releaseSummary.resolve(undefined);
       releaseHistory.resolve(undefined);
     }
@@ -639,7 +648,10 @@ it.each(["重新授权的工作记录", "重新授权的主会话", "未撤权�
     const user = userEvent.setup();
     try {
       await screen.findByText("原来已保存的消息");
-      await user.type(screen.getByRole("textbox", { name: "输入消息" }), old);
+      await user.type(
+        await screen.findByRole("textbox", { name: "输入消息" }),
+        old,
+      );
       await user.click(screen.getByRole("button", { name: "发送消息" }));
       await posted.promise;
       if (revokes) {
@@ -762,7 +774,7 @@ it("来源模型保存后在历史读回期间继续用新模型发送，旧历�
   let updatesBeforeOldRead = 0;
   try {
     await screen.findByText("原工作");
-    await user.click(screen.getByRole("button", { name: /GPT-5/ }));
+    await user.click(await screen.findByRole("button", { name: /GPT-5/ }));
     await user.click(await screen.findByRole("radio", { name: "GPT Fast" }));
     expect(
       screen.queryByRole("dialog", { name: "在当前聊天中继续" }),
@@ -886,7 +898,7 @@ it("迟到的无变更模型回执保持已经读到的更新选择", async () =
   const user = userEvent.setup();
   try {
     await screen.findByText("原工作");
-    await user.click(screen.getByRole("button", { name: /GPT-5/ }));
+    await user.click(await screen.findByRole("button", { name: /GPT-5/ }));
     await user.click(await screen.findByRole("radio", { name: "GPT Fast" }));
     await saving.promise;
     sequence = 3;
@@ -1060,13 +1072,13 @@ it.each(["主会话", "默认会话", "翻页", "工作记录", "排队回执", 
       await screen.findByText(original);
       if (mode === "排队回执") {
         await user.type(
-          screen.getByRole("textbox", { name: "输入消息" }),
+          await screen.findByRole("textbox", { name: "输入消息" }),
           messageText,
         );
         await user.click(screen.getByRole("button", { name: "发送消息" }));
         await pending.promise;
       } else if (mode === "模型回执") {
-        await user.click(screen.getByRole("button", { name: /GPT-5/ }));
+        await user.click(await screen.findByRole("button", { name: /GPT-5/ }));
         await user.click(
           await screen.findByRole("radio", { name: "GPT Fast" }),
         );
@@ -1654,6 +1666,18 @@ it("主会话新气泡入场并推移贴底旧消息，历史和恢复保持静�
       return HttpResponse.json({ message, executionId: message.id });
     }),
   );
+  const originalResizeObserver = globalThis.ResizeObserver;
+  let notifyViewportLayout: (() => void) | undefined;
+  globalThis.ResizeObserver = class extends originalResizeObserver {
+    constructor(private readonly callback: ResizeObserverCallback) {
+      super(callback);
+    }
+    override observe(target: Element) {
+      if (target.hasAttribute("data-chat-scroll-viewport"))
+        notifyViewportLayout = () => this.callback([], this);
+      super.observe(target);
+    }
+  };
   const view = mountMainConversation();
   const previous = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
@@ -1717,6 +1741,7 @@ it("主会话新气泡入场并推移贴底旧消息，历史和恢复保持静�
     viewport.scrollTo = (options?: ScrollToOptions | number) => {
       if (typeof options !== "number") viewport.scrollTop = options?.top ?? 0;
     };
+    act(() => notifyViewportLayout?.());
     const report = {
       id: "live",
       sequence: 3,
@@ -1892,6 +1917,7 @@ it("主会话新气泡入场并推移贴底旧消息，历史和恢复保持静�
     allowEarlier.resolve(undefined);
     allowReceipt.resolve(undefined);
     view.unmount();
+    globalThis.ResizeObserver = originalResizeObserver;
     bounds.mockRestore();
     hidden.mockRestore();
     visibility.mockRestore();
@@ -2226,7 +2252,7 @@ it("独立团队工作记录读取并续发同一会话", async () => {
   expect(await screen.findByText("独立工作上下文")).toBeVisible();
   const user = userEvent.setup();
   await user.type(
-    screen.getByRole("textbox", { name: "输入消息" }),
+    await screen.findByRole("textbox", { name: "输入消息" }),
     messageText,
   );
   const send = screen.getByRole("button", { name: "发送消息" });
@@ -2417,9 +2443,12 @@ it("主会话接纳无工作来源的澄清，用户可引用澄清继续发送"
   expect(
     within(answerRow).getByRole("button", { name: "打开默认会话" }),
   ).toBeVisible();
-  await user.click(within(answerRow).getByRole("button", { name: "更多操作" }));
-  expect(screen.getByRole("menuitem", { name: "复制消息" })).toBeVisible();
-  expect(screen.queryByRole("menuitem", { name: "打开工作会话" })).toBeNull();
+  const actions = within(answerRow);
+  expect(actions.getByRole("button", { name: "复制消息" })).toBeVisible();
+  await user.click(actions.getByRole("button", { name: "更多操作" }));
+  const menu = within(await screen.findByRole("menu"));
+  expect(menu.queryByRole("menuitem", { name: "复制消息" })).toBeNull();
+  expect(menu.queryByRole("menuitem", { name: "打开工作会话" })).toBeNull();
   await user.keyboard("{Escape}");
   await user.click(within(answerRow).getByRole("button", { name: "回复" }));
   await user.type(editor, followUp);
@@ -2766,7 +2795,7 @@ it.each(["main", "source"])(
       expect(original).toBeVisible();
       const timeline = original?.closest("[data-chat-scroll-viewport]");
       expect(timeline).toBeInTheDocument();
-      const editor = screen.getByRole("textbox", { name: "输入消息" });
+      const editor = await screen.findByRole("textbox", { name: "输入消息" });
       const reason =
         "当前账号的模型额度已用尽。请等额度恢复，或在模型菜单中切换到仍有额度的账号再试。";
       const warning = await screen.findByRole("alert");
@@ -2819,7 +2848,7 @@ it("工作记录在输入框顶栏显示最新执行失败，关闭后保留草�
   mountMainConversation("?source=" + workChatId);
 
   const answer = await screen.findByText("已经生成的答复");
-  const editor = screen.getByRole("textbox", { name: "输入消息" });
+  const editor = await screen.findByRole("textbox", { name: "输入消息" });
   const error = screen.getByText(
     "智能体未完成这轮处理。请先查看这轮是否已有回复或执行结果，确认后再决定是否重试。",
   );
@@ -3541,53 +3570,74 @@ it.each([true, false])(
   },
 );
 
-it("工作记录的权威快照确认晚到输入，清除原重试", async () => {
-  const sourcePath = `${path}/sources/${workChatId}/messages`;
-  const posted = deferred<SendMainConversationMessageData["body"]>();
-  const observed: { submissionId?: string } = {};
-  server.use(
-    http.post(sourcePath, async ({ request }) => {
-      posted.resolve(
-        (await request.json()) as SendMainConversationMessageData["body"],
-      );
-      return HttpResponse.json({}, { status: 504 });
-    }),
-    http.get(sourcePath, () =>
-      HttpResponse.json({
-        chat: {
-          id: workChatId,
-          wakerId: subjectId,
-          lastRuntimeId: "codex",
-          lastAccountId: "system",
-          lastModel: "gpt-5",
-        },
-        privateContinuation: true,
-        resources: observed.submissionId
-          ? [
-              {
-                id: "source-user",
-                role: "user",
-                content: messageText,
-                submissionId: observed.submissionId,
-              },
-            ]
-          : [],
+it.each([false, true])(
+  "从深链打开工作记录时，确认晚到输入并清除原重试（仍在排队 %s）",
+  async (queued) => {
+    const sourcePath = `${path}/sources/${workChatId}/messages`;
+    const posted = deferred<SendMainConversationMessageData["body"]>();
+    const observed: { submissionId?: string } = {};
+    const publicRead = vi.fn();
+    server.use(
+      http.get(path, () => {
+        publicRead();
+        return HttpResponse.json(emptyTimeline);
       }),
-    ),
-  );
-  mountMainConversation(`?source=${workChatId}`);
-  const user = userEvent.setup();
-  const editor = await screen.findByRole("textbox", { name: "输入消息" });
-  await user.type(editor, messageText);
-  await user.click(screen.getByRole("button", { name: "发送消息" }));
-  await screen.findByRole("button", { name: "重试原发送" });
-  observed.submissionId = (await posted.promise).submissionId;
-  mainConversationChanged();
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "重试原发送" })).toBeNull(),
-  );
-  expect(editor).toHaveAttribute("contenteditable", "true");
-});
+      http.post(sourcePath, async ({ request }) => {
+        posted.resolve(
+          (await request.json()) as SendMainConversationMessageData["body"],
+        );
+        return HttpResponse.json({}, { status: 504 });
+      }),
+      http.get(sourcePath, () =>
+        HttpResponse.json({
+          chat: {
+            id: workChatId,
+            wakerId: subjectId,
+            lastRuntimeId: "codex",
+            lastAccountId: "system",
+            lastModel: "gpt-5",
+          },
+          conversationId,
+          privateContinuation: true,
+          pendingInputs:
+            observed.submissionId && queued
+              ? [
+                  {
+                    ...committedInput(observed.submissionId),
+                    privateSource: true,
+                    workChatId,
+                  },
+                ]
+              : [],
+          resources:
+            observed.submissionId && !queued
+              ? [
+                  {
+                    id: "source-user",
+                    role: "user",
+                    content: messageText,
+                    submissionId: observed.submissionId,
+                  },
+                ]
+              : [],
+        }),
+      ),
+    );
+    mountMainConversation(`?source=${workChatId}`);
+    const user = userEvent.setup();
+    const editor = await screen.findByRole("textbox", { name: "输入消息" });
+    await user.type(editor, messageText);
+    await user.click(screen.getByRole("button", { name: "发送消息" }));
+    await screen.findByRole("button", { name: "重试原发送" });
+    observed.submissionId = (await posted.promise).submissionId;
+    mainConversationChanged();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "重试原发送" })).toBeNull(),
+    );
+    expect(editor).toHaveAttribute("contenteditable", "true");
+    expect(publicRead).not.toHaveBeenCalled();
+  },
+);
 
 it.each([false, true])(
   "工作记录明确拒绝后保留原草稿或当前的新草稿（新草稿 %s）",

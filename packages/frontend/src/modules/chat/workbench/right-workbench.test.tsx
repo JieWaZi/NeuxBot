@@ -85,7 +85,9 @@ function Harness({
     <QueryClientProvider client={queryClient}>
       <WorkbenchProvider>
         <State />
-        {withMarkdownReferences ? <MarkdownReferences /> : null}
+        {withMarkdownReferences ? (
+          <MarkdownReferences workbenchVisible={overrides.visible ?? true} />
+        ) : null}
         <RightWorkbench
           scopeKey={scopeKey}
           parentBusy={false}
@@ -118,7 +120,11 @@ function mount(overrides: Parameters<typeof Harness>[0] = {}) {
   return render(<Harness {...overrides} />);
 }
 
-function MarkdownReferences() {
+function MarkdownReferences({
+  workbenchVisible = true,
+}: {
+  workbenchVisible?: boolean;
+}) {
   const binding = useChatWorkspaceBindings({
     activeChatId: "chat-1",
     fileSource: "project",
@@ -126,7 +132,7 @@ function MarkdownReferences() {
     updateViewState: () => {},
     workspaceDirectory: "/workspace",
     workspaceFiles: [],
-    workspacePanelOpen: true,
+    workspacePanelOpen: workbenchVisible,
     workspaceScopeKey: scopeKey,
   });
   return (
@@ -239,6 +245,65 @@ afterEach(() => {
 });
 
 describe("右侧工作台顶栏", () => {
+  it("生成文件只在可见的会话文件页读取和观察，切到浏览器立即释放", async () => {
+    restoreChatFilesPage();
+    const user = userEvent.setup();
+    const queryClient = new QueryClient();
+    const reads: AbortSignal[] = [];
+    const watches: AbortSignal[] = [];
+    const list = vi
+      .spyOn(platform, "listChatWorkspaceFiles")
+      .mockImplementation(async (_chatId, _root, signal) => {
+        if (signal) reads.push(signal);
+        return new Promise(() => {});
+      });
+    const capability = vi
+      .spyOn(platform, "hasPlatformService")
+      .mockImplementation((service) => service === "workspace");
+    const scope = vi
+      .spyOn(platform, "openWorkspaceResourceScope")
+      .mockResolvedValue({ id: "scope", root: "/workspace" });
+    const watch = vi
+      .spyOn(platform, "observeWorkspaceResource")
+      .mockImplementation(async (_scopeId, _path, _onChange, signal) => {
+        if (signal) watches.push(signal);
+        return async () => {};
+      });
+    const harness = (visible: boolean) => (
+      <Harness
+        queryClient={queryClient}
+        visible={visible}
+        withMarkdownReferences
+      />
+    );
+    try {
+      const view = render(harness(false));
+      expect(list).not.toHaveBeenCalled();
+      expect(watch).not.toHaveBeenCalled();
+      view.rerender(harness(true));
+      await waitFor(() => {
+        expect(reads).toHaveLength(1);
+        expect(watches).toHaveLength(1);
+      });
+      await user.click(screen.getByRole("tab", { name: "Second" }));
+      expect(reads[0]?.aborted).toBe(true);
+      expect(watches[0]?.aborted).toBe(true);
+      expect(
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: ["chat-workspace-files", "chat-1", "/workspace"] })
+          ?.getObserversCount(),
+      ).toBe(0);
+      await user.click(screen.getByRole("tab", { name: "会话文件" }));
+      await waitFor(() => {
+        expect(reads).toHaveLength(2);
+        expect(watches).toHaveLength(2);
+      });
+    } finally {
+      for (const spy of [list, capability, scope, watch]) spy.mockRestore();
+    }
+  });
+
   it("禁用侧聊时工作台菜单和空白浏览器页都没有侧聊入口", async () => {
     const user = userEvent.setup();
     mount({ allowSideChat: false });
@@ -344,6 +409,7 @@ describe("右侧工作台顶栏", () => {
       );
       await user.click(screen.getByRole("button", { name: "添加工作台标签" }));
       await user.click(screen.getByRole("menuitem", { name: "差异" }));
+      await act(async () => vi.dynamicImportSettled());
       await user.click(
         await screen.findByRole("button", { name: "Diff 来源" }),
       );

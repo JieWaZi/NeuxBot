@@ -1531,6 +1531,12 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				threadID = fmt.Sprintf("main-fixture-thread-%d", os.Getpid())
 			}
 			respond(map[string]any{"thread": map[string]any{"id": threadID, "ephemeral": params.Ephemeral}, "model": "fixture-model"})
+		case "thread/compact/start":
+			respond(map[string]any{})
+			ordinal++
+			turnID := fmt.Sprintf("main-fixture-compact-%d-%d", os.Getpid(), ordinal)
+			emit("turn/started", map[string]any{"threadId": threadID, "turn": map[string]any{"id": turnID, "status": "inProgress"}})
+			emit("turn/completed", map[string]any{"threadId": threadID, "turn": map[string]any{"id": turnID, "status": "completed"}})
 		case "turn/start":
 			if path := os.Getenv("NEUX_MAIN_RECOVERY_STARTS"); path != "" && !router {
 				file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
@@ -1574,6 +1580,43 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				_ = json.Unmarshal(routerInput["content"], &routerContent)
 			}
 			switch {
+			case !router && strings.Contains(body, constants.ConversationDispatchInputContextName) &&
+				(strings.Contains(body, "Collect fixture evidence.") || strings.Contains(body, "请收集样例证据。") || strings.Contains(body, "サンプルの資料を集めてください。")):
+				paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+				if err != nil || len(paths) != 1 {
+					os.Exit(3)
+				}
+				t.Setenv(constants.AgentCLIContextEnvironment, paths[0])
+				if cli.Execute(t.Context(), []string{"conversations", "work", "dispatch", "--request-id", "evidence", "--content", "Inspect the fixture evidence."},
+					cli.IO{Out: os.Stderr, Err: os.Stderr}) != 0 {
+					os.Exit(3)
+				}
+			case !router && strings.Contains(body, fixturePartnerInvitation) && strings.Contains(body, constants.ConversationPublicReplyContextName):
+				paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+				if err != nil || len(paths) != 1 {
+					os.Exit(3)
+				}
+				t.Setenv(constants.AgentCLIContextEnvironment, paths[0])
+				if cli.Execute(t.Context(), []string{"conversations", "work", "dispatch", "--request-id", "invited-worker", "--content", fixturePartnerHandoff}, cli.IO{Out: os.Stderr, Err: os.Stderr}) != 0 {
+					os.Exit(3)
+				}
+			case !router && strings.Contains(body, fixturePartnerBrief) && !strings.Contains(body, "reports_returned"):
+				if strings.Contains(body, constants.ConversationPublicReplyContextName) || strings.Contains(body, "Invited public reply") {
+					os.Exit(3)
+				}
+				if cli.Execute(t.Context(), []string{"work", "tickets", "report", "--request-id", "guest-completion", "--kind", "completed", "--content", fixturePartnerGreeting}, cli.IO{Out: os.Stderr, Err: os.Stderr}) != 0 {
+					os.Exit(3)
+				}
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": fixturePartnerGreeting})
+			case !router && os.Getenv("NEUX_PERSONAL_DELEGATION_FIXTURE") == "1" && strings.Contains(body, "reports_returned"):
+				_, content := delegatedFixtureReport(t.Context(), call.Params, "completed")
+				if content != fixturePartnerGreeting || cli.Execute(t.Context(), []string{"work", "tickets", "report", "--request-id", "coordinator-completion", "--kind", "completed", "--content", fixtureCoordinatorReply}, cli.IO{Out: os.Stderr, Err: os.Stderr}) != 0 {
+					os.Exit(3)
+				}
+			case !router && strings.Contains(body, fixturePartnerHandoff):
+				if cli.Execute(t.Context(), []string{"work", "tickets", "delegate", "--request-id", "delegate-partner", "--subject-type", "waker", "--subject-id", "fixture-c", "--content", fixturePartnerBrief}, cli.IO{Out: os.Stderr, Err: os.Stderr}) != 0 {
+					os.Exit(3)
+				}
 			case routerEphemeral && (strings.Contains(body, "fixture direct plan") || strings.Contains(body, "fixture Worker ")):
 				item(map[string]any{"id": turnID + "-plan", "type": "agentMessage", "phase": "final_answer", "text": fixtureDirectPlan})
 			case routerEphemeral && strings.Contains(body, "fixture default renewal first"):
@@ -1602,7 +1645,6 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				waitCombinedFixture(t, "finish-answer")
 			case !router && strings.Contains(body, "fixture feedback missing") && !strings.Contains(body, " - original assignment"):
 				item(map[string]any{"id": turnID + "-private", "type": "agentMessage", "phase": "commentary", "text": "private progress trace"})
-				waitCombinedFixture(t, "dispatch-missing")
 				root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE")
 				paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
 				if err != nil || len(paths) != 1 {
@@ -1637,18 +1679,24 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				}
 				item(map[string]any{"id": turnID + "-route", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"dispatch","scope":"directory","continuePrevious":true}`})
 			case !router && strings.Contains(body, "fixture combined publication"):
-				io := cli.IO{Out: os.Stderr, Err: os.Stderr}
-				if cli.Execute(t.Context(), []string{"conversations", "messages", "post", "--request-id", "progress", "--progress-only", "--content", "I will verify the release checks."}, io) != 0 {
+				root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE")
+				if !strings.Contains(body, constants.ConversationPublicReplyContextName) || !strings.Contains(body, capability.PublicConversationReplyGuidance) {
+					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte("missing the public reply instructions"), 0600)
 					os.Exit(3)
 				}
+				post := func(id, content string, extra ...string) {
+					var output strings.Builder
+					args := append([]string{"conversations", "messages", "post", "--request-id", id, "--content", content}, extra...)
+					if cli.Execute(t.Context(), args, cli.IO{Out: &output, Err: &output}) != 0 {
+						_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte(output.String()), 0600)
+						os.Exit(3)
+					}
+				}
+				post("progress", "I will verify the release checks.", "--progress-only")
 				waitCombinedFixture(t, "publish-first")
-				if cli.Execute(t.Context(), []string{"conversations", "messages", "post", "--request-id", "build", "--content", "Build artifacts verified."}, io) != 0 {
-					os.Exit(3)
-				}
+				post("build", "Build artifacts verified.")
 				waitCombinedFixture(t, "publish-second")
-				if cli.Execute(t.Context(), []string{"conversations", "messages", "post", "--request-id", "rollback", "--content", "Rollback procedure verified."}, io) != 0 {
-					os.Exit(3)
-				}
+				post("rollback", "Rollback procedure verified.")
 				waitCombinedFixture(t, "finish-publication")
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Rollback procedure verified."})
 			case !router && strings.Contains(body, "fixture combined dispatch"):
@@ -2019,7 +2067,7 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 			emit("turn/completed", turn("completed"))
 		case "turn/steer":
 			if steerTurnID == "" || !strings.Contains(string(call.Params), `"expectedTurnId":"`+steerTurnID+`"`) ||
-				!strings.Contains(string(call.Params), "fixture steer identity") {
+				!strings.Contains(string(call.Params), "fixture steer identity") || !strings.Contains(string(call.Params), capability.PublicConversationReplyGuidance) {
 				os.Exit(3)
 			}
 			if strings.Contains(string(call.Params), "fixture steer identity rejected") {
@@ -2125,7 +2173,14 @@ func delegatedFixtureReport(ctx context.Context, raw json.RawMessage, status str
 		}
 		reference := references[0]
 		id := reference["reportId"]
-		if id == "" || reference["status"] != status || len(reference) != 3 {
+		fieldCount := 3
+		if publication := reference["publicMessageId"]; publication != "" {
+			if publication != id {
+				return "", ""
+			}
+			fieldCount++
+		}
+		if id == "" || reference["status"] != status || len(reference) != fieldCount {
 			return "", ""
 		}
 		var out strings.Builder

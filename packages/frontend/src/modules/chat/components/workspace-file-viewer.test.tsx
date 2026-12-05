@@ -838,6 +838,67 @@ describe("WorkspaceFileViewer", () => {
   });
 });
 
+it("授权位图在隐藏时释放预览地址，在恢复时复用已读取字节", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const metadata = {
+    relativePath: "image.png",
+    size: 3,
+    version: "image-1",
+    modifiedAt: 1,
+    mediaType: "image/png",
+  };
+  scoped.read.mockClear();
+  scoped.stat.mockResolvedValueOnce(metadata);
+  scoped.read.mockResolvedValueOnce({
+    ...metadata,
+    bytes: new Uint8Array([255, 0, 1]),
+  });
+  const createObjectURL = vi
+    .fn()
+    .mockReturnValueOnce("blob:image-one")
+    .mockReturnValueOnce("blob:image-two");
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    },
+  );
+  function tree(visible: boolean) {
+    return (
+      <QueryClientProvider client={client}>
+        <ContentVisibility value={visible}>
+          <WorkspaceFileViewer
+            rootPath="/tmp/bot"
+            path="image.png"
+            scopeChatId="chat-1"
+          />
+        </ContentVisibility>
+      </QueryClientProvider>
+    );
+  }
+  const view = render(tree(true));
+  try {
+    const image = await screen.findByRole("img", { name: "image.png" });
+    expect(image).toHaveAttribute("src", "blob:image-one");
+    view.rerender(tree(false));
+    expect(image).not.toHaveAttribute("src");
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:image-one");
+    view.rerender(tree(true));
+    expect(image).toHaveAttribute("src", "blob:image-two");
+    expect(scoped.read).toHaveBeenCalledTimes(1);
+    view.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(revokeObjectURL).toHaveBeenLastCalledWith("blob:image-two");
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("保活工作区把自身与上层可见资格传给媒体，切换pane不重建内容", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },

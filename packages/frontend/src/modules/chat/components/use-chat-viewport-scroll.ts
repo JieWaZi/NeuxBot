@@ -7,9 +7,10 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { firstChatBlockBelow } from "./chat-viewport-geometry";
 
 type AnchorIdentity = {
-  attribute: "data-chat-node-id" | "data-message-id";
+  attribute: "data-chat-node-id" | "data-message-id" | "data-chat-source-link";
   id: string;
   offset: number;
 };
@@ -18,9 +19,18 @@ type ReadingAnchor = {
   offset: number;
   identities: readonly AnchorIdentity[];
 };
+type ChatViewportPosition = {
+  following: boolean;
+  identities: readonly AnchorIdentity[];
+  top: number;
+};
+type SourceLinkPosition = {
+  historyKey: string;
+  position: ChatViewportPosition;
+};
 export type ChatViewportPositions = Map<
   string,
-  { following: boolean; identities: readonly AnchorIdentity[]; top: number }
+  ChatViewportPosition & { sourceLink?: SourceLinkPosition }
 >;
 export const ChatViewportPositionContext = createContext<
   ChatViewportPositions | undefined
@@ -33,6 +43,7 @@ export function useChatViewportScroll({
   revision,
   enabled = true,
   followInitially = true,
+  sourceLinkHistoryKey,
   isHistoryAnchoring,
   onProgrammaticScroll,
   onFollowRevision,
@@ -43,12 +54,16 @@ export function useChatViewportScroll({
   revision: unknown;
   enabled?: boolean;
   followInitially?: boolean;
+  sourceLinkHistoryKey?: string;
   isHistoryAnchoring?: () => boolean;
   onProgrammaticScroll?: (top: number) => void;
   onFollowRevision?: (distance: number) => void;
   onUserScroll?: () => void;
 }) {
-  const refresh = useRef<(() => number | undefined) | undefined>(undefined);
+  const refresh = useRef<
+    ((revision: unknown) => number | undefined) | undefined
+  >(undefined);
+  const getRevision = useEffectEvent(() => revision);
   const notifyFollowRevision = useEffectEvent((distance: number) => {
     onFollowRevision?.(distance);
   });
@@ -60,13 +75,23 @@ export function useChatViewportScroll({
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!enabled || !element) return;
-    const previous = followInitially ? positions.get(scope) : undefined;
+    const saved = positions.get(scope);
+    const previous =
+      saved?.sourceLink && saved.sourceLink.historyKey === sourceLinkHistoryKey
+        ? saved.sourceLink.position
+        : followInitially
+          ? saved
+          : undefined;
     let following = previous?.following ?? followInitially;
     let anchor: ReadingAnchor | undefined;
+    let sourceLink: SourceLinkPosition | undefined;
     let restore = previous;
-    let latestTop = previous?.top ?? element.scrollTop;
+    let latestTop = previous?.top ?? (following ? 0 : element.scrollTop);
     // 重新启用时，定位的原生滚动事件可能还未送达。
-    let programmaticTop = followInitially ? undefined : element.scrollTop;
+    let programmaticTop = followInitially ? undefined : latestTop;
+    // 首次贴底在浏览器完成布局后的视区通知中执行，避免切换时同步测量消息树。
+    let awaitingFirstLayout = following;
+    let lastRevision = getRevision();
     const remember = (target: HTMLElement, viewportTop: number) => {
       const identities: AnchorIdentity[] = [];
       for (const attribute of [
@@ -89,13 +114,13 @@ export function useChatViewportScroll({
         identities,
       };
     };
-    const capture = () => {
+    const capture = (height: number) => {
       const box = element.getBoundingClientRect();
       const pointTargets =
         typeof document.elementsFromPoint === "function"
           ? document.elementsFromPoint(
               box.left + Math.min(24, box.width / 2),
-              box.top + Math.min(12, element.clientHeight / 2),
+              box.top + Math.min(12, height / 2),
             )
           : [];
       for (const candidate of pointTargets) {
@@ -109,19 +134,7 @@ export function useChatViewportScroll({
         }
       }
       // 无命中检测的宿主只二分顶层消息；单条消息内最多检查64个元素。
-      const column =
-        element.querySelector("[data-chat-message-column]") ?? element;
-      const messages = column.children;
-      let low = 0,
-        high = messages.length;
-      while (low < high) {
-        const middle = Math.floor((low + high) / 2);
-        const message = messages.item(middle);
-        if (message && message.getBoundingClientRect().bottom <= box.top)
-          low = middle + 1;
-        else high = middle;
-      }
-      const message = messages.item(low);
+      const message = firstChatBlockBelow(element, box.top);
       if (!(message instanceof HTMLElement)) {
         anchor = undefined;
         return;
@@ -133,7 +146,7 @@ export function useChatViewportScroll({
         const visible =
           bounds.height > 0 &&
           bounds.bottom > box.top &&
-          bounds.top < box.top + element.clientHeight;
+          bounds.top < box.top + height;
         if (
           visible &&
           cursor instanceof HTMLElement &&
@@ -155,8 +168,11 @@ export function useChatViewportScroll({
     };
     const scroll = (top: number) => {
       const before = element.scrollTop;
-      if (Math.abs(top - before) > 0.5)
-        element.scrollTo({ top, behavior: "instant" });
+      if (Math.abs(top - before) <= 0.5) {
+        latestTop = before;
+        return 0;
+      }
+      element.scrollTo({ top, behavior: "instant" });
       latestTop = element.scrollTop;
       const distance = latestTop - before;
       if (distance !== 0) {
@@ -166,10 +182,13 @@ export function useChatViewportScroll({
       return distance;
     };
     const update = () => {
-      if (document.hidden || element.clientHeight <= 0) return;
+      if (document.hidden) return;
+      const height = element.clientHeight;
+      if (height <= 0) return;
+      awaitingFirstLayout = false;
       if (following) {
         restore = undefined;
-        return scroll(Math.max(0, element.scrollHeight - element.clientHeight));
+        return scroll(Math.max(0, element.scrollHeight - height));
       }
       // 翻页请求由既有历史锚点负责一次补偿，避免两个滚动所有者重复移动。
       if (isHistoryAnchoring?.()) return;
@@ -185,9 +204,9 @@ export function useChatViewportScroll({
         const position = restore;
         // 只在重新进入或原节点消失时按稳定身份查找，常规增量直接复用已测量的节点。
         for (const { attribute, id, offset } of position.identities) {
-          const restored = Array.from(
-            element.querySelectorAll<HTMLElement>(`[${attribute}]`),
-          ).find((candidate) => candidate.getAttribute(attribute) === id);
+          const restored = element.querySelector<HTMLElement>(
+            `[${attribute}="${CSS.escape(id)}"]`,
+          );
           if (restored) {
             anchor = {
               element: restored,
@@ -214,25 +233,63 @@ export function useChatViewportScroll({
         if (Math.abs(delta) > 0.5) scroll(element.scrollTop + delta);
         return;
       }
-      capture();
+      capture(height);
     };
     const onScroll = () => {
+      if (awaitingFirstLayout) return;
       if (restore && element.scrollHeight <= element.clientHeight) return;
+      const top = element.scrollTop;
       if (
         programmaticTop !== undefined &&
-        Math.abs(element.scrollTop - programmaticTop) < 1
+        Math.abs(top - programmaticTop) < 1
       ) {
         programmaticTop = undefined;
         return;
       }
       programmaticTop = undefined;
       restore = undefined;
-      if (element.scrollTop !== latestTop) notifyUserScroll();
-      latestTop = element.scrollTop;
-      following =
-        element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
+      if (top !== latestTop) notifyUserScroll();
+      if (sourceLink && sourceLink.position.top !== top) sourceLink = undefined;
+      latestTop = top;
+      const height = element.clientHeight;
+      following = element.scrollHeight - latestTop - height <= 24;
       if (following) anchor = undefined;
-      else capture();
+      else capture(height);
+    };
+    const onSourceLinkClick = (event: MouseEvent) => {
+      if (
+        !sourceLinkHistoryKey ||
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        !(event.target instanceof Element)
+      )
+        return;
+      const link = event.target.closest<HTMLAnchorElement>(
+        "a[data-chat-source-link]",
+      );
+      const id = link?.dataset.chatSourceLink;
+      if (!id || !link || !element.contains(link)) return;
+      // 委派链接与消息行是兄弟节点。路由提交前保存实际点中的头像及其视区偏移。
+      sourceLink = {
+        historyKey: sourceLinkHistoryKey,
+        position: {
+          following: false,
+          identities: [
+            {
+              attribute: "data-chat-source-link",
+              id,
+              offset:
+                link.getBoundingClientRect().top -
+                element.getBoundingClientRect().top,
+            },
+          ],
+          top: element.scrollTop,
+        },
+      };
     };
     const observer = new ResizeObserver(update);
     const observe = () => {
@@ -245,20 +302,27 @@ export function useChatViewportScroll({
         observer.disconnect();
       } else {
         observe();
-        update();
+        if (!awaitingFirstLayout) update();
       }
     };
-    refresh.current = update;
+    refresh.current = (nextRevision) => {
+      if (Object.is(lastRevision, nextRevision)) return;
+      lastRevision = nextRevision;
+      if (!awaitingFirstLayout) return update();
+    };
     element.addEventListener("scroll", onScroll, { passive: true });
+    if (sourceLinkHistoryKey)
+      element.addEventListener("click", onSourceLinkClick, true);
     document.addEventListener("visibilitychange", visibility);
     observe();
-    update();
+    if (!awaitingFirstLayout) update();
     return () => {
       positions.delete(scope);
       positions.set(scope, {
         following,
         identities: anchor?.identities ?? restore?.identities ?? [],
         top: latestTop,
+        sourceLink,
       });
       if (positions.size > 10) {
         const oldest = positions.keys().next().value;
@@ -267,6 +331,8 @@ export function useChatViewportScroll({
       refresh.current = undefined;
       observer.disconnect();
       element.removeEventListener("scroll", onScroll);
+      if (sourceLinkHistoryKey)
+        element.removeEventListener("click", onSourceLinkClick, true);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [
@@ -274,11 +340,12 @@ export function useChatViewportScroll({
     scope,
     enabled,
     followInitially,
+    sourceLinkHistoryKey,
     isHistoryAnchoring,
     onProgrammaticScroll,
     positions,
   ]);
   useLayoutEffect(() => {
-    notifyFollowRevision(refresh.current?.() ?? 0);
+    notifyFollowRevision(refresh.current?.(revision) ?? 0);
   }, [revision]);
 }

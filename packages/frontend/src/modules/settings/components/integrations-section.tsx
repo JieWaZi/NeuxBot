@@ -1,8 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
 import { Plug, Webhook } from "lucide-react";
 import { lazy, Suspense, type ReactNode } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
-import { integrationServiceOptions } from "@/shared/api/integration-service";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
@@ -16,6 +14,10 @@ import {
   type IntegrationTab,
 } from "../settings-navigation";
 import { useIntegrationCopy } from "../use-integration-copy";
+import {
+  useIntegrationService,
+  type IntegrationServiceRead,
+} from "../api/integration-queries";
 const APIIntegrationSection = lazy(() =>
   import("./api-integration-section").then((module) => ({
     default: module.APIIntegrationSection,
@@ -36,18 +38,19 @@ import {
 function PublishedService({
   tab,
   detail,
+  service,
   onOpen,
   onBack,
   onOpenAPI,
 }: {
   tab: "api" | "mcp";
   detail: boolean;
+  service: IntegrationServiceRead;
   onOpen: () => void;
   onBack: () => void;
   onOpenAPI: () => void;
 }) {
   const t = useIntegrationCopy();
-  const service = useQuery(integrationServiceOptions());
   const title = tab === "api" ? t("service") : t("mcp.service");
   const Icon = tab === "api" ? Webhook : Plug;
   const visual = (
@@ -112,9 +115,9 @@ function PublishedService({
         }
       >
         {tab === "api" ? (
-          <APIIntegrationSection />
+          <APIIntegrationSection service={service} />
         ) : (
-          <MCPIntegrationSection onOpenAPI={onOpenAPI} />
+          <MCPIntegrationSection service={service} onOpenAPI={onOpenAPI} />
         )}
       </Suspense>
     </SettingsContentShell>
@@ -158,11 +161,63 @@ function PublishedService({
   );
 }
 
+function PublishedServices({
+  detail,
+  imContent,
+  onOpen,
+  onBack,
+}: {
+  detail?: "api" | "mcp";
+  imContent?: ReactNode;
+  onOpen: (value: IntegrationTab) => void;
+  onBack: () => void;
+}) {
+  const service = useIntegrationService();
+  const openAPI = () => onOpen("api");
+  if (detail)
+    return (
+      <PublishedService
+        tab={detail}
+        detail
+        service={service}
+        onOpen={() => onOpen(detail)}
+        onBack={onBack}
+        onOpenAPI={openAPI}
+      />
+    );
+  return (
+    <>
+      <SettingsGroup title="IM">{imContent}</SettingsGroup>
+      <SettingsGroup title="API">
+        <PublishedService
+          tab="api"
+          detail={false}
+          service={service}
+          onOpen={openAPI}
+          onBack={onBack}
+          onOpenAPI={openAPI}
+        />
+      </SettingsGroup>
+      <SettingsGroup title="MCP">
+        <PublishedService
+          tab="mcp"
+          detail={false}
+          service={service}
+          onOpen={() => onOpen("mcp")}
+          onBack={onBack}
+          onOpenAPI={openAPI}
+        />
+      </SettingsGroup>
+    </>
+  );
+}
+
 export function IntegrationsSection({ imContent }: { imContent?: ReactNode }) {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const tab = integrationTabOf(location.pathname, params);
-  const serviceDetail = params.get("detail") === "service" && tab !== "im";
+  const serviceDetail =
+    params.get("detail") === "service" && tab !== "im" ? tab : undefined;
   const platform = params.get("platform");
   const platformKnown =
     platform && ["weixin", "feishu", "wecom"].includes(platform);
@@ -180,43 +235,18 @@ export function IntegrationsSection({ imContent }: { imContent?: ReactNode }) {
     setParams(next);
   }
   return (
-    <>
-      <SettingsContentShell showHeader={false}>
-        {serviceDetail ? (
-          <PublishedService
-            key={tab}
-            tab={tab}
-            detail
-            onOpen={() => open(tab)}
-            onBack={overview}
-            onOpenAPI={() => open("api")}
-          />
-        ) : imDetail ? (
-          imContent
-        ) : (
-          <>
-            <SettingsGroup title="IM">{imContent}</SettingsGroup>
-            <SettingsGroup title="API">
-              <PublishedService
-                tab="api"
-                detail={false}
-                onOpen={() => open("api")}
-                onBack={overview}
-                onOpenAPI={() => open("api")}
-              />
-            </SettingsGroup>
-            <SettingsGroup title="MCP">
-              <PublishedService
-                tab="mcp"
-                detail={false}
-                onOpen={() => open("mcp")}
-                onBack={overview}
-                onOpenAPI={() => open("api")}
-              />
-            </SettingsGroup>
-          </>
-        )}
-      </SettingsContentShell>
-    </>
+    <SettingsContentShell showHeader={false}>
+      {imDetail ? (
+        imContent
+      ) : (
+        <PublishedServices
+          key={serviceDetail ?? "overview"}
+          detail={serviceDetail}
+          imContent={imContent}
+          onOpen={open}
+          onBack={overview}
+        />
+      )}
+    </SettingsContentShell>
   );
 }

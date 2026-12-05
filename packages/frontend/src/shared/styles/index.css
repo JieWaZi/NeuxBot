@@ -412,7 +412,7 @@
   padding-inline-end: 0;
   padding-block-end: 0;
 }
-.app-window-shell[data-workflow-canvas-shell] .app-workspace-frame::before {
+.app-window-shell[data-workflow-canvas-shell] .app-workspace-surface {
   display: none;
 }
 .app-window-shell[data-workflow-canvas-shell] .app-scene-body-clip {
@@ -421,12 +421,6 @@
 
 .app-module-rail {
   padding-block: calc(var(--shell-titlebar-height) + 4px) 12px;
-}
-/* 动画中的宽度同时驱动两列布局、标题栏和透明窗口底板。 */
-@property --shell-sidebar-body-width {
-  syntax: "<length>";
-  inherits: true;
-  initial-value: 0px;
 }
 .app-workspace-frame {
   --shell-window-edge: 4px;
@@ -438,7 +432,7 @@
   padding-inline-end: calc(var(--shell-window-edge) + 1px);
   padding-block-end: calc(var(--shell-window-edge) + 1px);
 }
-.app-workspace-frame::before {
+.app-workspace-surface {
   position: absolute;
   z-index: -1;
   inset: calc(var(--shell-titlebar-height) - 1px) var(--shell-window-edge)
@@ -447,10 +441,21 @@
   border-radius: var(--radius-xl);
   background: var(--surface-scene);
   pointer-events: none;
-  content: "";
 }
 .app-context-sidebar {
   position: relative;
+}
+.app-sidebar-body {
+  position: absolute;
+  z-index: 1;
+  inset-block: var(--shell-sidebar-header-height) 0;
+  inset-inline-start: 0;
+  inline-size: calc(var(--shell-context-width) + 1px);
+}
+.app-workspace-frame:not([data-sidebar-animating])
+  .app-sidebar-body[aria-hidden="true"] {
+  inline-size: 0;
+  visibility: hidden;
 }
 .app-sidebar-body::after {
   position: absolute;
@@ -489,12 +494,25 @@
 }
 .app-content-header {
   margin-inline-start: max(
-    0px,
     calc(
       var(--shell-sidebar-toolbar-min-width) + 1px -
-        var(--shell-sidebar-body-width)
-    )
+        var(--shell-sidebar-layout-width)
+    ),
+    calc(var(--shell-sidebar-body-width) - var(--shell-sidebar-layout-width))
   );
+}
+/* 顶栏小范围的开合尺寸变化不参与正文网格排版。 */
+.app-workspace-frame[data-sidebar-animating] .app-sidebar-topbar,
+.app-workspace-frame[data-sidebar-animating] .app-content-header {
+  position: absolute;
+  inset-block-start: 0;
+  block-size: var(--shell-sidebar-header-height);
+}
+.app-workspace-frame[data-sidebar-animating] .app-sidebar-topbar {
+  inset-inline-start: 0;
+}
+.app-workspace-frame[data-sidebar-animating] .app-content-header {
+  inset-inline: 0;
 }
 .app-workspace-frame .app-sidebar-topbar::after {
   position: absolute;

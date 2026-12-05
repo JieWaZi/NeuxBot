@@ -159,14 +159,18 @@ describe("incremental streaming rendering", () => {
     live.unmount();
   });
 
-  it("settles into the full math-enabled render after streaming", () => {
+  it("settles into the full math-enabled render after streaming", async () => {
     const doc = "Value $E = mc^2$ inline.\n\nSecond.\n\nThird.\n\nFourth.";
     const live = render(<MarkdownText text={doc} streaming />);
     expect(live.container.querySelector(".katex")).toBeNull();
     live.rerender(<MarkdownText text={doc} />);
     const settled = render(<MarkdownText text={doc} />);
-    expect(live.container.innerHTML).toBe(settled.container.innerHTML);
-    expect(live.container.querySelector(".katex")).not.toBeNull();
+    await waitFor(() =>
+      expect(live.container.querySelector(".katex")).not.toBeNull(),
+    );
+    await waitFor(() =>
+      expect(live.container.innerHTML).toBe(settled.container.innerHTML),
+    );
     live.unmount();
     settled.unmount();
   });

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -132,11 +133,21 @@ export function useWakerNavigationGroups(
   }, [retryImport]);
 
   // 投影只覆盖本次拖放，推送和刷新仍可对账其他伙伴的实际位置。
-  const snapshot =
-    pendingPlacement && groupsQuery.data
-      ? previewPlacement(groupsQuery.data, pendingPlacement)
-      : groupsQuery.data;
+  const snapshot = useMemo(
+    () =>
+      pendingPlacement && groupsQuery.data
+        ? previewPlacement(groupsQuery.data, pendingPlacement)
+        : groupsQuery.data,
+    [groupsQuery.data, pendingPlacement],
+  );
   const groups = snapshot?.groups ?? emptyGroups;
+  const wakerOrder = useMemo(
+    () => [
+      ...(snapshot?.ungroupedWakerIds ?? []),
+      ...groups.flatMap((group) => group.wakerIds),
+    ],
+    [snapshot?.ungroupedWakerIds, groups],
+  );
   const canMove =
     Boolean(groupsQuery.data) &&
     !hasLegacyNavigation &&
@@ -168,10 +179,7 @@ export function useWakerNavigationGroups(
     migrationResolved: !hasLegacyNavigation,
     retryImport: hasLegacyNavigation && importFailed ? retryImport : undefined,
     groups,
-    wakerOrder: [
-      ...(snapshot?.ungroupedWakerIds ?? []),
-      ...groups.flatMap((group) => group.wakerIds),
-    ],
+    wakerOrder,
     refresh,
     move(wakerId: string, name: string) {
       return submitPlacement(() =>

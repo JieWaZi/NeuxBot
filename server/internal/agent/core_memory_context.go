@@ -8,8 +8,10 @@ import (
 	native "github.com/JieWaZi/acp-go/pkg/agentclient"
 )
 
-// CoreMemoryContext carries one complete version of a partner's selected memories.
+// CoreMemoryContext carries one complete version of an owner's selected memories.
 type CoreMemoryContext struct {
+	// Owner distinguishes snapshots with the same revision in different scopes.
+	Owner string
 	// Revision identifies a distinct durable snapshot without belonging to static settings.
 	Revision uint64
 	// JSON contains the bounded, serialized reference data.
@@ -19,6 +21,8 @@ type CoreMemoryContext struct {
 type coreMemoryDelivery struct {
 	// session is the exact native history address that received this revision.
 	session NativeSessionKey
+	// owner is the memory scope that supplied the delivered snapshot.
+	owner string
 	// revision is the last snapshot confirmed on that history.
 	revision uint64
 }
@@ -35,7 +39,7 @@ func (t *Turn) promptRequest() (AgentPromptRequest, *CoreMemoryContext) {
 	t.lifecycle.mu.Lock()
 	delivered := t.thread.coreMemory
 	t.lifecycle.mu.Unlock()
-	if delivered.session == t.binding.Session && delivered.revision == snapshot.Revision {
+	if delivered.session == t.binding.Session && delivered.owner == snapshot.Owner && delivered.revision == snapshot.Revision {
 		return prompt, nil
 	}
 	var document struct {
@@ -68,6 +72,6 @@ func (t *Turn) confirmCoreMemory(snapshot CoreMemoryContext, result TurnResult) 
 		return
 	}
 	t.lifecycle.mu.Lock()
-	t.thread.coreMemory = coreMemoryDelivery{session: t.binding.Session, revision: snapshot.Revision}
+	t.thread.coreMemory = coreMemoryDelivery{session: t.binding.Session, owner: snapshot.Owner, revision: snapshot.Revision}
 	t.lifecycle.mu.Unlock()
 }

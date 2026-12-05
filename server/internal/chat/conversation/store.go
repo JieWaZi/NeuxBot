@@ -581,6 +581,7 @@ func validHandoff(h *agent.NativeHandoff) bool {
 	}
 	if len(h.History) > constants.RuntimeHistoryMaximumTurns ||
 		(h.Summary != nil && !validNativeKey(*h.Summary)) ||
+		(h.CompactionSource != nil && (!validNativeSession(*h.CompactionSource) || h.Summary != nil)) ||
 		(h.Claim != nil && (!validID(h.Claim.HostInvocationID) || !validID(h.Claim.AdapterInputID))) {
 		return false
 	}
@@ -589,5 +590,5 @@ func validHandoff(h *agent.NativeHandoff) bool {
 			return false
 		}
 	}
-	return len(h.History) > 0 || h.Summary != nil
+	return len(h.History) > 0 || h.Summary != nil || h.CompactionSource != nil
 }

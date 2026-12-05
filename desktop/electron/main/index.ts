@@ -7,6 +7,7 @@ import {
   dialog,
   powerMonitor,
   powerSaveBlocker,
+  screen,
 } from "electron";
 import { execFile } from "node:child_process";
 import path from "node:path";
@@ -87,11 +88,12 @@ async function createWindow(): Promise<BrowserWindow> {
   if (!windowAppearance)
     throw new Error("Window appearance is not initialized");
   const transparent = windowAppearance.get().transparent;
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
   const current = new BrowserWindow({
     ...windowAppearanceOptions(transparent),
     title: "NeuxBot",
-    width: 1280,
-    height: 820,
+    width: Math.min(1440, workArea.width),
+    height: Math.min(900, workArea.height),
     minWidth: 900,
     minHeight: 600,
     show: false,

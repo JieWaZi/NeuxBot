@@ -27,6 +27,7 @@ const EmbeddedChat = lazy(async () => ({
 const inFlightForks = new Map<string, Promise<string>>();
 
 type SideChatWorkbenchViewProps = {
+  active?: boolean;
   parentBusy: boolean;
   tab: WorkbenchTab;
   onChatCreated: (chatId: string) => void;
@@ -44,6 +45,7 @@ export function SideChatWorkbenchView(props: SideChatWorkbenchViewProps) {
 }
 
 function IdleSideChatWorkbenchView({
+  active = true,
   tab,
   onChatCreated,
 }: SideChatWorkbenchViewProps) {
@@ -53,7 +55,8 @@ function IdleSideChatWorkbenchView({
   const targets = useInfiniteQuery({
     ...chatMessagesInfiniteOptions(tab.parentChatId ?? ""),
     refetchOnMount: "always",
-    enabled: Boolean(tab.parentChatId && !tab.chatId),
+    enabled: active && Boolean(tab.parentChatId && !tab.chatId),
+    subscribed: active && !tab.chatId,
   });
   const fork = useMutation(forkChatMutation());
   const candidates = messageForkTargets(
@@ -113,10 +116,10 @@ function IdleSideChatWorkbenchView({
   }, [fork, onChatCreated, t, tab.createRequestId, tab.parentChatId, target]);
 
   useEffect(() => {
-    if (tab.chatId || !target || started.current) return;
+    if (!active || tab.chatId || !target || started.current) return;
     started.current = true;
     void start();
-  }, [start, tab.chatId, target]);
+  }, [active, start, tab.chatId, target]);
 
   if (tab.chatId) {
     return (
@@ -128,6 +131,7 @@ function IdleSideChatWorkbenchView({
         }
       >
         <EmbeddedChat
+          active={active}
           chatId={tab.chatId}
           embedded
           presentationScopeKey={tab.id}

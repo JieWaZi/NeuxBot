@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import type { ComponentProps, ReactNode } from "react";
 import type { GithubComJieWaZiNeuxBotServerApisKnowledgeWikiIndexGroup as IndexGroup } from "@/shared/api/generated/types.gen";
 import type { StaticMarkdown } from "@/shared/ui/static-markdown";
@@ -6,7 +6,12 @@ import { KnowledgeWikiContentLoading } from "./knowledge-loading";
 import { KnowledgeReadFeedback } from "./knowledge-read-feedback";
 import type { ResourceRef } from "./knowledge-transfer";
 import { KnowledgeWikiIndexContent } from "./knowledge-wiki-index";
-import { wikiPageOptions, wikiPagesOptions } from "./knowledge-wiki-queries";
+import {
+  wikiPageOptions,
+  wikiPagesOptions,
+  type WikiPage,
+  type WikiPageEntry,
+} from "./knowledge-wiki-queries";
 
 /** 公开远端协议未提供结构化索引；仅用同库完整分页目录和索引正文组装阅读视图。 */
 export function KnowledgeWikiRemoteIndex({
@@ -15,24 +20,34 @@ export function KnowledgeWikiRemoteIndex({
   onLink,
   remarkPlugins,
   actions,
+  directory,
+  indexPage,
 }: {
   resource: ResourceRef;
   active: boolean;
   onLink: (slug: string) => void;
   remarkPlugins: ComponentProps<typeof StaticMarkdown>["remarkPlugins"];
   actions?: ReactNode;
+  directory?: UseQueryResult<WikiPageEntry[]>;
+  indexPage?: UseQueryResult<WikiPage>;
 }) {
-  const pages = useQuery({
+  const readDirectory = active && !directory;
+  const localDirectory = useQuery({
     ...wikiPagesOptions(resource),
-    enabled: active,
+    enabled: readDirectory,
+    subscribed: readDirectory,
     refetchOnMount: false,
   });
+  const pages = directory ?? localDirectory;
   const index = pages.data?.find((entry) => entry.pageType === "index");
-  const page = useQuery({
+  const readPage = active && Boolean(index?.id) && !indexPage;
+  const localPage = useQuery({
     ...wikiPageOptions(resource, index?.id ?? "", index?.slug),
-    enabled: active && Boolean(index?.id),
+    enabled: readPage,
+    subscribed: readPage,
     refetchOnMount: false,
   });
+  const page = indexPage ?? localPage;
   const error = pages.error || page.error;
   const pending = pages.isPending || (Boolean(index?.id) && page.isPending);
   const hasData = Boolean(pages.data && (!index?.id || page.data));

@@ -2,6 +2,7 @@ package work_tickets
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx/pkg/conf"
 	"github.com/shrewx/ginx/pkg/dbhelper"
+	"gorm.io/gorm"
 )
 
 type activityExecutionReader struct {
@@ -70,6 +72,74 @@ func readActivity(t *testing.T, query ListWorkTicketActivity) []workTicketActivi
 		t.Fatal(err)
 	}
 	return result.([]workTicketActivity)
+}
+
+func TestActivitySharesOriginAndPermissionReadsAcrossDelegations(t *testing.T) {
+	setupActivityTest(t)
+	db := global.DB
+	for _, record := range []any{
+		&[]models.Waker{{ID: "lead", Name: "Lead"}, {ID: "member", Name: "Member"}},
+		&models.Channel{ID: "team", Name: "Team", LeadWakerID: "lead"},
+		&models.ChannelMember{ChannelID: "team", WakerID: "member"},
+		&[]models.MainConversation{
+			{ID: "origin", SubjectType: "team", SubjectID: "team"},
+			{ID: "receiver", SubjectType: "waker", SubjectID: "member"},
+		},
+		&models.WorkTicket{
+			ID: "root", OriginKind: constants.WorkTicketOriginMain, OriginID: "origin",
+			OwnerKind: "team", OwnerID: "team", OwnerWakerID: "lead", Status: constants.WorkTicketStatusCompleted,
+		},
+	} {
+		if err := db.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const count = 24
+	chats := make([]models.Chat, 0, count)
+	sources := make([]models.MainConversationWork, 0, count)
+	tickets := make([]models.WorkTicket, 0, count)
+	for i := range count {
+		id := fmt.Sprintf("delegation-%02d", i)
+		chats = append(chats, models.Chat{ID: id, WakerID: "member", HiddenFromWakerHistory: true})
+		sources = append(sources, models.MainConversationWork{WorkChatID: id, ConversationID: "receiver", WakerID: "member", ScopeKey: id})
+		tickets = append(tickets, models.WorkTicket{
+			ID: id, ParentTicketID: "root", OriginKind: constants.WorkTicketOriginMain, OriginID: "receiver",
+			OwnerKind: "waker", OwnerID: "member", OwnerWakerID: "member", WorkChatID: id,
+			DelegatorWakerID: "lead", Status: constants.WorkTicketStatusCompleted,
+		})
+	}
+	for _, records := range []any{&chats, &sources, &tickets} {
+		if err := db.Create(records).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	queries := 0
+	const name = "test:work_ticket_activity_queries"
+	if err := db.Callback().Query().After("gorm:query").Register(name, func(*gorm.DB) { queries++ }); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(name) })
+	rows := readActivity(t, ListWorkTicketActivity{SubjectType: "team", SubjectID: "team"})
+	if len(rows) != count+1 {
+		t.Fatalf("expected the root and %d branches, got %d rows", count, len(rows))
+	}
+	for _, row := range rows {
+		if row.ParentTicketID != "" && (row.WorkChatID != row.TicketID || row.SenderWakerID != "lead" || row.WorkSubjectID != "member") {
+			t.Fatalf("delegated source or attribution changed: %+v", row)
+		}
+	}
+	if queries > 4*count+16 {
+		t.Fatalf("%d delegates used %d queries, expected at most %d", count, queries, 4*count+16)
+	}
+	t.Logf("%d delegates used %d queries", count, queries)
+	if err := db.Where("channel_id = ? AND waker_id = ?", "team", "member").Delete(&models.ChannelMember{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range readActivity(t, ListWorkTicketActivity{SubjectType: "team", SubjectID: "team"}) {
+		if row.ParentTicketID != "" && row.WorkChatID != "" {
+			t.Fatalf("revoked team member still exposes a work source: %+v", row)
+		}
+	}
 }
 
 func TestActivityDelegationTextFollowsWorkSourceAuthorization(t *testing.T) {

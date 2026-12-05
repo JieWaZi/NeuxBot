@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -117,6 +123,10 @@ it.each(["", "w1"])(
         </MemoryRouter>
       </QueryClientProvider>,
     );
+    expect(
+      await screen.findByText("阅读并整理资料。", { exact: false }),
+    ).toBeVisible();
+    await act(async () => vi.dynamicImportSettled());
     expect(
       await screen.findByRole("heading", { name: "使用指南" }),
     ).toBeVisible();

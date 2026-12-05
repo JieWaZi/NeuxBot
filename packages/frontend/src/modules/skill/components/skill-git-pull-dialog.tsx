@@ -82,7 +82,8 @@ export function SkillGitPullDialog({
             {t("common:cancel")}
           </Button>
           <Button
-            disabled={!valid || pending}
+            disabled={!valid}
+            loading={pending}
             onClick={() => onPull(version, notes, () => setOpen(false))}
           >
             {pending ? t("detail.pulling") : t("detail.pullUpdate")}

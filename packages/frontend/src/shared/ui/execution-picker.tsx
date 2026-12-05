@@ -1,5 +1,5 @@
 import { ChevronDown, CircleAlert, RotateCw, Zap } from "lucide-react";
-import { useId, useState, type ReactElement } from "react";
+import { useId, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 
 import type {
@@ -37,6 +37,7 @@ import {
 } from "@/shared/ui/tooltip";
 
 const inheritEffort = "__default";
+const emptyModels: Model[] = [];
 const tokenCount = new Intl.NumberFormat("en", { notation: "compact" });
 const effortLabels = {
   none: "none",
@@ -145,12 +146,167 @@ type Props = {
   onContextWindow?: (contextWindow: string) => void;
 };
 
-/** 浏览目录时保留当前配置，选中模型后一次提交执行选择。 */
-export function ExecutionPicker(props: Props) {
+function ExecutionModelDirectory({
+  provider,
+  models,
+  search,
+  modelId,
+  defaultModel,
+  selectedContextSize,
+  account,
+  inherited,
+  disabled,
+  pending,
+  catalogIssue,
+  runtimeAvailable,
+  effortName,
+  selectModel,
+}: {
+  provider: string;
+  models: Model[];
+  search: string;
+  modelId: string;
+  defaultModel?: string;
+  selectedContextSize?: number;
+  account?: Account;
+  inherited?: boolean;
+  disabled: boolean;
+  pending?: boolean;
+  catalogIssue?: ExecutionSelectionState["catalogIssue"];
+  runtimeAvailable: boolean;
+  effortName: (value: string, name?: string) => string;
+  selectModel: (id: string) => void;
+}) {
   const { t, i18n } = useTranslation(["chat", "common", "aiAccounts"]);
   const creditMultiplier = new Intl.NumberFormat(i18n.resolvedLanguage, {
     maximumFractionDigits: 4,
   });
+  const groups = useMemo(
+    () => modelGroups(models, provider, search),
+    [models, provider, search],
+  );
+  return (
+    <>
+      <RadioGroup
+        aria-label={t("chat:modelPicker.chooseModel")}
+        value={modelId}
+        className="gap-0"
+        onValueChange={selectModel}
+      >
+        {groups.map(({ id, label, rows }) => (
+          <div key={id} role="group" aria-label={label || undefined}>
+            {label ? (
+              <div className="text-content-secondary type-ui px-2 pt-2 pb-1">
+                {label}
+              </div>
+            ) : null}
+            {rows.map(({ model, free }) => {
+              const encoded = cursorSettings(provider, model);
+              const size =
+                (model.id === modelId && selectedContextSize) ||
+                model.contextWindowTokens ||
+                account?.modelContextSizes?.[model.id ?? ""];
+              const context =
+                size && size > 0 ? tokenCount.format(size) : encoded?.context;
+              const maximum = model.maxContextWindowTokens;
+              const contextLabel =
+                maximum && maximum !== size
+                  ? [context, tokenCount.format(maximum)]
+                      .filter(Boolean)
+                      .join(" / ")
+                  : context;
+              const effort = model.reasoningOptions?.length
+                ? model.defaultReasoning
+                : encoded?.effort;
+              const nativeEffortName = model.reasoningOptions?.find(
+                (option) => option.id === effort,
+              )?.name;
+              const detail = [
+                contextLabel,
+                effort &&
+                  effort !== "default" &&
+                  effortName(effort, nativeEffortName),
+                encoded?.fast && t("common:executionSelection.fast"),
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const name = model.name || model.id;
+              const creditLabel =
+                model.creditMultiplier != null
+                  ? t("chat:modelPicker.creditMultiplier", {
+                      value: creditMultiplier.format(model.creditMultiplier),
+                    })
+                  : undefined;
+              return (
+                <RadioGroupOption
+                  key={model.id}
+                  value={model.id ?? ""}
+                  aria-label={name}
+                  aria-description={creditLabel}
+                  leadingIndicator
+                  title={
+                    maximum
+                      ? t("chat:modelPicker.maximumContext", {
+                          size: tokenCount.format(maximum),
+                        })
+                      : undefined
+                  }
+                  disabled={disabled}
+                  onClick={
+                    inherited && model.id === modelId && model.id
+                      ? () => selectModel(model.id ?? "")
+                      : undefined
+                  }
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="min-w-0 flex-1 truncate">{name}</span>
+                    {detail ? (
+                      <span className="text-content-secondary type-caption max-w-1/2 shrink-0 truncate">
+                        {detail}
+                      </span>
+                    ) : null}
+                    {free ? (
+                      <span className="bg-muted text-content-secondary type-caption shrink-0 rounded-full px-1.5">
+                        {t("chat:modelPicker.free")}
+                      </span>
+                    ) : null}
+                    {model.id === defaultModel ? (
+                      <span className="text-content-secondary type-caption shrink-0">
+                        {t("chat:modelPicker.defaultReasoning")}
+                      </span>
+                    ) : null}
+                    {creditLabel ? (
+                      <span className="text-content-secondary type-caption shrink-0 tabular-nums">
+                        {creditLabel}
+                      </span>
+                    ) : null}
+                  </span>
+                </RadioGroupOption>
+              );
+            })}
+          </div>
+        ))}
+      </RadioGroup>
+      {pending || catalogIssue || !models.length || !groups.length ? (
+        <div className="text-content-secondary type-ui px-2 py-2" role="status">
+          {pending
+            ? t("common:executionSelection.loading")
+            : !runtimeAvailable
+              ? t("chat:runtimeUnavailable")
+              : catalogIssue
+                ? t(`common:executionSelection.${catalogIssue}`)
+                : models.length
+                  ? t("aiAccounts:noMatchingModels")
+                  : t("aiAccounts:noModelsSelected")}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** 浏览目录时保留当前配置，选中模型后一次提交执行选择。 */
+export function ExecutionPicker(props: Props) {
+  const { t } = useTranslation(["chat", "common", "aiAccounts"]);
   const [open, setOpen] = useState(false);
   const visible = open && !props.disabled;
   if (open && props.disabled) setOpen(false);
@@ -193,14 +349,21 @@ export function ExecutionPicker(props: Props) {
     value: { runtimeId: runtime?.id, accountId },
     enabled: visible && browsing,
   });
-  const models = !runtime ? [] : browsing ? directory.models : props.models;
+  const models = !runtime
+    ? emptyModels
+    : browsing
+      ? directory.models
+      : props.models;
   const defaultModel =
     (browsing ? directory.defaultModel : props.defaultModel) ||
     (accountId === (runtime?.defaultAccountId || "system")
       ? runtime?.defaultModel
       : account?.defaultModel);
   const modelId = !runtime || browsing ? "" : props.modelId;
-  const selected = models.find((model) => model.id === modelId);
+  const selected = useMemo(
+    () => models.find((model) => model.id === modelId),
+    [models, modelId],
+  );
   const reasoningOptions = browsing
     ? []
     : (props.reasoningOptions ?? []).flatMap(({ id, name }) =>
@@ -267,7 +430,6 @@ export function ExecutionPicker(props: Props) {
     (item) =>
       item.id === props.accountId && item.runtimeId === props.runtime?.id,
   );
-  const groups = modelGroups(models, provider, search);
   const chooseModel = t("chat:modelPicker.chooseModel");
   const runtimeName = runtimeDisplayName(runtime);
   const refreshLabel = t("aiAccounts:refreshModels");
@@ -562,136 +724,25 @@ export function ExecutionPicker(props: Props) {
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2"
               aria-busy={pending || undefined}
             >
-              <RadioGroup
-                aria-label={chooseModel}
-                value={modelId}
-                className="gap-0"
-                onValueChange={selectModel}
-              >
-                {groups.map(({ id, label, rows }) => (
-                  <div key={id} role="group" aria-label={label || undefined}>
-                    {label ? (
-                      <div className="text-content-secondary type-ui px-2 pt-2 pb-1">
-                        {label}
-                      </div>
-                    ) : null}
-                    {rows.map(({ model, free }) => {
-                      const encoded = cursorSettings(provider, model);
-                      const size =
-                        (model.id === modelId &&
-                          contextWindows.find(
-                            ({ id }) => id === props.contextWindow,
-                          )?.tokens) ||
-                        model.contextWindowTokens ||
-                        account?.modelContextSizes?.[model.id ?? ""];
-                      const context =
-                        size && size > 0
-                          ? tokenCount.format(size)
-                          : encoded?.context;
-                      const maximum = model.maxContextWindowTokens;
-                      const contextLabel =
-                        maximum && maximum !== size
-                          ? [context, tokenCount.format(maximum)]
-                              .filter(Boolean)
-                              .join(" / ")
-                          : context;
-                      const effort = model.reasoningOptions?.length
-                        ? model.defaultReasoning
-                        : encoded?.effort;
-                      const nativeEffortName = model.reasoningOptions?.find(
-                        (option) => option.id === effort,
-                      )?.name;
-                      const detail = [
-                        contextLabel,
-                        effort &&
-                          effort !== "default" &&
-                          effortName(effort, nativeEffortName),
-                        encoded?.fast && t("common:executionSelection.fast"),
-                      ]
-                        .filter(Boolean)
-                        .join(" · ");
-                      const name = model.name || model.id;
-                      const creditLabel =
-                        model.creditMultiplier != null
-                          ? t("chat:modelPicker.creditMultiplier", {
-                              value: creditMultiplier.format(
-                                model.creditMultiplier,
-                              ),
-                            })
-                          : undefined;
-                      return (
-                        <RadioGroupOption
-                          key={model.id}
-                          value={model.id ?? ""}
-                          aria-label={name}
-                          aria-description={creditLabel}
-                          leadingIndicator
-                          title={
-                            maximum
-                              ? t("chat:modelPicker.maximumContext", {
-                                  size: tokenCount.format(maximum),
-                                })
-                              : undefined
-                          }
-                          disabled={modelsDisabled}
-                          onClick={
-                            props.field?.inherited &&
-                            model.id === modelId &&
-                            model.id
-                              ? () => selectModel(model.id ?? "")
-                              : undefined
-                          }
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="min-w-0 flex-1 truncate">
-                              {name}
-                            </span>
-                            {detail ? (
-                              <span className="text-content-secondary type-caption max-w-1/2 shrink-0 truncate">
-                                {detail}
-                              </span>
-                            ) : null}
-                            {free ? (
-                              <span className="bg-muted text-content-secondary type-caption shrink-0 rounded-full px-1.5">
-                                {t("chat:modelPicker.free")}
-                              </span>
-                            ) : null}
-                            {model.id === defaultModel ? (
-                              <span className="text-content-secondary type-caption shrink-0">
-                                {t("chat:modelPicker.defaultReasoning")}
-                              </span>
-                            ) : null}
-                            {creditLabel ? (
-                              <span className="text-content-secondary type-caption shrink-0 tabular-nums">
-                                {creditLabel}
-                              </span>
-                            ) : null}
-                          </span>
-                        </RadioGroupOption>
-                      );
-                    })}
-                  </div>
-                ))}
-              </RadioGroup>
-              {pending ||
-              inlineCatalogIssue ||
-              !models.length ||
-              !groups.length ? (
-                <div
-                  className="text-content-secondary type-ui px-2 py-2"
-                  role="status"
-                >
-                  {pending
-                    ? t("common:executionSelection.loading")
-                    : !runtime
-                      ? t("chat:runtimeUnavailable")
-                      : inlineCatalogIssue
-                        ? t(`common:executionSelection.${inlineCatalogIssue}`)
-                        : models.length
-                          ? t("aiAccounts:noMatchingModels")
-                          : t("aiAccounts:noModelsSelected")}
-                </div>
-              ) : null}
+              <ExecutionModelDirectory
+                provider={provider}
+                models={models}
+                search={search}
+                modelId={modelId}
+                defaultModel={defaultModel}
+                selectedContextSize={
+                  contextWindows.find(({ id }) => id === props.contextWindow)
+                    ?.tokens
+                }
+                account={account}
+                inherited={props.field?.inherited}
+                disabled={modelsDisabled}
+                pending={pending}
+                catalogIssue={inlineCatalogIssue}
+                runtimeAvailable={Boolean(runtime)}
+                effortName={effortName}
+                selectModel={selectModel}
+              />
             </div>
             {showReasoning || showContextWindow || props.field?.reset ? (
               <div className="border-border-default flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-t px-3 py-2">

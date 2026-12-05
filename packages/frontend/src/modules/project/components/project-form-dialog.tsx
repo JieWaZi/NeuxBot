@@ -41,6 +41,7 @@ type ProjectFormProps = Pick<Props, "onSaved" | "project"> & {
   onClose: () => void;
   submitLabel?: string;
   selectionWakerId?: string;
+  selectionTeamId?: string;
 };
 
 export function ProjectFormDialog({ open, onOpenChange, ...props }: Props) {
@@ -58,6 +59,7 @@ function ProjectForm({
   pane = false,
   project,
   selectionWakerId,
+  selectionTeamId,
   submitLabel,
 }: ProjectFormProps & { pane?: boolean }) {
   const { t } = useTranslation("project");
@@ -175,7 +177,11 @@ function ProjectForm({
         });
       } else {
         const created = await create.mutateAsync(
-          selectionWakerId ? { body, query: { selectionWakerId } } : { body },
+          selectionTeamId
+            ? { body, query: { selectionTeamId } }
+            : selectionWakerId
+              ? { body, query: { selectionWakerId } }
+              : { body },
         );
         savedProjectId = created.projectId ?? "";
       }

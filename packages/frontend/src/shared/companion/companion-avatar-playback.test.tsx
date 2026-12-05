@@ -7,6 +7,7 @@ import { SHAPE_BY_ID } from "@neuxbot/bloub/skins";
 import { CompanionAvatar } from "./companion-avatar";
 import { defaultCompanionAvatar } from "./appearance";
 import { avatarExpressionById } from "./avatar-expressions";
+import { subscribeAvatarFrames } from "./avatar-frames";
 
 vi.mock("./prepared-appearance", async () => {
   const { companionAppearance } = await import("./appearance");
@@ -22,6 +23,7 @@ vi.mock("./prepared-appearance", async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function frames(hz = 60) {
@@ -56,6 +58,98 @@ function eyes(container: HTMLElement) {
     eye.getAttribute("transform"),
   ]);
 }
+
+it("两个头像共用浏览器帧，单独离屏时只暂停自己的绘制", () => {
+  const clock = frames();
+  const setIntersection = new Map<Element, (isIntersecting: boolean) => void>();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      private target?: Element;
+
+      constructor(
+        private readonly onChange: (
+          entries: { isIntersecting: boolean }[],
+        ) => void,
+      ) {}
+
+      observe(target: Element) {
+        this.target = target;
+        setIntersection.set(target, (isIntersecting) =>
+          this.onChange([{ isIntersecting }]),
+        );
+      }
+
+      disconnect() {
+        if (this.target) setIntersection.delete(this.target);
+      }
+    },
+  );
+  const view = render(
+    <>
+      <div data-testid="first-avatar">
+        <CompanionAvatar avatar={defaultCompanionAvatar} preview />
+      </div>
+      <div data-testid="second-avatar">
+        <CompanionAvatar avatar={defaultCompanionAvatar} preview />
+      </div>
+    </>,
+  );
+  const first = view.getByTestId("first-avatar");
+  const second = view.getByTestId("second-avatar");
+  const show = (avatar: HTMLElement, visible: boolean) => {
+    const host = avatar.firstElementChild;
+    const update = host && setIntersection.get(host);
+    if (!update) throw new Error("缺少头像的可见性观察");
+    act(() => update(visible));
+  };
+  show(first, true);
+  show(second, true);
+  expect(clock.pending.size).toBe(1);
+  const firstPose = eyes(first);
+  const secondPose = eyes(second);
+  clock.advance(100);
+  expect(window.requestAnimationFrame).toHaveBeenCalledTimes(7);
+  expect(eyes(first)).not.toEqual(firstPose);
+  expect(eyes(second)).not.toEqual(secondPose);
+
+  show(first, false);
+  const pausedPose = eyes(first);
+  const runningPose = eyes(second);
+  clock.advance(200);
+  expect(clock.pending.size).toBe(1);
+  expect(eyes(first)).toEqual(pausedPose);
+  expect(eyes(second)).not.toEqual(runningPose);
+
+  show(first, true);
+  expect(eyes(first)).toEqual(pausedPose);
+  clock.advance(100);
+  expect(eyes(first)).not.toEqual(pausedPose);
+  show(second, false);
+  expect(clock.pending.size).toBe(1);
+  view.unmount();
+  expect(clock.pending.size).toBe(0);
+});
+
+it("同一回调在帧内取消后重新订阅，从下一帧绘制一次", () => {
+  const clock = frames();
+  const draw = vi.fn();
+  const stopFirst = subscribeAvatarFrames(() => {
+    stopSecond();
+    stopSecond = subscribeAvatarFrames(draw);
+    stopFirst();
+  });
+  let stopSecond = subscribeAvatarFrames(draw);
+
+  clock.advance(17);
+  expect(draw).not.toHaveBeenCalled();
+  expect(clock.pending.size).toBe(1);
+  clock.advance(17);
+  expect(draw).toHaveBeenCalledTimes(1);
+
+  stopSecond();
+  expect(clock.pending.size).toBe(0);
+});
 
 it.each([60, 75, 90, 120])(
   "%sHz 的连续预览稳定采样30fps，不丢弃时间余量",

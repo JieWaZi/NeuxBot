@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -78,6 +84,29 @@ describe("WakerShowcaseDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
     expect(onStartChat).toHaveBeenCalledExactlyOnceWith("waker-1");
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("退出途中开启减少动态时，跳过被取消的动画并完成关闭", async () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => media);
+    const onOpenChange = vi.fn();
+    renderDialog(
+      <WakerShowcaseDialog
+        open
+        waker={{ id: "waker-1", name: "林可" }}
+        onOpenChange={onOpenChange}
+      />,
+    );
+    await screen.findByText("1 个技能 · 2 个连接器");
+    const card = screen.getByRole("article");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(card).toHaveAttribute("data-phase", "closing");
+    act(() => {
+      media.matches = true;
+      media.dispatchEvent(new Event("change"));
+    });
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+    expect(card).toHaveAttribute("data-phase", "closed");
   });
 
   it("详情位于新建会话前，打开当前伙伴详情并关闭卡片", async () => {

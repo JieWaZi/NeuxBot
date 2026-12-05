@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   StreamingHighlightSession,
   grammarForHint,
+  highlightCodeBody,
   highlightLines,
   patchGoGrammar,
   highlightToHtml,
@@ -107,5 +108,17 @@ describe("流式代码高亮", () => {
     expect(spans?.[1]).toHaveLength(1);
     expect(spans?.[0]?.length).toBeGreaterThan(1);
     expect(spans?.[2]?.length).toBeGreaterThan(1);
+  });
+
+  it("完成围栏仅生成转义后的代码节点并使用同一主题 Token", async () => {
+    const code =
+      'const literal = "<img src=x onerror=alert(1)>"\nreturn literal';
+    const html = await highlightCodeBody(code, "ts");
+    const pre = document.createElement("pre");
+    pre.innerHTML = html ?? "";
+    expect(pre.querySelector("img")).toBeNull();
+    expect(pre.querySelector("code")?.textContent).toBe(code);
+    expect(pre.querySelectorAll(".line")).toHaveLength(2);
+    expect(html).toContain("var(--editor-syntax-");
   });
 });

@@ -499,7 +499,7 @@ export function WorkflowRunView({
               {t("cancel")}
             </Button>
             <Button
-              disabled={stop.isPending}
+              loading={stop.isPending}
               onClick={() =>
                 void stop
                   .mutateAsync({ path: { id, runId } })

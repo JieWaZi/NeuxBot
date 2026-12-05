@@ -10,7 +10,8 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useState } from "react";
+import { use, useState } from "react";
+import { ChatRightPanelHost } from "./chat-right-panel-host";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import "@/shared/i18n";
@@ -26,7 +27,11 @@ import {
   useSceneWorkspace,
   WorkspaceProvider,
 } from "@/shared/workspace/workspace-context";
-import { WorkbenchProvider, useWorkbench } from "../workbench/workbench-store";
+import {
+  WorkbenchProvider,
+  useWorkbench,
+  workbenchDefaultWidth,
+} from "../workbench/workbench-store";
 import { workbenchDocumentBuffers } from "../workbench/document-buffers";
 import { conversationKeyOf } from "../model/conversation-identity";
 import type { WorkspaceFile } from "@/shared/workspace/types";
@@ -113,6 +118,7 @@ function Harness({
   onOpenFile,
   allowTerminal = true,
   settings = false,
+  history = false,
 }: {
   variant?: "partner" | "team";
   isRunning?: boolean;
@@ -121,12 +127,13 @@ function Harness({
   onOpenFile?: ChatWorkspaceAdapter["thread"]["onOpenFile"];
   allowTerminal?: boolean;
   settings?: boolean;
+  history?: boolean;
 }) {
   const scopeKey = requestedScopeKey ?? `${variant}:surface`;
   const workspace = useSceneWorkspace(scopeKey);
   const workbench = useWorkbench(scopeKey);
   const [panel, setPanel] = useState<ChatRightPanel | undefined>(
-    settings ? undefined : "workspace",
+    settings || history ? undefined : "workspace",
   );
   const adapter: ChatWorkspaceAdapter = {
     identity: {
@@ -224,6 +231,7 @@ function Harness({
       <ChatWorkspaceSurface
         activeRightPanel={panel}
         adapter={adapter}
+        chatHistory={history ? <div>历史会话内容</div> : undefined}
         settingsTab={
           settings
             ? {
@@ -272,6 +280,19 @@ function renderHarness(props: Parameters<typeof Harness>[0] = {}) {
 }
 
 describe("ChatWorkspaceSurface right workbench", () => {
+  it("工作台在首次打开前保持未挂载，并把键盘焦点交给惰性加载的历史页签", async () => {
+    const user = userEvent.setup();
+    renderHarness({ history: true });
+    expect(document.querySelector("[data-right-workbench]")).toBeNull();
+    const launcher = screen.getByRole("button", { name: "查看历史会话" });
+    launcher.focus();
+    await user.keyboard("{Enter}");
+    await act(() => vi.dynamicImportSettled());
+    const tab = await screen.findByRole("tab", { name: "会话列表" });
+    expect(screen.getByText("历史会话内容")).toBeVisible();
+    expect(tab).toHaveFocus();
+  });
+
   beforeEach(() => {
     localStorage.clear();
     Object.assign(lifecycle, {
@@ -282,65 +303,73 @@ describe("ChatWorkspaceSurface right workbench", () => {
     });
   });
 
-  it.each([900, 430])("容器宽度 %spx 时，设置沿用右侧工作台的布局", (width) => {
-    const measure = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockReturnValue(new DOMRect(0, 0, width, 800));
-    try {
-      renderHarness({ settings: true });
-      fireEvent.click(screen.getByRole("button", { name: "展开伙伴设置" }));
-      const host = screen.getByTestId("chat-right-panel-host");
-      const layout = screen.getByTestId("chat-page-layout");
-      const chat = screen.getByTestId("contract-chat-thread");
-      expect(host).toContainElement(screen.getByText("伙伴设置内容"));
-      expect(host).toHaveAttribute("aria-hidden", "false");
-      expect(layout).toHaveAttribute("data-workbench-side", "right");
-      const fullView = screen.getByRole("button", { name: "完整视图" });
-      const dismiss = screen.getByRole("button", { name: "收起伙伴设置" });
-      expect(dismiss.closest("[data-workbench-chrome]")).toBe(
-        fullView.closest("[data-workbench-chrome]"),
-      );
-      expect(fullView.nextElementSibling).toBe(dismiss);
-      expect(screen.queryByRole("button", { name: "展开伙伴设置" })).toBeNull();
-      if (width === 900) {
-        expect(host).toHaveClass("shrink-0");
-        expect(layout.style.getPropertyValue("--chat-right-panel-width")).toBe(
-          "320px",
+  it.each([900, 430])(
+    "容器宽度 %spx 时，设置沿用右侧工作台的布局",
+    async (width) => {
+      const measure = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockReturnValue(new DOMRect(0, 0, width, 800));
+      try {
+        renderHarness({ settings: true });
+        const layout = screen.getByTestId("chat-page-layout");
+        expect(measure.mock.contexts).not.toContain(layout);
+        fireEvent.click(screen.getByRole("button", { name: "展开伙伴设置" }));
+        const host = screen.getByTestId("chat-right-panel-host");
+        expect(measure.mock.contexts).toContain(layout);
+        const chat = screen.getByTestId("contract-chat-thread");
+        expect(host).toContainElement(await screen.findByText("伙伴设置内容"));
+        expect(host).toHaveAttribute("aria-hidden", "false");
+        expect(layout).toHaveAttribute("data-workbench-side", "right");
+        const fullView = screen.getByRole("button", { name: "完整视图" });
+        const dismiss = screen.getByRole("button", { name: "收起伙伴设置" });
+        expect(dismiss.closest("[data-workbench-chrome]")).toBe(
+          fullView.closest("[data-workbench-chrome]"),
         );
-        expect(chat.closest("[inert]")).toBeNull();
-      } else {
-        expect(host).toHaveClass("absolute", "right-0");
-        expect(host).toContainElement(
-          screen.getByRole("button", { name: "关闭工作台" }),
-        );
-        expect(chat.closest("[inert]")).toBe(
-          chat.closest("[data-workspace-detail-split]"),
-        );
+        expect(fullView.nextElementSibling).toBe(dismiss);
         expect(
-          host.querySelector('[class*="--window-solid-surface-panel"]'),
-        ).not.toBeNull();
-        fireEvent.click(screen.getByRole("button", { name: "显示工作台" }));
-        expect(host).toHaveClass("absolute", "right-0");
+          screen.queryByRole("button", { name: "展开伙伴设置" }),
+        ).toBeNull();
+        if (width === 900) {
+          expect(host).toHaveClass("shrink-0");
+          expect(
+            layout.style.getPropertyValue("--chat-right-panel-width"),
+          ).toBe(`${workbenchDefaultWidth}px`);
+          expect(chat.closest("[inert]")).toBeNull();
+        } else {
+          expect(host).toHaveClass("absolute", "right-0");
+          expect(host).toContainElement(
+            screen.getByRole("button", { name: "关闭工作台" }),
+          );
+          expect(chat.closest("[inert]")).toBe(
+            chat.closest("[data-workspace-detail-split]"),
+          );
+          expect(
+            host.querySelector('[class*="--window-solid-surface-panel"]'),
+          ).not.toBeNull();
+          fireEvent.click(screen.getByRole("button", { name: "显示工作台" }));
+          expect(host).toHaveClass("absolute", "right-0");
+          expect(
+            host.querySelector('[class*="--window-solid-surface-panel"]'),
+          ).not.toBeNull();
+          expect(chat.closest("[inert]")).toBe(
+            chat.closest("[data-workspace-detail-split]"),
+          );
+        }
+        fireEvent.click(fullView);
         expect(
-          host.querySelector('[class*="--window-solid-surface-panel"]'),
-        ).not.toBeNull();
-        expect(chat.closest("[inert]")).toBe(
-          chat.closest("[data-workspace-detail-split]"),
-        );
+          screen.getByRole("button", { name: "退出完整视图" })
+            .nextElementSibling,
+        ).toBe(dismiss);
+        fireEvent.click(dismiss);
+        expect(host).toHaveAttribute("aria-hidden", "true");
+        expect(
+          screen.getByRole("button", { name: "展开伙伴设置" }),
+        ).toHaveFocus();
+      } finally {
+        measure.mockRestore();
       }
-      fireEvent.click(fullView);
-      expect(
-        screen.getByRole("button", { name: "退出完整视图" }).nextElementSibling,
-      ).toBe(dismiss);
-      fireEvent.click(dismiss);
-      expect(host).toHaveAttribute("aria-hidden", "true");
-      expect(
-        screen.getByRole("button", { name: "展开伙伴设置" }),
-      ).toHaveFocus();
-    } finally {
-      measure.mockRestore();
-    }
-  });
+    },
+  );
 
   it("摘要附件预览沿用会话路径，不指定空间目录", async () => {
     const user = userEvent.setup();
@@ -412,7 +441,7 @@ describe("ChatWorkspaceSurface right workbench", () => {
         const divider = screen.getByRole("separator", {
           name: "调整聊天与工作区的宽度",
         });
-        fireEvent.mouseDown(divider, { clientX: 1680 });
+        fireEvent.mouseDown(divider, { clientX: 2000 - workbenchDefaultWidth });
         fireEvent.mouseUp(document, { clientX: 2000 - preferredWidth });
         expect(layout).toHaveStyle(
           `--chat-right-panel-width: ${preferredWidth}px`,
@@ -566,9 +595,13 @@ describe("ChatWorkspaceSurface right workbench", () => {
     expect(screen.getByRole("button", { name: "查看摘要" })).toBeVisible();
   });
 
-  it("工作台保持打开时切换到空 Chat 会创建新标签", async () => {
+  it("切换到空 Chat 时创建新标签并沿用全局宽度", async () => {
     const view = renderHarness({ scopeKey: "chat-one" });
     expect(await screen.findByRole("tab", { name: "新标签页" })).toBeVisible();
+    fireEvent.keyDown(
+      screen.getByRole("separator", { name: "调整聊天与工作区的宽度" }),
+      { key: "ArrowLeft" },
+    );
     view.rerender(
       <QueryClientProvider client={new QueryClient()}>
         <WorkspaceProvider>
@@ -579,6 +612,9 @@ describe("ChatWorkspaceSurface right workbench", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByRole("tab", { name: "新标签页" })).toBeVisible();
+    expect(screen.getByTestId("chat-page-layout")).toHaveStyle(
+      `--chat-right-panel-width: ${workbenchDefaultWidth + 24}px`,
+    );
     const saved = JSON.parse(
       localStorage.getItem("bot.right-workbench.chat-two") ?? "null",
     ) as { state: { tabs: Array<{ kind: string }> } } | null;
@@ -591,6 +627,8 @@ describe("ChatWorkspaceSurface right workbench", () => {
       const user = userEvent.setup();
       renderHarness({ variant, isRunning: true });
       await user.click(screen.getByRole("button", { name: "打开文件" }));
+      const fileTab = await screen.findByRole("tab", { name: "a.txt" });
+      await act(async () => vi.dynamicImportSettled());
       expect(await screen.findByText("文件内容 a.txt")).toBeVisible();
       expect(screen.getByTestId("contract-chat-thread")).toBeVisible();
       expect(
@@ -599,10 +637,7 @@ describe("ChatWorkspaceSurface right workbench", () => {
       expect(
         document.querySelector("[data-chat-activity-status]"),
       ).not.toBeInTheDocument();
-      expect(screen.getByRole("tab", { name: "a.txt" })).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
+      expect(fileTab).toHaveAttribute("aria-selected", "true");
     },
   );
 
@@ -762,7 +797,7 @@ describe("ChatWorkspaceSurface right workbench", () => {
     const divider = screen.getByRole("separator", {
       name: "调整聊天与工作区的宽度",
     });
-    fireEvent.mouseDown(divider, { clientX: 1180 });
+    fireEvent.mouseDown(divider, { clientX: 1500 - workbenchDefaultWidth });
     fireEvent.mouseUp(document, { clientX: 500 });
     expect(layout).toHaveStyle("--chat-right-panel-width: 1000px");
     expect(layout).not.toHaveAttribute("data-chat-full-view");
@@ -798,7 +833,7 @@ describe("ChatWorkspaceSurface right workbench", () => {
     expect(screen.queryByText("打开工作台内容")).toBeNull();
   });
 
-  it("拖动右栏边界时取消列宽过渡并同步更新工作台宽度", () => {
+  it("拖动右栏逐帧跟随指针，只在松手后保存一次全局宽度", async () => {
     renderHarness();
     const layout = screen.getByTestId("chat-page-layout");
     Object.defineProperty(layout, "clientWidth", { value: 1280 });
@@ -809,8 +844,36 @@ describe("ChatWorkspaceSurface right workbench", () => {
     expect(screen.getByTestId("chat-right-panel-host")).toHaveClass(
       "transition-none",
     );
-    fireEvent.mouseUp(document, { clientX: 650 });
-    expect(layout).toHaveStyle("--chat-right-panel-width: 470px");
+    const persist = vi.spyOn(Storage.prototype, "setItem");
+    const layoutWrites = () =>
+      persist.mock.calls.filter(([key]) => key === "bot.right-workbench-width")
+        .length;
+    try {
+      for (const clientX of [790, 780, 770, 760, 750]) {
+        fireEvent.mouseMove(document, { clientX });
+        await act(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() => resolve()),
+            ),
+        );
+        expect(layout).toHaveStyle(
+          `--chat-right-panel-width: ${workbenchDefaultWidth + 800 - clientX}px`,
+        );
+      }
+      expect(layoutWrites()).toBe(0);
+      fireEvent.mouseUp(document, { clientX: 650 });
+      expect(layoutWrites()).toBe(1);
+      expect(persist).not.toHaveBeenCalledWith(
+        "bot.right-workbench.partner:surface",
+        expect.anything(),
+      );
+    } finally {
+      persist.mockRestore();
+    }
+    expect(layout).toHaveStyle(
+      `--chat-right-panel-width: ${workbenchDefaultWidth + 150}px`,
+    );
     expect(screen.getByTestId("chat-right-panel-host")).not.toHaveClass(
       "transition-none",
     );
@@ -834,9 +897,11 @@ describe("ChatWorkspaceSurface right workbench", () => {
     const divider = screen.getByRole("separator", {
       name: "调整聊天与工作区的宽度",
     });
-    fireEvent.mouseDown(divider, { clientX: 320 });
-    fireEvent.mouseUp(document, { clientX: 470 });
-    expect(layout).toHaveStyle("--chat-right-panel-width: 470px");
+    fireEvent.mouseDown(divider, { clientX: workbenchDefaultWidth });
+    fireEvent.mouseUp(document, { clientX: workbenchDefaultWidth + 150 });
+    expect(layout).toHaveStyle(
+      `--chat-right-panel-width: ${workbenchDefaultWidth + 150}px`,
+    );
     await user.click(screen.getByRole("button", { name: "交换左右窗格" }));
     expect(layout).toHaveAttribute("data-workbench-side", "right");
     expect(layout).not.toHaveClass("lg:flex-row-reverse");
@@ -1110,14 +1175,15 @@ describe("ChatWorkspaceSurface right workbench", () => {
 
   it("切到其他 Scene 后原生浏览器视图停止展示但保持实例", async () => {
     const user = userEvent.setup();
-    render(
-      <QueryClientProvider client={new QueryClient()}>
+    const client = new QueryClient();
+    const scene = (activeTabId: string) => (
+      <QueryClientProvider client={client}>
         <AppSceneWorkspaceContextProvider
           value={{
             dispatch: () => undefined,
             routeSceneId: "chat:A",
             snapshot: {
-              activeTabId: "chat:B",
+              activeTabId,
               tabs: [
                 { id: "chat:A", kind: "route", label: "A", lastUsed: 0 },
                 { id: "chat:B", kind: "route", label: "B", lastUsed: 0 },
@@ -1132,14 +1198,50 @@ describe("ChatWorkspaceSurface right workbench", () => {
             </WorkbenchProvider>
           </WorkspaceProvider>
         </AppSceneWorkspaceContextProvider>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
+    const view = render(scene("chat:B"));
+    expect(screen.getByTestId("chat-right-panel-host")).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    expect(screen.queryByText("浏览器实例")).not.toBeInTheDocument();
+    view.rerender(scene("chat:A"));
     await user.click(screen.getByRole("button", { name: "打开浏览器" }));
-    expect(screen.getByText("浏览器实例")).toHaveAttribute(
-      "data-active",
-      "false",
-    );
+    const browser = await screen.findByText("浏览器实例");
+    expect(browser).toHaveAttribute("data-active", "true");
+    view.rerender(scene("chat:B"));
+    expect(screen.getByText("浏览器实例")).toBe(browser);
+    expect(browser).toHaveAttribute("data-active", "false");
     expect(lifecycle.browserMounts).toBe(1);
     expect(lifecycle.browserUnmounts).toBe(0);
   });
+});
+
+it("首次打开工作台立即呈现同一个区域，工具模块就绪后原位填充", async () => {
+  let ready!: () => void;
+  const loading = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  function Tool() {
+    use(loading);
+    return <h2>项目目录</h2>;
+  }
+  const view = render(<ChatRightPanelHost workspacePanel={<Tool />} />);
+  expect(screen.queryByRole("region", { name: "工作台" })).toBeNull();
+  await act(async () => {
+    view.rerender(
+      <ChatRightPanelHost activePanel="workspace" workspacePanel={<Tool />} />,
+    );
+  });
+  const pane = screen.getByRole("region", { name: "工作台" });
+  expect(within(pane).getByRole("status")).toBeVisible();
+  await act(async () => {
+    ready();
+    await loading;
+  });
+  expect(
+    await within(pane).findByRole("heading", { name: "项目目录" }),
+  ).toBeVisible();
+  expect(screen.getByRole("region", { name: "工作台" })).toBe(pane);
 });

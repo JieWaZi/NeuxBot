@@ -173,6 +173,8 @@ export type ChatWorkspaceEntry = {
   showSummary?: boolean;
   showFileChanges?: boolean;
   active?: boolean;
+  /** 工作来源先展示正文，开始编辑或恢复草稿时才需要引用目录。 */
+  resourceCatalogRequested?: boolean;
   defaults?: ExecutionSelection;
   scopeKey: string;
   wakerId: string;
@@ -198,6 +200,8 @@ export type ChatWorkspaceEntry = {
     executionFailure?: BotChatMessage;
     view: "main" | "source";
     fixedMember: boolean;
+    projectTeamId?: string;
+    onManageProjects?: () => void;
     independentTeam?: boolean;
   };
   mainContent?: ChatWorkspaceMainContent;
@@ -232,11 +236,14 @@ export type ChatWorkspaceEntry = {
   /** 已有工作来源记录同一运行时和账号的模型选择。 */
   onSourceModelChange?: (model: string) => void;
   onRunningChange?: (running: boolean) => void;
+  /** 工作流在历史切换时保留仍拥有局部编辑或交接状态的聊天。 */
+  onRetentionChange?: (retain: boolean) => void;
   onNewChat?: () => void;
 };
 
 type ChatPageContentProps = {
   chatId?: string;
+  active?: boolean;
   /** 既有入口已解析的草稿身份，不替代落库Chat的真实归属。 */
   resolvedWakerId?: string;
   embedded?: boolean;
@@ -283,6 +290,7 @@ export function ChatPageContent(props: ChatPageContentProps) {
 
 function ChatView({
   chatId,
+  active = true,
   resolvedWakerId,
   embedded = false,
   routeTransitioning = false,
@@ -299,7 +307,7 @@ function ChatView({
   const { t } = useTranslation("chat");
   const routeActive = useRouteSceneActive();
   const sceneActive =
-    routeActive && (boardDraft?.active ?? entry?.active ?? true);
+    routeActive && active && (boardDraft?.active ?? entry?.active ?? true);
   const [searchParams, setSearchParams] = useSearchParams();
   const optimizeProfile =
     !entry &&
@@ -463,9 +471,11 @@ function ChatView({
   const [boardModelPickerOpen, setBoardModelPickerOpen] = useState(false);
   if (boardModelPickerOpen && !sceneActive) setBoardModelPickerOpen(false);
   const composerHost = useChatWorkspaceHost();
-  const readDraftResources = !boardDraft || sceneActive;
+  const resourceCatalogRequested =
+    entry?.resourceCatalogRequested !== false ||
+    Boolean(workflowDrafts.get(workspaceScopeKey)?.document);
   const readExecutionCatalog =
-    !boardDraft || (sceneActive && boardModelPickerOpen);
+    sceneActive && (!boardDraft || boardModelPickerOpen);
   const selectionScopeKey = boardDraft
     ? `${workspaceScopeKey}:partner:${boardDraft.partner?.id ?? ""}`
     : teamWorkspace
@@ -544,26 +554,31 @@ function ChatView({
 
   const wakersQuery = useQuery({
     ...listWakersOptions({ query: { pageNum: 1, pageSize: 100 } }),
-    enabled: !boardDraft,
+    enabled: sceneActive && !boardDraft,
+    subscribed: sceneActive,
   });
   const detailQuery = useQuery({
     ...getChatOptions({
       path: { chatId: activeChatId ?? "pending" },
     }),
     enabled: sceneActive && Boolean(activeChatId),
+    subscribed: sceneActive,
   });
   useChatHistoryVisibility(activeChatId, sceneActive);
   const messagesQuery = useInfiniteQuery({
     ...chatMessagesInfiniteOptions(activeChatId ?? "pending"),
     enabled: sceneActive && Boolean(activeChatId),
+    subscribed: sceneActive,
   });
   const runtimesQuery = useQuery({
     ...listRuntimesOptions(),
-    enabled: readDraftResources,
+    enabled: sceneActive,
+    subscribed: sceneActive,
   });
   const accountsQuery = useQuery({
     ...listAiAccountsOptions(),
     enabled: readExecutionCatalog,
+    subscribed: sceneActive,
   });
   const wakers = wakersQuery.data?.resources ?? [];
   const requestedWaker = searchParams.get("wakerId")?.trim() ?? "";
@@ -574,6 +589,7 @@ function ChatView({
   const teamQuery = useQuery({
     ...getChannelOptions({ path: { channelId: draftTeamId || "pending" } }),
     enabled: sceneActive && Boolean(draftTeamId),
+    subscribed: sceneActive,
   });
   const teamLeadId = teamQuery.data?.channel?.leadWakerId;
   const teamLead = teamQuery.data?.members?.find(
@@ -585,6 +601,7 @@ function ChatView({
       sceneActive &&
       Boolean(teamLeadId) &&
       !wakers.some(({ id }) => id === teamLeadId),
+    subscribed: sceneActive,
   });
   const targetWakerID = boardDraft
     ? (boardDraft.partner?.id ?? "")
@@ -627,21 +644,22 @@ function ChatView({
     activeChatId && ordinaryChatDestination && replyEnabled
       ? { originKind: "chat", originId: activeChatId }
       : undefined;
+  const ticketPages = useMemo(
+    () =>
+      messagesQuery.data?.pages.map((page) =>
+        (page.resources ?? []).flatMap((message) =>
+          message.id && !message.inherited && !message.question
+            ? [message.id]
+            : [],
+        ),
+      ) ?? [],
+    [messagesQuery.data?.pages],
+  );
   const {
     byMessage: workTickets,
     checkedMessages,
     loadError: workTicketLoadError,
-  } = useWorkTickets(
-    ticketOrigin,
-    messagesQuery.data?.pages.map((page) =>
-      (page.resources ?? []).flatMap((message) =>
-        message.id && !message.inherited && !message.question
-          ? [message.id]
-          : [],
-      ),
-    ) ?? [],
-    sceneActive,
-  );
+  } = useWorkTickets(ticketOrigin, ticketPages, sceneActive);
   const ordinaryDraft =
     !activeChatId &&
     (Boolean(conversation && !conversation.fixedMember) ||
@@ -654,11 +672,14 @@ function ChatView({
     : undefined;
   const projectsQuery = useWorkspaceProjects(
     (!conversation || (teamSelectionReady && sceneActive)) &&
-      readDraftResources &&
+      sceneActive &&
       Boolean(selectedWakerID),
+    conversation?.projectTeamId
+      ? { channelId: conversation.projectTeamId }
+      : undefined,
   );
   const pluginsQuery = useInstalledPluginReferences(
-    selectedWakerID,
+    resourceCatalogRequested ? selectedWakerID : undefined,
     sceneActive,
   );
   const enabledPlugins = pluginsQuery.plugins;
@@ -683,11 +704,15 @@ function ChatView({
   });
   const skillsQuery = useQuery({
     ...skillOptions,
-    enabled: readDraftResources && Boolean(selectedWakerID),
+    enabled:
+      sceneActive && resourceCatalogRequested && Boolean(selectedWakerID),
+    subscribed: sceneActive && resourceCatalogRequested,
   });
   const connectorsQuery = useQuery({
     ...connectorOptions,
-    enabled: readDraftResources && Boolean(selectedWakerID),
+    enabled:
+      sceneActive && resourceCatalogRequested && Boolean(selectedWakerID),
+    subscribed: sceneActive && resourceCatalogRequested,
   });
   useQueryEvents({
     topic: "resources",
@@ -697,7 +722,7 @@ function ChatView({
       resource.kind === "skill" || resource.kind === "global",
     queryKeys: [skillOptions.queryKey],
     active: sceneActive,
-    enabled: Boolean(selectedWakerID),
+    enabled: resourceCatalogRequested && Boolean(selectedWakerID),
   });
   useQueryEvents({
     topic: "resources",
@@ -707,13 +732,14 @@ function ChatView({
       resource.kind === "connector" || resource.kind === "global",
     queryKeys: [connectorOptions.queryKey],
     active: sceneActive,
-    enabled: Boolean(selectedWakerID),
+    enabled: resourceCatalogRequested && Boolean(selectedWakerID),
   });
   const recentProjectQuery = useQuery({
     ...getWakerRecentProjectOptions({
       path: { wakerId: selectedWakerID ?? "pending" },
     }),
     enabled: sceneActive && !activeChatId && !entry && Boolean(selectedWakerID),
+    subscribed: sceneActive,
   });
   const recentProjectID = recentProjectQuery.data?.projectId ?? "";
   const projectPage = projectsQuery.projects;
@@ -1111,6 +1137,7 @@ function ChatView({
       !activeChatId &&
       Boolean(exactProjectId) &&
       !projectPage.some((project) => project.id === exactProjectId),
+    subscribed: sceneActive,
   });
   const projects =
     exactProject.data &&
@@ -1629,19 +1656,42 @@ function ChatView({
       Boolean(conversation),
     );
   const scopedComposer = chatRuntime.runtime.thread.composer;
-  const subscribeToRecoveryDraft = useCallback(
-    (listener: () => void) => scopedComposer.subscribe(listener),
-    [scopedComposer],
+  const markRetention = entry?.onRetentionChange;
+  const watchRecoveryDraft =
+    Boolean(conversation) &&
+    chatRuntime.scopedRecovery.some(({ edit }) => edit);
+  const watchComposerDraft = Boolean(markRetention) || watchRecoveryDraft;
+  const subscribeToComposerDraft = useCallback(
+    (listener: () => void) =>
+      watchComposerDraft ? scopedComposer.subscribe(listener) : () => {},
+    [scopedComposer, watchComposerDraft],
   );
-  const recoveryDraftOccupied = useSyncExternalStore(
-    subscribeToRecoveryDraft,
+  const composerDraftOccupied = useSyncExternalStore(
+    subscribeToComposerDraft,
     () => {
+      if (!watchComposerDraft) return false;
       const { text, attachments } = scopedComposer.getState();
       return Boolean(
-        conversation && (text.trim() || attachments.length || replyTo),
+        (markRetention ? text : text.trim()) || attachments.length || replyTo,
       );
     },
   );
+  const recoveryDraftOccupied = Boolean(conversation && composerDraftOccupied);
+  const retainLocalState = Boolean(
+    markRetention &&
+    (composerDraftOccupied ||
+      attachmentsPending ||
+      chatRuntime.hasLocalSubmission ||
+      chatRuntime.sendFailure.kind !== "none" ||
+      selectedCodeReferences.length ||
+      selectedSkillIDsByWaker[selectedWakerID ?? ""]?.length ||
+      selectedPluginIDs.length ||
+      selectedConnectorIDsByWaker[selectedWakerID ?? ""]?.length ||
+      workbench.snapshot.tabs.some((tab) => tab.kind !== "chat-history")),
+  );
+  useLayoutEffect(() => {
+    markRetention?.(retainLocalState);
+  }, [markRetention, retainLocalState]);
   useEffect(() => {
     const pending = pendingAcceptedRef.current;
     if (!sceneActiveRef.current || !pending || pending.key !== currentChatKey)
@@ -1743,14 +1793,17 @@ function ChatView({
         chatReadError(detailQuery, t("loadMessagesFailed")))
       : undefined;
 
-  const pickDirectory = async () => {
-    const selected = await selectDirectory();
-    if (selected && workspaceSelectionKey) {
+  const selectWorkingFolder = (path: string) => {
+    if (workspaceSelectionKey) {
       selectDraftWorkspace(workspaceSelectionKey, {
         type: "folder",
-        path: selected,
+        path,
       });
     }
+  };
+  const pickDirectory = async () => {
+    const selected = await selectDirectory();
+    if (selected) selectWorkingFolder(selected);
   };
   const selectedModelName = selectedModelOption?.name ?? selectedModel;
   const wakerName = selectedWaker?.name ?? t("wakerFallback");
@@ -1858,6 +1911,8 @@ function ChatView({
       if (!workspaceSelectionKey) return;
       selectDraftWorkspace(workspaceSelectionKey, { type: "managed" });
     },
+    onManageProjects: conversation?.onManageProjects,
+    projectScope: conversation?.projectTeamId ? "team" : undefined,
     onSelectProject: (projectId) => {
       if (!workspaceSelectionKey) return;
       selectDraftWorkspace(workspaceSelectionKey, {
@@ -1881,6 +1936,14 @@ function ChatView({
     workspaceDirectory,
     workspaceLabel,
   });
+  const openWorkspacePanel = useCallback(
+    () => setChatRightPanel("workspace"),
+    [setChatRightPanel],
+  );
+  const openWorkbench =
+    presentation === "composer" && composerHost?.scopeKey === workspaceScopeKey
+      ? composerHost.onOpen
+      : openWorkspacePanel;
   const {
     addCodeReference,
     openAttachmentFile,
@@ -1898,16 +1961,9 @@ function ChatView({
     updateViewState: updateChatViewState,
     workspaceDirectory,
     workspaceFiles,
-    workspacePanelOpen: chatRightPanel === "workspace",
+    workspacePanelOpen: sceneActive && chatRightPanel === "workspace",
     workspaceScopeKey,
-    onOpenWorkbench: () => {
-      if (
-        presentation === "composer" &&
-        composerHost?.scopeKey === workspaceScopeKey
-      )
-        composerHost.onOpen();
-      else setChatRightPanel("workspace");
-    },
+    onOpenWorkbench: openWorkbench,
   });
   const workflowTimeline = useChatWorkflowTimeline({
     chatId: activeChatId,
@@ -1915,7 +1971,7 @@ function ChatView({
     active: sceneActive,
     enabled: Boolean(workflowPicker?.search),
     messages: chatRuntime.messages,
-    onOpenWorkbench: () => setChatRightPanel("workspace"),
+    onOpenWorkbench: openWorkspacePanel,
   });
   const reviewingChat = detailQuery.data?.chat;
   const earliestLoadedPage = messagesQuery.data?.pages.at(-1);
@@ -2107,7 +2163,7 @@ function ChatView({
       active: sceneActive,
       wakerName,
       wakerId: conversationWakerId,
-      wakerAvatar: conversationAvatar,
+      wakerAvatar: selectedWaker ? selectedWaker.avatar : null,
       emptyState: messageEmptyState,
       isHistoryLoading: historyIsLoading,
       historyError,
@@ -2165,6 +2221,10 @@ function ChatView({
           ? { ...workflowPicker, addPastedFiles }
           : workflowPicker,
       composerSendBlocked: Boolean(conversation && attachmentsPending),
+      composerSelectionScopeKey: JSON.stringify([
+        selectionScopeKey,
+        selectedWakerID,
+      ]),
       composerWorkTicketTransfer: composerWorkTicketTransfer && {
         ...composerWorkTicketTransfer,
         onAccepted: () => {
@@ -2253,7 +2313,7 @@ function ChatView({
               ? conversation.source?.id
               : activeChatId
           }
-          composerAutoFocus={!boardDraft}
+          composerAutoFocus={!boardDraft && conversation?.view !== "source"}
           composerLayout={
             boardDraft || canConfigureTeamTurn
               ? "tall"
@@ -2308,7 +2368,7 @@ function ChatView({
                     }
                   : undefined
           }
-          active={entry?.active}
+          active={active && (entry?.active ?? true)}
           mainContent={entry?.mainContent}
           canvasInput={entry?.canvasInput}
           showSummary={entry?.showSummary}
@@ -2319,7 +2379,7 @@ function ChatView({
           adapter={chatAdapter}
           onAddCodeReference={addCodeReference}
           onDismissRightPanel={() => setChatRightPanel(undefined)}
-          onOpenRightPanel={() => setChatRightPanel("workspace")}
+          onOpenRightPanel={openWorkspacePanel}
           gitRoots={gitWorkspaceDirectories}
           workspace={workspace}
           fileWorkspaceProps={fileWorkspaceProps}

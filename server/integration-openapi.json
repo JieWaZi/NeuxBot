@@ -7767,7 +7767,7 @@
           "coverage": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/EncodingJSONJsontextValue"
+                "$ref": "#/components/schemas/EncodingJSONRawMessage"
               },
               {
                 "description": "阅读器提供的实际读取覆盖信息。",
@@ -7880,15 +7880,15 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxKnowledgeInternalDomainSourceVersion",
         "x-go-vendor-type": "github.com/JieWaZi/neux-knowledge/internal/domain.SourceVersion"
       },
-      "EncodingJSONJsontextValue": {
+      "EncodingJSONRawMessage": {
         "type": "array",
         "items": {
           "type": "integer",
           "format": "uint8"
         },
-        "description": "NOTE: Value is analogous to v1 json.RawMessage.\n\nValue represents a single raw JSON value, which may be one of the following:\n  - a JSON literal (i.e., null, true, or false)\n  - a JSON string (e.g., \"hello, world!\")\n  - a JSON number (e.g., 123.456)\n  - an entire JSON object (e.g., {\"fizz\":\"buzz\"} )\n  - an entire JSON array (e.g., [1,2,3] )\n\nValue can represent entire array or object values, while [Token] cannot.\nValue may contain leading and/or trailing whitespace.",
-        "x-go-struct-name": "EncodingJSONJsontextValue",
-        "x-go-vendor-type": "encoding/json/jsontext.Value"
+        "description": "RawMessage is a raw encoded JSON value.\nIt implements [Marshaler] and [Unmarshaler] and can\nbe used to delay JSON decoding or precompute a JSON encoding.",
+        "x-go-struct-name": "EncodingJSONRawMessage",
+        "x-go-vendor-type": "encoding/json.RawMessage"
       },
       "GithubComJieWaZiNeuxKnowledgeInternalDomainKnowledgeProfile": {
         "type": "object",

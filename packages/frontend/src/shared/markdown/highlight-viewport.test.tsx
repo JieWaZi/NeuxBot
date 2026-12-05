@@ -87,6 +87,7 @@ describe("viewport-activated syntax highlighting", () => {
       observer.intersect(required(blocks[0]), true);
       observer.intersect(required(blocks[1]), true);
     });
+    await act(async () => vi.dynamicImportSettled());
     await waitFor(() => {
       expect(required(blocks[0]).querySelector("pre.shiki")).not.toBeNull();
       expect(required(blocks[1]).querySelector("pre.shiki")).not.toBeNull();
@@ -106,9 +107,11 @@ describe("viewport-activated syntax highlighting", () => {
         <CodeBlock code="const third = 3" lang="ts" {...markdownLabels.code} />
       </>,
     );
-    expect(required(blocks[0]).querySelector("pre.shiki")?.textContent).toBe(
-      "const first = 10",
-    );
+    await waitFor(() => {
+      expect(required(blocks[0]).querySelector("pre.shiki")?.textContent).toBe(
+        "const first = 10",
+      );
+    });
 
     act(() => {
       observer.intersect(required(blocks[2]), true);
@@ -150,7 +153,7 @@ describe("viewport-activated syntax highlighting", () => {
     expect(observer.disconnected).toBe(true);
   });
 
-  it("highlights immediately when IntersectionObserver is unavailable", () => {
+  it("highlights immediately when IntersectionObserver is unavailable", async () => {
     vi.stubGlobal("IntersectionObserver", undefined);
     const view = render(
       <CodeBlock
@@ -159,7 +162,9 @@ describe("viewport-activated syntax highlighting", () => {
         {...markdownLabels.code}
       />,
     );
-    expect(view.container.querySelector("pre.shiki")).not.toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector("pre.shiki")).not.toBeNull(),
+    );
   });
 
   it("keeps an intersecting streaming block plain until its lazy grammar loads", async () => {

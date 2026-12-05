@@ -76,9 +76,6 @@ export type WorkbenchState = {
   layout: WorkbenchNode;
   focusedPaneId: string;
   fullscreen: boolean;
-  width: number;
-  /** 用户显式调整后保留宽度，否则由入口采用默认布局。 */
-  customWidth: boolean;
   side: "left" | "right";
 };
 
@@ -157,11 +154,7 @@ export type WorkbenchCommand =
       directory?: boolean;
     }
   | { type: "set-fullscreen"; fullscreen: boolean }
-  | { type: "set-width"; width: number }
   | { type: "swap-side" };
-
-export const workbenchMinWidth = 240;
-export const workbenchDefaultWidth = 320;
 
 export function emptyWorkbenchState(): WorkbenchState {
   return {
@@ -169,8 +162,6 @@ export function emptyWorkbenchState(): WorkbenchState {
     layout: { kind: "pane", id: "pane:root", tabIds: [] },
     focusedPaneId: "pane:root",
     fullscreen: false,
-    width: workbenchDefaultWidth,
-    customWidth: false,
     side: "right",
   };
 }
@@ -681,13 +672,6 @@ export function reduceWorkbench(
     }
     case "set-fullscreen":
       return { ...state, fullscreen: command.fullscreen };
-    case "set-width":
-      if (!Number.isFinite(command.width)) return state;
-      return {
-        ...state,
-        width: Math.max(workbenchMinWidth, command.width),
-        customWidth: true,
-      };
     case "swap-side":
       return { ...state, side: state.side === "right" ? "left" : "right" };
   }

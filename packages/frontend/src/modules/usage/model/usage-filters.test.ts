@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { usageGroupsOptions, usageSummaryOptions } from "../api/usage-queries";
 import {
   parseUsageFilters,
@@ -55,4 +55,22 @@ it("defaults to thirty local calendar days, including the current date", () => {
   );
   expect(filters.from).toBe(Date.parse("2026-02-08T05:00:00Z"));
   expect(filters.to).toBe(Date.parse("2026-03-10T04:00:00Z"));
+});
+
+it("同一当地日期复用统计边界，跨午夜后按新日期计算", () => {
+  const options = new URLSearchParams({ timezone: "Asia/Shanghai" });
+  const format = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts");
+  try {
+    const first = parseUsageFilters(options, new Date("2026-04-10T12:00:00Z"));
+    format.mockClear();
+    expect(
+      parseUsageFilters(options, new Date("2026-04-10T15:59:59Z")),
+    ).toEqual(first);
+    expect(format).toHaveBeenCalledTimes(1);
+    expect(
+      parseUsageFilters(options, new Date("2026-04-10T16:00:00Z")).to,
+    ).toBe(first.to + 86_400_000);
+  } finally {
+    format.mockRestore();
+  }
 });

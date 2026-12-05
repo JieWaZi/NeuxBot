@@ -1,19 +1,14 @@
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Workflow } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ResourceCardGrid } from "@/shared/ui/resource-page";
 import { ResourceLoadingState } from "@/shared/ui/resource-loading-state";
 import { WorkflowCard } from "../components/workflow-card";
 import { WorkflowQueryError } from "../components/query-feedback";
-import { listWorkflowsQueryKey } from "../api/workflow-queries";
 import {
   listWorkflowsInfiniteOptions,
   listResourceCategoriesOptions,
@@ -23,14 +18,6 @@ import { ResourceFilterSelect } from "@/shared/ui/resource-filter-select";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 
-/** 旧列表地址继续进入资源库，并保留搜索条件。 */
-export function WorkflowListPage() {
-  const [params] = useSearchParams();
-  const next = new URLSearchParams(params);
-  next.set("category", "workflows");
-  return <Navigate replace to={`/resources?${next}`} />;
-}
-
 export function WorkflowResourceCollection({
   search,
   filters,
@@ -39,7 +26,6 @@ export function WorkflowResourceCollection({
   filters: ReactNode;
 }) {
   const { t } = useTranslation("workflow");
-  const client = useQueryClient();
   const active = useRouteSceneActive();
   const [params, setParams] = useSearchParams();
   const category = params.get("workflowCategory");
@@ -66,13 +52,11 @@ export function WorkflowResourceCollection({
         ? { category }
         : {}),
   };
-  useEffect(() => {
-    if (active)
-      void client.invalidateQueries({ queryKey: listWorkflowsQueryKey() });
-  }, [active, client]);
   const query = useInfiniteQuery({
     ...listWorkflowsInfiniteOptions({ query: filtersQuery }),
     enabled: active,
+    subscribed: active,
+    staleTime: 0,
     initialPageParam: { query: filtersQuery },
     getNextPageParam: (page) =>
       page.nextBefore && page.nextBeforeId

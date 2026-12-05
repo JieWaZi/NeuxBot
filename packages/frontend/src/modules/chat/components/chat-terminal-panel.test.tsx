@@ -1,6 +1,10 @@
 import { StrictMode } from "react";
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  TerminalExitEvent,
+  TerminalOutputEvent,
+} from "@neuxbot/platform-contracts/resources";
 
 const { attachTerminal, detachTerminal, fit, startTerminal, write, writeln } =
   vi.hoisted(() => ({
@@ -20,6 +24,16 @@ const { attachTerminal, detachTerminal, fit, startTerminal, write, writeln } =
     write: vi.fn(),
     writeln: vi.fn(),
   }));
+const { output, exit, observe, disconnect } = vi.hoisted(() => ({
+  output: vi.fn<(listener: (event: TerminalOutputEvent) => void) => () => void>(
+    () => () => {},
+  ),
+  exit: vi.fn<(listener: (event: TerminalExitEvent) => void) => () => void>(
+    () => () => {},
+  ),
+  observe: vi.fn(),
+  disconnect: vi.fn(),
+}));
 
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
@@ -54,9 +68,9 @@ vi.mock("@/shared/platform", () => ({
   detachTerminal,
   resizeTerminal: vi.fn(() => Promise.resolve()),
   startTerminal,
-  subscribeTerminalExit: vi.fn(() => () => undefined),
+  subscribeTerminalExit: exit,
   subscribeTerminalSnapshot: vi.fn(() => () => undefined),
-  subscribeTerminalOutput: vi.fn(() => () => undefined),
+  subscribeTerminalOutput: output,
   writeTerminal: vi.fn(() => Promise.resolve()),
 }));
 
@@ -67,8 +81,8 @@ vi.mock("@/shared/diagnostics/logger", () => ({
 import { ChatTerminalPanel } from "./chat-terminal-panel";
 
 class ResizeObserverStub {
-  observe() {}
-  disconnect() {}
+  observe = observe;
+  disconnect = disconnect;
 }
 
 describe("ChatTerminalPanel", () => {
@@ -79,6 +93,10 @@ describe("ChatTerminalPanel", () => {
     fit.mockClear();
     write.mockClear();
     writeln.mockClear();
+    output.mockClear();
+    exit.mockClear();
+    observe.mockClear();
+    disconnect.mockClear();
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   });
 
@@ -141,6 +159,49 @@ describe("ChatTerminalPanel", () => {
     });
 
     expect(fit).not.toHaveBeenCalled();
+  });
+
+  it("隐藏终端停止尺寸观察，原附件仍保留输出及退出记录", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
+    startTerminal.mockResolvedValue({
+      sessionId: "session-1",
+      shell: "/bin/sh",
+    });
+    const onSessionBound = vi.fn();
+    const content = (active: boolean) => (
+      <ChatTerminalPanel
+        active={active}
+        chatId="chat-id"
+        onSessionBound={onSessionBound}
+        ownerKey="tab-1"
+        workingDirectory="/tmp"
+      />
+    );
+    const view = render(content(true));
+    await act(async () => {});
+    expect(observe).toHaveBeenCalledOnce();
+    expect(attachTerminal).toHaveBeenCalledOnce();
+    const fitBeforeHide = fit.mock.calls.length;
+    view.rerender(content(false));
+    expect(
+      view.container.querySelector("[data-chat-terminal-view]"),
+    ).toHaveAttribute("hidden");
+    expect(disconnect).toHaveBeenCalledOnce();
+    output.mock.calls[0]?.[0]({
+      sessionId: "session-1",
+      sequence: 1,
+      data: "hidden output",
+    });
+    exit.mock.calls[0]?.[0]({ sessionId: "session-1", code: 0 });
+    expect(fit).toHaveBeenCalledTimes(fitBeforeHide);
+    expect(detachTerminal).not.toHaveBeenCalled();
+    expect(write).toHaveBeenLastCalledWith("hidden output");
+    expect(writeln).toHaveBeenCalledOnce();
+    view.rerender(content(true));
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(attachTerminal).toHaveBeenCalledOnce();
+    expect(startTerminal).toHaveBeenCalledOnce();
   });
 
   it("在 StrictMode 重放 Effect 时复用同一标签身份且不关闭终端", async () => {

@@ -1,5 +1,9 @@
 import type { ExpressionId } from "@neuxbot/bloub/expressions";
 import { useEffect, useState, type RefObject } from "react";
+import {
+  prefersReducedMotion,
+  subscribeReducedMotion,
+} from "@/shared/hooks/use-reduced-motion-preference";
 
 const expressions = [
   "heureux",
@@ -32,14 +36,11 @@ export function useWorkBoardAvatarExpression(
   useEffect(() => {
     const element = host.current;
     if (!element) return;
-    const reducedMotion = window.matchMedia?.(
-      "(prefers-reduced-motion: reduce)",
-    );
     let disposed = false;
     let visible = typeof IntersectionObserver === "undefined";
     let timer: number | undefined;
     const playing = () =>
-      !disposed && visible && !document.hidden && !reducedMotion?.matches;
+      !disposed && visible && !document.hidden && !prefersReducedMotion();
     const sync = () => {
       if (!playing()) {
         window.clearTimeout(timer);
@@ -68,14 +69,14 @@ export function useWorkBoardAvatarExpression(
           });
     observer?.observe(element);
     document.addEventListener("visibilitychange", sync);
-    reducedMotion?.addEventListener("change", sync);
+    const unsubscribe = subscribeReducedMotion(sync);
     sync();
     return () => {
       disposed = true;
       window.clearTimeout(timer);
       observer?.disconnect();
       document.removeEventListener("visibilitychange", sync);
-      reducedMotion?.removeEventListener("change", sync);
+      unsubscribe();
     };
   }, [host]);
   return expression;

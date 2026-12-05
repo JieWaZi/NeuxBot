@@ -106,7 +106,7 @@ describe("scoped file preview", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it("图片经受限读取转换为预览地址", async () => {
+  it("位图沿授权读取直接保留字节及实际版本", async () => {
     stat.mockResolvedValueOnce({
       relativePath: "图像.png",
       size: 3,
@@ -120,7 +120,7 @@ describe("scoped file preview", () => {
       version: "image-1",
       modifiedAt: 2,
       mediaType: "image/png",
-      bytes: new Uint8Array([255, 0, 1]),
+      bytes: new Uint8Array([0, 255, 0, 1, 0]).subarray(1, 4),
     });
     const file = await readScopedFilePreview(
       "a".repeat(32),
@@ -130,7 +130,51 @@ describe("scoped file preview", () => {
     expect(file).toMatchObject({
       kind: "image",
       version: "image-1",
-      dataUrl: "data:image/png;base64,/wAB",
     });
+    expect(file).not.toHaveProperty("dataUrl");
+    expect(file.image).toBeInstanceOf(Blob);
+    expect(file.image).toMatchObject({ type: "image/png", size: 3 });
+  });
+
+  it("SVG 保留 data URL 来源隔离", async () => {
+    const metadata = {
+      relativePath: "image.svg",
+      size: 6,
+      version: "svg-1",
+      modifiedAt: 1,
+      mediaType: "image/svg+xml",
+    };
+    stat.mockResolvedValueOnce(metadata);
+    read.mockResolvedValueOnce({
+      ...metadata,
+      bytes: new TextEncoder().encode("<svg/>"),
+    });
+    const file = await readScopedFilePreview("chat", "/workspace", "image.svg");
+    expect(file).toMatchObject({
+      kind: "image",
+      dataUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+    });
+    expect(file.image).toBeUndefined();
+  });
+
+  it("文件在元数据读取后增长时重新检查预览上限", async () => {
+    const metadata = {
+      relativePath: "image.png",
+      size: 3,
+      version: "image-1",
+      modifiedAt: 1,
+      mediaType: "image/png",
+    };
+    stat.mockResolvedValueOnce(metadata);
+    read.mockResolvedValueOnce({
+      ...metadata,
+      size: 50 * 1024 * 1024 + 1,
+      version: "image-2",
+      bytes: new Uint8Array(3),
+    });
+    const file = await readScopedFilePreview("chat", "/workspace", "image.png");
+    expect(file).toMatchObject({ kind: "too_large", version: "image-2" });
+    expect(file.image).toBeUndefined();
+    expect(file.dataUrl).toBeUndefined();
   });
 });

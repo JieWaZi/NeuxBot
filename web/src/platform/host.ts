@@ -5,7 +5,6 @@ import {
   createCoreUploads,
   stageAttachment,
 } from "@neuxbot/frontend/core-uploads";
-import { selectCoreDirectory } from "../shell/directory-picker";
 import { webText } from "../i18n";
 
 const uploads = createCoreUploads(() => platform().getConnection());
@@ -23,6 +22,7 @@ export const webHost: HostService = {
     return true;
   },
   async select_directory() {
+    const { selectCoreDirectory } = await import("../shell/directory-picker");
     return selectCoreDirectory();
   },
   async select_files() {

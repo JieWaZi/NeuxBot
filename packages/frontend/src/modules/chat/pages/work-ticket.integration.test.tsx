@@ -134,20 +134,6 @@ function sourceFixture() {
   );
 }
 
-async function openWorkRecord(
-  user: ReturnType<typeof userEvent.setup>,
-  text: string,
-) {
-  const row = (await screen.findByText(text)).closest<HTMLElement>(
-    "[data-message-id]",
-  );
-  if (!row) throw Error("缺少原交办消息");
-  await user.click(within(row).getByRole("button", { name: "更多操作" }));
-  await user.click(
-    await screen.findByRole("menuitem", { name: "打开工作会话" }),
-  );
-}
-
 function emitTicketChange() {
   const scope = { kind: "main", id: conversationId };
   const listener = subscribe.mock.calls.find(
@@ -172,20 +158,12 @@ function emitTicketChange() {
   );
 }
 
-it("主会话查询工单失败时可以重试，并从原消息打开对应的工作记录", async () => {
+it("主会话查询工单失败时可以重试，原交办菜单只提供删除", async () => {
   const listTicketPage = vi.fn();
   let pageUnavailable = false;
   server.use(
     http.get(main, () =>
       HttpResponse.json({ ...emptyTimeline, messages: [original, other] }),
-    ),
-    http.get(`${main}/sources/${workChatId}/messages`, () =>
-      HttpResponse.json({
-        chat: { id: workChatId, wakerId: subjectId },
-        resources: [
-          { id: "source-input", role: "user", content: "工作记录原始输入" },
-        ],
-      }),
     ),
     http.get(`${api}/work-tickets`, ({ request }) => {
       const ids = new URL(request.url).searchParams.getAll("messageId");
@@ -207,7 +185,7 @@ it("主会话查询工单失败时可以重试，并从原消息打开对应的�
       );
     }),
   );
-  const router = mountMain();
+  mountMain();
   const user = userEvent.setup();
   await waitFor(() => expect(listTicketPage).toHaveBeenCalled());
   pageUnavailable = true;
@@ -216,11 +194,16 @@ it("主会话查询工单失败时可以重试，并从原消息打开对应的�
   pageUnavailable = false;
   await user.click(within(alert).getByRole("button", { name: "重试" }));
   await waitFor(() => expect(alert).not.toBeInTheDocument());
-  await openWorkRecord(user, original.content);
-  expect(new URLSearchParams(router.state.location.search).get("message")).toBe(
-    original.id,
+  const row = (await screen.findByText(original.content)).closest<HTMLElement>(
+    "[data-message-id]",
   );
-  expect(await screen.findByText("工作记录原始输入")).toBeVisible();
+  if (!row) throw Error("缺少原交办消息");
+  expect(within(row).getByRole("button", { name: "复制消息" })).toBeVisible();
+  await user.click(within(row).getByRole("button", { name: "更多操作" }));
+  const menu = within(await screen.findByRole("menu"));
+  expect(menu.getAllByRole("menuitem")).toEqual([
+    menu.getByRole("menuitem", { name: "删除" }),
+  ]);
 });
 
 it("主会话普通发送后可直接引用原消息续办", async () => {
@@ -370,7 +353,13 @@ it("主会话来源记录按时间线展示公开回报，进入记录不读取�
       publication.id,
     ]),
   );
-  await openWorkRecord(user, original.content);
+  const report = (
+    await screen.findByText(publication.content)
+  ).closest<HTMLElement>("[data-message-id]");
+  if (!report) throw Error("缺少公开回报");
+  await user.click(
+    within(report).getByRole("button", { name: "打开工作会话" }),
+  );
   expect(new URLSearchParams(router.state.location.search).get("source")).toBe(
     workChatId,
   );

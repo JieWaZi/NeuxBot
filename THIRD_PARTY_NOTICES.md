@@ -68,6 +68,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 毛绒为 NeuxBot 独立生成的完整立体身体素材，粒子为根据通用形状三维体积取样生成的细光尘图集，不包含第三方毛绒图片或角色。材质绘图与 React 集成由本项目维护，素材来源、生成方法和用途见[材质说明](https://github.com/JieWaZi/bloub/blob/27a6ee66b68e16cecce749fe71123e7e3b2c4b59/neuxbot/materials/README.md)。
 
+前端发布的透明粒子图集 `body-particles.png` 由当前锁定的 `@neuxbot/bloub/assets/body-particles.svg` 按原尺寸栅格化。毛绒和粒子的原尺寸及缩略调色板 PNG 由同一版本的灰度图集与 `tintRamp` 生成。使用 `node scripts/generate-bloub-particle-atlas.mjs` 重新生成，许可与原图集随桌面和网页发布包一并交付。
+
 点击表情全池排除当前项的选择策略参考 [dsh-bloub-mood](https://github.com/Yuuhann1999/dsh-bloub-mood/tree/c626528b3d6c32669c265d7144e85f60f48570d2) 的 `client-template.js`，以类型化纯函数适配于 `shared/companion/interaction-expressions.ts`。Copyright (c) 2026 Yuuhann1999，MIT，完整许可见 [LICENSE.dsh-bloub-mood](https://github.com/JieWaZi/bloub/blob/84b02098dbd5822ec7c5e7cd0335952e9c8560e2/neuxbot/LICENSE.dsh-bloub-mood)。该来源与 Bloub 同为原生 16 种表情；NeuxBot 在同一目录原创增加 8 个姿态至 24 种，未复制其生成素材或另建渲染框架。固定来源见 [expressions-source.json](https://github.com/JieWaZi/bloub/blob/84b02098dbd5822ec7c5e7cd0335952e9c8560e2/neuxbot/expressions-source.json)。
 
 ## 工作台与设置界面适配
@@ -331,6 +333,8 @@ limitations under the License.
 ## 欢迎字标渲染器
 
 适用范围：vendor/elastic-mesh 与 `@neuxbot/bloub` 的 `neuxbot/src/materials/balloon-renderer.js`。开屏保留文字栅格化、距离场和网格交互，适配主题、渐变、欢迎交接与资源释放；Bloub 材质模块移植充气高度场与 balloon 表面烘焙，消费方只调用公开纹理准备入口。该部分原许可随包交付为 `LICENSE.elastic-mesh`，不归为 Bloub 的 MIT 部分。
+
+看板固定气球色的透明图集 `body-balloon-80c5b7.png` 与 `body-balloon-e68ba7.png` 由锁定版本的 `@neuxbot/bloub/balloon` 着色器及原轮廓图集生成。使用 `pnpm --dir desktop exec electron ../scripts/generate-bloub-balloon-atlas.cjs` 重新生成，许可随发布包交付。
 
 ```text
 MIT + Commons Clause License Condition v1.0

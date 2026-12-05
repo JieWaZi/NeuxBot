@@ -30,6 +30,10 @@ type GetMainConversation struct {
 	ConversationID string `in:"query" name:"conversationId" validate:"omitempty,len=32"`
 	// 消息游标
 	BeforeSequence int64 `in:"query" name:"beforeSequence" validate:"min=0"`
+	// 向新游标
+	AfterSequence *int64 `in:"query" name:"afterSequence" validate:"omitempty,min=0"`
+	// 定位消息
+	AroundMessageID string `in:"query" name:"aroundMessageId" validate:"omitempty,max=32"`
 	// 分页上限
 	Limit int `in:"query" name:"limit" validate:"min=0,max=100"`
 	// 默认会话
@@ -42,6 +46,8 @@ type MainConversationResponse struct {
 	models.MainConversation
 	// 消息列表
 	Messages []MainConversationTimelineMessage `json:"messages"`
+	// 团队问答
+	TeamQuestions []MainConversationQuestion `json:"teamQuestions,omitempty"`
 	// 活跃工作
 	ActiveWork []models.MainConversationActivity `json:"activeWork"`
 	// 默认来源
@@ -50,12 +56,20 @@ type MainConversationResponse struct {
 	HistoryVersion *int64 `json:"historyVersion,omitempty"`
 	// 历史操作核对的默认来源
 	HistoryDefaultSourceID string `json:"historyDefaultSourceId,omitempty"`
+	// 可压缩上下文
+	CanCompactHistory bool `json:"canCompactHistory,omitempty"`
 	// 已接纳但未进入工作记录的交办
 	PendingInputs []MainConversationQueuedInput `json:"pendingInputs,omitempty"`
+	// 等待工作启动或直属回件的交办
+	WaitingReplyInputIDs []string `json:"waitingReplyInputIds,omitempty"`
 	// 更早记录
 	HasMore bool `json:"hasMore"`
 	// 上页游标
 	NextBeforeSequence int64 `json:"nextBeforeSequence,omitempty"`
+	// 更新记录
+	HasNewer *bool `json:"hasNewer,omitempty"`
+	// 下页游标
+	NextAfterSequence int64 `json:"nextAfterSequence,omitempty"`
 }
 
 // 工作来源续接配置
@@ -95,6 +109,23 @@ type MainConversationTimelineMessage struct {
 // Path 返回主体的固定主会话地址。
 func (*GetMainConversation) Path() string { return "/:subjectType/:subjectId" }
 
+// Validate 确认定位和两个方向的游标只选择其中一种。
+func (g *GetMainConversation) Validate(ctx *gin.Context) error {
+	before := g.BeforeSequence != 0
+	around := g.AroundMessageID != ""
+	if ctx != nil && ctx.Request != nil {
+		params := ctx.Request.URL.Query()
+		before = before || params.Has("beforeSequence")
+		if params.Has("aroundMessageId") && !around {
+			return status_error.BadRequest
+		}
+	}
+	if before && (around || g.AfterSequence != nil) || around && g.AfterSequence != nil {
+		return status_error.BadRequest
+	}
+	return nil
+}
+
 // Output 打开主体唯一主会话并分页读取已接纳的公开消息。
 // @err[BadRequest][40000000001][请求参数无效]
 // @err[WakerNotFound][40400000001][伙伴不存在]
@@ -111,14 +142,16 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 		}
 	}
 	page := MainConversationResponse{MainConversation: conversation}
+	latest := g.BeforeSequence == 0 && g.AfterSequence == nil && g.AroundMessageID == ""
 	var messages []models.MainConversationMessage
 	var failures map[string]controllers.MainConversationFailureCandidate
 	// 让公开发言和工作状态取自同一快照，避免新一轮的等待状态套到上一轮。
 	err = global.TransactionControllerManager.Transaction(request, func(tx context.Context) error {
-		rows, more, err := global.MainConversationService.Messages(tx, conversation.ID, g.BeforeSequence, pageSize(g.Limit), g.DefaultConversation)
+		window, err := g.messageWindow(tx, conversation.ID)
 		if err != nil {
 			return err
 		}
+		rows := window.Messages
 		active, err := global.MainConversationControllerManager.ActiveWork(tx, conversation.ID)
 		if err != nil {
 			return err
@@ -127,7 +160,10 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 		if err != nil {
 			return err
 		}
-		messages, page.HasMore = rows, more
+		messages, page.HasMore = rows, window.HasMore
+		if g.AfterSequence != nil || g.AroundMessageID != "" {
+			page.HasNewer = &window.HasNewer
+		}
 		page.ActiveWork = make([]models.MainConversationActivity, 0, len(active))
 		for _, work := range active {
 			if work.DefaultConversation == g.DefaultConversation {
@@ -140,19 +176,39 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 		if err := global.MainConversationControllerManager.ApplyInputAcceptanceTimes(tx, conversation.ID, messages); err != nil {
 			return err
 		}
-		if g.BeforeSequence == 0 && global.MainConversationInputQueue != nil {
-			page.PendingInputs, err = readPendingMainInputs(tx, conversation.ID, "", rows, g.DefaultConversation)
+		if latest && global.MainConversationInputQueue != nil {
+			var waitingReplyInputs *[]string
+			if g.SubjectType == "waker" {
+				waitingReplyInputs = &page.WaitingReplyInputIDs
+			}
+			page.PendingInputs, err = readPendingMainInputs(tx, conversation.ID, "", rows, g.DefaultConversation, waitingReplyInputs)
 			if err != nil {
 				return err
 			}
 		}
-		if g.BeforeSequence == 0 && global.ChatControllerManager != nil {
-			if g.SubjectType == "waker" {
-				version, err := global.MainConversationControllerManager.PartnerHistoryVersion(tx, conversation.ID)
+		if latest && g.SubjectType == "waker" && global.WorkTicketService != nil {
+			waiting, err := global.MainConversationControllerManager.WaitingMainReplyInputs(tx, conversation.ID, g.DefaultConversation)
+			if err != nil {
+				return err
+			}
+			page.WaitingReplyInputIDs = append(page.WaitingReplyInputIDs, waiting...)
+		}
+		if latest && global.ChatControllerManager != nil {
+			version, err := global.MainConversationControllerManager.PartnerHistoryVersion(tx, conversation.ID)
+			if err != nil {
+				return err
+			}
+			page.HistoryVersion = &version
+			if g.SubjectType == "team" {
+				works, err := global.MainConversationControllerManager.TeamDefaultWorks(tx, conversation.ID, false)
 				if err != nil {
 					return err
 				}
-				page.HistoryVersion = &version
+				compactable, err := compactableTeamChats(tx, conversation, works)
+				if err != nil {
+					return err
+				}
+				page.CanCompactHistory = len(compactable) > 0
 			}
 			work, err := global.MainConversationService.DefaultSource(tx, conversation)
 			if err != nil {
@@ -171,30 +227,52 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 				}
 			}
 		}
-		if more {
+		if window.HasMore {
 			page.NextBeforeSequence = messages[0].Sequence
+		}
+		if window.HasNewer {
+			page.NextAfterSequence = messages[len(messages)-1].Sequence
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
-	if g.BeforeSequence == 0 && global.ChatService != nil {
+	if latest && global.ChatService != nil {
 		if err := markRunningMainWork(request, page.ActiveWork, global.ChatService.ReadExecution); err != nil {
 			return nil, ginx.WithStack(err)
 		}
 	}
-	questions, err := resolvedMainQuestions(request, conversation.ID, messages)
+	var questionActivity []models.MainConversationActivity
+	isTeam := conversation.SubjectType == "team"
+	if isTeam && latest {
+		questionActivity = page.ActiveWork
+	}
+	questions, err := readMainQuestions(request, conversation.ID, messages, questionActivity)
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
 	page.Messages = make([]MainConversationTimelineMessage, 0, len(messages))
+	if isTeam {
+		if latest && page.HasMore {
+			if err := readRecentTeamQuestions(request, conversation.ID, messages, g.DefaultConversation, questions); err != nil {
+				return nil, ginx.WithStack(err)
+			}
+		}
+		page.TeamQuestions = questions.teamTimeline()
+	}
 	for _, row := range messages {
 		message, err := timelineMessage(request, row)
 		if err != nil {
 			return nil, ginx.WithStack(err)
 		}
-		message.Questions = questions[row.SourceChatID][publicInputExecution(row)]
+		if !isTeam {
+			for _, question := range questions[row.SourceChatID][publicInputExecution(row)].messages {
+				if question.Question.Result != "" {
+					message.Questions = append(message.Questions, *question.Question)
+				}
+			}
+		}
 		if failure, exists := failures[row.ID]; exists {
 			if err := message.addUnansweredFailure(request, failure); err != nil {
 				return nil, ginx.WithStack(err)
@@ -203,6 +281,18 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 		page.Messages = append(page.Messages, message)
 	}
 	return page, nil
+}
+
+func (g *GetMainConversation) messageWindow(ctx context.Context, conversationID string) (controllers.MainConversationMessageWindow, error) {
+	limit := pageSize(g.Limit)
+	if g.AroundMessageID != "" {
+		return global.MainConversationControllerManager.MessagesAround(ctx, conversationID, g.AroundMessageID, limit, g.DefaultConversation)
+	}
+	if g.AfterSequence != nil {
+		return global.MainConversationControllerManager.MessagesAfter(ctx, conversationID, *g.AfterSequence, limit, g.DefaultConversation)
+	}
+	rows, hasMore, err := global.MainConversationService.Messages(ctx, conversationID, g.BeforeSequence, limit, g.DefaultConversation)
+	return controllers.MainConversationMessageWindow{Messages: rows, HasMore: hasMore}, err
 }
 
 func attachMainWorkflowRuns(ctx context.Context, conversationID string, rows []models.MainConversationMessage) error {
@@ -227,7 +317,7 @@ func attachMainWorkflowRuns(ctx context.Context, conversationID string, rows []m
 	return nil
 }
 
-func readPendingMainInputs(ctx context.Context, conversationID, source string, messages []models.MainConversationMessage, defaultConversation bool) ([]MainConversationQueuedInput, error) {
+func readPendingMainInputs(ctx context.Context, conversationID, source string, messages []models.MainConversationMessage, defaultConversation bool, waitingReplyInputs *[]string) ([]MainConversationQueuedInput, error) {
 	const batchSize = 100
 	queue := global.MainConversationInputQueue
 	receipts, err := queue.ListFailed(ctx, conversationID, source, 0, 20, defaultConversation)
@@ -252,8 +342,15 @@ func readPendingMainInputs(ctx context.Context, conversationID, source string, m
 	sort.Slice(receipts, func(i, j int) bool { return receipts[i].Sequence < receipts[j].Sequence })
 	inputs := make([]MainConversationQueuedInput, 0, len(receipts))
 	for _, receipt := range receipts {
+		_, exists := seen[receipt.PublicMessageID]
+		if receipt.AssistantDispatch && (!exists || receipt.ErrorCode == "") {
+			if waitingReplyInputs != nil && !receipt.HistoryRemoved && receipt.Status == constants.MainConversationInputQueued {
+				*waitingReplyInputs = append(*waitingReplyInputs, receipt.PublicMessageID)
+			}
+			continue // 派工使用已有结构化记录，失败回执更新该记录。
+		}
 		// 建档输入已经公开时，仍需提供原输入的等待和失败状态。
-		if _, exists := seen[receipt.PublicMessageID]; !exists || receipt.Onboarding || receipt.ErrorCode != "" {
+		if !exists || receipt.Onboarding || receipt.ErrorCode != "" {
 			inputs = append(inputs, publicQueuedInput(receipt))
 		}
 	}
@@ -300,41 +397,6 @@ func publicInputExecution(row models.MainConversationMessage) string {
 	return row.ID
 }
 
-// resolvedMainQuestions 只读取当前公开页交办所属回合的历史提问，活动表单仍由原请求拥有。
-func resolvedMainQuestions(ctx context.Context, conversationID string, rows []models.MainConversationMessage) (map[string]map[string][]messageview.MessageQuestion, error) {
-	executions := make(map[string][]string)
-	var candidateSources []string
-	for _, row := range rows {
-		execution := publicInputExecution(row)
-		if execution == "" {
-			continue
-		}
-		if _, exists := executions[row.SourceChatID]; !exists {
-			candidateSources = append(candidateSources, row.SourceChatID)
-		}
-		executions[row.SourceChatID] = append(executions[row.SourceChatID], execution)
-	}
-	if len(candidateSources) == 0 {
-		return nil, nil
-	}
-	owned, err := global.MainConversationControllerManager.OwnedWorkChatIDs(ctx, conversationID, candidateSources)
-	if err != nil {
-		return nil, err
-	}
-	result := make(map[string]map[string][]messageview.MessageQuestion, len(owned))
-	for _, source := range owned {
-		questions, err := global.ChatService.ReadResolvedExecutionQuestions(ctx, source, executions[source])
-		if err != nil {
-			if isUnavailableSourceHistory(err) {
-				continue
-			}
-			return nil, err
-		}
-		result[source] = questions
-	}
-	return result, nil
-}
-
 func isUnavailableSourceHistory(err error) bool {
 	for _, unavailable := range []status_error.StatusError{
 		status_error.ChatNotFound, status_error.ExecutionNotFound, status_error.ChatLogError,
@@ -368,6 +430,10 @@ func (m *MainConversationTimelineMessage) addUnansweredFailure(ctx context.Conte
 
 // timelineMessage 只读取接纳时在同一主会话内登记的原用户输入，内容缺失时仍提供公开摘要。
 func timelineMessage(ctx context.Context, row models.MainConversationMessage) (MainConversationTimelineMessage, error) {
+	if row.IsDispatchAssignment() {
+		row.Role, row.Content = models.MainConversationAssignmentRole, ""
+		return MainConversationTimelineMessage{MainConversationMessage: row, ForkExecutionID: row.SourceExecutionID}, nil
+	}
 	result := MainConversationTimelineMessage{MainConversationMessage: row, Readable: row.IsReadablePublication()}
 	if result.Readable && !row.SourceReadOnly {
 		result.ForkExecutionID = row.SourceExecutionID

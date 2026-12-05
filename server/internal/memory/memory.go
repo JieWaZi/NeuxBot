@@ -1,4 +1,4 @@
-// Package memory 提供伙伴的长期记忆、检索及变更记录。
+// Package memory 提供伙伴和团队的长期记忆、检索及变更记录。
 // 内容、关键词与向量在独立数据库中维护，写操作通过受限命令调用。
 package memory
 
@@ -14,7 +14,7 @@ type Memory struct {
 	Seq int64
 	// ID 是记忆对外唯一标识，32 位无连字符 UUID。
 	ID string
-	// PartnerID 是记忆唯一属主。
+	// PartnerID 是记忆库的归属键。团队使用独立命名空间。
 	PartnerID string
 	// Data 是记忆正文。
 	Data string
@@ -57,13 +57,13 @@ type ScoredMemory struct {
 	Score float64
 }
 
-// Context 是服务端绑定的伙伴记忆访问身份。
+// Context 是服务端绑定的记忆访问身份。
 type Context struct {
 	// RunID 是当前执行标识。
 	RunID string
 	// ChatID 是当前对话标识。
 	ChatID string
-	// PartnerID 是当前对话伙伴标识。
+	// PartnerID 是当前执行获准访问的记忆归属键。
 	PartnerID string
 }
 

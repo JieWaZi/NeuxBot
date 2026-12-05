@@ -16,6 +16,7 @@ import {
   appSceneReducer,
   initialAppSceneSnapshot,
   type AppSceneCommand,
+  type AppSceneSnapshot,
   type AppSceneTab,
   type ChatSceneOwner,
 } from "@/shared/workspace/app-scene-model";
@@ -64,6 +65,7 @@ export function AppSceneWorkspaceProvider({
       workflow: t("workflow:title"),
       chat: t("sceneTabs.chat"),
       mainConversation: t("chat:mainConversation"),
+      defaultConversation: t("chat:defaultConversationTitle"),
       detail: t("sceneTabs.detail"),
       newChat: t("sceneTabs.newChat"),
       newWaker: t("partnerNavigation.createWaker"),
@@ -84,18 +86,52 @@ export function AppSceneWorkspaceProvider({
       ),
     [labels, navigationState, pathname, search],
   );
-  const [snapshot, setSnapshot] = useState(() =>
-    initialAppSceneSnapshot(routeScene),
+  const [opened, setOpened] = useState(() => ({
+    routeScene,
+    navigationKey,
+    navigationType,
+    snapshot: initialAppSceneSnapshot(routeScene),
+  }));
+  const { snapshot } = opened;
+  if (
+    routeScene !== opened.routeScene ||
+    navigationKey !== opened.navigationKey ||
+    navigationType !== opened.navigationType
+  ) {
+    // 地址与前台场景在同一次提交中切换，避免先用新地址绘制已离开的页面。
+    setOpened({
+      routeScene,
+      navigationKey,
+      navigationType,
+      snapshot: appSceneReducer(snapshot, {
+        type: "open",
+        tab: routeScene,
+        replaceTemporary: navigationType === "REPLACE",
+      }),
+    });
+  }
+  const setSnapshot = useCallback(
+    (update: (previous: AppSceneSnapshot) => AppSceneSnapshot) => {
+      setOpened((current) => {
+        const next = update(current.snapshot);
+        return next === current.snapshot
+          ? current
+          : { ...current, snapshot: next };
+      });
+    },
+    [],
   );
   const notFoundFlags = useRouteSceneNotFound(snapshot.tabs);
   const visibleSnapshot = useMemo(
-    () => ({
-      ...snapshot,
-      tabs: snapshot.tabs.map((tab, index) => ({
-        ...tab,
-        notFound: notFoundFlags[index] === "1",
-      })),
-    }),
+    () =>
+      notFoundFlags.includes("1")
+        ? {
+            ...snapshot,
+            tabs: snapshot.tabs.map((tab, index) =>
+              notFoundFlags[index] === "1" ? { ...tab, notFound: true } : tab,
+            ),
+          }
+        : snapshot,
     [notFoundFlags, snapshot],
   );
   const workspaceContributionsRef = useRef(
@@ -124,16 +160,7 @@ export function AppSceneWorkspaceProvider({
       const contribution = workspaceContributionsRef.current.get(routeScene.id);
       contribution?.onSelect(contribution.primaryWorkspaceTabId);
     }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setSnapshot((current) =>
-      appSceneReducer(current, {
-        type: "open",
-        tab: routeScene,
-        // 只有首发接纳或入口解析的 replace 导航迁移草稿；普通切换保留未发送内容。
-        replaceTemporary: navigationType === "REPLACE",
-      }),
-    );
-  }, [navigationKey, navigationType, pathname, routeScene, search]);
+  }, [navigationKey, pathname, routeScene.id, search]);
 
   const navigateToScene = useCallback(
     (
@@ -166,7 +193,10 @@ export function AppSceneWorkspaceProvider({
           ? current.tabs.find((tab) => tab.id === command.tabId)
           : undefined;
       const next = appSceneReducer(current, command);
-      setSnapshot(next);
+      // 旧页面已排队的改名、关闭等操作仍须作用于最新列表，保留同批次打开的新场景。
+      setSnapshot((latest) =>
+        latest === current ? next : appSceneReducer(latest, command),
+      );
 
       if (command.type === "close-others") {
         for (const tab of current.tabs) {
@@ -259,7 +289,7 @@ export function AppSceneWorkspaceProvider({
         contribution?.onClose(selectedBeforeUpdate.workspaceTabId);
       }
     },
-    [navigateToScene, snapshot],
+    [navigateToScene, setSnapshot, snapshot],
   );
 
   const syncWorkspace = useCallback(
@@ -280,7 +310,7 @@ export function AppSceneWorkspaceProvider({
         }),
       );
     },
-    [],
+    [setSnapshot],
   );
 
   const openNewChat = useCallback(

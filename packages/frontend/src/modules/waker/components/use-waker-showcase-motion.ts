@@ -1,4 +1,8 @@
 import { useEffect, useRef, type RefObject } from "react";
+import {
+  prefersReducedMotion,
+  subscribeReducedMotion,
+} from "@/shared/hooks/use-reduced-motion-preference";
 
 type CardPose = {
   rotateX: number;
@@ -25,19 +29,20 @@ export function useWakerShowcaseMotion(
   useEffect(() => {
     const node = cardRef.current;
     if (!node || closing) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-
     const tilter = node.querySelector<HTMLElement>(".bot-holo-card__tilter");
+    if (!tilter) return;
     let frame = 0;
     let showcase = true;
-    const startedAt = performance.now();
-    let lastFrame = startedAt;
+    let startedAt: number | undefined;
+    let lastFrame = 0;
+    let visible = typeof IntersectionObserver === "undefined";
+    let disposed = false;
     const current = { ...restingPose };
     let target = restingPose;
 
     const tick = (now: number) => {
       frame = 0;
-      const elapsed = now - startedAt;
+      const elapsed = now - (startedAt ?? now);
       // 展开与展示共用时间轴，幅度渐入渐出，不在翻面结束后重新起步。
       if (showcase && elapsed < 2800) {
         const strength =
@@ -65,23 +70,55 @@ export function useWakerShowcaseMotion(
         current[key] = next;
       }
       // 只更新独立合成层，避免在根节点改变量让整个头像 SVG 重算样式与重绘渐变。
-      if (tilter)
-        tilter.style.transform = `rotateY(${current.rotateX}deg) rotateX(${current.rotateY}deg)`;
+      tilter.style.transform = `rotateY(${current.rotateX}deg) rotateX(${current.rotateY}deg)`;
       if (showcase || !settled) frame = requestAnimationFrame(tick);
     };
 
-    motion.current = (pose = restingPose) => {
+    const wake = () => {
+      if (frame) return;
+      lastFrame = performance.now();
+      frame = requestAnimationFrame(tick);
+    };
+    const move = (pose = restingPose) => {
       showcase = false;
       target = pose;
-      if (!frame) {
-        lastFrame = performance.now();
-        frame = requestAnimationFrame(tick);
-      }
+      wake();
     };
-    frame = requestAnimationFrame(tick);
+    const sync = () => {
+      if (disposed) return;
+      if (!visible || document.hidden || prefersReducedMotion()) {
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        motion.current = null;
+        if (startedAt !== undefined) showcase = false;
+        target = restingPose;
+        Object.assign(current, restingPose);
+        tilter.style.removeProperty("transform");
+        return;
+      }
+      motion.current = move;
+      if (startedAt !== undefined) return;
+      startedAt = performance.now();
+      wake();
+    };
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? undefined
+        : new IntersectionObserver(([entry]) => {
+            visible = Boolean(entry?.isIntersecting);
+            sync();
+          });
+    observer?.observe(node);
+    const unsubscribe = subscribeReducedMotion(sync);
+    document.addEventListener("visibilitychange", sync);
+    sync();
     return () => {
-      cancelAnimationFrame(frame);
+      disposed = true;
+      if (frame) cancelAnimationFrame(frame);
       motion.current = null;
+      observer?.disconnect();
+      unsubscribe();
+      document.removeEventListener("visibilitychange", sync);
     };
   }, [cardRef, closing]);
 

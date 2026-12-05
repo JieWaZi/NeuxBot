@@ -1,21 +1,31 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useParams, useSearchParams } from "react-router-dom";
 
 import {
-  deleteMemoryMutation,
   invalidatePartnerMemory,
-  listMemoriesOptions,
+  invalidateTeamMemory,
   removeMemoryFromGroup,
-  setMemoryCoreMutation,
   usePartnerMemoryEvents,
 } from "../api/memory-queries";
+import {
+  deleteMemory as deletePartnerMemory,
+  deleteTeamMemory,
+  listMemories,
+  listTeamMemories,
+  setMemoryCore,
+  setTeamMemoryCore,
+} from "@/shared/api/generated/sdk.gen";
+import {
+  listMemoriesQueryKey,
+  listTeamMemoriesQueryKey,
+} from "@/shared/api/generated/@tanstack/react-query.gen";
 import { MemoryFormDialog } from "../components/memory-form-dialog";
 import { MemoryGroup } from "../components/memory-group";
-import { useDebouncedValue } from "../hooks/use-debounced-value";
-import { useImeSafeDraft } from "../hooks/use-ime-safe-draft";
+import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import type { MemoryResource } from "../model/types";
 import {
   SettingsPaneBody,
@@ -25,7 +35,6 @@ import {
 import { WakerDetailLayout } from "@/modules/waker";
 import {
   localApiErrorMessage,
-  withLocalErrorMutation,
   withLocalErrorSurface,
 } from "@/shared/api/local-error-surface";
 import {
@@ -65,13 +74,29 @@ export function WakerMemoryPage() {
   );
 }
 
+export function TeamMemoryPanel({
+  teamId,
+  onBack,
+  title,
+}: {
+  teamId: string;
+  onBack: () => void;
+  title: string;
+}) {
+  return (
+    <WakerMemoryPanel teamId={teamId} embedded onBack={onBack} title={title} />
+  );
+}
+
 export function WakerMemoryPanel({
-  wakerId,
+  wakerId = "",
+  teamId,
   embedded = false,
   onBack,
   title,
 }: {
-  wakerId: string;
+  wakerId?: string;
+  teamId?: string;
   embedded?: boolean;
   onBack?: () => void;
   title?: string;
@@ -80,37 +105,42 @@ export function WakerMemoryPanel({
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
   const search = params.get("search") ?? "";
-  const debouncedSearch = useDebouncedValue(search);
+  const { key: routeKey } = useLocation();
+  const active = useRouteSceneActive();
   const from = normalizeDateInput(params.get("from"));
   const to = normalizeDateInput(params.get("to"));
   const range = localDateRangeBounds(from, to);
   const corePage = readPage(params.get("corePage"));
   const regularPage = readPage(params.get("regularPage"));
-  const queryEnabled = Boolean(wakerId) && range.valid;
+  const queryEnabled = active && Boolean(wakerId || teamId) && range.valid;
   const sharedQuery = {
     pageSize: PAGE_SIZE,
-    query: debouncedSearch || undefined,
+    query: search || undefined,
     updatedAtEnd: range.end,
     updatedAtStart: range.start,
   };
-  const core = useQuery({
-    ...listMemoriesOptions(
-      withLocalErrorSurface({
-        path: { wakerId },
-        query: { ...sharedQuery, core: true, pageNum: corePage },
-      }),
-    ),
-    enabled: queryEnabled,
-  });
-  const regular = useQuery({
-    ...listMemoriesOptions(
-      withLocalErrorSurface({
-        path: { wakerId },
-        query: { ...sharedQuery, core: false, pageNum: regularPage },
-      }),
-    ),
-    enabled: queryEnabled,
-  });
+  const options = (core: boolean, pageNum: number) => {
+    const query = { ...sharedQuery, core, pageNum };
+    const partner = withLocalErrorSurface({ path: { wakerId }, query });
+    const team = teamId
+      ? withLocalErrorSurface({ path: { teamId }, query })
+      : undefined;
+    return {
+      queryKey: team
+        ? listTeamMemoriesQueryKey(team)
+        : listMemoriesQueryKey(partner),
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const response = team
+          ? await listTeamMemories({ ...team, signal, throwOnError: true })
+          : await listMemories({ ...partner, signal, throwOnError: true });
+        return response.data;
+      },
+      enabled: queryEnabled,
+      subscribed: active,
+    };
+  };
+  const core = useQuery(options(true, corePage));
+  const regular = useQuery(options(false, regularPage));
   usePartnerMemoryEvents(wakerId);
 
   const coreLastPage = Math.max(
@@ -122,7 +152,8 @@ export function WakerMemoryPanel({
     Math.ceil((regular.data?.totalSize ?? Infinity) / PAGE_SIZE),
   );
   useLayoutEffect(() => {
-    if (corePage <= coreLastPage && regularPage <= regularLastPage) return;
+    if (!active || (corePage <= coreLastPage && regularPage <= regularLastPage))
+      return;
     setParams(
       (current) => {
         const next = new URLSearchParams(current);
@@ -138,7 +169,7 @@ export function WakerMemoryPanel({
       },
       { replace: true },
     );
-  }, [coreLastPage, corePage, regularLastPage, regularPage, setParams]);
+  }, [active, coreLastPage, corePage, regularLastPage, regularPage, setParams]);
 
   const [formTarget, setFormTarget] = useState<
     MemoryResource | null | undefined
@@ -160,30 +191,65 @@ export function WakerMemoryPanel({
     (action ?? group?.querySelector("h2"))?.focus();
   }, [focusTarget]);
 
+  const refresh = () =>
+    teamId
+      ? invalidateTeamMemory(queryClient, teamId)
+      : invalidatePartnerMemory(queryClient, wakerId);
   const setCore = useMutation({
-    ...withLocalErrorMutation(setMemoryCoreMutation()),
-    onSuccess: async (_data, { body, path }) => {
+    mutationFn: async ({
+      memoryId,
+      core,
+    }: {
+      memoryId: string;
+      core: boolean;
+    }) => {
+      const body = { core };
+      const request = { body, throwOnError: true } as const;
+      if (teamId) {
+        await setTeamMemoryCore(
+          withLocalErrorSurface({ ...request, path: { teamId, memoryId } }),
+        );
+      } else {
+        await setMemoryCore(
+          withLocalErrorSurface({ ...request, path: { wakerId, memoryId } }),
+        );
+      }
+    },
+    onSuccess: async (_data, { memoryId, core }) => {
       await removeMemoryFromGroup(
         queryClient,
-        path.wakerId,
-        path.memoryId,
-        !body.core,
+        wakerId,
+        memoryId,
+        !core,
+        teamId,
       );
-      await invalidatePartnerMemory(queryClient, path.wakerId);
-      setFocusTarget({ core: body.core, id: path.memoryId });
+      await refresh();
+      setFocusTarget({ core, id: memoryId });
     },
   });
   const deleteMemory = useMutation({
-    ...withLocalErrorMutation(deleteMemoryMutation()),
-    onSuccess: (_data, { path }) =>
-      invalidatePartnerMemory(queryClient, path.wakerId),
+    mutationFn: async (memoryId: string) => {
+      if (teamId) {
+        await deleteTeamMemory(
+          withLocalErrorSurface({
+            path: { teamId, memoryId },
+            throwOnError: true,
+          }),
+        );
+      } else {
+        await deletePartnerMemory(
+          withLocalErrorSurface({
+            path: { wakerId, memoryId },
+            throwOnError: true,
+          }),
+        );
+      }
+    },
+    onSuccess: refresh,
   });
   const toggleCore = (memory: MemoryResource) => {
     if (!memory.id || setCore.isPending) return;
-    setCore.mutate({
-      path: { wakerId, memoryId: memory.id },
-      body: { core: !memory.core },
-    });
+    setCore.mutate({ memoryId: memory.id, core: !memory.core });
   };
 
   const coreItems = core.data?.resources ?? [];
@@ -205,8 +271,31 @@ export function WakerMemoryPanel({
       return next;
     });
   };
-  const searchDraft = useImeSafeDraft(search, (value) =>
-    updateFilters({ search: value }),
+  const searchField = (
+    <RouteSearchDraft
+      active={active}
+      routeKey={routeKey}
+      value={search}
+      delay={300}
+      onCommit={(search) => updateFilters({ search })}
+    >
+      {(input) =>
+        embedded && onBack ? (
+          <SettingsPaneSearch
+            aria-label={t("search")}
+            placeholder={t("search")}
+            {...input}
+          />
+        ) : (
+          <ResourcePageSearchField
+            appearance="catalog"
+            aria-label={t("search")}
+            placeholder={t("search")}
+            {...input}
+          />
+        )
+      }
+    </RouteSearchDraft>
   );
   const changePage = (key: "corePage" | "regularPage", page: number) => {
     setParams((current) => {
@@ -218,7 +307,7 @@ export function WakerMemoryPanel({
   };
   const groupActions = {
     pending: setCore.isPending,
-    changingId: setCore.variables?.path.memoryId,
+    changingId: setCore.variables?.memoryId,
     error: setCore.isError ? setCore.error : undefined,
     deleting: deleteMemory.isPending,
     onToggleCore: toggleCore,
@@ -290,6 +379,7 @@ export function WakerMemoryPanel({
         open
         layout={embedded ? "pane" : "dialog"}
         wakerId={wakerId}
+        teamId={teamId}
         onOpenChange={(open) => {
           if (!open) setFormTarget(undefined);
         }}
@@ -313,11 +403,7 @@ export function WakerMemoryPanel({
           />
           <SettingsPaneBody>
             <div className="grid min-w-0 gap-4">
-              <SettingsPaneSearch
-                aria-label={t("search")}
-                placeholder={t("search")}
-                {...searchDraft}
-              />
+              {searchField}
               {empty ? (
                 <QueryState
                   dense
@@ -347,12 +433,7 @@ export function WakerMemoryPanel({
             filters={
               <>
                 {dateRange}
-                <ResourcePageSearchField
-                  appearance="catalog"
-                  aria-label={t("search")}
-                  placeholder={t("search")}
-                  {...searchDraft}
-                />
+                {searchField}
                 <PageAction
                   appearance="catalog"
                   intent="primary"
@@ -381,16 +462,20 @@ export function WakerMemoryPanel({
           size="sm"
           title={t("delete.title")}
         >
-          <div className="px-6 pb-5">
-            <p className="text-muted-foreground type-body">
-              {t("delete.description")}
-            </p>
-            {deleteMemory.isError ? (
-              <p role="alert" className="text-destructive type-body mt-3">
-                {localApiErrorMessage(deleteMemory.error, t("delete.failed"))}
-              </p>
-            ) : null}
-          </div>
+          {!teamId || deleteMemory.isError ? (
+            <div className="px-6 pb-5">
+              {!teamId ? (
+                <p className="text-muted-foreground type-body">
+                  {t("delete.description")}
+                </p>
+              ) : null}
+              {deleteMemory.isError ? (
+                <p role="alert" className="text-destructive type-body mt-3">
+                  {localApiErrorMessage(deleteMemory.error, t("delete.failed"))}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           <DialogFooter>
             <DialogClose asChild>
               <Button disabled={deleteMemory.isPending} variant="secondary">
@@ -398,19 +483,16 @@ export function WakerMemoryPanel({
               </Button>
             </DialogClose>
             <Button
-              disabled={deleteMemory.isPending || !deleteTarget?.id}
+              disabled={!deleteTarget?.id}
+              loading={deleteMemory.isPending}
               variant="danger"
               onClick={() => {
                 if (!deleteTarget?.id) return;
-                deleteMemory.mutate(
-                  { path: { memoryId: deleteTarget.id, wakerId } },
-                  { onSuccess: () => setDeleteTarget(null) },
-                );
+                deleteMemory.mutate(deleteTarget.id, {
+                  onSuccess: () => setDeleteTarget(null),
+                });
               }}
             >
-              {deleteMemory.isPending ? (
-                <LoaderCircle className="animate-spin" />
-              ) : null}
               {deleteMemory.isPending
                 ? t("delete.pending")
                 : t("delete.confirm")}

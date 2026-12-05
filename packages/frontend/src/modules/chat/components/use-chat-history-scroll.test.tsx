@@ -8,6 +8,10 @@ import {
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  loadChatHistoryWithAnchor,
+  type ScrollSession,
+} from "./chat-history-anchor";
 import { useChatHistoryScroll } from "./use-chat-history-scroll";
 
 function Harness({
@@ -15,16 +19,19 @@ function Harness({
   load,
   hasMore = true,
   loading = false,
+  revision = 0,
 }: {
   scope?: string;
   load: () => Promise<void>;
   hasMore?: boolean;
   loading?: boolean;
+  revision?: number;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const history = useChatHistoryScroll({
     scope,
     viewport,
+    revision,
     hasMore,
     loading,
     load,
@@ -32,7 +39,12 @@ function Harness({
   });
   return (
     <>
-      <div data-testid="viewport" ref={viewport} onScroll={history.onScroll}>
+      <div
+        data-testid="viewport"
+        ref={viewport}
+        onScroll={history.onScroll}
+        onWheel={history.onWheel}
+      >
         <div data-message-id="message-1" />
       </div>
       <button onClick={() => void history.loadEarlier()}>加载</button>
@@ -40,6 +52,7 @@ function Harness({
         恢复阅读位置
       </button>
       <span>{history.error ? "失败" : "正常"}</span>
+      {history.loadingEarlier && <span role="status">正在取旧页</span>}
     </>
   );
 }
@@ -57,6 +70,61 @@ function scroll(top: number) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("chat history scroll", () => {
+  it("350条历史中只测附近的翻页锚点，按同一消息身份恢复", async () => {
+    const frame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
+    vi.stubGlobal("requestAnimationFrame", frame);
+    const viewport = document.createElement("div");
+    const column = document.createElement("div");
+    column.setAttribute("data-chat-message-column", "");
+    viewport.append(column);
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 500, 300),
+    );
+    viewport.scrollTop = 11_005;
+    let insertedHeight = 0;
+    const layout = vi.fn(
+      (index: number) =>
+        new DOMRect(
+          0,
+          index * 40 + insertedHeight - viewport.scrollTop,
+          500,
+          40,
+        ),
+    );
+    const nodeAt = (index: number) => {
+      const node = document.createElement("div");
+      node.dataset.messageId = `message [${index}]`;
+      node.getBoundingClientRect = () => layout(index);
+      return node;
+    };
+    for (let index = 0; index < 350; index += 1) column.append(nodeAt(index));
+    // 团队回件可能嵌套在报告块，前插时重新命中其消息级身份。
+    const message = column.children.item(275);
+    if (!message) throw new Error("缺少阅读锚点");
+    const report = document.createElement("div");
+    report.getBoundingClientRect = () => layout(275);
+    message.replaceWith(report);
+    report.append(message);
+    const scan = vi.spyOn(viewport, "querySelectorAll");
+    const session: ScrollSession = {
+      scope: "chat",
+      signal: new AbortController().signal,
+    };
+
+    await loadChatHistoryWithAnchor(
+      session,
+      { current: viewport },
+      async () => {
+        expect(session.anchor?.element).toBe(message);
+        insertedHeight = 600;
+        message.replaceWith(nodeAt(275));
+      },
+    );
+    frame.mock.calls[0]?.[0](0);
+    expect(viewport.scrollTop).toBe(11_605);
+    expect(layout.mock.calls.length).toBeLessThanOrEqual(12);
+    expect(scan).not.toHaveBeenCalled();
+  });
   it("程序恢复到顶部附近时不触发上翻，接下来的用户滚动可以触发", async () => {
     const load = vi.fn(async () => {});
     render(<Harness load={load} />);
@@ -162,7 +230,9 @@ describe("chat history scroll", () => {
     render(<Harness load={load} />);
     expect(load).not.toHaveBeenCalled();
     scroll(500);
-    scroll(40);
+    scroll(260);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("status")).toBeVisible();
     scroll(0);
     fireEvent.click(screen.getByRole("button", { name: "加载" }));
     await waitFor(() => expect(finish).toBeTypeOf("function"));
@@ -170,6 +240,63 @@ describe("chat history scroll", () => {
     await act(async () => {
       finish();
     });
+  });
+
+  it("已经停在顶部时，上滚手势直接取页", async () => {
+    const load = vi.fn(async () => {});
+    render(<Harness load={load} />);
+    const viewport = scroll(0);
+    Object.defineProperty(viewport, "scrollHeight", {
+      configurable: true,
+      value: viewport.clientHeight,
+    });
+    fireEvent.wheel(viewport, { deltaY: -40, ctrlKey: true });
+    fireEvent.wheel(viewport, { deltaY: 40 });
+    expect(load).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.wheel(viewport, { deltaY: -40 });
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("旧页提交的布局阶段保留阅读偏移，后续补偿帧不重复移动", async () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    let finish!: () => void;
+    const load = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const view = render(<Harness load={load} />);
+    const viewport = scroll(500);
+    const anchor = viewport.querySelector<HTMLElement>("[data-message-id]");
+    if (!anchor) throw new Error("缺少阅读锚点");
+    let contentTop = 240;
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 500, 300),
+    );
+    vi.spyOn(anchor, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, contentTop - viewport.scrollTop, 500, 100),
+    );
+    scroll(260);
+    scroll(270);
+    const offset = anchor.getBoundingClientRect().top;
+
+    contentTop += 600;
+    view.rerender(<Harness load={load} revision={1} />);
+    expect(frames).toHaveLength(0);
+    expect(anchor.getBoundingClientRect().top).toBe(offset);
+    expect(viewport.scrollTop).toBe(870);
+    await act(async () => {
+      finish();
+    });
+    act(() => {
+      frames.shift()?.(0);
+    });
+    expect(viewport.scrollTop).toBe(870);
   });
 
   it("前插历史后保持用户当前位置，切换会话后忽略旧加载的滚动恢复", async () => {

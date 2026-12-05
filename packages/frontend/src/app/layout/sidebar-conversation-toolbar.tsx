@@ -80,8 +80,8 @@ export function SidebarConversationToolbar({
   const createLabel = t("partnerNavigation.create");
   const labels = {
     all: t("partnerNavigation.filterAllChats"),
-    waker: t("partnerNavigation.filterAssistants"),
-    team: t("partnerNavigation.filterChannels"),
+    waker: t("partnerNavigation.filterPartners"),
+    team: t("partnerNavigation.filterTeams"),
   };
   const totals = {
     ...counts,
@@ -92,7 +92,7 @@ export function SidebarConversationToolbar({
   };
 
   return (
-    <SidebarConversationHeader title={t("partnerNavigation.bot")}>
+    <SidebarConversationHeader title={t("partnerNavigation.partnerList")}>
       <SidebarConversationAction
         icon={Search}
         label={t("partnerNavigation.sidebarSearch")}

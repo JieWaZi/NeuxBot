@@ -124,6 +124,8 @@ type pendingChat struct {
 type pendingMessage struct {
 	// builtinMemoryDisabled 保留本轮使用伙伴内置记忆的接纳决定。
 	builtinMemoryDisabled bool
+	// teamMemoryThreadID 取自已加载的 Chat 归属，用于定位旧团队线程的共享记忆。
+	teamMemoryThreadID string
 	// requestedAt 是服务端收到本轮输入的时间，计入资源准备和原生会话初始化耗时。
 	requestedAt int64
 	// automaticRunID 固定服务端编排来源，恢复和重试保持原调用链。

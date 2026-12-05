@@ -28,22 +28,72 @@ func listTeamConversations(db *gorm.DB, teamID string, before int64, beforeID st
 		return nil, nil
 	}
 	ids := make([]string, 0, len(rows))
+	withoutProject := make([]string, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.ID)
+		if row.ProjectID == "" {
+			withoutProject = append(withoutProject, row.ID)
+		}
 	}
 	activity, err := activeMainWork(db, ids)
+	if err != nil {
+		return nil, err
+	}
+	directorySources, err := teamTaskDirectorySources(db, withoutProject)
 	if err != nil {
 		return nil, err
 	}
 	result := make([]models.Chat, 0, len(rows))
 	for _, row := range rows {
 		item := models.Chat{ID: row.ID, TeamID: teamID, TeamConversation: true, Title: row.Title, UpdatedAt: row.UpdatedAt, ProjectID: row.ProjectID, ProjectName: row.ProjectName}
+		if source, ok := directorySources[row.ID]; ok {
+			item.ProjectName = source.ProjectName
+			item.AdditionalWorkingDirectories = source.AdditionalWorkingDirectories[:1]
+		}
 		for _, work := range activity[row.ID] {
 			item.ActiveExecutionID = work.ExecutionID
 			item.WaitingApproval = item.WaitingApproval || work.WaitingApproval
 			item.WaitingElicitation = item.WaitingElicitation || work.WaitingElicitation
 		}
 		result = append(result, item)
+	}
+	return result, nil
+}
+
+// teamTaskDirectorySources 批量使用已接纳的首次临时目录交办及其冻结的真实目录。
+func teamTaskDirectorySources(db *gorm.DB, conversationIDs []string) (map[string]models.Chat, error) {
+	if len(conversationIDs) == 0 {
+		return nil, nil
+	}
+	var messages []models.MainConversationMessage
+	// SQLite 的唯一 MIN 聚合让 source_chat_id 来自同一行，会话消息顺序唯一。
+	err := db.Select("conversation_id, source_chat_id, MIN(sequence) AS sequence").
+		Where("conversation_id IN ? AND role = ? AND admission_pending = ? AND requested_directory <> '' AND source_chat_id <> ''",
+			conversationIDs, constants.MessageRoleUser, false).
+		Group("conversation_id").Find(&messages).Error
+	if err != nil {
+		return nil, databaseError("read_team_task_directory_inputs", "", err)
+	}
+	chatIDs := make([]string, 0, len(messages))
+	for _, message := range messages {
+		chatIDs = append(chatIDs, message.SourceChatID)
+	}
+	sources, err := readRelatedRows[models.Chat](db, "id", "id, project_id, project_name, workspace_directory, additional_working_directories", chatIDs)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]models.Chat, len(sources))
+	for _, source := range sources {
+		if source.ProjectID == "" && len(source.AdditionalWorkingDirectories) > 0 &&
+			source.AdditionalWorkingDirectories[0] != "" && source.AdditionalWorkingDirectories[0] != source.WorkspaceDirectory {
+			byID[source.ID] = source
+		}
+	}
+	result := make(map[string]models.Chat, len(messages))
+	for _, message := range messages {
+		if source, ok := byID[message.SourceChatID]; ok {
+			result[message.ConversationID] = source
+		}
 	}
 	return result, nil
 }

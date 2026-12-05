@@ -90,3 +90,28 @@ it("等待上次访问的会话验证，不让先返回的最近列表抢走路�
     client.clear();
   }
 });
+
+it("已知会话 ID 时不订阅入口用的伙伴目录、历史列表和最近会话", () => {
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/chats/explicit?wakerId=partner"]}>
+        <Routes>
+          <Route path="/chats/:chatId" element={<Entry />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  try {
+    expect(screen.getByTestId("visible-chat")).toHaveTextContent("explicit");
+    expect(
+      client
+        .getQueryCache()
+        .getAll()
+        .reduce((total, query) => total + query.getObserversCount(), 0),
+    ).toBe(0);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});

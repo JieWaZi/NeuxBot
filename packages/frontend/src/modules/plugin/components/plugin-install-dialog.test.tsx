@@ -209,12 +209,12 @@ describe("plugin installation", () => {
     fixture.install.mockResolvedValueOnce({
       results: [{ wakerId: "p1", installed: false }],
     });
-    const content = (error?: unknown) => (
+    const content = (error?: unknown, pending = false) => (
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <PluginInstallDialog
             catalog={catalog}
-            catalogRead={{ pending: false, error, onRetry: vi.fn() }}
+            catalogRead={{ pending, error, onRetry: vi.fn() }}
             wakerId="p1"
             onClose={vi.fn()}
           />
@@ -229,6 +229,8 @@ describe("plugin installation", () => {
     await waitFor(() => expect(submit).toHaveTextContent("重试"));
     view.rerender(content(new ApiError("目录刷新失败")));
     expect(submit).toBeEnabled();
+    view.rerender(content(undefined, true));
+    expect(submit).not.toHaveAttribute("aria-busy");
     fireEvent.click(submit);
     await waitFor(() => expect(fixture.install).toHaveBeenCalledTimes(2));
     expect(fixture.prepare).toHaveBeenCalledOnce();

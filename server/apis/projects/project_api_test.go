@@ -12,6 +12,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx/pkg/conf"
 	"github.com/shrewx/ginx/pkg/dbhelper"
@@ -37,16 +38,19 @@ func TestProjectAPICRUDPreservesDirectoryOrderAndLocalFiles(t *testing.T) {
 	previousSources := global.ProjectSourceControllerManager
 	previousTransactions := global.TransactionControllerManager
 	previousWakers := global.WakerControllerManager
+	previousTeams := global.ChannelControllerManager
 	t.Cleanup(func() {
 		global.ProjectControllerManager = previousProjects
 		global.ProjectSourceControllerManager = previousSources
 		global.TransactionControllerManager = previousTransactions
 		global.WakerControllerManager = previousWakers
+		global.ChannelControllerManager = previousTeams
 	})
 
 	global.ProjectControllerManager = controllers.NewProjectController(database.DB)
 	global.ProjectSourceControllerManager = controllers.NewProjectSourceController(database.DB)
 	global.WakerControllerManager = controllers.NewWakerController(database.DB)
+	global.ChannelControllerManager = controllers.NewChannelController(database.DB)
 	global.TransactionControllerManager = controllers.NewTransactionController(
 		dbhelper.NewGormTransactionManager(database.DB),
 	)
@@ -268,11 +272,45 @@ func TestProjectAPICRUDPreservesDirectoryOrderAndLocalFiles(t *testing.T) {
 		}
 		assertSelection("first-partner", true)
 	})
+	t.Run("team project selection scopes catalog and routed work", func(t *testing.T) {
+		const team = "deliver-team"
+		if err := global.ChannelControllerManager.Create(ctx, models.Channel{ID: team, Name: team, LeadWakerID: "first-partner"},
+			[]models.ChannelMember{{ChannelID: team, WakerID: "first-partner"}}); err != nil {
+			t.Fatal(err)
+		}
+		conv := models.MainConversation{SubjectType: "team", SubjectID: team}
+		store := global.ProjectControllerManager
+		if err := mainconversation.ValidateRoutedProjectSelection(ctx, store, conv, "first-partner", secondID); !util.HasStatusCode(err, status_error.MainConversationProjectRequired) {
+			t.Fatalf("routing used the leader's separate project selection: %v", err)
+		}
+		selected := true
+		op := SetTeamProjectSelection{ChannelID: team, ProjectID: secondID, Body: PartnerProjectSelectionInput{Selected: &selected}}
+		if _, err := op.Output(ctx); err != nil {
+			t.Fatal(err)
+		}
+		list := ListProjects{SelectionTeamID: team, SelectedOnly: true, PageNum: 1, PageSize: 20}
+		value, err := list.Output(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := value.(ListProjectsResponse)
+		if page.TotalSize != 1 || len(page.Resources) != 1 || page.Resources[0].ID != secondID || !page.Resources[0].Available {
+			t.Fatalf("team catalog did not return its selected project: %+v", page)
+		}
+		if err := mainconversation.ValidateRoutedProjectSelection(ctx, store, conv, "first-partner", secondID); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	if _, err := (&DeleteProject{ProjectID: secondID}).Output(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if ids, err := global.ProjectControllerManager.SelectedIDs(ctx, "first-partner", []string{secondID}); err != nil || len(ids) != 0 {
 		t.Fatalf("deleting a project retained selections: %v %v", ids, err)
+	}
+
+	if ids, err := global.ProjectControllerManager.TeamSelectedIDs(ctx, "deliver-team", []string{secondID}); err != nil || len(ids) != 0 {
+		t.Fatalf("deleting a project retained team selections: %v %v", ids, err)
 	}
 
 	remove := DeleteProject{ProjectID: created.ID}

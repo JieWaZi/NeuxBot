@@ -125,6 +125,7 @@ type ChatComposerInputProps = {
     references: ChatCodeReference[],
     codeReferenceOnly: boolean,
   ) => void;
+  selectionScopeKey?: string;
   contextReferences?: ChatComposerContextReference[];
   onContextReferencesChange?: (ids: string[]) => void;
   draft?: string;
@@ -135,6 +136,31 @@ type ChatComposerInputProps = {
   restoreRevision?: number;
   disabled?: boolean;
 };
+
+function sameItems<T>(
+  previous: readonly T[],
+  current: readonly T[],
+  equal: (item: T, other: T | undefined) => boolean = Object.is,
+) {
+  return (
+    previous.length === current.length &&
+    current.every((item, index) => equal(item, previous[index]))
+  );
+}
+
+function sameCodeReference(
+  reference: ChatCodeReference,
+  previous?: ChatCodeReference,
+) {
+  return (
+    previous !== undefined &&
+    reference.id === previous.id &&
+    reference.path === previous.path &&
+    reference.startLine === previous.startLine &&
+    reference.endLine === previous.endLine &&
+    reference.content === previous.content
+  );
+}
 
 // Tiptap 只为编辑器内的引用保存展示图标，发送仍使用独立的插件 ID。
 function renderPluginMentionIcon(appearance?: ChatPluginIcon) {
@@ -561,6 +587,7 @@ export function ChatComposerInput({
   sendBeforeSuggestions,
   codeReferenceRequest,
   onCodeReferencesChange,
+  selectionScopeKey,
   contextReferences = noContextReferences,
   onContextReferencesChange,
   draft,
@@ -591,12 +618,25 @@ export function ChatComposerInput({
     sendBeforeSuggestions,
     onCodeReferencesChange,
     onContextReferencesChange,
+    selectionScopeKey,
   });
-  const selectedSkillIdsRef = useRef(selectedSkillIds);
-  const selectedConnectorIdsRef = useRef(selectedConnectorIds);
+  const selectedResources = {
+    skillIds: selectedSkillIds,
+    pluginIds: selectedPluginIds,
+    connectorIds: selectedConnectorIds,
+  };
+  const selectedResourcesRef = useRef(selectedResources);
+  const draftReferencesRef = useRef({
+    selectionScopeKey,
+    ...selectedResources,
+    contextIds: contextReferences.map(({ id }) => id),
+    codeReferences: [] as ChatCodeReference[],
+    codeReferenceOnly: false,
+    workflow: undefined as ChatWorkflowReference | undefined,
+    workflowOnly: false,
+  });
   const skillsRef = useRef(skills);
   const pluginsRef = useRef(plugins);
-  const selectedPluginIdsRef = useRef(selectedPluginIds);
   const pluginHrefPrefixRef = useRef(pluginHrefPrefix);
   const pluginsErrorRef = useRef(pluginsError);
   const workflowPickerRef = useRef(workflowPicker);
@@ -633,7 +673,7 @@ export function ChatComposerInput({
   const workflowRestoration = workflowPicker?.restoredSubmission;
   const handledWorkflowRestoration = useRef(workflowRestoration);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     callbacksRef.current = {
       aui,
       onAttachmentAdd,
@@ -650,12 +690,25 @@ export function ChatComposerInput({
       sendBeforeSuggestions,
       onCodeReferencesChange,
       onContextReferencesChange,
+      selectionScopeKey,
     };
-    selectedSkillIdsRef.current = selectedSkillIds;
-    selectedConnectorIdsRef.current = selectedConnectorIds;
+    // 外部恢复可以更新选择，下次文档变化仍按文档校正实际发送内容。
+    const selectedResources = {
+      skillIds: selectedSkillIds,
+      pluginIds: selectedPluginIds,
+      connectorIds: selectedConnectorIds,
+    };
+    for (const field of ["skillIds", "pluginIds", "connectorIds"] as const)
+      if (
+        !sameItems(
+          selectedResourcesRef.current[field],
+          selectedResources[field],
+        )
+      )
+        draftReferencesRef.current[field] = selectedResources[field];
+    selectedResourcesRef.current = selectedResources;
     skillsRef.current = skills;
     pluginsRef.current = plugins;
-    selectedPluginIdsRef.current = selectedPluginIds;
     pluginHrefPrefixRef.current = pluginHrefPrefix;
     pluginsErrorRef.current = pluginsError;
     workflowPickerRef.current = workflowPicker;
@@ -669,11 +722,10 @@ export function ChatComposerInput({
     disabledRef.current = disabled;
   }, [
     aui,
-    contextReferences,
     onContextReferencesChange,
     plugins,
     pluginHrefPrefix,
-    selectedPluginIds,
+    selectionScopeKey,
     pluginsError,
     workflowPicker,
     connectors,
@@ -697,6 +749,7 @@ export function ChatComposerInput({
     onValueChange,
     onCodeReferencesChange,
     selectedConnectorIds,
+    selectedPluginIds,
     selectedSkillIds,
     skills,
     skillsError,
@@ -768,32 +821,6 @@ export function ChatComposerInput({
     window.setTimeout(() => {
       compositionGuardRef.current = false;
     }, 120);
-  }, []);
-
-  const selectSkill = useCallback((item: MentionItem) => {
-    if (!selectedSkillIdsRef.current.includes(item.id)) {
-      callbacksRef.current.onSkillSelectionChange?.([
-        ...selectedSkillIdsRef.current,
-        item.id,
-      ]);
-    }
-  }, []);
-
-  const selectConnector = useCallback((item: MentionItem) => {
-    if (!selectedConnectorIdsRef.current.includes(item.id)) {
-      callbacksRef.current.onConnectorSelectionChange?.([
-        ...selectedConnectorIdsRef.current,
-        item.id,
-      ]);
-    }
-  }, []);
-  const selectPlugin = useCallback((item: MentionItem) => {
-    if (!selectedPluginIdsRef.current.includes(item.id)) {
-      callbacksRef.current.onPluginSelectionChange?.([
-        ...selectedPluginIdsRef.current,
-        item.id,
-      ]);
-    }
   }, []);
 
   const hasMemberSuggestions = members.length > 0;
@@ -921,8 +948,6 @@ export function ChatComposerInput({
               },
             })
             .run();
-          if (props.referenceType === "plugin") selectPlugin(props);
-          else selectSkill(props);
         },
         // The suggestion renderer outlives React renders, so read the latest query state from the ref.
         // eslint-disable-next-line react-hooks/refs
@@ -930,7 +955,7 @@ export function ChatComposerInput({
           skillsErrorRef.current ? t("skillsLoadError") : t("noMatchingSkills"),
         ),
       }) as SuggestionOptions<MentionItem>,
-    [selectSkill, selectPlugin, t],
+    [t],
   );
   const resourceSuggestion = useMemo<
     Omit<SuggestionOptions<MentionItem>, "editor">
@@ -995,7 +1020,6 @@ export function ChatComposerInput({
             },
           })
           .run();
-        selectConnector(props);
       },
       render: renderSuggestion(
         workflowsEnabled ? t("resourceReferenceMenu") : t("connectors"),
@@ -1016,7 +1040,7 @@ export function ChatComposerInput({
         { pendingItems: workflowsEnabled ? connectorItems : undefined },
       ),
     };
-  }, [selectConnector, t, workflowsEnabled]);
+  }, [t, workflowsEnabled]);
 
   const editor = useEditor({
     autofocus: autoFocus ? "end" : false,
@@ -1299,7 +1323,7 @@ export function ChatComposerInput({
           break;
         case "code":
           codeReferences.push({
-            id: referenceID || crypto.randomUUID(),
+            id: referenceID || undefined,
             path: String(node.attrs.path),
             startLine: Number(node.attrs.startLine),
             endLine: Number(node.attrs.endLine),
@@ -1327,9 +1351,27 @@ export function ChatComposerInput({
     const hasText = Boolean(text.trim());
     const codeReferenceOnly =
       !hasText && !workflow && codeReferences.length > 0;
+    const workflowOnly = Boolean(workflow && !hasText);
+    const callbacks = callbacksRef.current;
+    const previous = draftReferencesRef.current;
+    const current = {
+      selectionScopeKey: callbacks.selectionScopeKey,
+      skillIds: [...skillIDs],
+      pluginIds: [...pluginIDs],
+      connectorIds: [...connectorIDs],
+      contextIds: [...contextIDs],
+      codeReferences,
+      codeReferenceOnly,
+      workflow,
+      workflowOnly,
+    };
+    const scopeChanged =
+      previous.selectionScopeKey !== current.selectionScopeKey;
+    const memberChanged = selectedMemberIdRef.current !== memberID;
+    draftReferencesRef.current = current;
     selectedMemberIdRef.current = memberID;
     nextEditor.view.dom.setAttribute("value", text);
-    callbacksRef.current.aui.composer.setText(
+    callbacks.aui.composer.setText(
       hasText
         ? text
         : workflow
@@ -1338,24 +1380,35 @@ export function ChatComposerInput({
             ? t("codeReferenceOnlyMessage")
             : text,
     );
-    callbacksRef.current.onPluginSelectionChange?.(Array.from(pluginIDs));
-    callbacksRef.current.onSkillSelectionChange?.(Array.from(skillIDs));
-    callbacksRef.current.onConnectorSelectionChange?.(Array.from(connectorIDs));
-    callbacksRef.current.onCodeReferencesChange?.(
-      codeReferences,
-      codeReferenceOnly,
-    );
-    if (syncContext)
-      callbacksRef.current.onContextReferencesChange?.(Array.from(contextIDs));
-    callbacksRef.current.onMemberMentionChange?.(memberID || undefined);
+    if (scopeChanged || !sameItems(previous.pluginIds, current.pluginIds))
+      callbacks.onPluginSelectionChange?.(current.pluginIds);
+    if (scopeChanged || !sameItems(previous.skillIds, current.skillIds))
+      callbacks.onSkillSelectionChange?.(current.skillIds);
+    if (scopeChanged || !sameItems(previous.connectorIds, current.connectorIds))
+      callbacks.onConnectorSelectionChange?.(current.connectorIds);
+    if (
+      scopeChanged ||
+      previous.codeReferenceOnly !== codeReferenceOnly ||
+      !sameItems(previous.codeReferences, codeReferences, sameCodeReference)
+    )
+      callbacks.onCodeReferencesChange?.(codeReferences, codeReferenceOnly);
+    if (syncContext && !sameItems(previous.contextIds, current.contextIds))
+      callbacks.onContextReferencesChange?.(current.contextIds);
+    if (memberChanged) callbacks.onMemberMentionChange?.(memberID || undefined);
     const picker = workflowPickerRef.current;
     picker?.saveDraft?.(
       workflow || (picker.preserveTextDraft && !nextEditor.isEmpty)
         ? nextEditor.getJSON()
         : undefined,
     );
-    picker?.onSelectionChange(workflow, Boolean(workflow && !hasText));
-    callbacksRef.current.onValueChange?.();
+    if (
+      scopeChanged ||
+      previous.workflow?.id !== workflow?.id ||
+      previous.workflow?.name !== workflow?.name ||
+      previous.workflowOnly !== workflowOnly
+    )
+      picker?.onSelectionChange(workflow, workflowOnly);
+    callbacks.onValueChange?.();
   }
 
   useImperativeHandle(
@@ -1618,6 +1671,7 @@ export function ChatComposerInput({
         type: "mention",
         attrs: {
           ...codeReferenceRequest,
+          id: referenceID || crypto.randomUUID(),
           label,
           referenceType: "code",
           mentionSuggestionChar: "",

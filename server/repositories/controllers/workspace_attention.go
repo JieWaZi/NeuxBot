@@ -14,7 +14,27 @@ import (
 	"gorm.io/gorm"
 )
 
-const unreadBoardChat = "latest_readable_sequence > through_sequence"
+const automaticMainReportHrefPrefix = "/chat/main/"
+
+// 自动运行的公开报告由主会话游标管理。静默结算只保留原运行历史。
+const automaticResultInHistory = `(report_state = 'quiet' OR
+ (report_state = 'delivered' AND report_href GLOB '` + automaticMainReportHrefPrefix + `*'))`
+
+// 主会话报告结算前暂缓桌面提醒。报告不可用时，仍可提醒原成果。
+const automaticReportOwnsNotification = `(` + automaticResultInHistory + ` OR (report_state = 'pending'
+ AND COALESCE(json_extract(configuration, '$.reportDestination'), '') = '` + string(constants.AutomaticReportDestinationMainConversation) + `'))`
+
+// 自动任务的来源 Chat 不在普通历史中。只核对这些会话的最新可读执行，保留后续答复。
+func automaticChatResultInHistory(chatIDColumn string) string {
+	return `CASE WHEN reading.hidden_from_waker_history THEN EXISTS (SELECT 1 FROM automatic_runs
+  WHERE chat_id = ` + chatIDColumn + ` AND thread_id = '' AND ` + automaticResultInHistory + `
+   AND execution_id <> '' AND execution_id = (
+    SELECT execution_id FROM chat_readable_messages
+    WHERE chat_id = ` + chatIDColumn + ` AND order_sequence = reading.latest_readable_sequence))
+ ELSE 0 END`
+}
+
+var unreadBoardChat = "latest_readable_sequence > through_sequence AND NOT " + automaticChatResultInHistory("reading.chat_id")
 
 func boardChatScope(db *gorm.DB, branch, reader string, q WorkBoardQuery) *gorm.DB {
 	base := workBoardScope(db.Table("(?) board", db.Raw(branch)), q)
@@ -35,7 +55,7 @@ const workBoardViewableRunSelect = workBoardRunSelect + " AND " + workflowRunRes
 func boardUnreadRuns(db *gorm.DB, reader string, q WorkBoardQuery) []*gorm.DB {
 	return []*gorm.DB{
 		boardUnreadRunScope(db, workBoardViewableRunSelect, reader, constants.RunOwnerKindWorkflowRun, q),
-		boardUnreadRunScope(db, workBoardAutomaticSelect, reader, constants.RunOwnerKindAutomaticRun, q),
+		boardUnreadRunScope(db, workBoardAutomaticSelect+" AND NOT "+automaticResultInHistory, reader, constants.RunOwnerKindAutomaticRun, q),
 	}
 }
 
@@ -193,7 +213,9 @@ func (c *workBoardController) AttachReadings(ctx context.Context, reader string,
 			ids = append(ids, entry.ChatID)
 		}
 	}
-	rows, err := readRelatedRows[models.Chat](controllerDB(ctx, c.db), "id", "id,latest_readable_sequence", ids)
+	db := controllerDB(ctx, c.db)
+	columns := "id, CASE WHEN " + automaticChatResultInHistory("reading.id") + " THEN 0 ELSE latest_readable_sequence END AS latest_readable_sequence"
+	rows, err := readRelatedRows[models.Chat](db.Table("chats AS reading"), "id", columns, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +230,7 @@ func (c *workBoardController) AttachReadings(ctx context.Context, reader string,
 		entries[i].LatestReadableMessageID = reading.LatestReadableMessageID
 		entries[i].UnreadGeneration = reading.UnreadGeneration
 	}
-	return readings, attachMainBoardReadings(controllerDB(ctx, c.db), reader, entries)
+	return readings, attachMainBoardReadings(db, reader, entries)
 }
 
 // MainConversationSubjectActivity 是主会话在原主体侧栏中的活动摘要。
@@ -309,13 +331,28 @@ func (c *workBoardController) ResolveWorkRef(ctx context.Context, ref models.Wor
 	return value, nil
 }
 
-// ResolveChatOutcome 只从可见标准 Chat 解析会话结果，工作流 worker 的消息归原运行呈现。
-func (c *workBoardController) ResolveChatOutcome(ctx context.Context, chatID string) (models.WorkBoardEntry, error) {
+// ResolveLiveOutcome 核验提醒归属，并排除已由报告承接的原执行结果。
+func (c *workBoardController) ResolveLiveOutcome(ctx context.Context, work models.WorkRef, executionID string) (models.WorkBoardEntry, error) {
 	db := controllerDB(ctx, c.db)
-	const columns = "owner_kind,owner_id,title,chat_id,waker_id,channel_id,workflow_id"
+	var branch string
+	switch work.Kind {
+	case constants.WorkOwnerKindChat:
+		branch = workBoardChatSelect
+	case constants.WorkOwnerKindAutomaticRun:
+		branch = workBoardAutomaticSelect + " AND NOT " + automaticReportOwnsNotification
+	default:
+		return c.ResolveWorkRef(ctx, work)
+	}
+	query := db.Table("(?) board", db.Raw(branch)).Where("owner_id = ?", work.ID)
+	if work.Kind == constants.WorkOwnerKindChat && executionID != "" {
+		report := db.Table("automatic_runs").Select("1").
+			Where("chat_id = ? AND thread_id = '' AND execution_id = ?", work.ID, executionID).
+			Where(automaticReportOwnsNotification)
+		query = query.Where("NOT EXISTS (?)", report)
+	}
 	var value models.WorkBoardEntry
-	if err := db.Table("(?) board", db.Raw(workBoardChatSelect)).Select(columns).Where("owner_id = ?", chatID).Limit(1).Find(&value).Error; err != nil {
-		return value, databaseError("resolve_chat_outcome", chatID, err)
+	if err := query.Limit(1).Find(&value).Error; err != nil {
+		return value, databaseError("resolve_live_outcome", work.ID, err)
 	}
 	return value, nil
 }

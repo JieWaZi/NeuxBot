@@ -27,7 +27,8 @@ import {
   SelectValue,
 } from "@/shared/ui/select";
 import { Switch } from "@/shared/ui/switch";
-import { useWorkExecutors } from "@/shared/hooks/use-work-executors";
+import type { useWorkExecutors } from "@/shared/hooks/use-work-executors";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { useSettingsDraftGuard, SettingsRow } from "@/modules/settings";
 import type { IMBinding } from "../types";
 import { canAuthorizeWithoutConfiguration } from "../model/binding-authorization";
@@ -61,6 +62,7 @@ type BindingEditor = {
 
 export function BindingForm({
   binding: currentBinding,
+  executors,
   onClose,
   refreshBindings,
   manageAuthorization = false,
@@ -68,6 +70,7 @@ export function BindingForm({
   authorizationDisabled = false,
 }: {
   binding: IMBinding;
+  executors: ReturnType<typeof useWorkExecutors>;
   onClose: () => void;
   refreshBindings: () => Promise<unknown>;
   manageAuthorization?: boolean;
@@ -75,6 +78,7 @@ export function BindingForm({
   authorizationDisabled?: boolean;
 }) {
   const { t } = useTranslation("im");
+  const active = useRouteSceneActive();
   const id = useId();
   // 查看态展示已保存设置。编辑开始时初始化草稿，后续读取保留用户输入。
   const [editor, setEditor] = useState<BindingEditor>();
@@ -108,23 +112,26 @@ export function BindingForm({
     options,
   } = draft;
   const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
-  const executors = useWorkExecutors();
   const team = executors.data?.teams.find(
     (item) => item.channel?.id === target,
   );
   const owner = kind === "team" ? team?.channel?.leadWakerId || "" : target;
-  const projectCatalogue = useWorkspaceProjects(!readOnly && Boolean(owner));
+  const projectCatalogue = useWorkspaceProjects(
+    active && !readOnly && Boolean(owner),
+  );
   const { projects } = projectCatalogue;
   const listedProject = projects.find((item) => item.id === projectID);
   const selectedProject = useQuery({
     ...getProjectOptions(
       withLocalErrorSurface({ path: { projectId: projectID } }),
     ),
-    enabled: Boolean(owner && projectID && !listedProject),
+    enabled: active && Boolean(owner && projectID && !listedProject),
+    subscribed: active,
   });
   const execution = useExecutionSelection({
     value: options,
-    enabled: kind === "waker" && (!readOnly || Boolean(options.runtimeId)),
+    enabled:
+      active && kind === "waker" && (!readOnly || Boolean(options.runtimeId)),
     loadNativeCatalog: !readOnly,
   });
   // 其他字段的编辑沿用已选运行配置，Core 负责校验提交。
@@ -496,8 +503,8 @@ export function BindingForm({
                   type="button"
                   size="settings"
                   variant="danger-quiet"
-                  aria-busy={authorization.isPending}
-                  disabled={busy || authorizationDisabled}
+                  loading={authorization.isPending}
+                  disabled={save.isPending || authorizationDisabled}
                   onClick={authorization.confirmRevocation}
                 >
                   {t("confirmRevoke")}

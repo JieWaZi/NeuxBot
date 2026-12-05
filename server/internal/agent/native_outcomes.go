@@ -181,7 +181,7 @@ func (l *ThreadLifecycle) awaitForeground(ctx context.Context, state *threadStat
 		active = child
 		active.mu.Lock()
 	}
-	wait := native.InvocationID != "" && active.nativeInvocationID == native.InvocationID ||
+	wait := active.compacting || native.InvocationID != "" && active.nativeInvocationID == native.InvocationID ||
 		active.adapterInputID != "" && slices.Contains(native.ConsumedInputIDs, active.adapterInputID)
 	active.mu.Unlock()
 	if !wait {

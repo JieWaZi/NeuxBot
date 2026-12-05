@@ -1,7 +1,34 @@
 import { render, screen, within } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
+import { i18n } from "@/shared/i18n";
+import { formatUsageTokens } from "../model/usage-format";
 import { UsageOverview, UsageReport } from "./usage-report";
+
+it("reuses Token formatters across rows and follows the current language", async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage("en-US");
+  const NumberFormat = Intl.NumberFormat;
+  const numbers = vi
+    .spyOn(Intl, "NumberFormat")
+    .mockImplementation(function (locales, options) {
+      return new NumberFormat(locales, options);
+    });
+  try {
+    for (let row = 0; row < 50; row += 1) {
+      expect(formatUsageTokens(125_000)).toBe("125K");
+      expect(formatUsageTokens(1_234)).toBe("1,234");
+    }
+    expect(numbers).toHaveBeenCalledTimes(2);
+    await i18n.changeLanguage("zh-CN");
+    expect(formatUsageTokens(125_000)).toBe("12.5万");
+    await i18n.changeLanguage("en-US");
+    expect(formatUsageTokens(125_000)).toBe("125K");
+  } finally {
+    numbers.mockRestore();
+    await i18n.changeLanguage(language);
+  }
+});
 
 it("shows a last-request Token subtotal and measured zero", () => {
   render(
@@ -33,6 +60,35 @@ it("shows a last-request Token subtotal and measured zero", () => {
   expect(screen.queryByText("费用")).not.toBeInTheDocument();
   expect(screen.getByText(/1 次调用的 Token 数据不完整/)).toBeInTheDocument();
   expect(screen.getByText("0")).toBeInTheDocument();
+});
+
+it("shows one deleted partner row with the recorded usage and calls", () => {
+  render(
+    <UsageReport
+      groupBy="waker"
+      groups={[
+        { key: "", metrics: { invocations: 1 } },
+        { key: "active", metrics: { invocations: 2 } },
+        {
+          key: "~deleted",
+          metrics: { invocations: 6, knownTotalWithCacheRead: 150 },
+        },
+      ]}
+      names={new Map([["active", "伙伴 A"]])}
+      more={false}
+      loading={false}
+      onLoadMore={() => {}}
+    />,
+  );
+
+  const row = screen.getByRole("row", { name: /^已删除/ });
+  expect(
+    within(row).getByRole("cell", { name: /150\s*已记录/ }),
+  ).toBeInTheDocument();
+  expect(within(row).getByRole("cell", { name: "6" })).toBeInTheDocument();
+  expect(row).not.toHaveTextContent("~deleted");
+  expect(screen.getByRole("rowheader", { name: "未知" })).toBeInTheDocument();
+  expect(screen.getByRole("rowheader", { name: "伙伴 A" })).toBeInTheDocument();
 });
 
 it("distinguishes identical model IDs from different providers", () => {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/conversation"
 	eventlog "github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/messageview"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
@@ -248,8 +249,8 @@ func (m *service) ReadMessageTimeline(
 	return m.readMessageHistory(ctx, chatID, beforeSequence, throughSequence, limit, true)
 }
 
-// ReadResolvedExecutionQuestions 使用普通聊天的安全投影重读已结束的问题。
-func (m *service) ReadResolvedExecutionQuestions(ctx context.Context, chatID string, executionIDs []string) (map[string][]messageview.MessageQuestion, error) {
+// ReadExecutionQuestionMessages 使用普通聊天的安全投影读取提问位置和处理结果。
+func (m *service) ReadExecutionQuestionMessages(ctx context.Context, chatID string, executionIDs []string) (map[string][]messageview.Message, error) {
 	journal, ok := m.logStore.(*conversationJournal)
 	if !ok {
 		return nil, status_error.ChatLogError
@@ -258,18 +259,30 @@ func (m *service) ReadResolvedExecutionQuestions(ctx context.Context, chatID str
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[string][]messageview.MessageQuestion)
+	return projectExecutionQuestions(chatID, questions)
+}
+
+// ReadQuestionMessagesSince 按创建时间投影原问答及处理结果。
+func (m *service) ReadQuestionMessagesSince(ctx context.Context, chatID string, since int64) (map[string][]messageview.Message, error) {
+	journal, ok := m.logStore.(*conversationJournal)
+	if !ok {
+		return nil, status_error.ChatLogError
+	}
+	questions, err := journal.ReadQuestionsSince(ctx, chatID, since)
+	if err != nil {
+		return nil, err
+	}
+	return projectExecutionQuestions(chatID, questions)
+}
+
+func projectExecutionQuestions(chatID string, questions []conversation.TimelineQuestion) (map[string][]messageview.Message, error) {
+	result := make(map[string][]messageview.Message)
 	for _, question := range questions {
-		if question.Outcome.Cursor == 0 {
-			continue
-		}
 		message, err := messageview.ProjectQuestionMessage(factRecord(chatID, question.Request), factRecord(chatID, question.Outcome))
 		if err != nil {
 			return nil, err
 		}
-		if message.Question.Result != "" {
-			result[message.ExecutionID] = append(result[message.ExecutionID], *message.Question)
-		}
+		result[message.ExecutionID] = append(result[message.ExecutionID], message)
 	}
 	return result, nil
 }

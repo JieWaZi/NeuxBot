@@ -354,6 +354,7 @@ export function WorkbenchPaneTabStrip({
 }
 
 type DividerProps = {
+  visible: boolean;
   rect: PaneRect;
   split: WorkbenchSplit;
   onResize: (splitId: string, delta: number) => void;
@@ -362,6 +363,7 @@ type DividerProps = {
 };
 
 function PaneDivider({
+  visible,
   rect,
   split,
   onResize,
@@ -382,14 +384,8 @@ function PaneDivider({
     pending.current = 0;
     if (delta) onResize(split.id, delta / size.current);
   }, [onResize, split.id]);
-  useEffect(
-    () => () => {
-      if (frame.current) cancelAnimationFrame(frame.current);
-      if (releaseFrame.current) cancelAnimationFrame(releaseFrame.current);
-    },
-    [],
-  );
   useEffect(() => {
+    if (!visible) return;
     const end = () => {
       if (!resizing.current) return;
       resizing.current = false;
@@ -411,12 +407,18 @@ function PaneDivider({
     window.addEventListener("blur", end);
     window.addEventListener("keydown", escape);
     return () => {
+      if (frame.current) cancelAnimationFrame(frame.current);
+      if (releaseFrame.current) cancelAnimationFrame(releaseFrame.current);
+      frame.current = 0;
+      releaseFrame.current = 0;
+      pending.current = 0;
+      resizing.current = false;
       window.removeEventListener("pointerup", release, true);
       window.removeEventListener("mouseup", release, true);
       window.removeEventListener("blur", end);
       window.removeEventListener("keydown", escape);
     };
-  }, [flush, onDraggingChange]);
+  }, [flush, onDraggingChange, visible]);
   const vertical = split.direction === "row";
   const dividerPosition = vertical
     ? rect.left + rect.width * split.ratio
@@ -527,6 +529,7 @@ function PaneDivider({
 }
 
 type CanvasProps = {
+  visible: boolean;
   layout: WorkbenchNode;
   tabs: WorkbenchTab[];
   draggedTabId: React.RefObject<string>;
@@ -546,6 +549,7 @@ type CanvasProps = {
 };
 
 export function WorkbenchPaneCanvas({
+  visible,
   layout,
   tabs,
   draggedTabId,
@@ -564,7 +568,10 @@ export function WorkbenchPaneCanvas({
     zone: WorkbenchDropZone;
   } | null>(null);
   const [draggingDivider, setDraggingDivider] = useState(false);
+  if (!visible && target) setTarget(null);
+  if (!visible && draggingDivider) setDraggingDivider(false);
   useEffect(() => {
+    if (!visible) return;
     let releaseFrame = 0;
     const clear = () => {
       if (releaseFrame) cancelAnimationFrame(releaseFrame);
@@ -588,6 +595,7 @@ export function WorkbenchPaneCanvas({
     window.addEventListener("keydown", escape);
     return () => {
       if (releaseFrame) cancelAnimationFrame(releaseFrame);
+      draggedTabId.current = "";
       window.removeEventListener("dragend", clear);
       window.removeEventListener("drop", clear);
       window.removeEventListener("blur", clear);
@@ -595,7 +603,7 @@ export function WorkbenchPaneCanvas({
       window.removeEventListener("mouseup", release, true);
       window.removeEventListener("keydown", escape);
     };
-  }, [draggedTabId, onDragStateChange]);
+  }, [draggedTabId, onDragStateChange, visible]);
   const paneByTab = new Map<string, { pane: WorkbenchPane; rect: PaneRect }>();
   for (const entry of geometry.panes)
     for (const tabId of entry.pane.tabIds) paneByTab.set(tabId, entry);
@@ -625,7 +633,8 @@ export function WorkbenchPaneCanvas({
             id={`workbench-panel-${tab.id}`}
             key={`${tab.id}:${tab.occurrenceId}`}
             role="tabpanel"
-            aria-hidden={!active}
+            aria-hidden={!visible || !active}
+            inert={!visible || !active}
             style={style}
             className={cn(
               "workbench-pane-content absolute min-h-0 min-w-0 overflow-hidden",
@@ -690,6 +699,7 @@ export function WorkbenchPaneCanvas({
       {geometry.splits.map(({ split, rect }) => (
         <PaneDivider
           key={split.id}
+          visible={visible}
           rect={rect}
           split={split}
           onResize={onResize}

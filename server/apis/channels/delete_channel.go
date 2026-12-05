@@ -1,7 +1,12 @@
 package channels
 
 import (
+	"context"
+	"time"
+
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/logx"
+	"github.com/JieWaZi/NeuxBot/server/internal/memory"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -25,6 +30,13 @@ func (d *DeleteChannel) Path() string { return "/:channelId" }
 func (d *DeleteChannel) Output(ctx *gin.Context) (interface{}, error) {
 	if err := global.ChannelService.DeleteChannel(ctx, d.ChannelID); err != nil {
 		return nil, ginx.WithStack(err)
+	}
+	if global.MemoryService != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx.Request.Context()), 15*time.Second)
+		defer cancel()
+		if err := global.MemoryService.DeletePartner(cleanup, memory.TeamOwnerKey(d.ChannelID)); err != nil {
+			logx.Warnf("delete team memories: team_id=%s error=%v", d.ChannelID, err)
+		}
 	}
 	return ginx.CommonSuccessResponse(), nil
 }

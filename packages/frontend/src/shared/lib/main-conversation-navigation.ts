@@ -61,7 +61,7 @@ export type MainConversationRequestTarget = {
   requestId: string;
 };
 
-/** 来源隶属于原对话页签，切换工作只改变该页签中的地址。 */
+/** 默认会话的地址保留来源定位，同时标识独立页签。 */
 export function mainConversationHref({
   kind,
   id,
@@ -78,20 +78,24 @@ export function mainConversationHref({
       ? `/${encodeURIComponent(conversationId)}`
       : "";
   const main = `/chat/main/${kind}/${encodeURIComponent(id)}${scope}`;
+  const params = new URLSearchParams();
   if (workChatId) {
-    const params = new URLSearchParams({ source: workChatId });
+    params.set("source", workChatId);
     if (publicationId) params.set("publication", publicationId);
     else if (messageId) params.set("message", messageId);
-    return `${main}?${params}`;
+  } else if (recordMessageId) {
+    params.set("record", recordMessageId);
+  } else if (defaultConversation && kind === "waker") {
+    return `${main}?default=1`;
+  } else if (request) {
+    params.set("request", request.requestId);
+    params.set("requestChat", request.workChatId);
+  } else if (messageId) {
+    params.set("message", messageId);
   }
-  if (recordMessageId)
-    return `${main}?${new URLSearchParams({ record: recordMessageId })}`;
-  if (defaultConversation && kind === "waker") return `${main}?default=1`;
-  if (request)
-    return `${main}?${new URLSearchParams({ request: request.requestId, requestChat: request.workChatId })}`;
-  if (messageId)
-    return `${main}?${new URLSearchParams({ message: messageId })}`;
-  return main;
+  if (defaultConversation && (workChatId || recordMessageId))
+    params.set("default", "1");
+  return params.size ? `${main}?${params}` : main;
 }
 
 export function mainConversationAddress(
@@ -125,7 +129,10 @@ export function mainConversationDefaultView(
   kind: ChatSceneOwner["kind"],
   params: URLSearchParams,
 ) {
-  return kind === "waker" && params.get("default") === "1";
+  return (
+    params.get("default") === "1" &&
+    (kind === "waker" || Boolean(params.get("source") || params.get("record")))
+  );
 }
 
 export function mainConversationRequestTarget(params: URLSearchParams) {

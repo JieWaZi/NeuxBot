@@ -1,17 +1,16 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ComposerSurface } from "@/shared/ui/composer";
 import { ChatEffortEffects } from "./chat-effort-effects";
 import { isMaximumReasoning } from "@/shared/lib/runtime-reasoning";
 
-const preference = vi.hoisted(() => ({ reduced: false }));
-vi.mock("motion/react", () => ({ useReducedMotion: () => preference.reduced }));
 const frames = new Map<number, FrameRequestCallback>();
 const disconnectResize = vi.fn(),
   disconnectIntersection = vi.fn();
 let sequence = 0,
   time = 0;
 let intersect: IntersectionObserverCallback;
+let reducedMotion: EventTarget & { matches: boolean };
 const context = {
   clearRect: vi.fn(),
   setTransform: vi.fn(),
@@ -25,7 +24,8 @@ const context = {
 };
 beforeEach(() => {
   vi.clearAllMocks();
-  preference.reduced = false;
+  reducedMotion = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => reducedMotion);
   frames.clear();
   time = performance.now() + 20;
   vi.stubGlobal(
@@ -78,6 +78,12 @@ function advanceFrame() {
   time += 16;
   entry[1](time);
 }
+function notifyVisibility(visible: boolean) {
+  intersect(
+    [{ isIntersecting: visible } as IntersectionObserverEntry],
+    {} as IntersectionObserver,
+  );
+}
 function content(active: boolean) {
   return (
     <ComposerSurface visualEffect={<ChatEffortEffects active={active} />}>
@@ -102,6 +108,7 @@ it("只用真实档位中的最高档触发，单档位不触发且有效默认�
 it("最高档增强当前编辑器输入的粒子，退出最高档保持草稿与输入框实例并清理动画", () => {
   const view = render(content(true));
   const input = screen.getByRole("textbox", { name: "消息" });
+  notifyVisibility(true);
   expect(frames.size).toBe(1);
   advanceFrame();
   expect(context.fill).toHaveBeenCalled();
@@ -122,20 +129,53 @@ it("最高档增强当前编辑器输入的粒子，退出最高档保持草稿�
 });
 it("离开可见区域停止绘制，返回后恢复；卸载后没有残留帧", () => {
   const view = render(content(true));
-  const notify = (visible: boolean) =>
-    intersect(
-      [{ isIntersecting: visible } as IntersectionObserverEntry],
-      {} as IntersectionObserver,
-    );
-  notify(false);
+  notifyVisibility(false);
   expect(frames.size).toBe(0);
-  notify(true);
+  notifyVisibility(true);
   expect(frames.size).toBe(1);
   view.unmount();
   expect(frames.size).toBe(0);
 });
+it("实际进入视区后才申请 Canvas，隐藏时释放像素缓存与帧", () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const { container } = render(content(true));
+  const canvas = container.querySelector("canvas");
+  expect(HTMLCanvasElement.prototype.getContext).not.toHaveBeenCalled();
+  expect(frames.size).toBe(0);
+  notifyVisibility(true);
+  expect(HTMLCanvasElement.prototype.getContext).toHaveBeenCalledTimes(1);
+  expect(canvas?.width).toBeGreaterThan(0);
+  expect(frames.size).toBe(1);
+  window.dispatchEvent(new Event("resize"));
+  expect(context.setTransform).toHaveBeenCalledTimes(1);
+
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(frames.size).toBe(0);
+  expect(canvas?.width).toBe(0);
+  expect(canvas?.height).toBe(0);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(frames.size).toBe(1);
+  expect(canvas?.width).toBeGreaterThan(0);
+});
+it("系统切换为减少动态时立即取消已打开输入框的动画", () => {
+  const { container } = render(content(true));
+  notifyVisibility(true);
+  expect(frames.size).toBe(1);
+
+  act(() => {
+    reducedMotion.matches = true;
+    reducedMotion.dispatchEvent(new Event("change"));
+  });
+  expect(frames.size).toBe(0);
+  expect(container.querySelector("canvas")).not.toBeInTheDocument();
+  expect(container.querySelector(".composer-effort-effect")).toHaveAttribute(
+    "data-active",
+  );
+});
 it("减少动态时保留最高档的静态辉光，不创建 Canvas 或动画帧", () => {
-  preference.reduced = true;
+  reducedMotion.matches = true;
   const view = render(content(true));
   expect(
     view.container.querySelector(".composer-effort-effect"),

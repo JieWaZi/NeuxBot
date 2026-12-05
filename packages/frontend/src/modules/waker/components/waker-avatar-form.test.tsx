@@ -50,7 +50,7 @@ function openForm(
 
 beforeEach(() => save.mockClear());
 
-it("侧栏资料沿用基础字段的整组保存，保存后仍留在侧栏", async () => {
+it("侧栏资料离开字段时自动保存并保留焦点可用", async () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <WakerIdentityForm
@@ -67,7 +67,7 @@ it("侧栏资料沿用基础字段的整组保存，保存后仍留在侧栏", a
   const bio = screen.getByRole("textbox", { name: "简介" });
   expect(screen.queryByRole("button", { name: "保存修改" })).toBeNull();
   await user.type(bio, "说明当前职责。");
-  await user.click(screen.getByRole("button", { name: "保存修改" }));
+  await user.tab();
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "保存修改" })).toBeNull(),
@@ -90,9 +90,13 @@ it("角色名称为空时也能补填角色和简介", async () => {
   const user = userEvent.setup();
   await user.type(screen.getByLabelText("角色名称"), "文档评审员");
   await user.type(screen.getByLabelText("简介"), "复核草稿与来源。");
-  await user.click(screen.getByRole("button", { name: "保存修改" }));
-  await waitFor(() => expect(save).toHaveBeenCalledOnce());
-  expect(save.mock.calls[0]?.[0]).toMatchObject({
+  await user.tab();
+  await waitFor(() =>
+    expect(save.mock.calls.at(-1)?.[0]).toMatchObject({
+      body: { bio: "复核草稿与来源。" },
+    }),
+  );
+  expect(save.mock.calls.at(-1)?.[0]).toMatchObject({
     body: { roleName: "文档评审员", bio: "复核草稿与来源。" },
   });
   expect(save.mock.calls[0]?.[0]).not.toHaveProperty("body.manual");
@@ -120,7 +124,7 @@ it("基本编辑使用紧凑弹窗，只提交姓名、角色、简介和头像"
     screen.getByRole("textbox", { name: "简介" }),
     "说明当前职责。",
   );
-  await user.click(screen.getByRole("button", { name: "保存修改" }));
+  await user.tab();
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(save.mock.calls[0]?.[0]).toHaveProperty("path.wakerId", "alice");
   expect(save.mock.calls[0]?.[0]).toHaveProperty("body", {
@@ -143,7 +147,7 @@ describe("头像编辑保存", () => {
       const name = screen.getByPlaceholderText("例如：小艾");
       await user.clear(name);
       await user.type(name, "Alicia");
-      await user.click(screen.getByRole("button", { name: "保存修改" }));
+      await user.tab();
       await waitFor(() => expect(save).toHaveBeenCalledOnce());
       expect(save.mock.calls[0]?.[0]).toMatchObject({
         body: { name: "Alicia", avatar },
@@ -161,36 +165,25 @@ describe("头像编辑保存", () => {
     await user.click(screen.getByRole("button", { name: label }));
     await user.click(screen.getByRole("button", { name: "三角形" }));
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(save).toHaveBeenCalledOnce());
-    expect(save.mock.calls[0]?.[0]).toMatchObject({
-      body: { avatar: `bloub:${material}:triangle:timide:38bdf8` },
-    });
+    await user.tab();
+    await waitFor(() =>
+      expect(save.mock.calls.at(-1)?.[0]).toMatchObject({
+        body: { avatar: `bloub:${material}:triangle:timide:38bdf8` },
+      }),
+    );
   });
 
-  it("取消表单不保存头像，重新编辑恢复已保存配置", async () => {
+  it("关闭弹窗会保存已选头像", async () => {
     openForm();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "编辑头像" }));
     await user.click(screen.getByRole("button", { name: "粒子" }));
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "取消" }));
-    expect(save).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "重新编辑" }));
-    await user.click(screen.getByRole("button", { name: "编辑头像" }));
-    expect(screen.getByRole("button", { name: "毛绒" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(screen.getByRole("button", { name: "云朵" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "保存修改" }));
+    expect(screen.queryByRole("dialog", { name: "编辑伙伴" })).toBeNull();
     await waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(save.mock.calls[0]?.[0]).toMatchObject({
-      body: { avatar: savedAvatar },
+      body: { avatar: "bloub:particles:nuage:curieux:38bdf8" },
     });
   });
 });

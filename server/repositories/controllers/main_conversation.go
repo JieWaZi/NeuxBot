@@ -31,7 +31,8 @@ type MainConversationStore interface {
 	FindMessage(ctx context.Context, convID, msgID string) (models.MainConversationMessage, bool, error)
 	FindWorkflowInput(ctx context.Context, conversationID, chatID, executionID string) (models.MainConversationMessage, error)
 	HasAutomaticTaskReceipt(ctx context.Context, conversationID, chatID, executionID string) (bool, error)
-	HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string) (bool, error)
+	HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string, acceptedOnly bool) (bool, error)
+	UndeliveredDispatchInput(ctx context.Context, conversationID, chatID, executionID string) (string, error)
 	PublicExecutionInputs(ctx context.Context, conversationID, chatID, executionID string) ([]models.MainConversationMessage, error)
 	HasCommittedPrivateInput(ctx context.Context, work models.MainConversationWork, executionID string) (bool, error)
 	FindPublishedBody(ctx context.Context, convID, chatID, executionID, content string) (models.MainConversationMessage, error)
@@ -48,7 +49,7 @@ type MainConversationStore interface {
 	WorkRoutingReservation(ctx context.Context, conversationID, ticketID string, defaultConversation bool) (models.MainConversationInput, error)
 	ConfirmUserAdmission(ctx context.Context, conversationID, messageID string) (models.MainConversationMessage, error)
 	PendingUserAdmissions(ctx context.Context, conversationID, after string, limit int) ([]models.MainConversationMessage, error)
-	OwnedWorkChatIDs(ctx context.Context, conversationID string, candidates []string) ([]string, error)
+	OwnedWorkSources(ctx context.Context, conversationID string, candidates []string) ([]models.MainConversationWork, error)
 	ActiveWork(ctx context.Context, conversationID string) ([]models.MainConversationActivity, error)
 	UnansweredFailures(ctx context.Context, conversationID string, page []models.MainConversationMessage) (map[string]MainConversationFailureCandidate, error)
 	RemoveMessage(ctx context.Context, conversation models.MainConversation, messageID string) error

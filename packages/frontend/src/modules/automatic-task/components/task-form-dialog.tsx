@@ -138,6 +138,7 @@ export function TaskForm({
   initialConfiguration,
   layout = "dialog",
   fixedWaker = false,
+  fixedChannelId,
   wakerId,
   onSaved,
   onCancel,
@@ -146,6 +147,7 @@ export function TaskForm({
   initialConfiguration?: Partial<TaskConfiguration>;
   layout?: "dialog" | "pane";
   fixedWaker?: boolean;
+  fixedChannelId?: string;
   wakerId: string;
   onSaved: (value: SavedTask) => void;
   onCancel: () => void;
@@ -220,7 +222,7 @@ export function TaskForm({
   const [directoryError, setDirectoryError] = useState<unknown>();
   const [teamExecutionValid, setTeamExecutionValid] = useState(false);
   const [executorKind, setExecutorKind] = useState(
-    task?.workflowId ? "workflow" : task?.channelId ? "team" : "waker",
+    task?.workflowId ? "workflow" : config.channelId ? "team" : "waker",
   );
   const showReportDelivery =
     !maintenance && executorKind !== "workflow" && config.trigger !== "api";
@@ -247,7 +249,7 @@ export function TaskForm({
     : executorKind === "team"
       ? team?.channel?.leadWakerId ||
         (config.channelId === task?.channelId ? task?.wakerId : "") ||
-        ""
+        (fixedChannelId ? wakerId : "")
       : config.executorWakerId || "";
   const execution = useExecutionSelection({
     value: config,
@@ -615,6 +617,11 @@ export function TaskForm({
                     value === "history" ? "" : config.reportPolicy || "always",
                 }),
             )}
+            {config.reportDestination === "topic" ? (
+              <p className="text-content-secondary type-ui">
+                {t("reportTopicHint")}
+              </p>
+            ) : null}
           </div>
         ) : null}
         {workflowRecipientRequired ||
@@ -633,7 +640,18 @@ export function TaskForm({
                 }),
             )
           : null}
-        {!maintenance && !fixedWaker ? (
+        {config.reportPolicy === "changes_only" &&
+        (workflowRecipientRequired ||
+          (showReportDelivery && config.reportDestination)) ? (
+          <p className="text-content-secondary type-ui">
+            {t(
+              workflowRecipientRequired
+                ? "workflowReportChangesHint"
+                : "reportChangesHint",
+            )}
+          </p>
+        ) : null}
+        {!maintenance && !fixedWaker && !fixedChannelId ? (
           <div className="grid gap-3">
             <Field label={t("executor")} required>
               <SegmentedControl

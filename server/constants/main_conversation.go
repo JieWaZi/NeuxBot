@@ -1,6 +1,8 @@
 package constants
 
 const (
+	// MainConversationContextResetRole 表示主时间线中手动开始新对话的系统分隔记录。
+	MainConversationContextResetRole = "contextReset"
 	// MainConversationEventTopic 是按主体订阅的公开主会话消息更新主题。
 	MainConversationEventTopic = "main-conversations"
 	// WorkLiveOperationPublished 标识真正已提交的伙伴公开发言。
@@ -21,4 +23,6 @@ const (
 	MainConversationBackgroundTurnLimit = 8
 	// ConversationDispatchInputContextName 标识可以为本轮派工提供授权的公开用户消息。
 	ConversationDispatchInputContextName = "Public input"
+	// ConversationPublicReplyContextName 标识当前输入的主会话发言要求。
+	ConversationPublicReplyContextName = "Public reply"
 )

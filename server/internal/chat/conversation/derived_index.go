@@ -22,6 +22,7 @@ const (
 	indexFilename          = "conversation-index.db"
 	indexWriteBatch        = 128
 	indexReadBatch         = 256
+	questionTimeIndex      = "conversation_question_time"
 	executionTerminalIndex = "conversation_execution_terminals"
 )
 
@@ -164,6 +165,10 @@ func migrateIndex(db *gorm.DB) error {
 	}
 	if err := db.Exec("CREATE INDEX IF NOT EXISTS conversation_source_model_changes ON conversation_positions (stream, cursor) WHERE kind = " +
 		strconv.Itoa(int(indexSourceModelChanged))).Error; err != nil {
+		return err
+	}
+	if err := db.Exec("CREATE INDEX IF NOT EXISTS " + questionTimeIndex +
+		" ON conversation_positions (stream, at, cursor) WHERE kind = " + strconv.Itoa(int(indexQuestionRequested))).Error; err != nil {
 		return err
 	}
 	return db.Exec("CREATE INDEX IF NOT EXISTS conversation_review_completed ON conversation_positions (stream, cursor) WHERE kind = " +

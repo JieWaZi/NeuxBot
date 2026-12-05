@@ -1,4 +1,4 @@
-import { LoaderCircle, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -114,10 +114,10 @@ export function ResourceBatchDeleteDialog({
           </Button>
           <Button
             variant="danger"
-            disabled={disabled || pending || !remaining.length}
+            disabled={disabled || !remaining.length}
+            loading={pending}
             onClick={() => void confirm()}
           >
-            {pending ? <LoaderCircle className="animate-spin" /> : null}
             {t(
               pending
                 ? "resourceSelection.deleting"

@@ -197,7 +197,7 @@ func (s *Service) BindRoutedInput(ctx context.Context, conv models.MainConversat
 		ctx = locked
 	}
 	return s.tx.Transaction(ctx, func(tx context.Context) error {
-		if err := ValidateRoutedProjectSelection(tx, projects, actor, source.ProjectID); err != nil {
+		if err := ValidateRoutedProjectSelection(tx, projects, conv, actor, source.ProjectID); err != nil {
 			return err
 		}
 		work, err := s.ReserveConversationWork(tx, conv, actor, SourceScopeKey(input.PublicMessageID, source.ScopeKey, source.Shared), false)
@@ -239,8 +239,13 @@ func (s *Service) PlanInput(ctx context.Context, projectsStore controllers.Proje
 	if err != nil {
 		return ProjectRoute{}, err
 	}
-	// 先取得该伙伴选用的所有项目名称，再由 Router 限制模型可见候选。
-	projects, err := projectsStore.ListSelected(ctx, actor, "", nil, -1, 0)
+	// 使用当前会话主体的项目选用关系，候选范围与实际接纳使用同一归属。
+	var projects []models.Project
+	if conv.SubjectType == "team" {
+		projects, err = projectsStore.ListTeamSelected(ctx, conv.SubjectID, "", nil, -1, 0)
+	} else {
+		projects, err = projectsStore.ListSelected(ctx, actor, "", nil, -1, 0)
+	}
 	if err != nil {
 		return ProjectRoute{}, err
 	}
@@ -278,7 +283,7 @@ func (s *Service) PlanInput(ctx context.Context, projectsStore controllers.Proje
 		return route, err
 	}
 	// 模型判断期间可能取消选用。绑定来源时还需在写入事务内复核。
-	if err := ValidateRoutedProjectSelection(ctx, projectsStore, actor, route.ProjectID); util.HasStatusCode(err, status_error.MainConversationProjectRequired) {
+	if err := ValidateRoutedProjectSelection(ctx, projectsStore, conv, actor, route.ProjectID); util.HasStatusCode(err, status_error.MainConversationProjectRequired) {
 		return ProjectRoute{Message: ProjectRoutingQuestion(content), Clarification: true, ContinuePrevious: route.ContinuePrevious}, nil
 	} else if err != nil {
 		return ProjectRoute{}, err
@@ -286,15 +291,21 @@ func (s *Service) PlanInput(ctx context.Context, projectsStore controllers.Proje
 	return route, nil
 }
 
-// ValidateRoutedProjectSelection 验证自动路由选中的项目仍在当前伙伴的选用列表中。
-func ValidateRoutedProjectSelection(ctx context.Context, projects controllers.ProjectController, actor, projectID string) error {
+// ValidateRoutedProjectSelection 验证自动路由选中的项目仍在当前会话主体的选用列表中。
+func ValidateRoutedProjectSelection(ctx context.Context, projects controllers.ProjectController, conv models.MainConversation, actor, projectID string) error {
 	if projectID == "" {
 		return nil
 	}
 	if projects == nil {
 		return status_error.ProjectServiceUnavailable
 	}
-	selected, err := projects.SelectedIDs(ctx, actor, []string{projectID})
+	var selected []string
+	var err error
+	if conv.SubjectType == "team" {
+		selected, err = projects.TeamSelectedIDs(ctx, conv.SubjectID, []string{projectID})
+	} else {
+		selected, err = projects.SelectedIDs(ctx, actor, []string{projectID})
+	}
 	if err != nil {
 		return err
 	}
@@ -325,6 +336,12 @@ func (s *Service) RouterContext(ctx context.Context, conversationID string, befo
 		history, _, err = s.Messages(tx, conversationID, before, ProjectRoutingHistoryLimit, defaultConversation...)
 		if err != nil {
 			return err
+		}
+		for i := len(history) - 1; i >= 0; i-- {
+			if history[i].Role == constants.MainConversationContextResetRole {
+				history = history[i+1:]
+				break
+			}
 		}
 		pending, err = s.pendingRouterClarification(tx, conversationID, before, quote, privateInput)
 		return err

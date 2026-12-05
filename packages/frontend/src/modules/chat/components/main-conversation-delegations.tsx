@@ -1,20 +1,33 @@
 import { ChevronDown } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
-import { useTranslation } from "react-i18next";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { memo, useId, useMemo, useState, type ReactNode } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import { listWakersOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { localizedDateTimeFormat } from "@/shared/i18n/format";
 import { cn } from "@/shared/lib/cn";
-import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
+import {
+  conversationAddress,
+  conversationSubject,
+  mainConversationHref,
+  type ConversationDestination,
+} from "@/shared/lib/main-conversation-navigation";
 import { Button } from "@/shared/ui/button";
 import { QueryRefreshError } from "@/shared/ui/query-state";
-import type { ConversationSubject } from "../api/main-conversation";
+import {
+  conversationAccessError,
+  sourceHistoryOptions,
+  type ConversationSubject,
+  type PublicMessage,
+} from "../api/main-conversation";
 import {
   useWorkTicketActivity,
   type WorkTicketActivity,
 } from "../api/work-ticket-activity";
+import { partnerReplyAuthorId } from "../model/main-conversation-message-data";
+import type { mainConversationMessageGroups } from "../model/main-conversation-message-group";
 import type { BotChatMessage } from "../runtime/chat-projection";
 import { ChatTimelineMarker } from "./chat-timeline-marker";
+import type { ChatTimelineEvent } from "./chat-thread";
 import { TeamPartnerButton, TeamPartnerIdentity } from "./team-partner-button";
 
 type DelegationPartner = { name?: string; avatar?: string };
@@ -28,11 +41,17 @@ export function useDelegationPartners(enabled: boolean) {
   const wakers = useQuery({
     ...listWakersOptions({ query: { pageNum: 1, pageSize: 100 } }),
     enabled,
+    subscribed: enabled,
   });
-  return new Map(
-    (wakers.data?.resources ?? []).flatMap(({ id, name, avatar }) =>
-      id ? [[id, { name, avatar }] as const] : [],
-    ),
+  const resources = wakers.data?.resources;
+  return useMemo(
+    () =>
+      new Map(
+        (resources ?? []).flatMap(({ id, name, avatar }) =>
+          id ? [[id, { name, avatar }] as const] : [],
+        ),
+      ),
+    [resources],
   );
 }
 
@@ -122,40 +141,106 @@ function DelegationDisclosure({
 
 function DelegationMessageMarker({
   direction,
+  personal,
   partner,
-  href,
+  destination,
+  sourceAnchorId,
   createdAt,
   state,
   detail,
+  executing = false,
 }: {
   direction: "incoming" | "outgoing";
+  personal: boolean;
   partner?: DelegationPartner;
-  href?: string;
+  destination?: ConversationDestination;
+  sourceAnchorId?: string;
   createdAt?: number;
   state?: string;
   detail?: ReactNode;
+  executing?: boolean;
 }) {
   const { t } = useTranslation("chat");
+  const client = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
   const name = partner?.name ?? t("wakerFallback");
+  const activity = executing ? "working" : undefined;
+  const incoming = direction === "incoming";
+  const receipt = personal && incoming;
+  const sourceLabel = t(
+    receipt ? "partnerMessageOpenSource" : "team.openDelegationChat",
+    { name },
+  );
+  const workChatId = destination?.workChatId;
+  const source = destination && (
+    <TeamPartnerButton
+      name={name}
+      avatar={partner?.avatar}
+      identityReady={Boolean(partner)}
+      activity={activity}
+      linkAvatarOnly={receipt}
+      to={mainConversationHref(destination)}
+      sourceAnchorId={workChatId ? sourceAnchorId : undefined}
+      onClick={
+        workChatId
+          ? (event) => {
+              if (
+                event.defaultPrevented ||
+                event.button !== 0 ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey
+              )
+                return;
+              const options = sourceHistoryOptions(
+                conversationSubject(destination),
+                workChatId,
+                destination.publicationId,
+              );
+              // 冷点击在路由提交前启动授权读取，目标页复用同一个进行中的请求。
+              if (!client.getQueryData(options.queryKey))
+                void client.prefetchInfiniteQuery({ ...options, retry: false });
+            }
+          : undefined
+      }
+      aria-label={sourceLabel}
+      title={receipt ? sourceLabel : undefined}
+    />
+  );
+  const identity = source ?? (
+    <TeamPartnerIdentity
+      name={name}
+      avatar={partner?.avatar}
+      identityReady={Boolean(partner)}
+      activity={activity}
+    />
+  );
   return (
     <div className="min-w-0">
       <ChatTimelineMarker
         className={direction === "outgoing" ? "my-0" : undefined}
       >
-        <span>
-          {t(direction === "outgoing" ? "delegationSent" : "delegationFrom")}
-        </span>
-        {href ? (
-          <TeamPartnerButton
-            name={name}
-            avatar={partner?.avatar}
-            to={href}
-            aria-label={t("team.openDelegationChat", { name })}
+        {receipt ? (
+          <Trans
+            t={t}
+            i18nKey="partnerMessageReceived"
+            components={{ partner: identity }}
           />
         ) : (
-          <TeamPartnerIdentity name={name} avatar={partner?.avatar} />
+          <>
+            <span>
+              {t(
+                incoming
+                  ? "delegationFrom"
+                  : personal
+                    ? "partnerMessageSent"
+                    : "delegationSent",
+              )}
+            </span>
+            {identity}
+          </>
         )}
         <DelegationTime createdAt={createdAt} />
         {state && (
@@ -169,19 +254,30 @@ function DelegationMessageMarker({
             {t(stateLabel(state))}
           </span>
         )}
-        {detail && (
+        {!incoming && detail && (
           <DelegationDisclosure
             panelId={panelId}
             expanded={expanded}
-            label={t(expanded ? "delegationHideText" : "delegationShowText", {
-              name,
-            })}
+            label={t(
+              personal
+                ? expanded
+                  ? "partnerMessageHideSent"
+                  : "partnerMessageShowSent"
+                : expanded
+                  ? "delegationHideText"
+                  : "delegationShowText",
+              { name },
+            )}
             onToggle={() => setExpanded((current) => !current)}
           />
         )}
       </ChatTimelineMarker>
-      {detail && (
-        <div hidden={!expanded} id={panelId} className="px-6 pb-2">
+      {!incoming && detail && (
+        <div
+          hidden={!expanded}
+          id={panelId}
+          className="type-body mx-auto w-full max-w-xl min-w-0 px-6 pt-1 pb-2"
+        >
           {expanded && detail}
         </div>
       )}
@@ -191,7 +287,7 @@ function DelegationMessageMarker({
 
 function DelegationText({ children }: { children: string }) {
   return (
-    <p className="type-body text-content-primary bg-surface-panel mx-auto w-fit max-w-full rounded-lg px-3 py-2 wrap-anywhere whitespace-pre-wrap">
+    <p className="text-content-primary bg-surface-subtle rounded-lg px-4 py-3 text-start wrap-anywhere whitespace-pre-wrap">
       {children}
     </p>
   );
@@ -205,7 +301,7 @@ function DelegationRequestBody({
 }: {
   subject: ConversationSubject;
   ticketId: string;
-  preview: string;
+  preview?: string;
   active: boolean;
 }) {
   const detail = useWorkTicketActivity(
@@ -214,10 +310,10 @@ function DelegationRequestBody({
     active,
     { conversationId: subject.conversationId, ticketId },
   );
-  const text = detail.data?.find(
-    (entry) => entry.ticketId === ticketId,
-  )?.content;
-  const content = text || preview;
+  const entry = conversationAccessError(undefined, detail.error)
+    ? undefined
+    : detail.data?.find((row) => row.ticketId === ticketId);
+  const content = entry?.content || preview;
   return (
     <div className="space-y-2" aria-busy={detail.isFetching || undefined}>
       {content && <DelegationText>{content}</DelegationText>}
@@ -232,6 +328,22 @@ function DelegationRequestBody({
   );
 }
 
+function delegationDestination(
+  item: WorkTicketActivity,
+): ConversationDestination | undefined {
+  const kind = item.workSubjectType;
+  return item.workChatId &&
+    item.workSubjectId &&
+    (kind === "waker" || kind === "team")
+    ? {
+        kind,
+        id: item.workSubjectId,
+        conversationId: kind === "team" ? item.workConversationId : undefined,
+        workChatId: item.workChatId,
+      }
+    : undefined;
+}
+
 function SentDelegation({
   item,
   partner,
@@ -243,20 +355,10 @@ function SentDelegation({
   subject: ConversationSubject;
   active: boolean;
 }) {
-  const kind = item.workSubjectType;
-  const href =
-    item.workChatId &&
-    item.workSubjectId &&
-    (kind === "waker" || kind === "team")
-      ? mainConversationHref({
-          kind,
-          id: item.workSubjectId,
-          conversationId: item.workConversationId,
-          workChatId: item.workChatId,
-        })
-      : undefined;
+  const destination = delegationDestination(item);
+  const personal = subject.subjectType === "waker";
   const detail =
-    href && item.ticketId ? (
+    destination && item.ticketId ? (
       <DelegationRequestBody
         subject={subject}
         ticketId={item.ticketId}
@@ -269,11 +371,14 @@ function SentDelegation({
   return (
     <DelegationMessageMarker
       direction="outgoing"
+      personal={personal}
       partner={partner}
-      href={href}
+      destination={destination}
+      sourceAnchorId={item.ticketId ? `sent:${item.ticketId}` : undefined}
       createdAt={item.createdAt}
-      state={item.state}
+      state={personal && item.replyId ? undefined : item.state}
       detail={detail}
+      executing={personal && item.state === "running"}
     />
   );
 }
@@ -282,88 +387,232 @@ export function ReceivedDelegation({
   item,
   sender,
   message,
+  subject,
 }: {
   item: WorkTicketActivity;
   sender?: DelegationPartner;
   message: BotChatMessage;
+  subject: ConversationSubject;
 }) {
-  const href =
+  const destination: ConversationDestination | undefined =
     item.senderWakerId &&
     item.sourceSubjectId === item.senderWakerId &&
     item.sourceSubjectType === "waker" &&
     item.sourceMessageId
-      ? mainConversationHref({
+      ? {
           kind: "waker",
           id: item.senderWakerId,
           messageId: item.sourceMessageId,
-        })
+        }
       : undefined;
   return (
     <DelegationMessageMarker
       direction="incoming"
+      personal={subject.subjectType === "waker"}
       partner={sender}
-      href={href}
+      destination={destination}
       createdAt={item.createdAt ?? message.createdAt}
     />
   );
 }
 
-export function MainConversationDelegations({
-  entries,
-  partners,
-  subject,
-  active,
+function PartnerMessageReceipt({
+  partner,
+  destination,
+  replyId,
+  createdAt,
 }: {
-  entries: readonly WorkTicketActivity[];
-  partners?: ReadonlyMap<string, DelegationPartner>;
-  subject: ConversationSubject;
-  active: boolean;
+  partner?: DelegationPartner;
+  destination?: ConversationDestination;
+  replyId?: string;
+  createdAt?: number;
 }) {
-  const { t } = useTranslation("chat");
-  const [expanded, setExpanded] = useState(false);
-  const panelId = useId();
-  const renderItem = (item: WorkTicketActivity) => (
-    <SentDelegation
-      key={item.ticketId}
-      item={item}
-      partner={partners?.get(item.executorWakerId ?? "")}
-      subject={subject}
-      active={active}
+  return (
+    <DelegationMessageMarker
+      direction="incoming"
+      personal
+      partner={partner}
+      destination={destination}
+      sourceAnchorId={replyId ? `reply:${replyId}` : undefined}
+      createdAt={createdAt}
     />
   );
-  const first = entries[0];
-  if (!first) return null;
-  if (entries.length === 1) return renderItem(first);
-  const sorted = entries.toSorted(
-    (left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0),
-  );
-  const partnerId = first.executorWakerId;
-  const commonPartner =
-    partnerId && entries.every((item) => item.executorWakerId === partnerId)
-      ? partners?.get(partnerId)
+}
+
+export function PublishedPartnerMessageReceipt({
+  subject,
+  row,
+  partner,
+}: {
+  subject: ConversationSubject;
+  row: PublicMessage;
+  partner?: DelegationPartner;
+}) {
+  const destination: ConversationDestination | undefined =
+    row.sourceChatId && row.id
+      ? {
+          ...conversationAddress(subject),
+          workChatId: row.sourceChatId,
+          publicationId: row.id,
+        }
       : undefined;
-  const count = sorted.length;
   return (
-    <div className="min-w-0">
-      <ChatTimelineMarker className="my-0">
-        <span>{t("delegationGroup", { count })}</span>
-        {commonPartner?.name && (
-          <TeamPartnerIdentity
-            name={commonPartner.name}
-            avatar={commonPartner.avatar}
-          />
-        )}
-        <DelegationTime createdAt={sorted.at(-1)?.createdAt} />
-        <DelegationDisclosure
-          expanded={expanded}
-          label={t(expanded ? "delegationHideGroup" : "delegationShowGroup")}
-          onToggle={() => setExpanded((current) => !current)}
-          panelId={panelId}
-        />
-      </ChatTimelineMarker>
-      <div id={panelId} hidden={!expanded}>
-        {expanded && sorted.map(renderItem)}
-      </div>
-    </div>
+    <PartnerMessageReceipt
+      partner={partner}
+      destination={destination}
+      replyId={row.id}
+      createdAt={row.createdAt}
+    />
   );
 }
+
+export function partnerRepliesByMessage({
+  entries,
+  subject,
+  partners,
+  profiles,
+  rows,
+}: {
+  entries: ReadonlyMap<string, readonly WorkTicketActivity[]>;
+  subject: ConversationSubject;
+  partners: ReadonlyMap<string, DelegationPartner>;
+  profiles: ReadonlyMap<string, DelegationPartner | undefined>;
+  rows: ReturnType<typeof mainConversationMessageGroups>["rows"];
+}): ReadonlyMap<string, ChatTimelineEvent[]> {
+  const byMessage = new Map<string, ChatTimelineEvent[]>();
+  if (subject.subjectType !== "waker") return byMessage;
+  const published = new Map(rows.map(({ row }) => [row.id, row]));
+  const events: (ChatTimelineEvent & { afterMessageId: string })[] = [];
+  const anchors = new Map<string, string>();
+  for (const [anchor, items] of entries) {
+    if (published.get(anchor)?.role !== "user") continue;
+    for (const item of items) {
+      const { ticketId, replyId, replyAt, executorWakerId } = item;
+      if (!ticketId || !replyId || !replyAt || anchors.has(replyId)) continue;
+      anchors.set(replyId, anchor);
+      if (published.has(replyId)) continue;
+      events.push({
+        id: `partner-reply:${replyId}`,
+        createdAt: replyAt,
+        afterMessageId: anchor,
+        content: (
+          <PartnerMessageReceipt
+            partner={partners.get(executorWakerId ?? "")}
+            destination={delegationDestination(item)}
+            replyId={replyId}
+            createdAt={replyAt}
+          />
+        ),
+      });
+    }
+  }
+  let groupEnd: string | undefined;
+  let nextContinues = false;
+  for (const { row, replyTo, continued, timeDivider } of rows.toReversed()) {
+    if (!row.id || (row.role !== "user" && row.role !== "assistant")) continue;
+    if (!groupEnd || !nextContinues) groupEnd = row.id;
+    nextContinues = continued && !timeDivider;
+    const author = partnerReplyAuthorId(subject, row);
+    if (!author) continue;
+    const origin = published.get(replyTo);
+    // 旧回件可以引用独立派工行，发件仍跟随最初的用户消息。
+    const input =
+      origin?.role === "assignment"
+        ? published.get(origin.replyToMessageId)
+        : origin;
+    const inputId = input?.role === "user" ? input.id : undefined;
+    events.push({
+      id: `partner-reply:${row.id}`,
+      createdAt: row.createdAt ?? 0,
+      // 原发件未加载时，收件行跟随完整的历史答复组。
+      afterMessageId: anchors.get(row.id) ?? inputId ?? groupEnd,
+      content: (
+        <PublishedPartnerMessageReceipt
+          subject={subject}
+          row={row}
+          partner={profiles.get(author)}
+        />
+      ),
+    });
+  }
+  events.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  for (const event of events) {
+    const group = byMessage.get(event.afterMessageId);
+    if (group) group.push(event);
+    else byMessage.set(event.afterMessageId, [event]);
+  }
+  return byMessage;
+}
+
+export const MainConversationDelegations = memo(
+  function MainConversationDelegations({
+    entries,
+    partners,
+    subject,
+    active,
+  }: {
+    entries: readonly WorkTicketActivity[];
+    partners?: ReadonlyMap<string, DelegationPartner>;
+    subject: ConversationSubject;
+    active: boolean;
+  }) {
+    const { t } = useTranslation("chat");
+    const [expanded, setExpanded] = useState(false);
+    const panelId = useId();
+    const renderItem = (item: WorkTicketActivity) => (
+      <SentDelegation
+        key={item.ticketId}
+        item={item}
+        partner={partners?.get(item.executorWakerId ?? "")}
+        subject={subject}
+        active={active}
+      />
+    );
+    const first = entries[0];
+    if (!first) return null;
+    if (entries.length === 1) return renderItem(first);
+    const sorted = entries.toSorted(
+      (left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0),
+    );
+    const partnerId = first.executorWakerId;
+    const commonPartner =
+      partnerId && entries.every((item) => item.executorWakerId === partnerId)
+        ? partners?.get(partnerId)
+        : undefined;
+    const count = sorted.length;
+    const personal = subject.subjectType === "waker";
+    return (
+      <div className="min-w-0">
+        <ChatTimelineMarker className="my-0">
+          <span>
+            {t(personal ? "partnerMessageGroup" : "delegationGroup", { count })}
+          </span>
+          {commonPartner?.name && (
+            <TeamPartnerIdentity
+              name={commonPartner.name}
+              avatar={commonPartner.avatar}
+            />
+          )}
+          <DelegationTime createdAt={sorted.at(-1)?.createdAt} />
+          <DelegationDisclosure
+            expanded={expanded}
+            label={t(
+              personal
+                ? expanded
+                  ? "partnerMessageHideGroup"
+                  : "partnerMessageShowGroup"
+                : expanded
+                  ? "delegationHideGroup"
+                  : "delegationShowGroup",
+            )}
+            onToggle={() => setExpanded((current) => !current)}
+            panelId={panelId}
+          />
+        </ChatTimelineMarker>
+        <div id={panelId} hidden={!expanded}>
+          {expanded && sorted.map(renderItem)}
+        </div>
+      </div>
+    );
+  },
+);

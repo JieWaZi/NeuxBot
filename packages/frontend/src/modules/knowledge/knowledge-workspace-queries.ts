@@ -31,33 +31,42 @@ export function useKnowledgeWorkspaceQueries({
   sourceFilters: KnowledgeSourceFilters;
   location: LibraryLocation;
 }) {
+  const readList = active && !detail;
+  const readLibrary = active && detail;
+  const readSources = readLibrary && Boolean(ref.knowledgeBaseId);
   const libraries = useQuery({
     ...librariesOptions(listOffset, location, librarySearch),
-    enabled: active && !detail,
+    enabled: readList,
+    subscribed: readList,
   });
   const libraryQuery = useQuery({
     ...libraryOptions(ref),
-    enabled: active && detail,
+    enabled: readLibrary,
+    subscribed: readLibrary,
   });
   const sources = useInfiniteQuery({
     ...sourceDirectoryOptions(ref, sourceFilters),
     // 三个目录分段共用原件总数，不能随原件列表隐藏而停用事件对账。
-    enabled: active && detail && Boolean(ref.knowledgeBaseId),
+    enabled: readSources,
+    subscribed: readSources,
   });
   const adapter = knowledgeAdapter(ref);
+  const readCapabilities = readLibrary && adapter.supportsServiceDetection;
   const capabilities = useQuery({
     queryKey: knowledgeKeys.capabilities(ref),
     queryFn: ({ signal }) => adapter.getCapabilities(signal),
-    enabled: active && detail && adapter.supportsServiceDetection,
+    enabled: readCapabilities,
+    subscribed: readCapabilities,
   });
+  const readJobs =
+    readLibrary &&
+    adapter.supportsJobs &&
+    (!adapter.supportsServiceDetection ||
+      capabilities.data?.uploadMode === "separate");
   const jobs = useQuery({
     ...jobsOptions(ref),
-    enabled:
-      active &&
-      detail &&
-      adapter.supportsJobs &&
-      (!adapter.supportsServiceDetection ||
-        capabilities.data?.uploadMode === "separate"),
+    enabled: readJobs,
+    subscribed: readJobs,
   });
   const activeJob = jobs.data?.activeJob;
   return { libraries, libraryQuery, sources, jobs, activeJob, capabilities };

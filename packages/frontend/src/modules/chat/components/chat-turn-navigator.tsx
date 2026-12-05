@@ -6,7 +6,11 @@ import type {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import { readingTurnIndex } from "./chat-turn-geometry";
+import {
+  changesTurnRows,
+  indexTurnRows,
+  readingTurnIndex,
+} from "./chat-turn-geometry";
 import { cn } from "@/shared/lib/cn";
 
 const TURN_MARKER_HEIGHT = 12;
@@ -37,12 +41,6 @@ function chatTurns(messages: readonly BotChatMessage[]) {
   return turns;
 }
 
-function findMessageElement(viewport: HTMLElement, messageID: string) {
-  return Array.from(
-    viewport.querySelectorAll<HTMLElement>("[data-message-id]"),
-  ).find((element) => element.dataset.messageId === messageID);
-}
-
 function ChatTurnNavigator({
   viewportRef,
   messages,
@@ -53,9 +51,19 @@ function ChatTurnNavigator({
   active?: boolean;
 }) {
   const { t } = useTranslation("chat");
-  const turns = useMemo(() => chatTurns(messages), [messages]);
-  const turnIdsKey = turns.map((turn) => encodeURIComponent(turn.id)).join("|");
+  const { turns, turnIdsKey } = useMemo(() => {
+    const turns = chatTurns(messages);
+    return {
+      turns,
+      turnIdsKey: turns.map((turn) => encodeURIComponent(turn.id)).join("|"),
+    };
+  }, [messages]);
+  const turnIds = useMemo(
+    () => (turnIdsKey ? turnIdsKey.split("|").map(decodeURIComponent) : []),
+    [turnIdsKey],
+  );
   const navigatorRef = useRef<HTMLDivElement>(null);
+  const findTurn = useRef<(id: string) => HTMLElement | undefined>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [previewTop, setPreviewTop] = useState<number | null>(null);
@@ -63,35 +71,95 @@ function ChatTurnNavigator({
 
   useEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport || !active) return;
-    const turnIds = turnIdsKey
-      ? turnIdsKey.split("|").map(decodeURIComponent)
-      : [];
+    if (!viewport || !active || turnIds.length < 2) return;
+    let alive = true;
     let frame = 0;
-    const update = () => {
-      if (frame) return;
+    let index: ReturnType<typeof indexTurnRows> | undefined;
+    let messageList: Element | null = null;
+    let viewportHeight: number | undefined;
+    let contentHeight: number | undefined;
+    const indexRows = () => {
+      if (mutations.takeRecords().some(changesTurnRows)) index = undefined;
+      return (index ??= indexTurnRows(viewport, turnIds));
+    };
+    const updateReadingTurn = () => {
+      if (viewportHeight === undefined || contentHeight === undefined) return;
+      const scrollable =
+        viewportHeight > 0 && contentHeight > viewportHeight + 1;
+      setIsScrollable(scrollable);
+      setActiveIndex(
+        scrollable
+          ? readingTurnIndex(viewport, indexRows().rows, viewportHeight)
+          : 0,
+      );
+    };
+    const updateOnScroll = () => {
+      if (!alive || frame) return;
       frame = window.requestAnimationFrame(() => {
         frame = 0;
-        setIsScrollable(
-          turnIds.length > 1 &&
-            viewport.scrollHeight > viewport.clientHeight + 1,
-        );
-        if (turnIds.length) setActiveIndex(readingTurnIndex(viewport, turnIds));
+        // 当前宿主无 ResizeObserver 时才从滚动元素读取尺寸。
+        if (!resize) {
+          viewportHeight = viewport.clientHeight;
+          contentHeight = viewport.scrollHeight;
+        }
+        updateReadingTurn();
       });
     };
-
-    update();
-    viewport.addEventListener("scroll", update, { passive: true });
-    const resizeObserver = new ResizeObserver(update);
-    resizeObserver.observe(viewport);
-    const messageList = viewport.firstElementChild;
-    if (messageList instanceof HTMLElement) resizeObserver.observe(messageList);
+    const observeMessageList = () => {
+      const currentList =
+        viewport.querySelector("[data-chat-message-column]") ??
+        viewport.firstElementChild;
+      if (messageList === currentList) return;
+      if (messageList) resize?.unobserve(messageList);
+      messageList = currentList;
+      contentHeight = undefined;
+      if (currentList) resize?.observe(currentList, { box: "border-box" });
+    };
+    const mutations = new MutationObserver((records) => {
+      if (!records.some(changesTurnRows)) return;
+      index = undefined;
+      observeMessageList();
+      if (!resize) contentHeight = undefined;
+      if (contentHeight !== undefined || !resize) updateOnScroll();
+    });
+    mutations.observe(viewport, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-message-id"],
+    });
+    findTurn.current = (id) => indexRows().byId.get(id);
+    const resize =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver((entries) => {
+            if (!alive) return;
+            for (const entry of entries) {
+              if (entry.target === viewport)
+                viewportHeight = entry.contentRect.height;
+              if (entry.target === messageList)
+                contentHeight =
+                  entry.borderBoxSize?.[0]?.blockSize ?? viewport.scrollHeight;
+            }
+            if (frame) {
+              window.cancelAnimationFrame(frame);
+              frame = 0;
+            }
+            updateReadingTurn();
+          });
+    resize?.observe(viewport);
+    observeMessageList();
+    if (!resize) updateOnScroll();
+    viewport.addEventListener("scroll", updateOnScroll, { passive: true });
     return () => {
-      viewport.removeEventListener("scroll", update);
-      resizeObserver.disconnect();
+      alive = false;
+      findTurn.current = null;
+      viewport.removeEventListener("scroll", updateOnScroll);
+      mutations.disconnect();
+      resize?.disconnect();
       if (frame) window.cancelAnimationFrame(frame);
     };
-  }, [turnIdsKey, viewportRef, active]);
+  }, [turnIds, viewportRef, active]);
 
   useEffect(() => {
     const navigator = navigatorRef.current;
@@ -108,9 +176,11 @@ function ChatTurnNavigator({
     }
   }, [activeIndex, turns.length]);
 
-  const indexAtPointer = (event: ReactMouseEvent<HTMLDivElement>) => {
+  const indexAtPointer = (
+    event: ReactMouseEvent<HTMLDivElement>,
+    bounds = event.currentTarget.getBoundingClientRect(),
+  ) => {
     const navigator = event.currentTarget;
-    const bounds = navigator.getBoundingClientRect();
     if (bounds.height <= 0 || turns.length === 0) return 0;
     const contentHeight = Math.max(
       navigator.scrollHeight,
@@ -128,21 +198,17 @@ function ChatTurnNavigator({
       Math.floor(relativeY / TURN_MARKER_HEIGHT),
     );
   };
-  const previewPositionFor = (event: ReactMouseEvent<HTMLDivElement>) => {
+  const updateHover = (event: ReactMouseEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     const relativeY = event.clientY - bounds.top;
     const edge = Math.min(48, bounds.height / 2);
-    return Math.max(edge, Math.min(bounds.height - edge, relativeY));
-  };
-  const updateHover = (event: ReactMouseEvent<HTMLDivElement>) => {
-    setHoveredIndex(indexAtPointer(event));
-    setPreviewTop(previewPositionFor(event));
+    setHoveredIndex(indexAtPointer(event, bounds));
+    setPreviewTop(Math.max(edge, Math.min(bounds.height - edge, relativeY)));
   };
   const jumpToTurn = (index: number) => {
-    const viewport = viewportRef.current;
     const turn = turns[index];
-    if (!viewport || !turn) return;
-    findMessageElement(viewport, turn.id)?.scrollIntoView({
+    if (!turn) return;
+    findTurn.current?.(turn.id)?.scrollIntoView({
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
         ? "instant"
         : "smooth",
@@ -160,7 +226,30 @@ function ChatTurnNavigator({
     );
   };
 
-  if (!isScrollable) return null;
+  const markers = useMemo(
+    () =>
+      active && isScrollable
+        ? turnIds.map((id, index) => (
+            <span
+              key={id}
+              aria-hidden="true"
+              data-chat-turn-index={index}
+              data-chat-turn-marker
+              className="flex h-3 w-full items-center"
+            >
+              <i
+                className={cn(
+                  "bg-border-strong block h-px w-2 transition-[width,background-color]",
+                  index === activeIndex && "bg-foreground w-6",
+                  index === hoveredIndex && "bg-foreground w-4",
+                )}
+              />
+            </span>
+          ))
+        : null,
+    [turnIds, activeIndex, hoveredIndex, isScrollable, active],
+  );
+  if (!isScrollable || !active || turnIds.length < 2) return null;
   const previewTurn = hoveredIndex === null ? undefined : turns[hoveredIndex];
 
   return (
@@ -189,23 +278,7 @@ function ChatTurnNavigator({
           }}
           onMouseMove={updateHover}
         >
-          {turns.map((turn, index) => (
-            <span
-              key={turn.id}
-              aria-hidden="true"
-              data-chat-turn-index={index}
-              data-chat-turn-marker
-              className="flex h-3 w-full items-center"
-            >
-              <i
-                className={cn(
-                  "bg-border-strong block h-px w-2 transition-[width,background-color]",
-                  index === activeIndex && "bg-foreground w-6",
-                  index === hoveredIndex && "bg-foreground w-4",
-                )}
-              />
-            </span>
-          ))}
+          {markers}
         </div>
         {previewTurn && previewTop !== null && (
           <div

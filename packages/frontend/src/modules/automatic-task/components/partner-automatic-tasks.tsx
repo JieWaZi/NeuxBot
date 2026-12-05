@@ -1,45 +1,39 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock3, MoreHorizontal, Plus } from "lucide-react";
+import { ArrowUpRight, Clock3, Pause, Play, Plus } from "lucide-react";
 import { lazy, Suspense, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
+import { SettingsCard, SettingsNavigationRow } from "@/modules/settings";
 import {
   localApiErrorMessage,
   withLocalErrorMutation,
   withLocalErrorSurface,
 } from "@/shared/api/local-error-surface";
 import { useQueryEvents } from "@/shared/api/use-query-events";
-import { Button } from "@/shared/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/shared/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/shared/ui/dropdown-menu";
 import { Pagination } from "@/shared/ui/pagination";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
-import { SettingsCard, SettingsNavigationRow } from "@/modules/settings";
 import {
   SettingsPaneBody,
   SettingsPaneHeader,
   SettingsPaneSearch,
 } from "@/shared/ui/settings-pane";
-import { Switch } from "@/shared/ui/switch";
+import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
   listAutomaticTasksOptions,
   listAutomaticTasksQueryKey,
+  listGlobalAutomaticTasksOptions,
+  listGlobalAutomaticTasksQueryKey,
   refreshAutomaticTasks,
   setAutomaticTaskEnabledMutation,
   triggerAutomaticTaskMutation,
 } from "../api/task-queries";
-import { automaticRunHref } from "../model/task-navigation";
 import type { TaskView } from "../model/types";
 
-import {
-  RunState,
-  scheduleSummary,
-  useTaskPaginationLabels,
-} from "./task-presentation";
+import { AutomaticTaskActions } from "./automatic-task-actions";
+import { TeamAutomaticTaskRow } from "./team-automatic-task-row";
+import { scheduleSummary, useTaskPaginationLabels } from "./task-presentation";
 
 const TaskForm = lazy(() =>
   import("./task-form-dialog").then((module) => ({ default: module.TaskForm })),
@@ -49,53 +43,82 @@ const pageSize = 20;
 
 export function PartnerAutomaticTasks({
   wakerId,
+  channelId,
   title,
   onBack,
 }: {
   wakerId: string;
+  channelId?: string;
   title: string;
   onBack: () => void;
 }) {
   const { t } = useTranslation("automaticTask");
   const labels = useTaskPaginationLabels();
+  const active = useRouteSceneActive();
   const client = useQueryClient();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [form, setForm] = useState<TaskView | null>();
   const submissions = useRef(new Map<string, string>());
   const path = { wakerId };
-  const query = useQuery(
-    listAutomaticTasksOptions(
-      withLocalErrorSurface({
-        path,
-        query: { directExecutor: true, query: search, pageNum: page, pageSize },
-      }),
-    ),
+  const filter = { query: search, pageNum: page, pageSize };
+  const partnerOptions = listAutomaticTasksOptions(
+    withLocalErrorSurface({ path, query: { ...filter, directExecutor: true } }),
   );
+  const teamOptions = listGlobalAutomaticTasksOptions(
+    withLocalErrorSurface({
+      query: { ...filter, channelId, executorKind: "team" },
+    }),
+  );
+  const partnerQuery = useQuery({
+    ...partnerOptions,
+    enabled: active && !channelId && Boolean(wakerId),
+    subscribed: active && !channelId,
+  });
+  const teamQuery = useQuery({
+    ...teamOptions,
+    enabled: active && Boolean(channelId),
+    subscribed: active && Boolean(channelId),
+  });
+  const query = channelId ? teamQuery : partnerQuery;
   useQueryEvents({
     topic: "automatic-tasks",
-    resource: { kind: "waker", id: wakerId },
-    queryKeys: [listAutomaticTasksQueryKey({ path })],
+    resource: channelId ? { kind: "global" } : { kind: "waker", id: wakerId },
+    queryKeys: [
+      channelId
+        ? listGlobalAutomaticTasksQueryKey()
+        : listAutomaticTasksQueryKey({ path }),
+    ],
+    active,
+    enabled: Boolean(channelId || wakerId),
   });
   const toggle = useMutation({
     ...withLocalErrorMutation(setAutomaticTaskEnabledMutation()),
-    onSuccess: (_, { path: { taskId } }) =>
-      refreshAutomaticTasks(client, wakerId, taskId),
+    onSuccess: (_, { path: { taskId, wakerId: owner } }) =>
+      refreshAutomaticTasks(client, owner, taskId),
   });
   const run = useMutation({
     ...withLocalErrorMutation(triggerAutomaticTaskMutation()),
-    onSuccess: (_, { path: { taskId } }) => {
+    onSuccess: (_, { path: { taskId, wakerId: owner } }) => {
       submissions.current.delete(taskId);
-      return refreshAutomaticTasks(client, wakerId, taskId);
+      return refreshAutomaticTasks(client, owner, taskId);
     },
   });
-  const start = (taskId: string) => {
+  const start = (taskId: string, owner: string) => {
     const clientRequestId =
       submissions.current.get(taskId) ?? crypto.randomUUID();
     submissions.current.set(taskId, clientRequestId);
-    run.mutate({ path: { wakerId, taskId }, body: { clientRequestId } });
+    run.mutate({ path: { wakerId: owner, taskId }, body: { clientRequestId } });
   };
   const error = toggle.error ?? run.error;
+  const keepPageInRange = () => {
+    const total = client.getQueryData(
+      channelId ? teamOptions.queryKey : partnerOptions.queryKey,
+    )?.totalSize;
+    if (total === undefined) return;
+    const lastPage = Math.max(1, Math.ceil(total / pageSize));
+    setPage((current) => Math.min(current, lastPage));
+  };
 
   const closeForm = () => setForm(undefined);
   if (form !== undefined) {
@@ -122,7 +145,9 @@ export function PartnerAutomaticTasks({
           key={form?.id ?? "create"}
           task={form ?? undefined}
           wakerId={wakerId}
-          fixedWaker
+          fixedWaker={!channelId}
+          fixedChannelId={channelId}
+          initialConfiguration={channelId ? { channelId } : undefined}
           layout="pane"
           onCancel={closeForm}
           onSaved={closeForm}
@@ -130,6 +155,112 @@ export function PartnerAutomaticTasks({
       </Suspense>
     );
   }
+
+  const rows = query.data?.resources?.map((task) => {
+    const taskId = task.id;
+    if (!taskId) return null;
+    const owner = task.wakerId || wakerId;
+    const onEdit = () => setForm(task);
+    const onToggle = () =>
+      toggle.mutate({
+        path: { wakerId: owner, taskId },
+        body: {
+          enabled: !task.enabled,
+          revision: task.revision ?? 0,
+        },
+      });
+    const ToggleIcon = task.enabled ? Pause : Play;
+    const actions = (
+      <AutomaticTaskActions
+        task={task}
+        taskId={taskId}
+        wakerId={owner}
+        onEdit={onEdit}
+        onDeleted={keepPageInRange}
+      >
+        {task.trigger !== "event" ? (
+          <DropdownMenuItem
+            disabled={
+              !task.enabled ||
+              Boolean(task.activeRunId && !task.reportDestination) ||
+              Boolean(task.configurationError) ||
+              run.isPending
+            }
+            onSelect={() => start(taskId, owner)}
+          >
+            <Play aria-hidden="true" />
+            {t("run")}
+          </DropdownMenuItem>
+        ) : null}
+        {channelId ? (
+          <DropdownMenuItem asChild>
+            <Link to={`/automatic-tasks/${taskId}`}>
+              <ArrowUpRight aria-hidden="true" />
+              {t("viewTask")}
+            </Link>
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem
+            disabled={toggle.isPending || task.revision === undefined}
+            onSelect={onToggle}
+          >
+            <ToggleIcon aria-hidden="true" />
+            {t(task.enabled ? "pauseTask" : "enableTask")}
+          </DropdownMenuItem>
+        )}
+      </AutomaticTaskActions>
+    );
+
+    if (channelId) {
+      return (
+        <TeamAutomaticTaskRow
+          key={taskId}
+          task={task}
+          onOpen={onEdit}
+          togglePending={toggle.isPending}
+          onToggle={onToggle}
+          actions={actions}
+        />
+      );
+    }
+
+    const name = task.name || t("viewTask");
+    const description =
+      task.trigger === "schedule"
+        ? scheduleSummary(task.schedule, t)
+        : task.trigger === "event"
+          ? task.event?.repository || t("event")
+          : t("api");
+
+    return (
+      <div
+        key={taskId}
+        role="listitem"
+        className="before:bg-border-subtle hover:bg-action-quiet-hover relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 pr-2 before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:z-10 before:h-px first:before:hidden"
+      >
+        <SettingsNavigationRow
+          className="hover:bg-transparent"
+          density="compact"
+          title={<span className="block truncate">{name}</span>}
+          description={<span className="block truncate">{description}</span>}
+          visual={
+            <Clock3
+              className="text-content-secondary size-icon-sm shrink-0"
+              aria-hidden="true"
+            />
+          }
+          onClick={onEdit}
+          showChevron={false}
+        />
+        {actions}
+        {task.configurationError ? (
+          <p className="text-destructive type-caption col-span-full px-3 pb-2">
+            {t("configurationInvalid")}
+          </p>
+        ) : null}
+      </div>
+    );
+  });
 
   return (
     <>
@@ -144,113 +275,38 @@ export function PartnerAutomaticTasks({
       />
       <SettingsPaneBody>
         <div className="grid min-w-0 gap-4">
-          <SettingsPaneSearch
+          <RouteSearchDraft
             value={search}
-            placeholder={t("search")}
-            aria-label={t("search")}
-            onChange={(event) => {
-              setSearch(event.target.value);
+            routeKey={JSON.stringify([wakerId, search])}
+            active={active}
+            onCommit={(value) => {
+              setSearch(value);
               setPage(1);
             }}
-          />
+          >
+            {(input) => (
+              <SettingsPaneSearch
+                placeholder={t("search")}
+                aria-label={t("search")}
+                {...input}
+              />
+            )}
+          </RouteSearchDraft>
           {error ? (
             <p role="alert" className="text-destructive type-caption">
               {localApiErrorMessage(error, t("actionFailed"))}
             </p>
           ) : null}
-          {query.data?.resources?.length ? (
-            <SettingsCard role="list">
-              {query.data.resources.flatMap((task) => {
-                const taskId = task.id;
-                if (!taskId) return [];
-                const lastRun = task.lastRun;
-                return [
-                  <div
-                    key={taskId}
-                    role="listitem"
-                    className="border-border-subtle flex min-w-0 items-center gap-2 border-t pr-2 first:border-t-0"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <SettingsNavigationRow
-                        density="compact"
-                        title={
-                          <span className="block truncate">{task.name}</span>
-                        }
-                        description={
-                          task.trigger === "schedule"
-                            ? scheduleSummary(task.schedule, t)
-                            : t(task.trigger === "event" ? "event" : "api")
-                        }
-                        visual={
-                          <Clock3 className="size-icon-sm text-content-secondary shrink-0" />
-                        }
-                        onClick={() => setForm(task)}
-                        showChevron={false}
-                      />
-                      {lastRun ? (
-                        <Link
-                          className="text-link type-caption block px-3 pb-2"
-                          to={automaticRunHref(lastRun)}
-                        >
-                          {t("lastRun")} <RunState state={lastRun.state} />
-                        </Link>
-                      ) : null}
-                    </div>
-                    <Switch
-                      aria-label={task.name}
-                      checked={Boolean(task.enabled)}
-                      disabled={toggle.isPending || task.revision === undefined}
-                      onClick={() =>
-                        toggle.mutate({
-                          path: { wakerId, taskId },
-                          body: {
-                            enabled: !task.enabled,
-                            revision: task.revision ?? 0,
-                          },
-                        })
-                      }
-                    />
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          aria-label={task.name}
-                        >
-                          <MoreHorizontal />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => setForm(task)}>
-                          {t("edit")}
-                        </DropdownMenuItem>
-                        {task.trigger !== "event" ? (
-                          <DropdownMenuItem
-                            disabled={
-                              !task.enabled ||
-                              Boolean(
-                                task.activeRunId && !task.reportDestination,
-                              ) ||
-                              Boolean(task.configurationError) ||
-                              run.isPending
-                            }
-                            onSelect={() => start(taskId)}
-                          >
-                            {t("run")}
-                          </DropdownMenuItem>
-                        ) : null}
-                        <DropdownMenuItem asChild>
-                          <Link to={`/automatic-tasks/${taskId}`}>
-                            {t("title")}
-                          </Link>
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>,
-                ];
-              })}
-            </SettingsCard>
+          {rows?.length ? (
+            channelId ? (
+              <ul aria-label={title} role="list" className="grid min-w-0 gap-2">
+                {rows}
+              </ul>
+            ) : (
+              <SettingsCard aria-label={title} role="list">
+                {rows}
+              </SettingsCard>
+            )
           ) : (
             <QueryState
               dense

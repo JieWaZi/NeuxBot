@@ -10,7 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { delay, http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import {
   afterAll,
@@ -189,6 +189,36 @@ function mount(initial = "/work-board", controls?: ReactNode) {
   return queryClient;
 }
 
+it("连续输入仅提交一次列表路由和一次搜索请求", async () => {
+  const visits = vi.fn();
+  const reads = vi.fn();
+  function Locations() {
+    const location = useLocation();
+    useEffect(() => {
+      visits(location.search);
+    }, [location]);
+    return null;
+  }
+  server.use(
+    http.get(`${origin}/api/v1/work-board/summary`, () =>
+      boardResponse({ attentionCount: 0 }),
+    ),
+    http.get(`${origin}/api/v1/work-board`, ({ request }) => {
+      reads(new URL(request.url).searchParams.get("query"));
+      return boardResponse({ resources: [], hasMore: false });
+    }),
+  );
+  mount("/work-board?tab=all", <Locations />);
+  await waitFor(() => expect(reads).toHaveBeenCalledWith(""));
+  visits.mockClear();
+  reads.mockClear();
+  await userEvent
+    .setup()
+    .type(screen.getByRole("searchbox", { name: "搜索任务标题" }), "abcdef");
+  await waitFor(() => expect(reads.mock.calls).toEqual([["abcdef"]]));
+  expect(visits.mock.calls).toEqual([["?tab=all&query=abcdef"]]);
+});
+
 it("两个视图用共享页签切换，保留列表筛选、页码与游标并暂停隐藏列表读取", async () => {
   const summaries = vi.fn();
   const lists = vi.fn();
@@ -216,7 +246,7 @@ it("两个视图用共享页签切换，保留列表筛选、页码与游标并�
   function CurrentRoute() {
     return <output aria-label="页签路由">{useLocation().search}</output>;
   }
-  mount(
+  const queryClient = mount(
     "/work-board?tab=all&source=automatic&query=归档&states=completed&page=2&cursor=kept&pageSize=20&from=2026-10-01&to=2026-10-12",
     <CurrentRoute />,
   );
@@ -233,6 +263,10 @@ it("两个视图用共享页签切换，保留列表筛选、页码与游标并�
   expect(
     screen.queryByRole("heading", { name: "全部任务" }),
   ).not.toBeInTheDocument();
+  const listQuery = queryClient
+    .getQueryCache()
+    .find({ queryKey: ["work-board", "list"], exact: false });
+  expect(listQuery?.getObserversCount()).toBe(1);
   const before = lists.mock.calls.length;
   all.focus();
   await user.keyboard("{ArrowLeft}");
@@ -254,6 +288,7 @@ it("两个视图用共享页签切换，保留列表筛选、页码与游标并�
     from: "2026-10-01",
     to: "2026-10-12",
   });
+  expect(listQuery?.getObserversCount()).toBe(0);
   const previousSummaries = summaries.mock.calls.length;
   results = 4;
   publishWorkBoardChange();
@@ -272,6 +307,7 @@ it("两个视图用共享页签切换，保留列表筛选、页码与游标并�
   expect(lists).toHaveBeenCalledTimes(before);
   await user.keyboard("{ArrowRight}");
   expect(screen.getByRole("table", { name: "工作记录" })).toBe(table);
+  expect(listQuery?.getObserversCount()).toBe(1);
   expect(screen.getByRole("region", { name: /^和\s*伙伴\s*一起创造$/ })).toBe(
     intro,
   );
@@ -1474,6 +1510,62 @@ it("深处浏览保留窗口和滚动，头部请求在途也等返回后再替�
   } finally {
     releaseHead();
   }
+});
+
+it("当前任务可一键读完所有待查看结果并保留待处理请求", async () => {
+  const target = {
+    work: { kind: "main_conversation", id: "a".repeat(32) },
+    throughMessageID: "latest-public-report",
+    observedUnreadGeneration: 2,
+  };
+  let unread = true;
+  const markViewed = vi.fn();
+  server.use(
+    http.get(`${origin}/api/v1/work-board/summary`, () =>
+      boardResponse({
+        attentionCount: 1,
+        resultCount: unread ? 1 : 0,
+        attention: [{ id: "request", kind: "approval", title: "仍需审批" }],
+        results: unread ? [entry] : [],
+      }),
+    ),
+    http.get(`${origin}/api/v1/work-board/view-targets`, ({ request }) => {
+      expect(new URL(request.url).search).toBe("");
+      return HttpResponse.json({
+        targets: [target],
+        targetCount: 1,
+        epoch: "epoch",
+      });
+    }),
+    http.post(
+      `${origin}/api/v1/work-board/mark-viewed`,
+      async ({ request }) => {
+        markViewed(await request.json());
+        unread = false;
+        return HttpResponse.json({
+          applied: 1,
+          skippedConflict: 0,
+          skippedDeleted: 0,
+        });
+      },
+    ),
+  );
+  mount("/work-board?tab=current&source=workflow");
+  const results = within(screen.getByRole("region", { name: "待我查看" }));
+  await userEvent.click(
+    await results.findByRole("button", { name: "全部已读" }),
+  );
+  await waitFor(() =>
+    expect(markViewed).toHaveBeenCalledWith({ targets: [target] }),
+  );
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  publishWorkBoardChange();
+  await waitFor(() =>
+    expect(
+      results.queryByRole("button", { name: "全部已读" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.getByText("仍需审批")).toBeInTheDocument();
 });
 
 it("批量确认冻结当前筛选和阅读边界，部分失败后重试相同批次", async () => {

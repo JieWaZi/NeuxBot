@@ -483,7 +483,7 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		target.MainConversationSource = source
 		if routed && !hasExplicitScope && resolved.ProjectID != "" {
 			admission.CheckRoutedProject = func(tx context.Context) error {
-				return mainconversation.ValidateRoutedProjectSelection(tx, global.ProjectControllerManager, actor, resolved.ProjectID)
+				return mainconversation.ValidateRoutedProjectSelection(tx, global.ProjectControllerManager, conv, actor, resolved.ProjectID)
 			}
 		}
 	}
@@ -659,6 +659,9 @@ func acceptMainConversationInput(ctx context.Context, httpCtx *gin.Context, inpu
 }
 
 func publicQueuedInput(receipt models.MainConversationInputReceipt) MainConversationQueuedInput {
+	if receipt.AssistantDispatch {
+		receipt.Content = ""
+	}
 	if receipt.TransferredReply {
 		receipt.WorkChatID, receipt.SourceMessageID = "", ""
 	}

@@ -271,6 +271,26 @@ it.each(["空白", "已有会话", "有输入排队"])(
   async (state) => {
     const existing = state === "已有会话";
     const defaultSource = existing ? { id: "previous-source" } : undefined;
+    const original: GetMainConversationResponse = {
+      id: "main-partner",
+      messages: existing
+        ? [
+            {
+              id: "old",
+              role: "user",
+              content: "分隔线之前的消息",
+              sequence: 4,
+              createdAt: 1000,
+            },
+          ]
+        : [],
+      activeWork: [],
+      pendingInputs: state === "有输入排队" ? [{ id: "pending-input" }] : [],
+      historyVersion: existing ? 4 : 0,
+      historyDefaultSourceId: defaultSource?.id,
+      defaultSource,
+    };
+    server.main.mockResolvedValue({ data: original });
     const { router } = renderPartner(undefined, false, (client) => {
       const path = { wakerId: subject.subjectId };
       client.setQueryData(getWakerQueryKey(withLocalErrorSurface({ path })), {
@@ -278,23 +298,9 @@ it.each(["空白", "已有会话", "有输入排队"])(
         name: "伙伴一",
       });
       client.setQueryData(mainKey, {
-        pages: [
-          {
-            id: "main-partner",
-            messages: [],
-            activeWork: [],
-            pendingInputs:
-              state === "有输入排队" ? [{ id: "pending-input" }] : [],
-            historyVersion: existing ? 4 : 0,
-            historyDefaultSourceId: defaultSource?.id,
-            defaultSource,
-          },
-        ],
+        pages: [original],
         pageParams: [undefined],
       });
-    });
-    server.main.mockResolvedValue({
-      data: { id: "main-partner", messages: [], activeWork: [] },
     });
     fireEvent.click(
       await screen.findByRole("button", { name: "展开伙伴设置" }),
@@ -310,31 +316,68 @@ it.each(["空白", "已有会话", "有输入排队"])(
       return;
     }
     expect(start).toBeEnabled();
+    const location = router.state.location;
     fireEvent.click(start);
-
-    await waitFor(
-      () => expect(router.state.location.search).toBe("?default=1"),
-      { timeout: 8_000 },
-    );
-    const conversation = await screen.findByRole("region", {
-      name: "默认会话",
+    const dialog = await screen.findByRole("dialog", {
+      name: "与 伙伴一 开始新对话？",
     });
-    expect(
-      await within(conversation).findByRole("textbox", { name: "输入消息" }),
-    ).toBeVisible();
+    const cancel = within(dialog).getByRole("button", { name: "取消" });
+    expect(cancel).toHaveFocus();
+    fireEvent.click(cancel);
+    expect(server.changeHistory).not.toHaveBeenCalled();
+    await waitFor(() => expect(start).toHaveFocus());
+    fireEvent.click(start);
+    const confirm = await screen.findByRole("button", { name: "开始新对话" });
     if (existing) {
-      expect(server.changeHistory).toHaveBeenCalledWith(
-        expect.objectContaining({
-          path: subject,
-          body: {
-            action: "restart",
-            historyVersion: 4,
-            defaultSourceId: defaultSource?.id,
-          },
-        }),
+      server.changeHistory.mockRejectedValueOnce(new Error("离线"));
+      fireEvent.click(confirm);
+      expect(
+        await within(screen.getByRole("dialog")).findByRole("alert"),
+      ).toBeVisible();
+      expect(router.state.location).toEqual(location);
+      server.main.mockResolvedValue({
+        data: {
+          ...original,
+          messages: [
+            ...(original.messages ?? []),
+            { id: "reset", role: "contextReset", sequence: 5, createdAt: 2000 },
+          ],
+          historyVersion: 5,
+          historyDefaultSourceId: "next-source",
+          defaultSource: undefined,
+        },
+      });
+    }
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(server.changeHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: subject,
+        body: {
+          action: "restart",
+          historyVersion: original.historyVersion,
+          defaultSourceId: defaultSource?.id,
+        },
+      }),
+    );
+    expect(router.state.location).toEqual(location);
+    expect(await activeEditor()).toBeVisible();
+    if (existing) {
+      const previous = screen.getByText("分隔线之前的消息");
+      const marker = await screen.findByText("已开始新对话");
+      expect(previous).toBeVisible();
+      expect(
+        previous.compareDocumentPosition(marker) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(marker.querySelector("time")).toHaveAttribute(
+        "datetime",
+        new Date(2000).toISOString(),
       );
     } else {
-      expect(server.changeHistory).not.toHaveBeenCalled();
+      expect(screen.queryByText("已开始新对话")).not.toBeInTheDocument();
     }
   },
 );
@@ -356,9 +399,9 @@ it("伙伴资料、项目选用和新建表单在右栏内操作", async () => {
   });
   fireEvent.click(await screen.findByRole("button", { name: "展开伙伴设置" }));
   const pane = within(await screen.findByRole("region", { name: "工作台" }));
-  expect(await pane.findByRole("textbox", { name: "名称" })).toHaveValue(
-    "伙伴一",
-  );
+  expect(
+    await pane.findByRole("textbox", { name: "名称" }, { timeout: 12_000 }),
+  ).toHaveValue("伙伴一");
   expect(pane.getByRole("textbox", { name: "角色名称" })).toHaveValue("研究员");
   expect(pane.getByRole("textbox", { name: "简介" })).toHaveValue("研究项目");
 
@@ -438,10 +481,9 @@ it("伙伴资料、项目选用和新建表单在右栏内操作", async () => {
   await expectHeaderAction("项目", "新建项目");
   await expectHeaderAction("项目", "选用已有项目");
   expect(await pane.findByText("这个伙伴还没有选用项目。")).toBeVisible();
-  fireEvent.change(pane.getByRole("searchbox", { name: "搜索项目" }), {
-    target: { value: "demo" },
-  });
-  fireEvent.click(pane.getByRole("button", { name: "选用已有项目" }));
+  const user = userEvent.setup();
+  await user.type(pane.getByRole("searchbox", { name: "搜索项目" }), "demo");
+  await user.click(pane.getByRole("button", { name: "选用已有项目" }));
   expect(await pane.findByRole("heading", { name: "选用项目" })).toBeVisible();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(await pane.findByRole("heading", { name: "全局项目" })).toBeVisible();
@@ -494,10 +536,16 @@ it("伙伴资料、项目选用和新建表单在右栏内操作", async () => {
     await pane.findByRole("heading", { name: "我的新项目" }),
   ).toBeVisible();
   back();
-  expect(pane.getByRole("searchbox", { name: "搜索项目" })).toHaveValue("demo");
-  fireEvent.change(pane.getByRole("searchbox", { name: "搜索项目" }), {
-    target: { value: "我的新项目" },
-  });
+  const projectSearch = pane.getByRole("searchbox", { name: "搜索项目" });
+  expect(projectSearch).toHaveValue("demo");
+  await user.clear(projectSearch);
+  await user.type(projectSearch, "我的新项目");
+  expect(projectSearch).toHaveValue("我的新项目");
+  await waitFor(() =>
+    expect(
+      new URLSearchParams(router.state.location.search).get("search"),
+    ).toBe("我的新项目"),
+  );
   expect(
     await pane.findByRole(
       "button",
@@ -528,7 +576,9 @@ it("伙伴资料、项目选用和新建表单在右栏内操作", async () => {
 
   fireEvent.click(pane.getByRole("button", { name: "自动任务" }));
   await expectHeaderAction("自动任务", "新建自动任务");
-  await openForm("新建自动任务", "新建自动任务", "保存");
+  await user.click(pane.getByRole("button", { name: "新建自动任务" }));
+  await act(async () => vi.dynamicImportSettled());
+  await expectForm("新建自动任务", "保存");
   cancelForm();
   await expectHeaderAction("自动任务", "新建自动任务");
 }, 45_000);
@@ -794,6 +844,7 @@ it("主会话的伙伴设置与工作记录的摘要切换后保留各自草稿"
     expect(server.files).toHaveBeenCalledWith(
       workChatId,
       source.workspaceDirectory,
+      expect.any(AbortSignal),
     ),
   );
   await user.keyboard("{Escape}");
@@ -1195,6 +1246,7 @@ it("切换伙伴时结束旧引用定位，保留两边草稿和当前伙伴的�
     content: "旧会话中的引用",
     sequence: cursor,
     replyToMessageId: "older-original",
+    codeReferences: [{ path: "./src/quoted.ts", startLine: 1, endLine: 1 }],
   };
   const other = {
     id: "other-message",
@@ -1231,6 +1283,11 @@ it("切换伙伴时结束旧引用定位，保留两边草稿和当前伙伴的�
       data: { messages: [reply], hasMore: true, nextBeforeSequence: cursor },
     };
   });
+  server.source.mockResolvedValue({
+    data: {
+      chat: { id: reply.sourceChatId, workspaceDirectory: "/work/quoted" },
+    },
+  });
   const user = userEvent.setup();
   const { client } = renderPartner(undefined, true);
   const jump = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
@@ -1260,7 +1317,7 @@ it("切换伙伴时结束旧引用定位，保留两边草稿和当前伙伴的�
       ),
     );
 
-    const sidebar = screen.getByRole("navigation", { name: "Bot" });
+    const sidebar = screen.getByRole("navigation", { name: "伙伴" });
     await user.click(within(sidebar).getByRole("button", { name: "伙伴二" }));
     const visible = await screen.findByText(other.content);
     expect(visible).toBeVisible();
@@ -1345,7 +1402,7 @@ it("在已缓存伙伴之间切换时不重绘另一个隐藏伙伴的消息", (
     }
   });
   try {
-    const sidebar = within(screen.getByRole("navigation", { name: "Bot" }));
+    const sidebar = within(screen.getByRole("navigation", { name: "伙伴" }));
     const select = (name: string) =>
       fireEvent.click(sidebar.getByRole("button", { name }));
     select("伙伴三");
@@ -1460,7 +1517,11 @@ it("工作记录的前一页暂时不可用时保留已打开的来源摘要", a
   expect(
     within(summary).getByRole("button", { name: "分页前已在工作台.md" }),
   ).toBeVisible();
-  expect(server.files).toHaveBeenCalledWith(workChatId, rootPath);
+  expect(server.files).toHaveBeenCalledWith(
+    workChatId,
+    rootPath,
+    expect.any(AbortSignal),
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
   await waitFor(() =>
@@ -1737,23 +1798,23 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
     sourceChatId: "work-a",
     sourceWakerId: "waker-1",
   };
+  const publicHistory = {
+    messages: [publicRow],
+    activeWork: [
+      {
+        workChatId: "work-b",
+        executionId: "run-b",
+        sourceWakerId: "waker-1",
+        inputMessageId: "older-work-b-input",
+        hasPublicReply: false,
+        waitingApproval: true,
+      },
+    ],
+  };
+  server.main.mockResolvedValue({ data: publicHistory });
   await act(async () => {
     client.setQueryData(mainKey, {
-      pages: [
-        {
-          messages: [publicRow],
-          activeWork: [
-            {
-              workChatId: "work-b",
-              executionId: "run-b",
-              sourceWakerId: "waker-1",
-              inputMessageId: "older-work-b-input",
-              hasPublicReply: false,
-              waitingApproval: true,
-            },
-          ],
-        },
-      ],
+      pages: [publicHistory],
       pageParams: [undefined],
     });
     for (const id of ["work-a", "work-b"]) {
@@ -1797,8 +1858,7 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   const forward = screen.getByRole("button", { name: "前进" });
   expect(back).toBeEnabled();
   await user.click(back);
-  expect(await activeEditor()).toBe(mainInput);
-  expect(mainInput).toHaveValue("还没发的公开交办");
+  expect(await activeEditor()).toHaveTextContent("还没发的公开交办");
   expect(viewport.scrollTop).toBe(165);
   await user.click(forward);
   expect(await screen.findByText("工作 work-a")).toBeVisible();
@@ -1823,7 +1883,7 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   const pinned = screen.getByRole("tab", { name: "伙伴一" });
   await user.click(pinned);
   await waitFor(() => expect(router.state.location.search).toBe(""));
-  expect(await activeEditor()).toBe(mainInput);
+  expect(await activeEditor()).toHaveTextContent("还没发的公开交办");
   const homeLocation = router.state.location.key;
   await user.click(pinned);
   expect(router.state.location.key).toBe(homeLocation);
@@ -1831,59 +1891,116 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   expect(await screen.findByText("工作 work-b")).toBeVisible();
 });
 
-it("直答头像打开默认会话，顶栏可前进后退并保留主会话草稿", async () => {
-  const user = userEvent.setup();
-  const question = {
-    id: "direct-input",
-    role: "user",
-    sequence: 1,
-    content: "这次的交付有哪些？",
-  };
-  const answer = {
-    id: "direct-answer",
-    role: "assistant",
-    sequence: 2,
-    replyToMessageId: question.id,
-    sourceWakerId: subject.subjectId,
-    content: "共有三项交付。",
-  };
-  const { client, router } = renderPartner();
-  act(() => {
-    const history = {
-      pages: [{ messages: [question, answer], activeWork: [] }],
-      pageParams: [undefined],
+it.each([undefined, "default-chat"])(
+  "直答头像以独立页签打开默认会话（来源 %s）",
+  async (workChatId) => {
+    const user = userEvent.setup();
+    const question = {
+      id: "direct-input",
+      role: "user",
+      sequence: 1,
+      content: "这次的交付有哪些？",
     };
-    client.setQueryData(mainKey, history);
-    client.setQueryData(
-      mainConversationOptions(subject, true).queryKey,
-      history,
+    const answer = {
+      id: "direct-answer",
+      role: "assistant",
+      sequence: 2,
+      replyToMessageId: question.id,
+      sourceChatId: workChatId,
+      sourceWakerId: subject.subjectId,
+      content: "共有三项交付。",
+    };
+    const { router } = renderPartner(undefined, false, (client) => {
+      const page = {
+        messages: [question, answer],
+        activeWork: [],
+        defaultSource: workChatId ? { id: workChatId } : undefined,
+      };
+      server.main.mockResolvedValue({ data: page });
+      const history = { pages: [page], pageParams: [undefined] };
+      client.setQueryData(mainKey, history);
+      client.setQueryData(
+        mainConversationOptions(subject, true).queryKey,
+        history,
+      );
+      if (workChatId)
+        client.setQueryData(
+          sourceHistoryOptions(subject, workChatId).queryKey,
+          {
+            pages: [
+              {
+                chat: { id: workChatId, wakerId: subject.subjectId },
+                resources: [
+                  {
+                    id: "source-input",
+                    role: "user",
+                    content: question.content,
+                    createdSequence: 1,
+                  },
+                ],
+              },
+            ],
+            pageParams: [undefined],
+          },
+        );
+    });
+    const editor = await activeEditor();
+    await user.type(editor, "还没发的下一件事");
+    const reply = (
+      await screen.findByText(answer.content)
+    ).closest<HTMLElement>("[data-message-id]");
+    if (!reply) throw Error("缺少直答");
+    const viewport = reply.closest<HTMLElement>("[data-chat-scroll-viewport]");
+    if (!viewport) throw Error("缺少主会话滚动区");
+    viewport.scrollTop = 165;
+    const avatar = within(reply).getByRole("button", { name: "打开默认会话" });
+    await user.click(avatar);
+    const url = workChatId
+      ? `?source=${workChatId}&message=${answer.id}&default=1`
+      : `?record=${answer.id}&default=1`;
+    expect(router.state.location.search).toBe(url);
+    const defaultTab = screen.getByRole("tab", { name: "默认会话" });
+    const pinned = screen.getByRole("tab", { name: "伙伴一" });
+    expect(defaultTab).toHaveAttribute("aria-selected", "true");
+    expect(pinned).toHaveAttribute("aria-selected", "false");
+    if (!workChatId) {
+      const record = screen.getByRole("region", { name: "默认会话" });
+      expect(within(record).getByText(question.content)).toBeVisible();
+      expect(within(record).getByText(answer.content)).toBeVisible();
+      expect(server.source).not.toHaveBeenCalled();
+    }
+    const defaultEditor = await activeEditor();
+    expect(defaultEditor).not.toBe(editor);
+    const defaultScene = defaultEditor.closest<HTMLElement>(
+      "[data-route-scene-id]",
     );
-  });
-  const editor = await activeEditor();
-  await user.type(editor, "还没发的下一件事");
-  const reply = (await screen.findByText(answer.content)).closest<HTMLElement>(
-    "[data-message-id]",
-  );
-  if (!reply) throw Error("缺少直答");
-  await user.click(within(reply).getByRole("button", { name: "打开默认会话" }));
-  const url = "?record=direct-answer";
-  expect(router.state.location.search).toBe(url);
-  const record = screen.getByRole("region", { name: "默认会话" });
-  expect(within(record).getByText(question.content)).toBeVisible();
-  expect(within(record).getByText(answer.content)).toBeVisible();
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(server.source).not.toHaveBeenCalled();
-  const back = screen.getByRole("button", { name: "后退" });
-  const forward = screen.getByRole("button", { name: "前进" });
-  await user.click(back);
-  expect(router.state.location.search).toBe("");
-  expect(await activeEditor()).toBe(editor);
-  expect(editor).toHaveValue("还没发的下一件事");
-  await user.click(forward);
-  expect(router.state.location.search).toBe(url);
-  expect(screen.getByRole("region", { name: "默认会话" })).toBeVisible();
-  const pinned = screen.getByRole("tab", { name: "伙伴一" });
-  await user.click(pinned);
-  expect(router.state.location.search).toBe("");
-  expect(await activeEditor()).toBe(editor);
-});
+    if (!defaultScene) throw Error("缺少默认会话页面");
+    expect(
+      await within(defaultScene).findByText(question.content),
+    ).toBeVisible();
+    await user.type(defaultEditor, "默认会话草稿");
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "后退" }));
+    expect(router.state.location.search).toBe("");
+    expect(await activeEditor()).toHaveTextContent("还没发的下一件事");
+    expect(viewport.scrollTop).toBe(165);
+    expect(defaultTab).toHaveAttribute("aria-selected", "false");
+    await user.click(screen.getByRole("button", { name: "前进" }));
+    expect(router.state.location.search).toBe(url);
+    expect(defaultTab).toHaveAttribute("aria-selected", "true");
+
+    await user.click(pinned);
+    expect(await activeEditor()).toHaveTextContent("还没发的下一件事");
+    await user.click(
+      await screen.findByRole("button", { name: "打开默认会话" }),
+    );
+    expect(router.state.location.search).toBe(url);
+    expect(screen.getAllByRole("tab", { name: "默认会话" })).toHaveLength(1);
+    expect(defaultTab).toHaveAttribute("aria-selected", "true");
+    expect(await activeEditor()).toHaveTextContent("默认会话草稿");
+    await user.click(screen.getByRole("button", { name: "关闭 默认会话" }));
+    expect(defaultTab).not.toBeInTheDocument();
+    expect(await activeEditor()).toHaveTextContent("还没发的下一件事");
+  },
+);

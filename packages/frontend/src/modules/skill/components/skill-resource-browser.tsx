@@ -131,12 +131,15 @@ export function SkillResourceBrowser({
         query: { path: selectedEntry?.sourcePath ?? "pending" },
       }),
     ),
-    enabled: Boolean(
-      selectedEntry?.type === "file" &&
-      selectedEntry.sourcePath &&
-      selectedEntry.contentBase64 === undefined &&
-      versionId,
-    ),
+    enabled:
+      active &&
+      Boolean(
+        selectedEntry?.type === "file" &&
+        selectedEntry.sourcePath &&
+        selectedEntry.contentBase64 === undefined &&
+        versionId,
+      ),
+    subscribed: active,
   });
   const localBytes =
     selectedEntry?.contentBase64 !== undefined

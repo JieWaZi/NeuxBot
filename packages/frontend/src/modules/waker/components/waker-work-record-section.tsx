@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { useQuery } from "@tanstack/react-query";
+import type { GetWakerWorkRecordResponse } from "@/shared/api/generated/types.gen";
 import {
   CalendarDays,
   Clock3,
@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { getWakerWorkRecordOptions } from "../api/waker-queries";
 import { WakerActivityHeatmap } from "./waker-activity-heatmap";
 import { WakerPatternPanel } from "./waker-pattern-panel";
 
@@ -23,24 +22,20 @@ export function daysSinceJoined(createdAt?: number) {
 }
 
 type WakerWorkRecordSectionProps = {
-  wakerId: string;
+  workRecordQuery: {
+    data?: GetWakerWorkRecordResponse;
+    isPending: boolean;
+    isError: boolean;
+  };
   createdAt?: number;
 };
 
 export function WakerWorkRecordSection({
-  wakerId,
+  workRecordQuery: query,
   createdAt,
 }: WakerWorkRecordSectionProps) {
   const titleId = useId();
   const { t } = useTranslation("waker");
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const query = useQuery(
-    getWakerWorkRecordOptions({
-      path: { wakerId },
-      query: { timezone },
-    }),
-  );
-
   const joinedDays = daysSinceJoined(createdAt);
   const daily = query.data?.dailyChats ?? [];
   const stats: {

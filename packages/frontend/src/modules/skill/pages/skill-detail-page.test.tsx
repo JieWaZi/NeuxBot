@@ -232,7 +232,7 @@ function renderPage(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter
         initialEntries={[{ pathname: path, state: { resourceBack } }]}
@@ -254,9 +254,52 @@ function renderPage(
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
 describe("SkillDetailPage", () => {
+  it("按需读取版本历史并在离开版本页签时释放观察", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    await screen.findByRole("radio", { name: "资源文件 3" });
+    const history = () =>
+      queryClient.getQueryCache().find({
+        queryKey: ["skill-versions", "code-review"],
+        exact: true,
+      });
+    expect({
+      reads: history()?.state.dataUpdateCount ?? 0,
+      observers: history()?.getObserversCount() ?? 0,
+    }).toEqual({ reads: 0, observers: 0 });
+    await user.click(screen.getByRole("radio", { name: "版本" }));
+    expect(
+      await screen.findByRole("heading", { name: "版本历史" }),
+    ).toBeVisible();
+    expect(history()?.state.dataUpdateCount).toBe(1);
+    await user.click(screen.getByRole("radio", { name: "SKILL.md" }));
+    expect(history()?.getObserversCount()).toBe(0);
+  });
+
+  it("隐藏文件页签时停止观察文件，回来保持文件选择", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    await user.click(await screen.findByRole("radio", { name: "资源文件 3" }));
+    await user.click(screen.getByRole("button", { name: "checklist.md" }));
+    await screen.findByText("- 检查当前实现", { exact: false });
+    const file = queryClient.getQueryCache().find({
+      queryKey: ["skill-version-file", "version-1", "references/checklist.md"],
+      exact: true,
+    });
+    expect(file?.getObserversCount()).toBe(1);
+    await user.click(screen.getByRole("radio", { name: "SKILL.md" }));
+    expect(file?.getObserversCount()).toBe(0);
+    await user.click(screen.getByRole("radio", { name: "资源文件 3" }));
+    expect(
+      await screen.findByText("- 检查当前实现", { exact: false }),
+    ).toBeVisible();
+    expect(file?.getObserversCount()).toBe(1);
+  });
+
   it("follows the skill page order with partner controls and document-local navigation", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -304,7 +347,7 @@ describe("SkillDetailPage", () => {
     ).not.toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: "版本" }));
     expect(
-      screen.getByRole("heading", { name: "版本历史" }),
+      await screen.findByRole("heading", { name: "版本历史" }),
     ).toBeInTheDocument();
   });
 
@@ -762,7 +805,9 @@ describe("SkillDetailPage", () => {
     await screen.findByRole("heading", { name: "代码审查" });
     await user.click(screen.getByRole("radio", { name: "版本" }));
     await user.click(
-      screen.getByRole("button", { name: "查看 v1.3.0 与当前版本的差异" }),
+      await screen.findByRole("button", {
+        name: "查看 v1.3.0 与当前版本的差异",
+      }),
     );
 
     expect(
@@ -787,7 +832,9 @@ describe("SkillDetailPage", () => {
     await screen.findByRole("heading", { name: "代码审查" });
     await user.click(screen.getByRole("radio", { name: "版本" }));
     await user.click(
-      screen.getByRole("button", { name: "查看 v1.3.0 与当前版本的差异" }),
+      await screen.findByRole("button", {
+        name: "查看 v1.3.0 与当前版本的差异",
+      }),
     );
 
     expect(await screen.findByTestId("skill-diff")).toHaveAttribute(

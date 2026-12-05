@@ -173,7 +173,7 @@ export function KnowledgePendingSourceCleanups({
                 {t("close")}
               </Button>
               <Button
-                disabled={recovery.isPending}
+                loading={recovery.isPending}
                 onClick={() => recovery.mutate()}
               >
                 {t(recovery.isPending ? "deleting" : "continueCleanup")}

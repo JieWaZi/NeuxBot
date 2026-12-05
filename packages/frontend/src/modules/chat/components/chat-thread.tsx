@@ -7,6 +7,7 @@ import { runtimeFailurePresentation } from "../model/runtime-failure-presentatio
 import { chatContinuations, type ChatContinuation } from "./chat-continuation";
 import {
   groupTeamReports,
+  TeamReportExpansion,
   TeamReportGroup,
   type TeamReportGroupRow,
 } from "./team-report-group";
@@ -17,7 +18,10 @@ import {
   type ChatPluginOption,
 } from "./chat-plugin-reference";
 import { useChatHistoryScroll } from "./use-chat-history-scroll";
-import { ChatHistoryLoadingState } from "./chat-history-loading-state";
+import {
+  ChatEarlierMessagesButton,
+  ChatHistoryLoadingState,
+} from "./chat-history-loading-state";
 import { useChatMessageLocator } from "./chat-message-locator";
 import { AutomaticTaskReceiptCard } from "./automatic-task-receipt-card";
 import type { WorkTicket } from "../api/work-tickets";
@@ -33,6 +37,7 @@ import {
   MessageReplyQuote,
   useSelectMessageReply,
 } from "./chat-message-reply";
+import { ChatMessageCopyButton } from "./chat-message-actions";
 import {
   useChatReading,
   usePresentedChatBoundary,
@@ -77,11 +82,9 @@ import {
   AlertTriangle,
   Brain,
   Cable,
-  Check,
   ChevronRight,
   CircleEllipsis,
   Ellipsis,
-  Copy,
   CornerDownRight,
   File,
   FilePenLine,
@@ -98,7 +101,6 @@ import {
 import {
   createContext,
   useContext,
-  useEffect,
   useLayoutEffect,
   useCallback,
   memo,
@@ -240,15 +242,17 @@ type ChatThreadProps = {
   active?: boolean;
   presentationScopeKey?: string;
   targetMessageId?: string;
-  runtime: AssistantRuntime;
+  /** 标准输入区的运行时。只展示正文时不传入。 */
+  runtime?: AssistantRuntime;
   messages: readonly BotChatMessage[];
   workTickets?: ReadonlyMap<string, WorkTicket>;
   deferredSteeringIds?: readonly string[];
   queuedSteering?: ReadonlyMap<string, QueuedChatSteering["state"] | undefined>;
   wakerName: string;
   wakerId?: string;
-  wakerAvatar?: string;
-  /** 团队作者索引；空索引沿用当前成员身份，并保留历史回复的身份展示。 */
+  /** null 表示尚无伙伴资料，undefined 表示已确认的伙伴沿用自动外观。 */
+  wakerAvatar?: string | null;
+  /** 消息作者索引，可提供独立身份或正文署名。 */
   messageAuthors?: Readonly<Record<string, ChatMessageAuthor>>;
   /** 团队成员名称索引，用于原消息尚未加载时展示引用作者。 */
   teamReplyAuthorNames?: Readonly<Record<string, string>>;
@@ -302,6 +306,7 @@ type ChatThreadProps = {
   composerSendBlocked?: boolean;
   composerBeforeSend?: () => boolean;
   composerWorkTicketTransfer?: ComposerWorkTicketTransfer;
+  composerSelectionScopeKey?: string;
   selectedPluginIds?: string[];
   onPluginSelectionChange?: (ids: string[]) => void;
   composerConnectors?: ChatConnectorOption[];
@@ -322,7 +327,6 @@ type ChatThreadProps = {
   replyTo?: ChatReplyReference;
   onReplyToChange?: (replyTo: ChatReplyReference | undefined) => void;
   registerReplyDraftEditor?: (editor: ChatReplyDraftEditor) => () => void;
-  showComposer?: boolean;
   /** 完整输入区可独立用于业务指令，不呈现消息列表或产生阅读事实。 */
   presentation?: "thread" | "composer";
   composerAutoFocus?: boolean;
@@ -381,7 +385,8 @@ export type ChatTimelineEvent = {
 export type ChatMessageAuthor = {
   wakerId?: string;
   name: string;
-  avatar?: string;
+  avatar?: string | null;
+  displayAsPrefix?: boolean;
   displayAsParticipant?: boolean;
   sourceChatId?: string;
   kind?: "member-report";
@@ -453,10 +458,6 @@ function toolArgsOf(part: DisplayPart): ChatToolArgs {
         : "running",
   };
 }
-function categoryFromTool(part: DisplayPart): ToolCategory {
-  return toolArgsOf(part).category;
-}
-
 type ToolActivityStatus = ChatToolArgs["status"] | "interrupted";
 
 type ToolSummaryWords = {
@@ -510,10 +511,9 @@ function formatToolActivitySummary(
 }
 
 function statusFromTool(
-  part: DisplayPart,
+  status: ChatToolArgs["status"],
   terminal: boolean,
 ): ToolActivityStatus {
-  const status = toolArgsOf(part).status;
   return terminal && status === "running" ? "interrupted" : status;
 }
 
@@ -561,7 +561,7 @@ export const ToolActivityRow = memo(function ToolActivityRow({
 }) {
   const { t } = useTranslation("chat");
   const toolArgs = toolArgsOf(part);
-  const toolStatus = statusFromTool(part, terminal);
+  const toolStatus = statusFromTool(toolArgs.status, terminal);
   const Icon = toolCategoryIcons[toolArgs.category];
   const summary = toolArgs.safeSummary;
   const fallbackLabel = t(
@@ -705,6 +705,20 @@ export const ToolActivityRow = memo(function ToolActivityRow({
   );
 });
 
+const ToolProcessRows = memo(function ToolProcessRows({
+  nodes,
+  terminal,
+}: {
+  nodes: ChatToolGroup["nodes"];
+  terminal: boolean;
+}) {
+  return nodes.map((node) => (
+    <div key={node.key} data-chat-node-id={node.key}>
+      <ToolActivityRow part={node.part} terminal={terminal} />
+    </div>
+  ));
+});
+
 export const WorkProcess = memo(function WorkProcess({
   group,
   current = false,
@@ -721,61 +735,60 @@ export const WorkProcess = memo(function WorkProcess({
   const [open, setOpen] = useState(() => reading?.get(group.key) ?? false);
   const contentId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const tools = group.nodes.map((node) => node.part);
-  const categories = tools.reduce<ToolCategory[]>((ordered, tool) => {
-    const category = categoryFromTool(tool);
-    if (!ordered.includes(category)) ordered.push(category);
-    return ordered;
-  }, []);
-  const activities: {
-    category: ToolCategory;
-    status: ToolActivityStatus;
-    labels: string[];
-  }[] = [];
-  for (const tool of tools) {
-    const category = categoryFromTool(tool);
-    // 汇总只描述活动；失败状态留在对应工具行，不生成标题级失败总结。
-    const actualStatus = statusFromTool(tool, terminal);
-    const status = actualStatus === "failed" ? "completed" : actualStatus;
-    let activity = activities.find(
-      (item) => item.category === category && item.status === status,
-    );
-    if (!activity) {
-      activity = { category, status, labels: [] };
-      activities.push(activity);
+  const { summary, Icon } = useMemo(() => {
+    const activities: {
+      category: ToolCategory;
+      status: ToolActivityStatus;
+      labels: string[];
+    }[] = [];
+    for (const { part } of group.nodes) {
+      const { category, label, status: toolStatus } = toolArgsOf(part);
+      // 汇总只描述活动；失败状态留在对应工具行。
+      const status = statusFromTool(
+        toolStatus === "failed" ? "completed" : toolStatus,
+        terminal,
+      );
+      let activity = activities.find(
+        (item) => item.category === category && item.status === status,
+      );
+      if (!activity) {
+        activity = { category, status, labels: [] };
+        activities.push(activity);
+      }
+      if (
+        (category === "mcp" || category === "skill") &&
+        label &&
+        !activity.labels.includes(label)
+      ) {
+        activity.labels.push(label);
+      }
     }
-    const label = toolArgsOf(tool).label;
-    if (
-      (category === "mcp" || category === "skill") &&
-      label &&
-      !activity.labels.includes(label)
-    ) {
-      activity.labels.push(label);
-    }
-  }
-  const summary = formatToolActivitySummary(
-    activities.map((activity) => ({
-      ...activity,
-      label: activity.labels.join("、") || undefined,
-    })),
-    {
-      completedPrefix: t("toolActivitySummary.completedPrefix"),
-      runningPrefix: t("toolActivitySummary.runningPrefix"),
-      interruptedPrefix: t("toolActivitySummary.interruptedPrefix"),
-      file: t("toolActivitySummary.file"),
-      verbs: {
-        file_read: t("toolActivitySummary.verb.file_read"),
-        file_search: t("toolActivitySummary.verb.file_search"),
-        file_modify: t("toolActivitySummary.verb.file_modify"),
-        command: t("toolActivitySummary.verb.command"),
-        network: t("toolActivitySummary.verb.network"),
-        mcp: t("toolActivitySummary.verb.mcp"),
-        skill: t("toolActivitySummary.verb.skill"),
-        other: t("toolActivitySummary.verb.other"),
-      },
-    },
-  );
-  const Icon = toolCategoryIcons[categories[0] ?? "other"];
+    return {
+      Icon: toolCategoryIcons[activities[0]?.category ?? "other"],
+      summary: formatToolActivitySummary(
+        activities.map((activity) => ({
+          ...activity,
+          label: activity.labels.join("、") || undefined,
+        })),
+        {
+          completedPrefix: t("toolActivitySummary.completedPrefix"),
+          runningPrefix: t("toolActivitySummary.runningPrefix"),
+          interruptedPrefix: t("toolActivitySummary.interruptedPrefix"),
+          file: t("toolActivitySummary.file"),
+          verbs: {
+            file_read: t("toolActivitySummary.verb.file_read"),
+            file_search: t("toolActivitySummary.verb.file_search"),
+            file_modify: t("toolActivitySummary.verb.file_modify"),
+            command: t("toolActivitySummary.verb.command"),
+            network: t("toolActivitySummary.verb.network"),
+            mcp: t("toolActivitySummary.verb.mcp"),
+            skill: t("toolActivitySummary.verb.skill"),
+            other: t("toolActivitySummary.verb.other"),
+          },
+        },
+      ),
+    };
+  }, [group.nodes, t, terminal]);
   const isCurrentToolGroup = current;
   const toggleOpen = () => {
     if (open) triggerRef.current?.focus({ preventScroll: true });
@@ -813,12 +826,9 @@ export const WorkProcess = memo(function WorkProcess({
         </button>
         <CollapsibleContent id={contentId} inert={!open} aria-hidden={!open}>
           <div className="mt-2 space-y-2 pl-5">
-            {children ??
-              group.nodes.map((node) => (
-                <div key={node.key} data-chat-node-id={node.key}>
-                  <ToolActivityRow part={node.part} terminal={terminal} />
-                </div>
-              ))}
+            {children ?? (
+              <ToolProcessRows nodes={group.nodes} terminal={terminal} />
+            )}
             <button
               type="button"
               className="text-muted-foreground hover:text-foreground type-ui inline-flex items-center gap-1 py-1 transition-colors"
@@ -834,11 +844,37 @@ export const WorkProcess = memo(function WorkProcess({
   );
 });
 
+const MessageProcessRows = memo(function MessageProcessRows({
+  nodes,
+  currentKey,
+  terminal,
+}: {
+  nodes: ChatProcessGroup["nodes"];
+  currentKey?: string;
+  terminal: boolean;
+}) {
+  return nodes.map((node) =>
+    "kind" in node ? (
+      <WorkProcess
+        key={node.key}
+        group={node}
+        current={!terminal && node.nodes.at(-1)?.key === currentKey}
+        terminal={terminal}
+      />
+    ) : (
+      <ChatPart key={node.key} node={node} terminal={terminal} />
+    ),
+  );
+});
+
+type FocusedProcessElement = { element: Element; groupKey: string };
+
 const MessageWorkProcess = memo(function MessageWorkProcess({
   group,
   currentKey,
   completed,
   terminal,
+  followedByText,
   metrics,
   showUsageMetrics,
   focusedProcessElementRef,
@@ -847,9 +883,10 @@ const MessageWorkProcess = memo(function MessageWorkProcess({
   currentKey?: string;
   completed: boolean;
   terminal: boolean;
+  followedByText: boolean;
   metrics?: ChatRunMetrics;
   showUsageMetrics: boolean;
-  focusedProcessElementRef: RefObject<Element | null>;
+  focusedProcessElementRef: RefObject<FocusedProcessElement | null>;
 }) {
   const { t } = useTranslation("chat");
   const durationMs = metrics?.durationMs;
@@ -858,8 +895,15 @@ const MessageWorkProcess = memo(function MessageWorkProcess({
     () => reading?.get(group.key) ?? false,
   );
   const triggerRef = useRef<HTMLButtonElement>(null);
-  // 完成前后保留同一容器，让 open → closed 触发现有高度退出动画。
-  const open = !completed || expanded;
+  const canCollapse =
+    completed ||
+    (!terminal &&
+      followedByText &&
+      group.nodes.every(
+        (node) => !("kind" in node) && node.part.type === "reasoning",
+      ));
+  // 思考收起和执行完成共用同一容器及高度过渡。
+  const open = !canCollapse || expanded;
   const contentId = useId();
   useLayoutEffect(() => {
     const focused = focusedProcessElementRef.current;
@@ -867,16 +911,17 @@ const MessageWorkProcess = memo(function MessageWorkProcess({
     if (
       !open &&
       focused &&
+      (completed || focused.groupKey === group.key) &&
       !document.hidden &&
-      (document.activeElement === focused ||
+      (document.activeElement === focused.element ||
         document.activeElement === document.body)
     ) {
       focusedProcessElementRef.current = null;
       triggerRef.current?.focus({ preventScroll: true });
     }
-  }, [open, focusedProcessElementRef]);
+  }, [completed, group.key, open, focusedProcessElementRef]);
   const label =
-    durationMs !== undefined
+    completed && durationMs !== undefined
       ? t("completedProcessDuration", {
           duration: formatRunDuration(durationMs),
         })
@@ -905,41 +950,37 @@ const MessageWorkProcess = memo(function MessageWorkProcess({
   );
   return (
     <Collapsible open={open} onOpenChange={setExpanded}>
-      {!completed ? null : metrics && showUsageMetrics ? (
+      {!canCollapse ? null : completed && metrics && showUsageMetrics ? (
         <RunMetricsTooltip metrics={metrics}>{trigger}</RunMetricsTooltip>
       ) : (
         trigger
       )}
       <CollapsibleContent
         onFocusCapture={(event) => {
-          focusedProcessElementRef.current = event.target;
+          focusedProcessElementRef.current = {
+            element: event.target,
+            groupKey: group.key,
+          };
         }}
         onBlurCapture={(event) => {
           if (
-            focusedProcessElementRef.current === event.target &&
+            focusedProcessElementRef.current?.element === event.target &&
             event.relatedTarget instanceof Node &&
             !event.currentTarget.contains(event.relatedTarget)
           )
             focusedProcessElementRef.current = null;
         }}
         id={contentId}
-        data-motion={completed ? "presence" : "none"}
+        data-motion={canCollapse ? "presence" : "none"}
         inert={!open}
         aria-hidden={!open}
       >
-        <div className={cn("space-y-4", completed && "pt-2")}>
-          {group.nodes.map((node) =>
-            "kind" in node ? (
-              <WorkProcess
-                key={node.key}
-                group={node}
-                current={!terminal && node.nodes.at(-1)?.key === currentKey}
-                terminal={terminal}
-              />
-            ) : (
-              <ChatPart key={node.key} node={node} terminal={terminal} />
-            ),
-          )}
+        <div className={cn("space-y-4", canCollapse && "pt-2")}>
+          <MessageProcessRows
+            nodes={group.nodes}
+            currentKey={currentKey}
+            terminal={terminal}
+          />
         </div>
       </CollapsibleContent>
       {completed && <hr className="border-border/60 mt-2 border-0 border-t" />}
@@ -950,15 +991,21 @@ const MessageWorkProcess = memo(function MessageWorkProcess({
 const ChatPart = memo(function ChatPart({
   node,
   terminal,
+  leadingText,
 }: {
   node: ChatPartNode;
   terminal: boolean;
+  leadingText?: string;
 }) {
   const { part } = node;
   return (
     <div data-chat-node-id={node.key}>
       {part.type === "text" ? (
-        <AssistantMarkdown text={part.text ?? ""} isTerminal={terminal} />
+        <AssistantMarkdown
+          text={part.text ?? ""}
+          isTerminal={terminal}
+          leadingText={leadingText}
+        />
       ) : part.type === "reasoning" ? (
         <ReasoningPart text={part.text ?? ""} />
       ) : part.type === "process_commentary" ? (
@@ -976,14 +1023,21 @@ function ChatMessageParts({
   segments = view.segments,
   metrics = view.message.runMetrics,
   showUsageMetrics,
+  leadingText,
 }: {
   view: ChatMessageView;
   segments?: readonly ChatMessageSegment[];
   metrics?: ChatRunMetrics;
   showUsageMetrics: boolean;
+  leadingText?: string;
 }) {
   const terminal = isTerminalMessage(view.message);
-  const focusedProcessElementRef = useRef<Element | null>(null);
+  const firstText = leadingText
+    ? segments.find(
+        (segment) => !("kind" in segment) && segment.part.type === "text",
+      )
+    : undefined;
+  const focusedProcessElementRef = useRef<FocusedProcessElement | null>(null);
   const finalSegment = segments.at(-1);
   const finalNode =
     finalSegment && "kind" in finalSegment
@@ -995,22 +1049,34 @@ function ChatMessageParts({
       : finalNode?.key;
   return (
     <div className="space-y-4">
-      {segments.map((segment) =>
-        "kind" in segment ? (
+      {segments.map((segment, index) => {
+        if (!("kind" in segment)) {
+          return (
+            <ChatPart
+              key={segment.key}
+              node={segment}
+              terminal={terminal}
+              leadingText={segment === firstText ? leadingText : undefined}
+            />
+          );
+        }
+        const next = segments[index + 1];
+        return (
           <MessageWorkProcess
             key={segment.key}
             group={segment}
             currentKey={currentKey}
             completed={view.message.status === "completed"}
             terminal={terminal}
+            followedByText={Boolean(
+              next && !("kind" in next) && next.part.type === "text",
+            )}
             metrics={metrics}
             showUsageMetrics={showUsageMetrics}
             focusedProcessElementRef={focusedProcessElementRef}
           />
-        ) : (
-          <ChatPart key={segment.key} node={segment} terminal={terminal} />
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }
@@ -1344,7 +1410,7 @@ export function UserMessage({
             >
               <MessageCopyAction message={message} />
               {selectReply ? (
-                <MessageReplyAction onSelect={selectReply} />
+                <MessageReplyAction label={t("reply")} onSelect={selectReply} />
               ) : null}
               <MessageReadActions message={message} />
             </footer>
@@ -1372,7 +1438,7 @@ function ParticipantMessage({
   name,
 }: {
   message: BotChatMessage;
-  avatar?: string;
+  avatar?: string | null;
   messageAuthors?: Readonly<Record<string, ChatMessageAuthor>>;
   name: string;
 }) {
@@ -1380,7 +1446,7 @@ function ParticipantMessage({
   const messageID = message.id ?? "";
   const author = messageAuthors?.[messageID];
   const displayName = author?.name ?? name;
-  const displayAvatar = author?.avatar ?? avatar;
+  const displayAvatar = author ? author.avatar : avatar;
   const selectReply = useSelectMessageReply(message, undefined, {
     allowMemberReport: true,
   });
@@ -1389,11 +1455,22 @@ function ParticipantMessage({
     <ChatReplyMessage
       message={message}
       name={displayName}
-      identity={<Avatar name={displayName} src={displayAvatar} size="sm" />}
+      identity={
+        displayAvatar === null ? (
+          <span
+            aria-hidden="true"
+            className="size-avatar-sm inline-flex shrink-0"
+          />
+        ) : (
+          <Avatar name={displayName} src={displayAvatar} size="sm" />
+        )
+      }
       footer={
         <>
           <MessageCopyAction message={message} />
-          {selectReply ? <MessageReplyAction onSelect={selectReply} /> : null}
+          {selectReply ? (
+            <MessageReplyAction label={t("reply")} onSelect={selectReply} />
+          ) : null}
           <MessageReadActions message={message} />
           <span className="ml-auto shrink-0">
             <MessageTimestamp timestamp={message.createdAt} />
@@ -1424,41 +1501,17 @@ function MessageCopyAction({
   text?: string;
 }) {
   const { t } = useTranslation("chat");
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
   if (text === "" || (hideWhenRunning && !isTerminalMessage(message)))
     return null;
-  return (
-    <Button
-      type="button"
-      size="icon-sm"
-      variant="ghost"
-      title={t("copy")}
-      aria-label={t("copy")}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(
-            text ??
-              (message.role === "assistant"
-                ? (message.displayParts ?? [])
-                    .filter((part) => part.type === "text")
-                    .map((part) => part.text ?? "")
-                    .join("\n")
-                : (message.content ?? "")),
-          );
-          setCopied(true);
-        } catch {
-          setCopied(false);
-        }
-      }}
-    >
-      {copied ? <Check /> : <Copy />}
-    </Button>
-  );
+  const getCopyText = () =>
+    text ??
+    (message.role === "assistant"
+      ? (message.displayParts ?? [])
+          .filter((part) => part.type === "text")
+          .map((part) => part.text ?? "")
+          .join("\n")
+      : (message.content ?? ""));
+  return <ChatMessageCopyButton getText={getCopyText} label={t("copy")} />;
 }
 
 function AddAttachmentButton({
@@ -1519,7 +1572,7 @@ export function ChatReplyMessage({
 }: {
   message: BotChatMessage;
   deferLayout?: boolean;
-  variant?: "post";
+  variant?: "post" | "status";
   identity: ReactNode;
   name?: string;
   continued?: boolean;
@@ -1577,17 +1630,27 @@ export function ChatReplyMessage({
         continued && variant !== "post" && "-mt-1",
         answer && !footer && !sideAction && "pb-4",
         assistantMessageRowClassName,
+        variant === "status" && "items-center",
         deferLayout && chatMessageDeferredLayoutClassName,
       )}
     >
       {identity}
       <div className="group/reply col-start-2 w-fit max-w-full min-w-0">
-        {name ? <div className="type-body mb-2 font-medium">{name}</div> : null}
+        {name ? (
+          <div
+            className={cn(
+              "type-body font-medium",
+              variant !== "status" && "mb-2",
+            )}
+          >
+            {name}
+          </div>
+        ) : null}
         {status}
         {sideAction ? (
           <div className="flex min-w-0 items-start gap-1">
             {answer}
-            <div className="duration-quick pointer-events-none flex shrink-0 opacity-0 transition-opacity group-focus-within/reply-row:pointer-events-auto group-focus-within/reply-row:opacity-100 group-hover/reply-row:pointer-events-auto group-hover/reply-row:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+            <div className="duration-quick pointer-events-none flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-focus-within/reply-row:pointer-events-auto group-focus-within/reply-row:opacity-100 group-hover/reply-row:pointer-events-auto group-hover/reply-row:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
               {sideAction}
             </div>
           </div>
@@ -1647,7 +1710,7 @@ export function AssistantReplyWaitStatus({
     <div role="status">
       {!establishingSession &&
         (showWaitingText ? (
-          <span className="text-content-secondary type-ui min-h-avatar-sm inline-flex items-center">
+          <span className="text-content-secondary type-ui flex items-center">
             <span
               ref={observeReplyStatusShimmer}
               className={replyStatusShimmerClass}
@@ -1695,7 +1758,7 @@ export function AssistantMessage({
   latest?: boolean;
   last?: boolean;
   name: string;
-  avatar?: string;
+  avatar?: string | null;
   messageAuthors?: Readonly<Record<string, ChatMessageAuthor>>;
   onOpenFile?: (file: ChatFileOpenRequest) => void;
   onOpenFileChange?: (file: ChatFileChangeOpenRequest) => void;
@@ -1771,8 +1834,9 @@ export function AssistantMessage({
       ? "idle"
       : companionActivity;
   const author = messageAuthors?.[messageID];
-  const displayName = author?.name ?? name;
-  const displayAvatar = author?.avatar ?? avatar;
+  const displayedAuthor = author?.displayAsPrefix ? undefined : author;
+  const displayName = displayedAuthor?.name ?? name;
+  const displayAvatar = displayedAuthor ? displayedAuthor.avatar : avatar;
   const groupedContinuation = replyGroupPosition === "continuation";
   const showIdentity = !groupedContinuation && Boolean(messageAuthors);
   const showAvatar =
@@ -1811,7 +1875,7 @@ export function AssistantMessage({
         ) : null
       }
       identity={
-        showAvatar ? (
+        showAvatar && displayAvatar !== null ? (
           <Avatar
             name={displayName}
             src={displayAvatar}
@@ -1854,7 +1918,9 @@ export function AssistantMessage({
                 text={sourceResult}
               />
             ) : null}
-            {selectReply ? <MessageReplyAction onSelect={selectReply} /> : null}
+            {selectReply ? (
+              <MessageReplyAction label={t("reply")} onSelect={selectReply} />
+            ) : null}
             {showFooterActions ? (
               <>
                 <MessageForkAction message={message} />
@@ -1880,6 +1946,11 @@ export function AssistantMessage({
               segments={segments}
               metrics={continuation?.footerMessage.runMetrics}
               showUsageMetrics={showUsageMetrics}
+              leadingText={
+                author?.displayAsPrefix
+                  ? t("partnerReplyPrefix", { name: author.name })
+                  : undefined
+              }
             />
             {message.attachments?.length ? (
               <div className="flex flex-wrap items-start gap-1 py-1">
@@ -1928,7 +1999,7 @@ function WorkTicketReportMessage(
       messageAuthors={{
         [id ?? ""]: {
           name: author?.name ?? t("wakerFallback"),
-          avatar: author?.avatar,
+          avatar: author ? author.avatar : null,
           sourceChatId,
         },
       }}
@@ -1966,7 +2037,7 @@ const ChatMessage = memo(function ChatMessage({
   latest: boolean;
   last: boolean;
   name: string;
-  avatar?: string;
+  avatar?: string | null;
   availableSkillIds?: ReadonlySet<string>;
   availableConnectorIds?: ReadonlySet<string>;
   pluginIcons?: ChatPluginIcons;
@@ -2222,19 +2293,7 @@ function orderChatSteeringViews(views: readonly ChatMessageView[]) {
   return deferredReplies.size ? ordered : views;
 }
 
-export const ChatMessageList = memo(function ChatMessageList({
-  views,
-  workTickets,
-  timelineEvents = [],
-  replyGroupPositions,
-  requestedMessageId,
-  requestedMessageKey,
-  forkBoundaryMessageId,
-  forkSourceChatId,
-  onOpenForkSource,
-  wakerId,
-  ...props
-}: Omit<
+type ChatMessageListProps = Omit<
   ComponentProps<typeof ChatMessage>,
   | "view"
   | "latest"
@@ -2252,11 +2311,17 @@ export const ChatMessageList = memo(function ChatMessageList({
   forkBoundaryMessageId?: string;
   forkSourceChatId?: string;
   onOpenForkSource?: (chatId: string) => Promise<boolean>;
-}) {
-  const { t } = useTranslation("chat");
-  const [unavailableSourceId, setUnavailableSourceId] = useState<string>();
+};
+
+export const ChatMessageList = memo(function ChatMessageList({
+  views,
+  requestedMessageId,
+  requestedMessageKey,
+  messageAuthors,
+  ...props
+}: ChatMessageListProps) {
   const [expandedReports, setExpandedReports] = useState<ReadonlySet<string>>(
-    new Set(),
+    () => new Set(),
   );
   const sceneVisible = useVisibleScene();
   const revealKey =
@@ -2264,11 +2329,14 @@ export const ChatMessageList = memo(function ChatMessageList({
       ? JSON.stringify([requestedMessageKey, requestedMessageId])
       : undefined;
   const [revealedTarget, setRevealedTarget] = useState<string>();
-  const requestedReport = views.find(
-    (view) =>
-      view.message.id === requestedMessageId &&
-      props.messageAuthors?.[view.message.id ?? ""]?.kind === "member-report",
-  );
+  const requestedReport =
+    revealKey && revealedTarget !== revealKey
+      ? views.find(
+          (view) =>
+            view.message.id === requestedMessageId &&
+            messageAuthors?.[view.message.id ?? ""]?.kind === "member-report",
+        )
+      : undefined;
   // 定位身份随导航和 Scene 恢复更新；只展开已加载的真实目标报告。
   if (revealedTarget !== revealKey && (!revealKey || requestedReport)) {
     setRevealedTarget(revealKey);
@@ -2277,7 +2345,34 @@ export const ChatMessageList = memo(function ChatMessageList({
         new Set(current).add(requestedReport.key),
       );
   }
+  const expansion = useMemo(
+    () => ({ expanded: expandedReports, setExpanded: setExpandedReports }),
+    [expandedReports],
+  );
+  return (
+    <TeamReportExpansion value={expansion}>
+      <ChatMessageRows
+        {...props}
+        views={views}
+        messageAuthors={messageAuthors}
+      />
+    </TeamReportExpansion>
+  );
+});
 
+const ChatMessageRows = memo(function ChatMessageRows({
+  views,
+  workTickets,
+  timelineEvents = emptyList,
+  replyGroupPositions,
+  forkBoundaryMessageId,
+  forkSourceChatId,
+  onOpenForkSource,
+  wakerId,
+  ...props
+}: Omit<ChatMessageListProps, "requestedMessageId" | "requestedMessageKey">) {
+  const { t } = useTranslation("chat");
+  const [unavailableSourceId, setUnavailableSourceId] = useState<string>();
   const orderedViews = orderChatSteeringViews(orderChatQuestionViews(views));
   const messages = orderedViews.map((view) => view.message);
   const continuations = chatContinuations(messages);
@@ -2362,8 +2457,6 @@ export const ChatMessageList = memo(function ChatMessageList({
             <TeamReportGroup
               key={row.key}
               group={row}
-              expanded={expandedReports}
-              setExpanded={setExpandedReports}
               renderMessage={(view) => (
                 <ChatMessage
                   key={view.key}
@@ -2538,6 +2631,7 @@ const Composer = memo(function Composer({
   sendBlocked = false,
   beforeSend,
   workTicketTransfer,
+  selectionScopeKey,
   selectedPluginIds,
   onPluginSelectionChange,
   connectors,
@@ -2600,6 +2694,7 @@ const Composer = memo(function Composer({
   sendBlocked?: boolean;
   beforeSend?: () => boolean;
   workTicketTransfer?: ComposerWorkTicketTransfer;
+  selectionScopeKey?: string;
   selectedPluginIds: string[];
   onPluginSelectionChange: (ids: string[]) => void;
   connectors: ChatConnectorOption[];
@@ -2823,7 +2918,6 @@ const Composer = memo(function Composer({
                   await aui.composer.addAttachment(pathFile(path));
                 }}
                 onAttachmentsChange={refreshComposer}
-                onValueChange={refreshComposer}
                 onOpenFile={onOpenFile}
                 onOpenPlugin={onOpenPlugin}
                 pluginHrefPrefix={pluginHrefPrefix}
@@ -2854,6 +2948,7 @@ const Composer = memo(function Composer({
                 sendBeforeSuggestions={isTransfer}
                 codeReferenceRequest={codeReferenceRequest}
                 onCodeReferencesChange={onCodeReferencesChange}
+                selectionScopeKey={selectionScopeKey}
                 draft={draft}
                 draftReference={draftReference}
                 registerReplyDraftEditor={registerReplyDraftEditor}
@@ -2955,6 +3050,38 @@ const Composer = memo(function Composer({
   );
 });
 
+function ChatComposerLayout({
+  animateSize,
+  centerEmptyState,
+  children,
+}: {
+  animateSize: boolean;
+  centerEmptyState: boolean;
+  children: ReactNode;
+}) {
+  const reducedMotion = useReducedMotion();
+  const layoutTransition = useMemo(
+    () =>
+      reducedMotion
+        ? { duration: 0 }
+        : readLayoutMotionTokens(
+            animateSize ? "--duration-slow" : "--duration-layout",
+          ),
+    [animateSize, reducedMotion],
+  );
+  return (
+    <motion.div
+      data-chat-composer
+      layout={animateSize ? true : "position"}
+      layoutDependency={centerEmptyState}
+      transition={{ layout: layoutTransition }}
+      className="shrink-0 bg-transparent"
+    >
+      {children}
+    </motion.div>
+  );
+}
+
 const emptyList: never[] = [];
 const ignoreChange = () => undefined;
 
@@ -3008,7 +3135,7 @@ function ChatThreadContent({
   wakerAvatar,
   messageAuthors,
   teamReplyAuthorNames,
-  timelineEvents = [],
+  timelineEvents = emptyList,
   replyGroupPositions,
   presentUserMessage,
   sourceWork,
@@ -3043,6 +3170,7 @@ function ChatThreadContent({
   composerSendBlocked,
   composerBeforeSend,
   composerWorkTicketTransfer,
+  composerSelectionScopeKey,
   selectedPluginIds = emptyList,
   onPluginSelectionChange = ignoreChange,
   composerConnectors = emptyList,
@@ -3063,7 +3191,6 @@ function ChatThreadContent({
   replyTo,
   onReplyToChange,
   registerReplyDraftEditor,
-  showComposer = true,
   presentation = "thread",
   composerAutoFocus,
   composerDisabled,
@@ -3134,17 +3261,9 @@ function ChatThreadContent({
     () => ({ ...historyIcons, ...candidateIcons }),
     [candidateIcons, historyIcons],
   );
-  const reducedMotion = useReducedMotion();
-  const composerLayoutTransition = useMemo(
-    () =>
-      readLayoutMotionTokens(
-        animateComposerSize ? "--duration-slow" : "--duration-layout",
-      ),
-    [animateComposerSize],
-  );
   const viewportRef = useRef<HTMLDivElement>(null);
-  const readingRootRef = useRef<HTMLDivElement>(null);
   const focusInputRef = useRef<(() => void) | null>(null);
+  const showComposer = runtime !== undefined;
   const inlineHistoryError =
     historyError && (messages.length === 0 || errorScopes.length === 0)
       ? historyError
@@ -3154,10 +3273,17 @@ function ChatThreadContent({
     errorScopes.at(-1),
   );
   const historyScroll = useChatHistoryScroll({
-    scope: fileScopeChatId ?? errorScopes[0] ?? wakerId ?? "global",
+    scope:
+      fileScopeChatId ??
+      presentationScopeKey ??
+      errorScopes[0] ??
+      wakerId ??
+      "global",
     viewport: viewportRef,
+    revision: messages,
     hasMore: hasEarlierMessages,
     loading: isLoadingEarlier,
+    enabled: active,
     load: async () => {
       const operation = `history-earlier:${errorScopes[0] ?? "global"}`;
       const recovery = captureErrorNoticeRecovery(operation);
@@ -3236,19 +3362,19 @@ function ChatThreadContent({
     () => projection.update(messages),
     [projection, messages],
   );
-  const settledQuestionIds = useMemo(
-    () =>
-      new Set(
-        messages.flatMap((message) =>
-          message.question?.result ? [message.question.elicitationId] : [],
-        ),
+  const openQuestions = useMemo(() => {
+    if (!pendingElicitations.length) return emptyList;
+    const settledQuestionIds = new Set(
+      messages.flatMap((message) =>
+        message.question?.result ? [message.question.elicitationId] : [],
       ),
-    [messages],
-  );
-  const openQuestions = pendingElicitations.filter(
-    (question) =>
-      question.elicitationId && !settledQuestionIds.has(question.elicitationId),
-  );
+    );
+    return pendingElicitations.filter(
+      (question) =>
+        question.elicitationId &&
+        !settledQuestionIds.has(question.elicitationId),
+    );
+  }, [messages, pendingElicitations]);
   const timelineApprovals = interactionsInTimeline
     ? pendingApprovals
     : emptyList;
@@ -3280,20 +3406,25 @@ function ChatThreadContent({
       interactionErrorScope={interactionErrorScope}
     />
   );
-  const scopedTimelineEvents = timelineEventsInMessageWindow(
-    timelineEvents,
-    messages,
-    hasEarlierMessages,
+  const scopedTimelineEvents = useMemo(
+    () =>
+      timelineEventsInMessageWindow(
+        timelineEvents,
+        messages,
+        hasEarlierMessages,
+      ),
+    [timelineEvents, messages, hasEarlierMessages],
   );
-  const visibleTimelineEvents = interactionsInTimeline
-    ? [
-        ...scopedTimelineEvents,
-        ...pendingQuestionTimelineEvents(messages, {
-          ...questionProps,
-          pendingElicitations: openQuestions,
-        }),
-      ]
-    : scopedTimelineEvents;
+  const visibleTimelineEvents =
+    interactionsInTimeline && openQuestions.length
+      ? [
+          ...scopedTimelineEvents,
+          ...pendingQuestionTimelineEvents(messages, {
+            ...questionProps,
+            pendingElicitations: openQuestions,
+          }),
+        ]
+      : scopedTimelineEvents;
   const emptyThread =
     messages.length === 0 &&
     !hasLiveInteractions &&
@@ -3347,16 +3478,19 @@ function ChatThreadContent({
     followInitially:
       !messageId && !currentReplyLocation && !requestedInteractionId,
   });
-  const latestMessage = messages.findLast((message) => !message.question);
-  const latestComposerMessage = composerExecutionFailure ?? latestMessage;
+  const latestComposerMessage = showComposer
+    ? (composerExecutionFailure ??
+      messages.findLast((message) => !message.question))
+    : undefined;
   const compactComposer =
-    composerLayout !== undefined
+    showComposer &&
+    (composerLayout !== undefined
       ? composerLayout === "compact"
       : presentation === "thread" &&
         (((hasExistingConversation || Boolean(fileScopeChatId)) &&
           (isHistoryLoading || Boolean(historyError))) ||
           hasEarlierMessages ||
-          messages.some((message) => !message.optimistic));
+          messages.some((message) => !message.optimistic)));
   const companionInteraction = isWorkStopping
     ? "stopping"
     : pendingApprovals.length || openQuestions.length
@@ -3407,7 +3541,6 @@ function ChatThreadContent({
           }}
         >
           <div
-            ref={readingRootRef}
             className={cn(
               "flex h-full min-h-0 flex-col",
               centerEmptyState && "justify-center",
@@ -3425,6 +3558,11 @@ function ChatThreadContent({
                   ref={viewportRef}
                   data-chat-scroll-viewport
                   onScroll={threadVisible ? historyScroll.onScroll : undefined}
+                  onWheel={
+                    threadVisible && !positioning
+                      ? historyScroll.onWheel
+                      : undefined
+                  }
                   className="scrollbar-hidden relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [overflow-anchor:none]"
                 >
                   {showDirectEmptyState ? (
@@ -3454,18 +3592,11 @@ function ChatThreadContent({
                             ) : null}
                             {hasEarlierMessages && (
                               <div className="flex flex-col items-center gap-1 px-6 pb-2">
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  disabled={isLoadingEarlier}
-                                  onClick={() => void loadEarlier()}
-                                >
-                                  {isLoadingEarlier && (
-                                    <LoaderCircle className="animate-spin" />
-                                  )}
-                                  {t("loadEarlierMessages")}
-                                </Button>
+                                <ChatEarlierMessagesButton
+                                  loading={historyScroll.loadingEarlier}
+                                  disabled={positioning}
+                                  onLoad={() => void loadEarlier()}
+                                />
                                 {loadEarlierError &&
                                 !positioning &&
                                 errorScopes.length === 0 ? (
@@ -3484,7 +3615,7 @@ function ChatThreadContent({
                               chatId={readingChatId}
                               active={active}
                               positioning={positioning}
-                              viewport={readingRootRef}
+                              viewport={viewportRef}
                             >
                               <MarkdownVisibility value={active}>
                                 <ProcessExpansion value={readingState.groups}>
@@ -3565,121 +3696,116 @@ function ChatThreadContent({
                 {liveInteractions}
               </div>
             ) : null}
-            <motion.div
-              data-chat-composer
-              layout={animateComposerSize ? true : "position"}
-              layoutDependency={centerEmptyState}
-              transition={{
-                layout: reducedMotion
-                  ? { duration: 0 }
-                  : composerLayoutTransition,
-              }}
-              hidden={!showComposer}
-              className="shrink-0 bg-transparent"
-            >
-              <div
-                className={cn(
-                  "mx-auto w-full",
-                  presentation === "thread" && "px-6 pb-4",
-                  chatContentColumnClassName,
-                )}
+            {runtime && (
+              <ChatComposerLayout
+                animateSize={animateComposerSize}
+                centerEmptyState={centerEmptyState}
               >
-                {warning ? (
-                  <div
-                    role="status"
-                    data-chat-permission-warning
-                    className="border-border bg-muted text-muted-foreground type-ui mb-2 flex w-full items-start gap-2 rounded-md border px-3 py-2"
-                  >
-                    <AlertTriangle
-                      className="text-destructive size-icon-md mt-0.5 shrink-0"
-                      strokeWidth={1.5}
+                <div
+                  className={cn(
+                    "mx-auto w-full",
+                    presentation === "thread" && "px-6 pb-4",
+                    chatContentColumnClassName,
+                  )}
+                >
+                  {warning ? (
+                    <div
+                      role="status"
+                      data-chat-permission-warning
+                      className="border-border bg-muted text-muted-foreground type-ui mb-2 flex w-full items-start gap-2 rounded-md border px-3 py-2"
+                    >
+                      <AlertTriangle
+                        className="text-destructive size-icon-md mt-0.5 shrink-0"
+                        strokeWidth={1.5}
+                      />
+                      <span className="min-w-0 flex-1">{warning}</span>
+                      {warningAction}
+                    </div>
+                  ) : null}
+                  <AssistantRuntimeProvider runtime={runtime}>
+                    <Composer
+                      autoFocus={composerAutoFocus}
+                      disabled={composerDisabled}
+                      singleSubmission={composerSingleSubmission}
+                      inputSize={compactComposer ? "compact" : composerLayout}
+                      activityStatus={activityStatus}
+                      composerRecovery={composerRecovery}
+                      settings={renderComposerSettings?.(compactComposer)}
+                      effects={composerEffects}
+                      contextReferences={composerReferences}
+                      onContextReferencesChange={onComposerReferencesChange}
+                      renderContextStrip={
+                        compactComposer ? undefined : renderComposerContextStrip
+                      }
+                      skills={composerSkills}
+                      skillsError={composerSkillsError}
+                      plugins={composerPlugins}
+                      pluginsError={composerPluginsError}
+                      workflowPicker={composerWorkflowPicker}
+                      sendBlocked={composerSendBlocked}
+                      beforeSend={composerBeforeSend}
+                      workTicketTransfer={composerWorkTicketTransfer}
+                      selectionScopeKey={composerSelectionScopeKey}
+                      selectedPluginIds={selectedPluginIds}
+                      onPluginSelectionChange={onPluginSelectionChange}
+                      connectors={composerConnectors}
+                      connectorsError={composerConnectorsError}
+                      fileRoots={composerFileRoots}
+                      fileScopePath={composerFileScopePath}
+                      fileScopeChatId={fileScopeChatId}
+                      members={composerMembers}
+                      selectedSkillIds={selectedSkillIds}
+                      selectedConnectorIds={selectedConnectorIds}
+                      onSkillSelectionChange={onSkillSelectionChange}
+                      onConnectorSelectionChange={onConnectorSelectionChange}
+                      onMemberMentionChange={onMemberMentionChange}
+                      contextMetrics={contextMetrics}
+                      showUsageMetrics={showUsageMetrics}
+                      sendFailure={sendFailure}
+                      errorScopes={errorScopes}
+                      failure={
+                        latestComposerMessage?.status === "failed"
+                          ? latestComposerMessage
+                          : undefined
+                      }
+                      codeReferenceRequest={codeReferenceRequest}
+                      onCodeReferencesChange={onCodeReferencesChange}
+                      draft={composerDraft}
+                      draftReference={composerDraftReference}
+                      replyTo={replyTo}
+                      onDismissReply={
+                        onReplyToChange
+                          ? () => {
+                              onReplyToChange(undefined);
+                              focusInputRef.current?.();
+                            }
+                          : undefined
+                      }
+                      registerReplyDraftEditor={registerReplyDraftEditor}
+                      deferredSteeringIds={deferredSteeringIds}
+                      queuedSteering={queuedSteering}
+                      focusInputRef={focusInputRef}
+                      clearRevision={composerClearRevision}
+                      restoreRevision={composerRestoreRevision}
+                      isRunning={isRunning}
+                      onOpenFile={onOpenFile}
+                      onOpenPlugin={onOpenPlugin}
+                      pluginHrefPrefix={pluginHrefPrefix}
+                      requestedInteractionId={requestedInteractionId}
+                      pendingApprovals={
+                        interactionsInTimeline ? emptyList : pendingApprovals
+                      }
+                      approvalSubmissionState={approvalSubmissionState}
+                      onResolveApproval={onResolveApproval}
+                      waitingForAnswer={openQuestions.length > 0}
+                      isWorkRunning={isWorkRunning}
+                      isWorkStopping={isWorkStopping}
+                      onStopWork={onStopWork}
                     />
-                    <span className="min-w-0 flex-1">{warning}</span>
-                    {warningAction}
-                  </div>
-                ) : null}
-                <AssistantRuntimeProvider runtime={runtime}>
-                  <Composer
-                    autoFocus={composerAutoFocus}
-                    disabled={composerDisabled}
-                    singleSubmission={composerSingleSubmission}
-                    inputSize={compactComposer ? "compact" : composerLayout}
-                    activityStatus={activityStatus}
-                    composerRecovery={composerRecovery}
-                    settings={renderComposerSettings?.(compactComposer)}
-                    effects={composerEffects}
-                    contextReferences={composerReferences}
-                    onContextReferencesChange={onComposerReferencesChange}
-                    renderContextStrip={
-                      compactComposer ? undefined : renderComposerContextStrip
-                    }
-                    skills={composerSkills}
-                    skillsError={composerSkillsError}
-                    plugins={composerPlugins}
-                    pluginsError={composerPluginsError}
-                    workflowPicker={composerWorkflowPicker}
-                    sendBlocked={composerSendBlocked}
-                    beforeSend={composerBeforeSend}
-                    workTicketTransfer={composerWorkTicketTransfer}
-                    selectedPluginIds={selectedPluginIds}
-                    onPluginSelectionChange={onPluginSelectionChange}
-                    connectors={composerConnectors}
-                    connectorsError={composerConnectorsError}
-                    fileRoots={composerFileRoots}
-                    fileScopePath={composerFileScopePath}
-                    fileScopeChatId={fileScopeChatId}
-                    members={composerMembers}
-                    selectedSkillIds={selectedSkillIds}
-                    selectedConnectorIds={selectedConnectorIds}
-                    onSkillSelectionChange={onSkillSelectionChange}
-                    onConnectorSelectionChange={onConnectorSelectionChange}
-                    onMemberMentionChange={onMemberMentionChange}
-                    contextMetrics={contextMetrics}
-                    showUsageMetrics={showUsageMetrics}
-                    sendFailure={sendFailure}
-                    errorScopes={errorScopes}
-                    failure={
-                      showComposer && latestComposerMessage?.status === "failed"
-                        ? latestComposerMessage
-                        : undefined
-                    }
-                    codeReferenceRequest={codeReferenceRequest}
-                    onCodeReferencesChange={onCodeReferencesChange}
-                    draft={composerDraft}
-                    draftReference={composerDraftReference}
-                    replyTo={replyTo}
-                    onDismissReply={
-                      onReplyToChange
-                        ? () => {
-                            onReplyToChange(undefined);
-                            focusInputRef.current?.();
-                          }
-                        : undefined
-                    }
-                    registerReplyDraftEditor={registerReplyDraftEditor}
-                    deferredSteeringIds={deferredSteeringIds}
-                    queuedSteering={queuedSteering}
-                    focusInputRef={focusInputRef}
-                    clearRevision={composerClearRevision}
-                    restoreRevision={composerRestoreRevision}
-                    isRunning={isRunning}
-                    onOpenFile={onOpenFile}
-                    onOpenPlugin={onOpenPlugin}
-                    pluginHrefPrefix={pluginHrefPrefix}
-                    requestedInteractionId={requestedInteractionId}
-                    pendingApprovals={
-                      interactionsInTimeline ? emptyList : pendingApprovals
-                    }
-                    approvalSubmissionState={approvalSubmissionState}
-                    onResolveApproval={onResolveApproval}
-                    waitingForAnswer={openQuestions.length > 0}
-                    isWorkRunning={isWorkRunning}
-                    isWorkStopping={isWorkStopping}
-                    onStopWork={onStopWork}
-                  />
-                </AssistantRuntimeProvider>
-              </div>
-            </motion.div>
+                  </AssistantRuntimeProvider>
+                </div>
+              </ChatComposerLayout>
+            )}
           </div>
         </ChatErrorActions>
       </ChatForkContext>

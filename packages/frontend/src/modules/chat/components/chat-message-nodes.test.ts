@@ -20,6 +20,27 @@ function required<T>(value: T | null | undefined): T {
 }
 
 describe("canonical 消息节点投影", () => {
+  it("分页聊天没有附加时间线事件时不读取历史消息边界", () => {
+    const readBoundary = vi.fn();
+    const messages = Array.from({ length: 100 }, (_, index) => ({
+      get id() {
+        readBoundary();
+        return `message-${index}`;
+      },
+      get createdAt() {
+        readBoundary();
+        return index + 1;
+      },
+      get createdSequence() {
+        readBoundary();
+        return index + 1;
+      },
+    }));
+    const events: readonly { createdAt: number }[] = [];
+    for (let batch = 0; batch < 4; batch += 1)
+      expect(timelineEventsInMessageWindow(events, messages, true)).toEqual([]);
+    expect(readBoundary.mock.calls.length).toBe(0);
+  });
   it("委派事件跟随已加载消息窗口，读到历史起点才补齐更早事件", () => {
     const events = [{ createdAt: 100 }, { createdAt: 250 }, { createdAt: 500 }];
     const recent = [{ createdAt: 200 }, { createdAt: 400 }];

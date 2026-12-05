@@ -1,15 +1,15 @@
 import { useTranslation } from "react-i18next";
 import { SettingsNavigationRow } from "@/modules/settings";
-import type { IMBinding, IMConnection } from "../types";
+import type { IMConnection } from "../types";
 import { ConnectionStatus } from "./connection-status";
 
 export function ConnectionSettingsRow({
   connection,
-  bindings,
+  pendingAuthorization,
   onView,
 }: {
   connection: IMConnection;
-  bindings: IMBinding[];
+  pendingAuthorization: boolean;
   onView: () => void;
 }) {
   const { t } = useTranslation("im");
@@ -22,7 +22,7 @@ export function ConnectionSettingsRow({
       trailing={
         <div className="flex flex-wrap items-center gap-2">
           <ConnectionStatus connection={connection} appearance="inline" />
-          {bindings.some((item) => item.state !== "approved") ? (
+          {pendingAuthorization ? (
             <span className="type-caption text-warning">
               {t("pendingAuthorization")}
             </span>

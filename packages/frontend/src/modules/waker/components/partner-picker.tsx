@@ -1,19 +1,34 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { listWakersOptions, getWakerOptions } from "../api/waker-queries";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
+import { StaticAvatar } from "@/shared/ui/avatar";
 import { RadioGroup, RadioGroupItem } from "@/shared/ui/radio-group";
 import { Checkbox } from "@/shared/ui/checkbox";
 import { Input } from "@/shared/ui/input";
 import { Button } from "@/shared/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/shared/ui/popover";
 import {
   FieldControlTrigger,
   type FieldControlTriggerProps,
 } from "@/shared/ui/field-control-trigger";
 import { QueryState, QueryRefreshError } from "@/shared/ui/query-state";
 import { ResourcePartnerAvatar } from "@/shared/ui/resource-management-card";
+import { SearchField } from "@/shared/ui/search-field";
+
+const actionChoiceLimit = 10;
 
 export function PartnerPicker({
   selected,
@@ -24,6 +39,7 @@ export function PartnerPicker({
   variant = "list",
   selectionMode = "multiple",
   label,
+  actionTrigger,
   triggerContent,
   triggerProps,
   disabled = false,
@@ -32,6 +48,7 @@ export function PartnerPicker({
   selectionMode?: "single" | "multiple";
   disabled?: boolean;
   label?: string;
+  actionTrigger?: ReactElement;
   triggerContent?: ReactNode;
   triggerProps?: Pick<
     FieldControlTriggerProps,
@@ -43,22 +60,32 @@ export function PartnerPicker({
   onlyPartner?: string;
   onNames?: (names: Record<string, string>) => void;
 }) {
-  const { t } = useTranslation("waker");
+  const { t } = useTranslation(["waker", "common"]);
   const [open, setOpen] = useState(false);
   const selectionLabel = useId();
   const showSettingsControl = triggerProps?.appearance === "settings";
   const confirmOnActivation = showSettingsControl && variant === "select";
-  const needsData =
-    variant === "list" ||
-    open ||
-    triggerContent === undefined ||
-    Boolean(onNames);
+  const needsData = actionTrigger
+    ? open
+    : variant === "list" ||
+      open ||
+      triggerContent === undefined ||
+      Boolean(onNames);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const pageSize = actionTrigger ? actionChoiceLimit : 50;
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    if (!next && actionTrigger) setSearch("");
+  };
   const library = useQuery({
     ...listWakersOptions(
       withLocalErrorSurface({
-        query: { pageNum: page, pageSize: 50, query: search },
+        query: {
+          pageNum: page,
+          pageSize,
+          query: actionTrigger ? search.trim() : search,
+        },
       }),
     ),
     enabled: needsData && !onlyPartner,
@@ -89,6 +116,87 @@ export function PartnerPicker({
       ),
     );
   }, [onlyPartner, owner.data, library.data, onNames]);
+  if (actionTrigger) {
+    const showSearch =
+      Boolean(search) || (library.data?.totalSize ?? 0) > actionChoiceLimit;
+    return (
+      <Popover open={open} onOpenChange={changeOpen}>
+        <span className="relative inline-flex shrink-0">
+          <PopoverTrigger asChild>{actionTrigger}</PopoverTrigger>
+          <PopoverAnchor asChild>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 start-1/2 w-0"
+            />
+          </PopoverAnchor>
+        </span>
+        <PopoverContent
+          align="start"
+          width="compact"
+          variant="selection"
+          aria-label={t("picker.title")}
+          className="space-y-1 p-1.5"
+        >
+          {showSearch ? (
+            <SearchField
+              aria-label={t("search")}
+              placeholder={t("search")}
+              clearLabel={t("common:partnerNavigation.clearSidebarSearch")}
+              width="full"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          ) : null}
+          {query.data ? (
+            partners.length ? (
+              partners.slice(0, actionChoiceLimit).map((partner) => (
+                <Button
+                  key={partner.id}
+                  type="button"
+                  variant="ghost"
+                  size="row"
+                  className="min-h-control-md gap-2 px-2"
+                  disabled={disabled || installed.includes(partner.id ?? "")}
+                  onClick={() => {
+                    if (!partner.id) return;
+                    changeOpen(false);
+                    onChange([partner.id]);
+                  }}
+                >
+                  <StaticAvatar
+                    name={partner.name ?? t("common:partnerNavigation.partner")}
+                    src={partner.avatar}
+                    size="xs"
+                  />
+                  <span className="min-w-0 truncate">{partner.name}</span>
+                </Button>
+              ))
+            ) : (
+              <p className="text-content-muted type-ui px-2 py-1.5">
+                {t(
+                  search.trim() ? "collection.noResults" : "picker.noPartners",
+                )}
+              </p>
+            )
+          ) : (
+            <QueryState
+              loadingLayout="content"
+              pending={query.isPending}
+              error={query.error}
+              onRetry={() => void query.refetch()}
+            />
+          )}
+          {query.data && query.isError && (
+            <QueryRefreshError
+              error={query.error}
+              pending={query.isFetching}
+              onRetry={() => void query.refetch()}
+            />
+          )}
+        </PopoverContent>
+      </Popover>
+    );
+  }
   const content = (
     <div className="space-y-3">
       {!onlyPartner && (

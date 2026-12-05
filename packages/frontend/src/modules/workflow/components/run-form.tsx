@@ -141,6 +141,7 @@ export function RunForm({
               type="submit"
               form={formId}
               disabled={start.isPending || !validity.valid || !runDefaults}
+              loading={start.isPending}
             >
               {t("run")}
             </Button>

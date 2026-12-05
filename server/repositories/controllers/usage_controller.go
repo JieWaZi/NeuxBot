@@ -178,6 +178,15 @@ func (c *UsageController) Walk(ctx context.Context, filter UsageQuery, visit fun
 	return walkUsageRows(c.invocationScope(ctx, filter), visit)
 }
 
+// WakerIDs 读取用量分组所需的现存伙伴标识，按身份排序供分页游标核对。
+func (c *UsageController) WakerIDs(ctx context.Context) ([]string, error) {
+	var ids []string
+	if err := controllerDB(ctx, c.db).Model(&models.Waker{}).Order("id").Pluck("id", &ids).Error; err != nil {
+		return nil, databaseError("list_usage_waker_ids", "", err)
+	}
+	return ids, nil
+}
+
 // WalkModels reads only the model rows for the selected page of group keys.
 func (c *UsageController) WalkModels(ctx context.Context, filter UsageQuery, keys []UsageGroupPageKey, visit func(models.UsageRecord) error) error {
 	if len(keys) == 0 {
@@ -244,8 +253,6 @@ func (c *UsageController) GroupKeys(ctx context.Context, filter UsageQuery, grou
 	switch group {
 	case "model":
 		return c.modelGroupKeys(ctx, filter, afterID, limit)
-	case "waker":
-		column = "waker_id"
 	case "provider":
 		column = "provider"
 	default:

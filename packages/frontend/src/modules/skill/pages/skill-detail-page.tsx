@@ -97,6 +97,7 @@ export function SkillDetailPage() {
     setSearchParams(params, { replace: true, state: location.state });
   };
   const [diffVersionId, setDiffVersionId] = useState<string | null>(null);
+  const [openedFileBrowser, setOpenedFileBrowser] = useState<string>();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [removingPartner, setRemovingPartner] = useState<{
     id: string;
@@ -114,9 +115,11 @@ export function SkillDetailPage() {
   const versionsOptions = listSkillVersionsOptions(
     withLocalErrorSurface({ path: { wakerId, skillId } }),
   );
+  const versionsVisible = active && tab === "version" && Boolean(skillId);
   const versionsQuery = useQuery({
     ...versionsOptions,
-    enabled: active && Boolean(skillId),
+    enabled: versionsVisible,
+    subscribed: versionsVisible,
   });
   useQueryEvents({
     topic: "resources",
@@ -127,6 +130,18 @@ export function SkillDetailPage() {
   const skill = detailQuery.data?.skill;
   const currentVersion = detailQuery.data?.currentVersion;
   const currentVersionId = currentVersion?.id ?? "";
+  const fileBrowserIdentity = JSON.stringify([
+    wakerId,
+    skillId,
+    currentVersionId,
+  ]);
+  if (
+    active &&
+    tab === "resources" &&
+    currentVersionId &&
+    openedFileBrowser !== fileBrowserIdentity
+  )
+    setOpenedFileBrowser(fileBrowserIdentity);
   const currentVersionQuery = useQuery({
     ...getSkillVersionOptions(
       withLocalErrorSurface({
@@ -493,19 +508,21 @@ export function SkillDetailPage() {
                   />
                 )}
                 {currentVersionQuery.data ? (
-                  <SkillResourceBrowser
-                    active={active && tab === "resources"}
-                    key={`${skillId}:${currentVersionId}`}
-                    resources={resources}
-                    instructions={instructions}
-                    wakerId={wakerId}
-                    skillId={skillId}
-                    versionId={currentVersionId}
-                    currentVersion={currentVersionNumber}
-                    pending={createVersion.isPending}
-                    error={createVersion.isError}
-                    onSave={saveVersion}
-                  />
+                  openedFileBrowser === fileBrowserIdentity && (
+                    <SkillResourceBrowser
+                      active={active && tab === "resources"}
+                      key={fileBrowserIdentity}
+                      resources={resources}
+                      instructions={instructions}
+                      wakerId={wakerId}
+                      skillId={skillId}
+                      versionId={currentVersionId}
+                      currentVersion={currentVersionNumber}
+                      pending={createVersion.isPending}
+                      error={createVersion.isError}
+                      onSave={saveVersion}
+                    />
+                  )
                 ) : (
                   <QueryState
                     loadingLayout="content"

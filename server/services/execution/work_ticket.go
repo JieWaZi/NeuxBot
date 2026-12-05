@@ -608,7 +608,7 @@ func workTicketReportInstruction(mcp, canPost bool) agent.Instruction {
 			"When delegated work is complete, needs an answer from its requester, or is blocked, submit the corresponding report before ending the turn. " +
 			"If a report is rejected, read the tool's error and input contract, correct the submission and try again within this turn. " +
 			"Explain the next action in your report. Use a new request ID per report and reuse the same ID and content when retrying. " +
-			"The host delivers a delegated report only to its direct requester and other reports to the original conversation. After delivering the full result, end without a separate acknowledgment.",
+			"The host delivers delegated reports to their direct requester. The personal conversation's partner presents the result to the user and attributes any quoted words to their author. After delivering the full result, end without a separate acknowledgment.",
 	}
 }
 

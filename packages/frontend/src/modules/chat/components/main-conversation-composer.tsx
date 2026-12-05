@@ -62,6 +62,7 @@ type Props = {
   setReply?: (reply: ChatReplyReference | undefined) => void;
   /** 公开输入引用的原工作，或当前正在查看的工作会话。 */
   replySourceId?: string;
+  onManageProjects?: () => void;
   workChatId?: string;
   privateContinuation?: boolean;
   sourceChat?: GetMainConversationSourceResponse["chat"];
@@ -81,6 +82,7 @@ export function MainConversationComposer({
   defaultConversation = false,
   replyHasTicket = false,
   setReply = clearNoReply,
+  onManageProjects,
   replySourceId,
   workChatId,
   privateContinuation = false,
@@ -92,6 +94,11 @@ export function MainConversationComposer({
   ready,
 }: Props) {
   const client = useQueryClient();
+  const [editingSource, setEditingSource] = useState<string>();
+  const resourceCatalogRequested = !workChatId || editingSource === workChatId;
+  const beginEditing = resourceCatalogRequested
+    ? undefined
+    : () => setEditingSource(workChatId);
   const [mentionedMember, setMentionedMember] = useState<string>();
   const sourceId = workChatId || replySourceId;
   const source = useQuery({
@@ -464,8 +471,13 @@ export function MainConversationComposer({
     },
   });
   return (
-    <div className="shrink-0 px-6 pb-4">
+    <div
+      className="shrink-0 px-6 pb-4"
+      onFocusCapture={beginEditing}
+      onPointerDownCapture={beginEditing}
+    >
       <ChatComposerPanel
+        resourceCatalogRequested={resourceCatalogRequested}
         scopeKey={scopeKey}
         codeReferenceRequest={codeReferenceRequest}
         wakerId={wakerId}
@@ -531,6 +543,8 @@ export function MainConversationComposer({
           executionFailure,
           view: workChatId ? "source" : "main",
           fixedMember: isTeam,
+          projectTeamId: isTeam ? subject.subjectId : undefined,
+          onManageProjects,
           independentTeam:
             isTeam &&
             Boolean(subject.conversationId) &&

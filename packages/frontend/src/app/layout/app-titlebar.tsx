@@ -6,7 +6,12 @@ import { Button } from "@/shared/ui/button";
 import { SceneChromeLayout } from "@/shared/ui/scene-chrome-portal";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
 /** 用已观察到的路由记录确定可达页，实际前进后退交给 Router。 */
-export function useAppNavigationHistory(onPageBack?: () => void) {
+export function AppNavigationHistoryControls({
+  onPageBack,
+}: {
+  onPageBack?: () => void;
+}) {
+  const { t } = useTranslation("common");
   const location = useLocation();
   const action = useNavigationType();
   const navigate = useNavigate();
@@ -46,34 +51,16 @@ export function useAppNavigationHistory(onPageBack?: () => void) {
   };
   const back = step(-1);
   const forward = step(1);
-  return {
-    canGoBack: Boolean(back || onPageBack),
-    canGoForward: Boolean(forward),
-    onGoBack: () => (back ? navigate(back) : onPageBack?.()),
-    onGoForward: () => {
-      if (forward) navigate(forward);
-    },
+  const onGoBack = () => (back ? navigate(back) : onPageBack?.());
+  const onGoForward = () => {
+    if (forward) navigate(forward);
   };
-}
-
-export function AppNavigationHistoryControls({
-  canGoBack,
-  canGoForward,
-  onGoBack,
-  onGoForward,
-}: {
-  canGoBack: boolean;
-  canGoForward: boolean;
-  onGoBack: () => void;
-  onGoForward: () => void;
-}) {
-  const { t } = useTranslation("common");
   return (
     <div className="flex shrink-0 items-center" data-desktop-no-drag-region>
       {(
         [
-          ["back", ArrowLeft, canGoBack, onGoBack],
-          ["forward", ArrowRight, canGoForward, onGoForward],
+          ["back", ArrowLeft, Boolean(back || onPageBack), onGoBack],
+          ["forward", ArrowRight, Boolean(forward), onGoForward],
         ] as const
       ).map(([key, Icon, enabled, onClick]) => (
         <Tooltip key={key}>

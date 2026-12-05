@@ -22,6 +22,7 @@ import {
   useErrorNotices,
 } from "@/shared/api/error-notices";
 import { KnowledgePage } from "./knowledge-page";
+import { wikiThemesOptions } from "./knowledge-wiki-queries";
 
 vi.mock("@/shared/ui/text-diff-view", () => ({
   TextDiffView: ({
@@ -162,8 +163,21 @@ function show(query = "") {
 }
 it("统一目录在原件与知识间切换，保留筛选且不再展示 Dock", async () => {
   const user = userEvent.setup();
-  show("?view=raw&sourceQuery=原始");
+  const queryClient = show("?view=raw&sourceQuery=原始");
+  const themeQuery = wikiThemesOptions({
+    backend: "local",
+    connectionId: "local",
+    knowledgeBaseId: "kb",
+  }).queryKey;
   expect(await screen.findByText("原始资料.md")).toBeVisible();
+  expect(await screen.findByRole("radio", { name: "知识 2" })).toBeVisible();
+  expect(queryClient.getQueryData(themeQuery)).toBeUndefined();
+  expect(
+    queryClient
+      .getQueryCache()
+      .find({ queryKey: themeQuery })
+      ?.getObserversCount(),
+  ).toBe(0);
   expect(screen.getByRole("heading", { name: "Wiki 资料库" })).toBeVisible();
   expect(
     document.querySelector('[data-slot="detail-dock-overlay"]'),
@@ -176,6 +190,9 @@ it("统一目录在原件与知识间切换，保留筛选且不再展示 Dock",
       { name: "Wiki Index" },
       { timeout: 5_000 },
     ),
+  ).toBeVisible();
+  expect(
+    await screen.findByRole("treeitem", { name: "主题目录" }),
   ).toBeVisible();
   await user.click(await screen.findByRole("link", { name: "阅读第一页" }));
   expect(

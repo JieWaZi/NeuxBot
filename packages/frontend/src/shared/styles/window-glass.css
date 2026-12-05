@@ -191,8 +191,8 @@
   :is(.app-sidebar-topbar, .app-content-header) {
   background: transparent;
 }
-:root[data-window-transparent="true"] .app-workspace-frame::before {
-  inset-inline-start: var(--shell-sidebar-body-width);
+:root[data-window-transparent="true"] .app-workspace-surface {
+  inset-inline-start: var(--shell-sidebar-layout-width);
   background: var(--window-glass-card);
 }
 /* 页签位于正文底板之上，选中底色沿用底板色调，与正文上沿相接。 */

@@ -167,6 +167,19 @@ it("passes one cancellation signal through every batch and aborts when the consu
   expect(state.signals.every((signal) => signal.aborted)).toBe(true);
   state.release?.();
 });
+
+it("隐藏资源侧栏停止未完成的完整目录读取", async () => {
+  twoPages();
+  state.holdSecond = true;
+  const { rerender } = renderHook(({ active }) => usePluginBrowse({ active }), {
+    wrapper,
+    initialProps: { active: true },
+  });
+  await waitFor(() => expect(browsePlugins).toHaveBeenCalledTimes(2));
+  const signal = state.signals[1];
+  rerender({ active: false });
+  expect(signal?.aborted).toBe(true);
+});
 it("keeps an unknown total distinct from an accurate empty total", async () => {
   state.pages = [{ entries: [], installedTotalSize: 0, hasMore: false }];
   const { result } = renderHook(() => usePluginBrowse(), { wrapper });
@@ -217,6 +230,48 @@ it("refreshes the active complete browse query from plugin events", async () => 
   await waitFor(() => expect(result.current.entries[0]?.name).toBe("更新后"));
   expect(browsePlugins).toHaveBeenCalledTimes(2);
 });
+
+it("插件正文和已安装快捷项只随目录事实刷新，执行占用不触发重读", async () => {
+  const { result } = renderHook(
+    () => [usePluginBrowse({ installedOnly: true }), usePluginBrowsePages()],
+    { wrapper },
+  );
+  await waitFor(() =>
+    expect(result.current.every(({ isSuccess }) => isSuccess)).toBe(true),
+  );
+  expect(browsePlugins).toHaveBeenCalledTimes(2);
+  const publish = (type: string, sequence: number) => {
+    for (const listener of state.listeners)
+      listener.onEvent({
+        protocolVersion: 1,
+        epoch: "e",
+        connectionId: "c",
+        deliverySequence: sequence,
+        topic: "plugins",
+        type,
+        resource: { kind: "global" },
+        eventId: String(sequence),
+        payload: {},
+      });
+  };
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      publish("plugins.usage.changed", 1);
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    const afterUsage = vi.mocked(browsePlugins).mock.calls.length;
+    await act(async () => {
+      publish("plugins.changed", 2);
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(afterUsage).toBe(2);
+    expect(browsePlugins).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("uses a distinct query after a locale change", async () => {
   const { result } = renderHook(() => usePluginBrowse(), { wrapper });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));

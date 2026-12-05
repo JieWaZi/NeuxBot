@@ -2,6 +2,7 @@ import {
   Activity,
   lazy,
   Suspense,
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -33,10 +34,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
-import {
-  useSceneChromeAccessoryTarget,
-  useSceneChromeAccessoryWidthSetter,
-} from "@/shared/ui/scene-chrome-portal";
+import { useSceneChromeAccessoryTarget } from "@/shared/ui/scene-chrome-portal";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 import { toast } from "@/shared/ui/sonner";
@@ -103,7 +101,6 @@ type RightWorkbenchProps = {
   contentTab?: WorkbenchContentTab;
   additionalContentTab?: WorkbenchContentTab;
   onAdditionalContentClosed?: () => void;
-  displayWidth?: number;
   animateLayout?: boolean;
   onAddCodeReference?: (reference: ChatCodeReference) => void;
   defaultFileSource?: "project" | "chat";
@@ -125,6 +122,7 @@ type RightWorkbenchProps = {
   changesProps?: Omit<ScopedGitChangesProps, "active" | "onOpenFile">;
   dismissLabel?: string;
   onHeaderKeyDown?: KeyboardEventHandler<HTMLElement>;
+  onVisibleMount?: () => void;
   side?: "left" | "right";
   visible: boolean;
 };
@@ -134,7 +132,6 @@ export function RightWorkbench({
   contentTab,
   additionalContentTab,
   onAdditionalContentClosed,
-  displayWidth,
   animateLayout = false,
   onAddCodeReference,
   defaultFileSource = "project",
@@ -154,37 +151,28 @@ export function RightWorkbench({
   changesProps,
   dismissLabel,
   onHeaderKeyDown,
+  onVisibleMount,
   side,
   visible,
 }: RightWorkbenchProps) {
   const { t } = useTranslation("chat");
   const closeLabel = dismissLabel ?? t("closeRightPanel");
   const chromeAccessoryTarget = useSceneChromeAccessoryTarget();
-  const setChromeAccessoryWidth = useSceneChromeAccessoryWidthSetter();
   const { snapshot, getSnapshot, retainScope, dispatch } =
     useWorkbench(scopeKey);
+  const resizePane = useCallback(
+    (splitId: string, delta: number) =>
+      dispatch({ type: "resize-pane", splitId, delta }),
+    [dispatch],
+  );
   const panelSide = side ?? snapshot.side;
   useLayoutEffect(() => {
-    if (!setChromeAccessoryWidth || !visible) return;
-    setChromeAccessoryWidth(
-      scopeKey,
-      displayWidth ?? snapshot.width,
-      snapshot.fullscreen,
-      panelSide,
-    );
-    return () => setChromeAccessoryWidth(scopeKey, null);
-  }, [
-    scopeKey,
-    setChromeAccessoryWidth,
-    snapshot.fullscreen,
-    panelSide,
-    snapshot.width,
-    displayWidth,
-    visible,
-  ]);
+    if (visible) onVisibleMount?.();
+  }, [onVisibleMount, visible]);
 
   const draggedTabId = useRef("");
   const [draggingTab, setDraggingTab] = useState(false);
+  if (!visible && draggingTab) setDraggingTab(false);
   const [pendingClose, setPendingClose] = useState<{
     scopeKey: string;
     tabs: WorkbenchTab[];
@@ -596,18 +584,20 @@ export function RightWorkbench({
   );
 
   const renderTab = (tab: WorkbenchTab, active: boolean) => {
-    if (tab.kind === "chat-history")
-      return active && visible ? chatHistory : null;
+    const tabVisible = active && visible;
+    if (tab.kind === "chat-history") return tabVisible ? chatHistory : null;
     if (tab.kind === "content") {
       if (tab.contentReference?.type === workflowRunContentType)
         return (
-          <WorkflowRunWorkbenchView
-            active={active && visible}
-            navigationRevision={tab.navigationRevision}
-            reference={tab.contentReference}
-            scopeKey={scopeKey}
-            title={tab.title}
-          />
+          <WorkbenchToolPresence active={tabVisible}>
+            <WorkflowRunWorkbenchView
+              active={tabVisible}
+              navigationRevision={tab.navigationRevision}
+              reference={tab.contentReference}
+              scopeKey={scopeKey}
+              title={tab.title}
+            />
+          </WorkbenchToolPresence>
         );
       const panel =
         tab.contentId === contentTab?.contentId
@@ -615,13 +605,17 @@ export function RightWorkbench({
           : tab.contentId === additionalContentTab?.contentId
             ? additionalContentTab
             : undefined;
-      return typeof panel?.content === "function"
-        ? panel.content(active && visible, { scopeKey })
-        : panel?.content;
+      return panel ? (
+        <WorkbenchToolPresence active={tabVisible}>
+          {typeof panel.content === "function"
+            ? panel.content(tabVisible, { scopeKey })
+            : panel.content}
+        </WorkbenchToolPresence>
+      ) : null;
     }
     if (tab.kind === "files") {
       const fileSource = tab.fileSource ?? fileWorkspaceProps?.fileSource;
-      return fileWorkspaceProps && active && visible ? (
+      return fileWorkspaceProps && tabVisible ? (
         <Suspense
           fallback={
             <ContentLoadingState
@@ -651,7 +645,7 @@ export function RightWorkbench({
             tab.navigationRevision,
           ])}
           {...changesProps}
-          active={active && visible}
+          active={tabVisible}
           onOpenFile={(root, path) =>
             void openScopedFile(tab, { name: fileName(path), path }, root)
           }
@@ -660,7 +654,7 @@ export function RightWorkbench({
     if (tab.kind === "browser")
       return (
         <ChatBrowserView
-          active={active && visible}
+          active={tabVisible}
           chatId={parentChatId}
           onOpenTerminal={openTerminal}
           onOpenSideChat={openSideChat}
@@ -680,7 +674,13 @@ export function RightWorkbench({
           workspaceRoot={tab.rootPath}
         />
       );
-    if (tab.kind === "task-board") return taskBoard;
+    if (tab.kind === "task-board") {
+      return (
+        <WorkbenchToolPresence active={tabVisible}>
+          {taskBoard}
+        </WorkbenchToolPresence>
+      );
+    }
     if (
       tab.kind === "terminal" &&
       terminalWorkingDirectory !== undefined &&
@@ -688,27 +688,30 @@ export function RightWorkbench({
       tab.rootPath
     )
       return (
-        <Suspense
-          fallback={
-            <ContentLoadingState
-              label={t("common:pageLoading")}
-              className="h-full w-full"
-            />
-          }
-        >
-          <ChatTerminalPanel
-            chatId={parentChatId}
-            onSessionBound={(sessionId) =>
-              dispatch({ type: "bind-terminal", tabId: tab.id, sessionId })
+        <WorkbenchToolPresence active={tabVisible} keepEffects>
+          <Suspense
+            fallback={
+              <ContentLoadingState
+                label={t("common:pageLoading")}
+                className="h-full w-full"
+              />
             }
-            ownerKey={tab.id}
-            sessionId={tab.terminalSessionId}
-            workingDirectory={tab.rootPath}
-          />
-        </Suspense>
+          >
+            <ChatTerminalPanel
+              active={tabVisible}
+              chatId={parentChatId}
+              onSessionBound={(sessionId) =>
+                dispatch({ type: "bind-terminal", tabId: tab.id, sessionId })
+              }
+              ownerKey={tab.id}
+              sessionId={tab.terminalSessionId}
+              workingDirectory={tab.rootPath}
+            />
+          </Suspense>
+        </WorkbenchToolPresence>
       );
     if (tab.kind === "file" && tab.path && tab.rootPath) {
-      if (!active || !visible) return null;
+      if (!tabVisible) return null;
       const { path, rootPath } = tab;
       const chatId = tab.fileChatId ?? fileScopeChatId;
       const canonicalPath =
@@ -783,29 +786,31 @@ export function RightWorkbench({
     }
     if (tab.kind === "sidechat" && openSideChat)
       return (
-        <Suspense
-          fallback={
-            <ContentLoadingState
-              label={t("common:pageLoading")}
-              className="h-full w-full"
-            />
-          }
-        >
-          <SideChatWorkbenchView
-            parentBusy={parentBusy}
-            tab={tab}
-            onChatCreated={(chatId) =>
-              dispatch({ type: "bind-sidechat", tabId: tab.id, chatId })
+        <WorkbenchToolPresence active={tabVisible} keepEffects>
+          <Suspense
+            fallback={
+              <ContentLoadingState
+                label={t("common:pageLoading")}
+                className="h-full w-full"
+              />
             }
-          />
-        </Suspense>
+          >
+            <SideChatWorkbenchView
+              active={tabVisible}
+              parentBusy={parentBusy}
+              tab={tab}
+              onChatCreated={(chatId) =>
+                dispatch({ type: "bind-sidechat", tabId: tab.id, chatId })
+              }
+            />
+          </Suspense>
+        </WorkbenchToolPresence>
       );
     return null;
   };
 
   return (
-    <section
-      aria-label={t("workbench.title")}
+    <div
       className={cn(
         "border-shell-separator bg-surface-scene flex h-full min-h-0 w-full flex-col",
         !snapshot.fullscreen &&
@@ -817,6 +822,7 @@ export function RightWorkbench({
         ? createPortal(tabHeader, chromeAccessoryTarget)
         : tabHeader}
       <WorkbenchPaneCanvas
+        visible={visible}
         layout={snapshot.layout}
         tabs={snapshot.tabs}
         draggedTabId={draggedTabId}
@@ -832,15 +838,13 @@ export function RightWorkbench({
             beforeTabId,
           })
         }
-        onResize={(splitId, delta) =>
-          dispatch({ type: "resize-pane", splitId, delta })
-        }
+        onResize={resizePane}
         onSwap={(splitId) => dispatch({ type: "swap-panes", splitId })}
         renderPaneTabs={renderPaneTabs}
         renderTab={renderTab}
       />
       <Dialog
-        open={Boolean(closeConfirmation)}
+        open={visible && Boolean(closeConfirmation)}
         onOpenChange={(open) => {
           if (!open) setPendingClose(undefined);
         }}
@@ -883,7 +887,7 @@ export function RightWorkbench({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </section>
+    </div>
   );
 }
 
@@ -892,13 +896,8 @@ function WorkbenchDiff({
   ...props
 }: ScopedGitChangesProps & { active: boolean }) {
   const { t } = useTranslation("chat");
-  const [opened, setOpened] = useState(active);
-  if (active && !opened) setOpened(true);
-  if (!opened) return null;
-
-  // 隐藏后释放读取与观察的订阅，保留 Diff 的审查状态和滚动容器。
   return (
-    <Activity mode={active ? "visible" : "hidden"}>
+    <WorkbenchToolPresence active={active}>
       <Suspense
         fallback={
           <ContentLoadingState
@@ -909,6 +908,23 @@ function WorkbenchDiff({
       >
         <ScopedGitChanges {...props} active={active} />
       </Suspense>
-    </Activity>
+    </WorkbenchToolPresence>
   );
+}
+
+function WorkbenchToolPresence({
+  active,
+  keepEffects = false,
+  children,
+}: {
+  active: boolean;
+  keepEffects?: boolean;
+  children: ReactNode;
+}) {
+  const [opened, setOpened] = useState(active);
+  if (active && !opened) setOpened(true);
+  if (!opened) return null;
+  // 原生终端附件和边聊接纳在隐藏期间仍归当前页签所有。
+  if (keepEffects) return children;
+  return <Activity mode={active ? "visible" : "hidden"}>{children}</Activity>;
 }

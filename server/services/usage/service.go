@@ -16,6 +16,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/conversation"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
@@ -136,8 +137,10 @@ type groupCursor struct {
 	Snapshot [32]byte `json:"s"`
 	// Group 将游标绑定到分组维度。
 	Group string `json:"g"`
-	// Day 是自然日分组上一页的最后一天。
-	Day string `json:"d,omitempty"`
+	// Key 是自然日或伙伴分组上一页的最后一个标识，可指向空归属组。
+	Key *string `json:"k,omitempty"`
+	// WakerCatalog 是伙伴分组开始分页时的现存伙伴标识摘要。
+	WakerCatalog string `json:"c,omitempty"`
 	// RowID 是数据库分组上一页最后一组的快照行序号。
 	RowID int64 `json:"r,omitempty"`
 }
@@ -179,11 +182,29 @@ func (s *Service) Groups(ctx context.Context, filter Filter, token, group, curso
 		return GroupsPage{}, err
 	}
 	digest := sha256.Sum256([]byte(token))
+	groupDuringWalk := group == "day" || group == "waker"
 	var after groupCursor
 	if cursor != "" {
 		if !s.decode("groups", cursor, &after) || after.Group != group || after.Snapshot != digest ||
-			group == "day" && after.Day == "" || group != "day" && after.RowID <= 0 {
+			(groupDuringWalk && after.Key == nil) || (!groupDuringWalk && after.RowID <= 0) {
 			return GroupsPage{}, status_error.BadRequest
+		}
+	}
+	var liveWakers map[string]struct{}
+	var wakerCatalog string
+	if group == "waker" {
+		ids, err := s.projection.WakerIDs(ctx)
+		if err != nil {
+			return GroupsPage{}, err
+		}
+		catalogDigest := sha256.Sum256([]byte(strings.Join(ids, "\n")))
+		wakerCatalog = base64.RawURLEncoding.EncodeToString(catalogDigest[:])
+		if cursor != "" && after.WakerCatalog != wakerCatalog {
+			return GroupsPage{}, status_error.Conflict
+		}
+		liveWakers = make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			liveWakers[id] = struct{}{}
 		}
 	}
 	scope := query(filter, view)
@@ -191,7 +212,7 @@ func (s *Service) Groups(ctx context.Context, filter Filter, token, group, curso
 	groups := make(map[controllers.UsageGroupKey]*accumulator)
 	var keys []controllers.UsageGroupPageKey
 	var count int64
-	if group != "day" {
+	if !groupDuringWalk {
 		count, keys, err = s.projection.GroupKeys(ctx, scope, group, after.RowID, limit+1)
 		if err != nil {
 			return GroupsPage{}, err
@@ -208,16 +229,19 @@ func (s *Service) Groups(ctx context.Context, filter Filter, token, group, curso
 		switch group {
 		case "day":
 			key.Key = time.UnixMilli(row.RecordedAt).In(loc).Format(time.DateOnly)
-			if groups[key] == nil {
-				groups[key] = &accumulator{}
-				keys = append(keys, controllers.UsageGroupPageKey{UsageGroupKey: key})
-			}
 		case "model":
 			return nil
 		case "waker":
 			key.Key = row.WakerID
+			if _, exists := liveWakers[key.Key]; key.Key != "" && !exists {
+				key.Key = constants.UsageDeletedWakerGroupKey
+			}
 		case "provider":
 			key.Key = row.Provider
+		}
+		if groupDuringWalk && groups[key] == nil {
+			groups[key] = &accumulator{}
+			keys = append(keys, controllers.UsageGroupPageKey{UsageGroupKey: key})
 		}
 		if accumulator := groups[key]; accumulator != nil {
 			return accumulator.add(row)
@@ -234,12 +258,12 @@ func (s *Service) Groups(ctx context.Context, filter Filter, token, group, curso
 			return GroupsPage{}, err
 		}
 	}
-	if group == "day" {
+	if groupDuringWalk {
 		slices.SortFunc(keys, func(a, b controllers.UsageGroupPageKey) int { return cmp.Compare(a.Key, b.Key) })
 		count = int64(len(keys))
-		if after.Day != "" {
-			at, found := slices.BinarySearchFunc(keys, after.Day, func(key controllers.UsageGroupPageKey, day string) int {
-				return cmp.Compare(key.Key, day)
+		if after.Key != nil {
+			at, found := slices.BinarySearchFunc(keys, *after.Key, func(key controllers.UsageGroupPageKey, anchor string) int {
+				return cmp.Compare(key.Key, anchor)
 			})
 			if !found {
 				return GroupsPage{}, status_error.BadRequest
@@ -262,9 +286,9 @@ func (s *Service) Groups(ctx context.Context, filter Filter, token, group, curso
 	}
 	if page.HasMore {
 		last := keys[len(keys)-1]
-		anchor := groupCursor{Snapshot: digest, Group: group, RowID: last.RowID}
-		if group == "day" {
-			anchor.Day = last.Key
+		anchor := groupCursor{Snapshot: digest, Group: group, RowID: last.RowID, WakerCatalog: wakerCatalog}
+		if groupDuringWalk {
+			anchor.Key = &last.Key
 		}
 		page.NextCursor = s.encode("groups", anchor)
 	}

@@ -29,6 +29,7 @@ import { QueryState } from "@/shared/ui/query-state";
 import { ResourcePageSurface } from "@/shared/ui/resource-page";
 import { ProjectDeleteDialog } from "../components/project-delete-dialog";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 
 export function ProjectDetailPage() {
   const { projectId = "", wakerId = "" } = useParams();
@@ -47,6 +48,7 @@ export function ProjectDetail({
   editable?: boolean;
 }) {
   const { t } = useTranslation("project");
+  const active = useRouteSceneActive();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const navigate = useNavigate();
@@ -55,9 +57,11 @@ export function ProjectDetail({
     (location.state as { projectBack?: string } | null)?.projectBack,
     `/wakers/${wakerId}/projects`,
   );
-  const query = useQuery(
-    getProjectOptions(withLocalErrorSurface({ path: { projectId } })),
-  );
+  const query = useQuery({
+    ...getProjectOptions(withLocalErrorSurface({ path: { projectId } })),
+    enabled: active && Boolean(projectId),
+    subscribed: active,
+  });
   const project = query.data;
 
   const back = onBack ?? (() => navigate(`/wakers/${wakerId}/projects`));

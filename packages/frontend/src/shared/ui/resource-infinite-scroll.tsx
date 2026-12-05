@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "./button";
 
@@ -8,12 +8,14 @@ export function ResourceInfiniteScroll({
   pending = false,
   error,
   onLoadMore,
+  pendingContent,
   showLoadMoreButton = true,
 }: {
   hasMore: boolean;
   pending?: boolean;
   error?: unknown;
   onLoadMore: () => void;
+  pendingContent?: ReactNode;
   showLoadMoreButton?: boolean;
 }) {
   const { t } = useTranslation("common");
@@ -35,31 +37,33 @@ export function ResourceInfiniteScroll({
     return () => observer.disconnect();
   }, [hasMore, pending, error, onLoadMore]);
   if (!hasMore) return null;
+  const loadingContent = pending ? pendingContent : undefined;
   return (
     <div
       ref={target}
       data-slot="resource-infinite-scroll"
-      className="flex justify-center py-3"
+      className={loadingContent ? "py-0.5" : "flex justify-center py-3"}
       aria-busy={pending}
       role={pending ? "status" : undefined}
       aria-label={pending ? t("resourceSelection.loadingMore") : undefined}
     >
-      {(showLoadMoreButton || Boolean(error)) && (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={pending}
-          onClick={onLoadMore}
-        >
-          {t(
-            pending
-              ? "resourceSelection.loadingMore"
-              : error
-                ? "retry"
-                : "resourceSelection.loadMore",
-          )}
-        </Button>
-      )}
+      {loadingContent ??
+        ((showLoadMoreButton || Boolean(error)) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={pending}
+            onClick={onLoadMore}
+          >
+            {t(
+              pending
+                ? "resourceSelection.loadingMore"
+                : error
+                  ? "retry"
+                  : "resourceSelection.loadMore",
+            )}
+          </Button>
+        ))}
       {error ? (
         <p role="alert" className="type-body text-destructive">
           {t("resourceSelection.loadMoreFailed")}

@@ -3,17 +3,18 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { QueryRefreshError } from "@/shared/ui/query-state";
-import {
-  conversationAccessError,
-  sourceScopeOptions,
-  type ConversationSubject,
-  type PublicMessage,
+import type {
+  ConversationSubject,
+  PublicMessage,
 } from "../api/main-conversation";
 import {
   mainConversationWorkRequest,
   type MainConversationWork,
 } from "../model/main-conversation-message-group";
-import { useMainConversationInteractions } from "../model/use-main-conversation-interactions";
+import {
+  useMainConversationInteractions,
+  type MainConversationRequestSnapshot,
+} from "../model/use-main-conversation-interactions";
 import { ChatReplyMessage } from "./chat-thread";
 import { ChatTimelineInteractions } from "./chat-timeline-interactions";
 import {
@@ -25,6 +26,7 @@ export function MainConversationRequests({
   subject,
   active,
   work,
+  snapshot,
   continued,
   openSource,
   requestedInteractionId,
@@ -34,12 +36,13 @@ export function MainConversationRequests({
   active: boolean;
   openSource: OpenMainConversationSource;
   work: MainConversationWork;
+  snapshot?: MainConversationRequestSnapshot;
   continued?: boolean;
   requestedInteractionId?: string;
   settledQuestions?: PublicMessage["questions"];
 }) {
   const { t } = useTranslation("chat");
-  const { sourceWakerId, workChatId = "", executionId = "" } = work;
+  const { sourceWakerId, workChatId = "" } = work;
   const actor =
     sourceWakerId || (subject.subjectType === "waker" ? subject.subjectId : "");
   const author = useQuery({
@@ -55,8 +58,10 @@ export function MainConversationRequests({
       identity={
         !continued && (
           <MainConversationAvatar
+            key={actor}
             name={name}
             src={author.data?.avatar}
+            identityReady={Boolean(author.data)}
             workChatId={workChatId}
             activity={request}
             openSource={openSource}
@@ -68,40 +73,29 @@ export function MainConversationRequests({
       {null}
     </ChatReplyMessage>
   );
-  const snapshot = useQuery({
-    ...sourceScopeOptions(subject, workChatId),
-    enabled: active && Boolean(request && workChatId && executionId),
-    staleTime: 0,
-    retry: false,
-  });
-  const chat =
-    snapshot.isSuccess &&
-    snapshot.isFetchedAfterMount &&
-    snapshot.data?.id === workChatId &&
-    snapshot.data?.activeExecutionId === executionId
-      ? snapshot.data
-      : undefined;
   const interactions = useMainConversationInteractions(
     subject,
     workChatId,
-    chat,
+    snapshot?.chat,
     active,
   );
-  const pendingQuestions = interactions.pendingElicitations.filter(
-    (pending) =>
-      !settledQuestions?.some(
-        (question) =>
-          question.result && question.elicitationId === pending.elicitationId,
-      ),
-  );
-  const error =
-    conversationAccessError(snapshot.data, snapshot.error) ?? snapshot.error;
-  if (error) {
+  const pendingQuestions =
+    subject.subjectType === "team"
+      ? []
+      : interactions.pendingElicitations.filter(
+          (pending) =>
+            !settledQuestions?.some(
+              (question) =>
+                question.result &&
+                question.elicitationId === pending.elicitationId,
+            ),
+        );
+  if (snapshot?.error) {
     return renderRow(
       <QueryRefreshError
-        error={error}
-        pending={snapshot.isFetching}
-        onRetry={() => void snapshot.refetch()}
+        error={snapshot.error}
+        pending={snapshot.fetching}
+        onRetry={snapshot.retry}
       />,
     );
   }

@@ -30,10 +30,9 @@ export function MainConversationWait({
     ...getChannelOptions({ path: { channelId: subject.subjectId } }),
     enabled: isTeam && !sourceActor,
   });
-  const actor =
-    sourceActor ||
-    (isTeam ? team.data?.channel?.leadWakerId : subject.subjectId) ||
-    "";
+  const actor = isTeam
+    ? sourceActor || team.data?.channel?.leadWakerId || ""
+    : subject.subjectId;
   const author = useQuery({
     ...getWakerOptions({ path: { wakerId: actor } }),
     enabled: Boolean(actor),
@@ -41,13 +40,18 @@ export function MainConversationWait({
   const member = team.data?.members?.find(
     ({ waker }) => waker?.id === actor,
   )?.waker;
+  const name = author.data?.name || member?.name || t("wakerFallback");
   return (
     <ChatReplyMessage
       message={{ role: "assistant" }}
+      variant="status"
+      name={isTeam ? name : undefined}
       identity={
         <MainConversationAvatar
-          name={author.data?.name || member?.name || t("wakerFallback")}
-          src={author.data?.avatar || member?.avatar}
+          key={actor}
+          name={name}
+          src={(author.data ?? member)?.avatar}
+          identityReady={Boolean(author.data ?? member)}
           workChatId={work?.workChatId}
           activity="working"
           openSource={openSource}

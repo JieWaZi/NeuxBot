@@ -34,6 +34,9 @@ const (
 // ChatInteractionProjectionTimeoutMillis 限制已提交交互事实的查询投影收尾，不限制人工等待。
 const ChatInteractionProjectionTimeoutMillis = 10_000
 
+// UsageDeletedWakerGroupKey 标识用量明细中的已删除伙伴组，位于伙伴 UUID 命名空间之外。
+const UsageDeletedWakerGroupKey = "~deleted"
+
 // WorkBoardRequestKindApproval 表示待用户审批的工作请求。
 const WorkBoardRequestKindApproval = "approval"
 
@@ -236,6 +239,8 @@ const (
 	ChannelMinimumMemberCount = 2
 	// ChannelMaximumMemberCount 是团队允许配置的最多成员数。
 	ChannelMaximumMemberCount = 5
+	// TeamMembersListOperation 读取当前授权团队会话的成员名册。
+	TeamMembersListOperation = "team.members.list"
 	// ChannelDefaultMaximumParallelTasks 是团队对话默认并行任务上限。
 	ChannelDefaultMaximumParallelTasks = 3
 	// ChannelDefaultMaximumTasks 是团队对话默认任务总数上限。

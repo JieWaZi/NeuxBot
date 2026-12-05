@@ -59,7 +59,7 @@ export function KnowledgeLibraryDeleteDialog({
           </Button>
           <Button
             variant="danger"
-            disabled={pending}
+            loading={pending}
             onClick={() => void confirmDelete()}
           >
             {t(

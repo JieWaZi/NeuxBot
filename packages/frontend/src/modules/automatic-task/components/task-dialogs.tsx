@@ -35,6 +35,7 @@ export function TaskFormDialog({
   task,
   initialConfiguration,
   fixedWaker = false,
+  restoreFocus,
 }: {
   open: boolean;
   onOpenChange: (value: boolean) => void;
@@ -43,6 +44,7 @@ export function TaskFormDialog({
   task?: TaskView;
   initialConfiguration?: Partial<TaskConfiguration>;
   fixedWaker?: boolean;
+  restoreFocus?: () => void;
 }) {
   const { t } = useTranslation("automaticTask");
   const close = () => onOpenChange(false);
@@ -52,6 +54,14 @@ export function TaskFormDialog({
         size="lg"
         layout="form"
         title={t(task ? "edit" : "create")}
+        onCloseAutoFocus={
+          restoreFocus
+            ? (event) => {
+                event.preventDefault();
+                restoreFocus();
+              }
+            : undefined
+        }
       >
         {open && (
           <Suspense fallback={<TaskDialogLoading onClose={close} />}>

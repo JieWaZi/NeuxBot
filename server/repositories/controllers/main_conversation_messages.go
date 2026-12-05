@@ -36,8 +36,9 @@ func (c *MainConversationController) VisibleMessageContent(ctx context.Context, 
 		// Size 是完整正文的 UTF-8 字节数。
 		Size int
 	}
-	result := mainTimelineMessages(controllerDB(ctx, c.db).Model(&models.MainConversationMessage{})).
-		Select("CAST(substr(CAST(content AS BLOB), ?, ?) AS TEXT) AS content, length(CAST(content AS BLOB)) AS size", offset+1, limit).
+	result := mainToolMessages(controllerDB(ctx, c.db).Model(&models.MainConversationMessage{})).
+		Select("CASE WHEN "+models.MainConversationDispatchAssignmentPredicate+" THEN '' ELSE CAST(substr(CAST(content AS BLOB), ?, ?) AS TEXT) END AS content, "+
+			"CASE WHEN "+models.MainConversationDispatchAssignmentPredicate+" THEN 0 ELSE length(CAST(content AS BLOB)) END AS size", offset+1, limit).
 		Where("conversation_id = ? AND id = ? AND removed_at = 0 AND admission_pending = 0", convID, messageID).Limit(1).Find(&row)
 	if result.Error != nil {
 		return "", databaseError("public_message_content", messageID, result.Error)
@@ -65,7 +66,7 @@ func (c *MainConversationController) FindWorkflowInput(ctx context.Context, conv
 	var row models.MainConversationMessage
 	err := controllerDB(ctx, c.db).
 		Where("source_execution_id = ? AND source_chat_id = ? AND conversation_id = ?", executionID, chatID, conversationID).
-		Where("role = ? OR (role = ? AND progress_only = 1 AND admission_submission_id <> '')", constants.MessageRoleUser, constants.MessageRoleAssistant).
+		Where("role = ? OR ("+models.MainConversationDispatchAssignmentPredicate+")", constants.MessageRoleUser).
 		Order("sequence ASC").Limit(1).Find(&row).Error
 	if err != nil {
 		return row, databaseError("find_workflow_origin_input", executionID, err)
@@ -94,13 +95,13 @@ func (c *MainConversationController) Append(ctx context.Context, msg models.Main
 	}
 	if res.RowsAffected != 0 {
 		if !msg.AdmissionPending {
-			if kind == "team" && !msg.DefaultConversation {
+			if kind == "team" && !msg.DefaultConversation && !msg.IsDispatchAssignment() {
 				if err := touchTeamConversation(db, msg); err != nil {
 					return msg, false, err
 				}
 			}
 			publishCommittedChange(ctx, c.db, constants.MainConversationEventTopic, eventsResource(kind, id))
-			if !msg.IsReadablePublication() && !isDefaultConversationInput(msg) {
+			if !msg.IsReadablePublication() && !isDefaultConversationInput(msg) && msg.Role != constants.MainConversationContextResetRole {
 				c.publishReadingAttention(ctx, msg.ConversationID, kind, id)
 			}
 		}
@@ -150,14 +151,25 @@ func (c *MainConversationController) FindAppendReceipt(ctx context.Context, msg 
 // HasVisibleMessageAfter 判断指定位置之后是否已有一条可见发言。
 func (c *MainConversationController) HasVisibleMessageAfter(ctx context.Context, conversationID string, sequence int64) (bool, error) {
 	db := controllerDB(ctx, c.db)
-	visible := db.Model(&models.MainConversationMessage{}).Select("1").
-		Where("conversation_id = ? AND sequence > ? AND removed_at = 0 AND admission_pending = ?", conversationID, sequence, false).
-		Where("NOT (default_conversation = 1 AND role = ?)", constants.MessageRoleUser)
+	visible := mainTimelineMessages(db.Model(&models.MainConversationMessage{}).Select("1")).
+		Where("conversation_id = ? AND sequence > ? AND removed_at = 0 AND admission_pending = ?", conversationID, sequence, false)
 	var later bool
 	if err := db.Raw("SELECT EXISTS (?)", visible).Scan(&later).Error; err != nil {
 		return false, databaseError("check_later_main_messages", conversationID, err)
 	}
 	return later, nil
+}
+
+// DispatchAssignments 读取已加载用户原话关联的内部派工标识，用于定位工单活动。
+func (c *MainConversationController) DispatchAssignments(ctx context.Context, conversationID string, inputs []string) ([]models.MainConversationMessage, error) {
+	var rows []models.MainConversationMessage
+	err := controllerDB(ctx, c.db).Select("id", "reply_to_message_id").
+		Where("conversation_id = ? AND reply_to_message_id IN ? AND "+models.MainConversationDispatchAssignmentPredicate, conversationID, inputs).
+		Find(&rows).Error
+	if err != nil {
+		return nil, databaseError("main_dispatch_assignment_anchors", conversationID, err)
+	}
+	return rows, nil
 }
 
 // FindPublishedBody 查找当前执行已交付的同一正文，供工单报告沿用原发言。
@@ -192,19 +204,40 @@ func (c *MainConversationController) HasAutomaticTaskReceipt(ctx context.Context
 }
 
 // HasDispatchResponse 核对本轮公开输入是否已有持久派工回执或范围问题。
-func (c *MainConversationController) HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string) (bool, error) {
+func (c *MainConversationController) HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string, acceptedOnly bool) (bool, error) {
 	db := controllerDB(ctx, c.db)
 	inputs := mainPublicExecutionInputs(db, conversationID, chatID, executionID).Select("id")
 	var row models.MainConversationMessage
-	err := db.Select("id").
+	response := db.Select("id").
 		Where("conversation_id = ? AND reply_to_message_id IN (?) AND role = ? AND admission_pending = 0",
-			conversationID, inputs, constants.MessageRoleAssistant).
-		Where("(progress_only = 1 AND admission_submission_id <> '') OR (source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id)").
-		Limit(1).Find(&row).Error
+			conversationID, inputs, constants.MessageRoleAssistant)
+	if acceptedOnly {
+		response = response.Where(models.MainConversationDispatchAssignmentPredicate)
+	} else {
+		response = response.Where("(" + models.MainConversationDispatchAssignmentPredicate + ") OR (source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id)")
+	}
+	err := response.Limit(1).Find(&row).Error
 	if err != nil {
 		return false, databaseError("find_main_dispatch_response", executionID, err)
 	}
 	return row.ID != "", nil
+}
+
+// UndeliveredDispatchInput 定位派工回合内尚未澄清、派工或答复的最新公开输入。
+func (c *MainConversationController) UndeliveredDispatchInput(ctx context.Context, conversationID, chatID, executionID string) (string, error) {
+	db := controllerDB(ctx, c.db)
+	covered := db.Model(&models.MainConversationMessage{}).Select("reply_to_message_id").
+		Where("conversation_id = ? AND role = ? AND reply_to_message_id <> '' AND admission_pending = 0", conversationID, constants.MessageRoleAssistant).
+		Where("("+models.MainConversationDispatchAssignmentPredicate+") OR "+
+			"(source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id) OR "+
+			"(source_chat_id = ? AND source_execution_id = ? AND progress_only = 0)", chatID, executionID)
+	var row models.MainConversationMessage
+	err := mainPublicExecutionInputs(db, conversationID, chatID, executionID).
+		Select("id").Where("id NOT IN (?)", covered).Order("sequence DESC").Limit(1).Find(&row).Error
+	if err != nil {
+		return "", databaseError("find_undelivered_main_dispatch_input", executionID, err)
+	}
+	return row.ID, nil
 }
 
 // PublicExecutionInputs 最多读取两条本轮公开输入，用于判断派工是否必须指定原消息。
@@ -236,7 +269,7 @@ func (c *MainConversationController) RemoveMessage(ctx context.Context, conversa
 	if err != nil || row.RemovedAt != 0 {
 		return err
 	}
-	if row.AdmissionPending {
+	if row.AdmissionPending || row.Role == constants.MainConversationContextResetRole {
 		return status_error.ChatMessageNotFound
 	}
 	result := controllerDB(ctx, c.db).Model(&models.MainConversationMessage{}).
@@ -331,17 +364,103 @@ func (c *MainConversationController) ToolMessages(ctx context.Context, id string
 	return c.messages(ctx, id, before, limit, false, contentBytes)
 }
 
+// QuestionInputAnchors 找到当前会话中允许公开相应执行的原交办。
+func (c *MainConversationController) QuestionInputAnchors(ctx context.Context, conversationID string, executions []string, defaultConversation bool) ([]models.MainConversationMessage, error) {
+	var anchors []models.MainConversationMessage
+	for batch := range slices.Chunk(executions, 100) {
+		var rows []models.MainConversationMessage
+		if err := controllerDB(ctx, c.db).Select("id", "conversation_id", "role", "source_chat_id", "source_execution_id").
+			Where("conversation_id = ? AND default_conversation = ? AND removed_at = 0 AND admission_pending = 0", conversationID, defaultConversation).
+			Where("role = ? OR ("+models.MainConversationDispatchAssignmentPredicate+")", constants.MessageRoleUser).
+			Where("source_execution_id IN ? OR (source_execution_id = '' AND id IN ?)", batch, batch).
+			Order("sequence ASC").Find(&rows).Error; err != nil {
+			return nil, databaseError("read_main_question_inputs", conversationID, err)
+		}
+		anchors = append(anchors, rows...)
+	}
+	return anchors, nil
+}
+
 // DefaultMessages 读取默认会话的发言及已公开的 Router 问答。
 func (c *MainConversationController) DefaultMessages(ctx context.Context, id string, before int64, limit int) ([]models.MainConversationMessage, bool, error) {
 	return c.messages(ctx, id, before, limit, true, 0)
+}
+
+// MainConversationMessageWindow 是同一时间线中有界、有序的消息页。
+type MainConversationMessageWindow struct {
+	// Messages 按稳定序号从旧到新排列。
+	Messages []models.MainConversationMessage
+	// HasMore 表示本页之前还有可见消息。
+	HasMore bool
+	// HasNewer 表示本页之后还有可见消息。
+	HasNewer bool
+}
+
+// MessagesAround 在同一快照中读取可见目标及其两侧的相邻消息。
+func (c *MainConversationController) MessagesAround(ctx context.Context, id, messageID string, limit int, defaultConversation bool) (MainConversationMessageWindow, error) {
+	page := MainConversationMessageWindow{}
+	db := controllerDB(ctx, c.db)
+	var target models.MainConversationMessage
+	at := mainConversationMessagesQuery(db, id, defaultConversation, false).
+		Select("sequence").Where("id = ?", messageID).Limit(1).Find(&target)
+	if at.Error != nil {
+		return page, databaseError("locate_main_conversation_message", id, at.Error)
+	}
+	if at.RowsAffected == 0 {
+		return page, nil
+	}
+	older, hasMore, err := c.messages(ctx, id, target.Sequence, limit/2, defaultConversation, 0)
+	if err != nil {
+		return page, err
+	}
+	newer, hasNewer, err := readMainConversationMessages(
+		mainConversationMessagesQuery(db, id, defaultConversation, false).Where("sequence >= ?", target.Sequence),
+		limit-len(older), true,
+	)
+	if err != nil {
+		return page, databaseError("read_main_conversation_message_window", id, err)
+	}
+	if remaining := limit - len(older) - len(newer); remaining > 0 && hasMore {
+		// 接近最新边界时把未用的窗口位置留给更早的相邻消息。
+		extra, more, err := c.messages(ctx, id, older[0].Sequence, remaining, defaultConversation, 0)
+		if err != nil {
+			return page, err
+		}
+		older, hasMore = append(extra, older...), more
+	}
+	return MainConversationMessageWindow{Messages: append(older, newer...), HasMore: hasMore, HasNewer: hasNewer}, nil
+}
+
+// MessagesAfter 从独占游标向最新方向读取紧邻的一页，结果按序号升序。
+func (c *MainConversationController) MessagesAfter(ctx context.Context, id string, after int64, limit int, defaultConversation bool) (MainConversationMessageWindow, error) {
+	page := MainConversationMessageWindow{}
+	db := controllerDB(ctx, c.db)
+	rows, hasNewer, err := readMainConversationMessages(
+		mainConversationMessagesQuery(db, id, defaultConversation, false).Where("sequence > ?", after), limit, true,
+	)
+	if err != nil {
+		return page, databaseError("read_newer_main_conversation_messages", id, err)
+	}
+	page.Messages, page.HasNewer = rows, hasNewer
+	if after == 0 || len(rows) == 0 {
+		return page, nil
+	}
+	var earlier models.MainConversationMessage
+	before := mainConversationMessagesQuery(db, id, defaultConversation, false).
+		Select("sequence").Where("sequence <= ?", after).Limit(1).Find(&earlier)
+	if before.Error != nil {
+		return page, databaseError("check_earlier_main_conversation_messages", id, before.Error)
+	}
+	page.HasMore = before.RowsAffected != 0
+	return page, nil
 }
 
 // LatestRouterExchange 定位同一会话范围最近的用户输入或 Router 答复。隐藏发言保留其对待澄清状态的影响。
 func (c *MainConversationController) LatestRouterExchange(ctx context.Context, conversationID string, before int64, defaultConversation bool) (models.MainConversationMessage, error) {
 	var row models.MainConversationMessage
 	query := controllerDB(ctx, c.db).Select("id", "role", "content", "reply_to_message_id", "router_clarification_origin_id", "sequence", "removed_at").
-		Where("conversation_id = ? AND default_conversation = ? AND admission_pending = 0", conversationID, defaultConversation).
-		Where("role = ? OR ("+routerPublicReply+")", constants.MessageRoleUser)
+		Where("conversation_id = ? AND admission_pending = 0", conversationID).
+		Where("role = ? OR (default_conversation = ? AND (role = ? OR ("+routerPublicReply+")))", constants.MainConversationContextResetRole, defaultConversation, constants.MessageRoleUser)
 	if before > 0 {
 		query = query.Where("sequence < ?", before)
 	}
@@ -359,7 +478,7 @@ func (c *MainConversationController) WorkRoutingRequests(ctx context.Context, co
 	}
 	err := controllerDB(ctx, c.db).Select("id", "source_chat_id", "content", "default_conversation").
 		Where("id IN ? AND conversation_id = ? AND removed_at = 0 AND admission_pending = 0", ids, conversationID).
-		Where("role = ? OR (role = ? AND progress_only = 1 AND admission_submission_id <> '')", constants.MessageRoleUser, constants.MessageRoleAssistant).
+		Where("role = ? OR ("+models.MainConversationDispatchAssignmentPredicate+")", constants.MessageRoleUser).
 		Find(&rows).Error
 	if err != nil {
 		return nil, databaseError("read_main_router_ticket_requests", conversationID, err)
@@ -372,34 +491,64 @@ func isDefaultConversationInput(message models.MainConversationMessage) bool {
 }
 
 func mainTimelineMessages(query *gorm.DB) *gorm.DB {
-	return query.Where("NOT (default_conversation = 1 AND role = ?)", constants.MessageRoleUser)
+	return query.Where("role <> ? AND NOT (default_conversation = 1 AND role = ?) AND NOT ("+models.MainConversationDispatchAssignmentPredicate+")", constants.MainConversationContextResetRole, constants.MessageRoleUser)
+}
+
+// mainToolMessages 保留模型续办所需的派工身份。正文由工具查询单独裁剪。
+func mainToolMessages(query *gorm.DB) *gorm.DB {
+	return query.Where("role <> ? AND NOT (default_conversation = 1 AND role = ?)", constants.MainConversationContextResetRole, constants.MessageRoleUser)
 }
 
 // Router 答复直接关联原输入，具有工作来源的报告属于各自原记录。
 const routerPublicReply = "source_chat_id = '' AND original_work IS NULL AND workflow_run IS NULL AND reply_to_message_id <> ''"
 
 func (c *MainConversationController) messages(ctx context.Context, id string, before int64, limit int, defaultConversation bool, contentBytes int) ([]models.MainConversationMessage, bool, error) {
-	rows := []models.MainConversationMessage{}
-	query := controllerDB(ctx, c.db).Where("conversation_id = ? AND removed_at = 0 AND admission_pending = ?", id, false)
-	if defaultConversation {
-		query = query.Where("default_conversation = 1 OR (role = ? AND source_chat_id = '') OR ("+routerPublicReply+")", constants.MessageRoleUser)
-	} else {
-		query = mainTimelineMessages(query)
-	}
+	query := mainConversationMessagesQuery(controllerDB(ctx, c.db), id, defaultConversation, contentBytes > 0)
 	if before > 0 {
 		query = query.Where("sequence < ?", before)
 	}
 	if contentBytes > 0 {
-		query = query.Select("id, role, created_at, reply_to_message_id, sequence, CAST(substr(CAST(content AS BLOB), 1, ?) AS TEXT) AS content", contentBytes)
+		assignment := models.MainConversationDispatchAssignmentPredicate
+		query = query.Select("id, CASE WHEN "+assignment+" THEN ? ELSE role END AS role, created_at, reply_to_message_id, sequence, "+
+			"CASE WHEN "+assignment+" THEN '' ELSE CAST(substr(CAST(content AS BLOB), 1, ?) AS TEXT) END AS content",
+			models.MainConversationAssignmentRole, contentBytes)
 	}
-	if err := query.Order("sequence DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
+	rows, more, err := readMainConversationMessages(query, limit, false)
+	if err != nil {
 		return nil, false, databaseError("main_conversation_messages", id, err)
+	}
+	return rows, more, nil
+}
+
+func mainConversationMessagesQuery(db *gorm.DB, id string, defaultConversation, toolView bool) *gorm.DB {
+	query := db.Model(&models.MainConversationMessage{}).
+		Where("conversation_id = ? AND removed_at = 0 AND admission_pending = ?", id, false)
+	if defaultConversation {
+		return query.Where("default_conversation = 1 OR role = ? OR (role = ? AND source_chat_id = '') OR ("+routerPublicReply+")", constants.MainConversationContextResetRole, constants.MessageRoleUser)
+	}
+	if toolView {
+		return mainToolMessages(query)
+	}
+	// Desktop projects assignment rows as markers and retains their stable source anchors.
+	return query.Where("NOT (default_conversation = 1 AND role = ?)", constants.MessageRoleUser)
+}
+
+func readMainConversationMessages(query *gorm.DB, limit int, ascending bool) ([]models.MainConversationMessage, bool, error) {
+	rows := []models.MainConversationMessage{}
+	order := "sequence DESC"
+	if ascending {
+		order = "sequence ASC"
+	}
+	if err := query.Order(order).Limit(limit + 1).Find(&rows).Error; err != nil {
+		return nil, false, err
 	}
 	more := len(rows) > limit
 	if more {
 		rows = rows[:limit]
 	}
-	slices.Reverse(rows)
+	if !ascending {
+		slices.Reverse(rows)
+	}
 	return rows, more, nil
 }
 
@@ -429,7 +578,7 @@ func (c *MainConversationController) WorkPublications(ctx context.Context, work 
 	publications := func(indexedTable string) *gorm.DB {
 		return db.Table(indexedTable).
 			Select("id", "content", "sequence", "source_execution_id", "reply_to_message_id", "progress_only").
-			Where("conversation_id = ? AND source_chat_id = ? AND role = ?", work.ConversationID, work.WorkChatID, constants.MessageRoleAssistant)
+			Where("conversation_id = ? AND source_chat_id = ? AND role = ? AND NOT ("+models.MainConversationDispatchAssignmentPredicate+")", work.ConversationID, work.WorkChatID, constants.MessageRoleAssistant)
 	}
 	var rows, legacy []models.MainConversationMessage
 	// 未运行 ANALYZE 的桌面库可能优先扫描整条会话时间线，因此明确当前页使用的定位索引。

@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { MainConversationSettingsContent } from "./main-conversation-settings";
+import "./team-conversation-settings";
 
 const { readPartner, readTeam } = vi.hoisted(() => ({
   readPartner: vi.fn(async () => ({ id: "pip", name: "Pip" })),
@@ -20,9 +21,15 @@ const { readPartner, readTeam } = vi.hoisted(() => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock("@/shared/api/generated/@tanstack/react-query.gen", () => ({
-  getWakerOptions: () => ({ queryKey: ["partner"], queryFn: readPartner }),
-}));
+vi.mock(
+  "@/shared/api/generated/@tanstack/react-query.gen",
+  async (original) => ({
+    ...(await original<
+      typeof import("@/shared/api/generated/@tanstack/react-query.gen")
+    >()),
+    getWakerOptions: () => ({ queryKey: ["partner"], queryFn: readPartner }),
+  }),
+);
 vi.mock("@/modules/waker", () => ({
   WakerDefaultModelAction: ({ disabled }: { disabled?: boolean }) => (
     <button disabled={disabled}>Default model</button>
@@ -39,7 +46,8 @@ vi.mock("@/modules/waker", () => ({
     </>
   ),
 }));
-vi.mock("@/modules/team", () => ({
+vi.mock("@/modules/team", async (original) => ({
+  ...(await original<typeof import("@/modules/team")>()),
   TeamFormDialog: () => <p>Team editor</p>,
   getChannelOptions: () => ({ queryKey: ["team"], queryFn: readTeam }),
 }));
@@ -131,7 +139,9 @@ it("shows the team's real members and opens the existing team editor", async () 
   );
   const settings = screen.getByRole("region", { name: "teamSettings" });
   expect(
-    await within(settings).findByRole("heading", { name: "Crew" }),
+    await within(settings).findByDisplayValue("Crew", undefined, {
+      timeout: 5000,
+    }),
   ).toBeInTheDocument();
   expect(
     within(settings).getByRole("heading", { name: "Pip" }),
@@ -139,7 +149,9 @@ it("shows the team's real members and opens the existing team editor", async () 
   expect(
     within(settings).getByRole("heading", { name: "Kit" }),
   ).toBeInTheDocument();
-  expect(within(settings).getAllByText("form.lead")).toHaveLength(1);
-  await user.click(within(settings).getByRole("button", { name: "edit" }));
+  expect(within(settings).getAllByText("team:form.lead")).toHaveLength(1);
+  await user.click(
+    within(settings).getByRole("button", { name: "teamSettingsAddMember" }),
+  );
   expect(within(settings).getByText("Team editor")).toBeInTheDocument();
 });

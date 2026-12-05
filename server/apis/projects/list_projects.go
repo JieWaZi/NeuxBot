@@ -21,7 +21,9 @@ type ListProjects struct {
 	ProjectIDs string `in:"query" name:"projectIds" validate:"max=3299"`
 	// 查看选用状态的伙伴标识
 	SelectionWakerID string `in:"query" name:"selectionWakerId" validate:"max=32"`
-	// 仅返回该伙伴已选项目
+	// 查看选用状态的团队标识
+	SelectionTeamID string `in:"query" name:"selectionTeamId" validate:"max=32"`
+	// 仅返回已选项目
 	SelectedOnly bool `in:"query" name:"selectedOnly"`
 	// 页码
 	PageNum int `in:"query" name:"pageNum"`
@@ -46,7 +48,8 @@ func (l *ListProjects) Path() string { return "" }
 
 // Validate 校验分页范围并补充默认值。
 func (l *ListProjects) Validate(*gin.Context) error {
-	if l.PageNum < 0 || l.PageSize < 0 || l.PageSize > 100 || (l.SelectedOnly && l.SelectionWakerID == "") {
+	if l.PageNum < 0 || l.PageSize < 0 || l.PageSize > 100 || (l.SelectedOnly && l.SelectionWakerID == "" && l.SelectionTeamID == "") ||
+		(l.SelectionWakerID != "" && l.SelectionTeamID != "") {
 		return ginx.WithStack(status_error.BadRequest)
 	}
 	if l.PageNum == 0 {
@@ -69,6 +72,7 @@ func (l *ListProjects) Validate(*gin.Context) error {
 }
 
 // Output 返回工作区项目及目录当前可用状态。
+// @err[ChannelNotFound][40400000012][团队不存在]
 func (l *ListProjects) Output(ctx *gin.Context) (interface{}, error) {
 	var ids []string
 	if l.ProjectIDs != "" {
@@ -87,7 +91,14 @@ func (l *ListProjects) Output(ctx *gin.Context) (interface{}, error) {
 			}
 		}
 		offset := (l.PageNum - 1) * l.PageSize
-		if l.SelectedOnly {
+		if l.SelectionTeamID != "" {
+			if _, err := global.ChannelControllerManager.Get(ctx, l.SelectionTeamID); err != nil {
+				return err
+			}
+		}
+		if l.SelectedOnly && l.SelectionTeamID != "" {
+			projects, err = store.ListTeamSelected(ctx, l.SelectionTeamID, l.Search, ids, l.PageSize, offset)
+		} else if l.SelectedOnly {
 			projects, err = store.ListSelected(ctx, l.SelectionWakerID, l.Search, ids, l.PageSize, offset)
 		} else {
 			projects, err = store.List(ctx, l.Search, ids, l.PageSize, offset)
@@ -105,11 +116,21 @@ func (l *ListProjects) Output(ctx *gin.Context) (interface{}, error) {
 		}
 		if l.SelectedOnly {
 			selectedIDs = pageIDs
+			if l.SelectionTeamID != "" {
+				total, err = store.CountTeamSelected(ctx, l.SelectionTeamID, l.Search, ids)
+				return err
+			}
 			total, err = store.CountSelected(ctx, l.SelectionWakerID, l.Search, ids)
 			return err
 		}
 		if l.SelectionWakerID != "" {
 			selectedIDs, err = store.SelectedIDs(ctx, l.SelectionWakerID, pageIDs)
+			if err != nil {
+				return err
+			}
+		}
+		if l.SelectionTeamID != "" {
+			selectedIDs, err = store.TeamSelectedIDs(ctx, l.SelectionTeamID, pageIDs)
 			if err != nil {
 				return err
 			}
@@ -123,7 +144,7 @@ func (l *ListProjects) Output(ctx *gin.Context) (interface{}, error) {
 	resources := make([]ProjectResource, 0, len(projects))
 	for _, project := range projects {
 		resource := projectResource(project, directories[project.ID])
-		if l.SelectionWakerID != "" {
+		if l.SelectionWakerID != "" || l.SelectionTeamID != "" {
 			selected := slices.Contains(selectedIDs, project.ID)
 			resource.Selected = &selected
 		}

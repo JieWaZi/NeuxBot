@@ -57,7 +57,7 @@ type Binding struct {
 	// Operation is the unique operation identity in the static catalog.
 	Operation string
 	// Attempt observes a command addressed to this execution, including rejected input.
-	Attempt func()
+	Attempt func(Request)
 	// Call executes the domain operation only after grant and parameter validation.
 	Call func(context.Context, Request) (Result, error)
 	// Receipt queries the original scoped request in its authoritative store; reads may omit it.
@@ -570,7 +570,7 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			return
 		}
 		if ok && binding.Attempt != nil {
-			binding.Attempt()
+			binding.Attempt(input)
 		}
 		if err := current.validate(ctx); err != nil {
 			writeFailure(w, "", err)

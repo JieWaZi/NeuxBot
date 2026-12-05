@@ -29,6 +29,7 @@ import {
 } from "@/shared/platform";
 import type { WorkspaceFile } from "@/shared/workspace/types";
 import { useWorkbench } from "../workbench/workbench-store";
+import { workbenchPaneWithTab } from "../workbench/workbench-model";
 import { workbenchDocumentBuffers } from "../workbench/document-buffers";
 import type { WorkbenchFileWorkspaceProps } from "../workbench/file/workbench-file-workspace";
 
@@ -75,16 +76,19 @@ export function useChatWorkspaceBindings({
     workspacePanelOpen &&
     workbench.tabs.some(
       (tab) =>
-        tab.kind === "files" && (tab.fileSource ?? fileSource) === "chat",
+        tab.kind === "files" &&
+        (tab.fileSource ?? fileSource) === "chat" &&
+        workbenchPaneWithTab(workbench.layout, tab.id)?.activeTabId === tab.id,
     ),
   );
   const chatFilesQuery = useQuery({
     queryKey: ["chat-workspace-files", activeChatId, workspaceDirectory],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       if (!activeChatId) throw new Error(i18n.t("common:errors.chatNotReady"));
-      return listChatWorkspaceFiles(activeChatId, workspaceDirectory);
+      return listChatWorkspaceFiles(activeChatId, workspaceDirectory, signal);
     },
     enabled: shouldLoadGeneratedFiles,
+    subscribed: shouldLoadGeneratedFiles,
   });
   const workspaceEvents = useWorkspaceQueryEvents(
     activeChatId,

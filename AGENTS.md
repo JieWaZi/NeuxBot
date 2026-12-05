@@ -9,6 +9,7 @@ Avoid unnecessary secondary labels and descriptions.Let the layout do the explai
 - 前端修改阅读 [前端约定](docs/development/frontend-cn.md)；页面、组件、样式或交互修改还必须完整阅读 [UI 标准](docs/development/ui-cn.md)。
 - 插件、技能、连接器的目录、详情或添加页，以及工作流资源目录修改，还须完整阅读[资源 UI 标准](docs/development/resource-ui-cn.md)；固定源端角色规范与当前实现差异分别核对。
 - 跨端协议、OpenAPI 和桌面生命周期修改同时阅读前后端约定及 [桌面边界](docs/architecture/desktop-lifecycle-cn.md)。
+- 主会话发言、独立派工、伙伴委派、工单回件、头像与来源跳转的修改，先阅读[主会话与工单的职责边界](docs/architecture/chat-and-execution-cn.md#主会话与工单的职责边界)和[本轮模型发言指引](docs/development/model-input-cn.md#主会话发言)。
 - 通知、实时状态、事件订阅和轮询修改阅读 [通知与工作看板](docs/architecture/notifications-and-work-board-cn.md)。
 - 文档编写遵守 [文档约定](docs/development/documentation-cn.md)。
 
@@ -29,5 +30,6 @@ Avoid unnecessary secondary labels and descriptions.Let the layout do the explai
 
 - 默认只验证本次修改点及直接受影响的行为，选择对应测试文件、用例或 Go 包；修复问题不例行运行全量测试。
 - 前端按修改范围运行定向测试、类型、样式或格式检查；协议变化时校验生成契约。后端先对修改文件运行 `gofmt -w`，再定向运行相关包的检查与测试。
+- 主会话协作改动按[链路验收](docs/architecture/chat-and-execution-cn.md#主会话协作链路验收)验证受影响的拓扑，沿同一条交办核对接纳、授权、回件、时间线和来源跳转。
 - 只有用户明确要求时才运行 `pnpm check`、`pnpm --dir desktop check`、全量前端测试或 `go test ./...` 等全量验证。
 - 静态和自动化检查不能替代真实平台、模型与视觉验收；无法运行时说明原因与剩余边界。

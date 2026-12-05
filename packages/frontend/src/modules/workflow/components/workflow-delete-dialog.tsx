@@ -65,7 +65,7 @@ export function WorkflowDeleteDialog({
           </Button>
           <Button
             variant="danger"
-            disabled={remove.isPending}
+            loading={remove.isPending}
             onClick={() => void confirmDelete()}
           >
             {t("deleteWorkflow")}

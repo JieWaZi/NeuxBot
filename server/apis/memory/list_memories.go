@@ -44,6 +44,10 @@ func (l *ListMemories) Path() string { return "/wakers/:wakerId/memories" }
 
 // Validate 校验筛选与分页。
 func (l *ListMemories) Validate(*gin.Context) error {
+	return l.validate()
+}
+
+func (l *ListMemories) validate() error {
 	if l.PageNum < 0 || l.PageSize < 0 || l.PageSize > constants.MemoryManagementMaxPageSize {
 		return ginx.WithStack(status_error.BadRequest)
 	}
@@ -67,10 +71,14 @@ func (l *ListMemories) Output(ctx *gin.Context) (interface{}, error) {
 	if _, err := partnerMemoryContext(ctx, l.WakerID); err != nil {
 		return nil, ginx.WithStack(err)
 	}
-	filter := internalmemory.ListFilter{PartnerID: l.WakerID, Core: l.Core, Query: l.Query, UpdatedAtStart: l.UpdatedAtStart, UpdatedAtEnd: l.UpdatedAtEnd, Limit: l.PageSize, Offset: (l.PageNum - 1) * l.PageSize}
+	return l.list(ctx, l.WakerID)
+}
+
+func (l *ListMemories) list(ctx *gin.Context, owner string) (ListMemoriesResponse, error) {
+	filter := internalmemory.ListFilter{PartnerID: owner, Core: l.Core, Query: l.Query, UpdatedAtStart: l.UpdatedAtStart, UpdatedAtEnd: l.UpdatedAtEnd, Limit: l.PageSize, Offset: (l.PageNum - 1) * l.PageSize}
 	page, err := global.MemoryService.ListMemories(ctx, filter)
 	if err != nil {
-		return nil, ginx.WithStack(err)
+		return ListMemoriesResponse{}, ginx.WithStack(err)
 	}
 	resources := make([]MemoryResource, 0, len(page.Items))
 	for _, item := range page.Items {

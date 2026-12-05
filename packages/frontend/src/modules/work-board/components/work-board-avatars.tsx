@@ -11,6 +11,10 @@ import {
   encodeCompanionAppearance,
   type CompanionAppearance,
 } from "@/shared/companion/appearance";
+import {
+  prefersReducedMotion,
+  subscribeReducedMotion,
+} from "@/shared/hooks/use-reduced-motion-preference";
 import { cn } from "@/shared/lib/cn";
 import { Avatar } from "@/shared/ui/avatar";
 import type { dropWorkBoardAvatars } from "./work-board-avatar-physics";
@@ -115,13 +119,15 @@ export function WorkBoardAvatars({ active }: { active: boolean }) {
   useLayoutEffect(() => {
     const element = slot.current;
     if (!element || !active) return;
-    const measure = () => setHasRoom(element.clientWidth > 0);
-    measure();
     if (typeof ResizeObserver === "undefined") {
+      const measure = () => setHasRoom(element.clientWidth > 0);
+      measure();
       window.addEventListener("resize", measure);
       return () => window.removeEventListener("resize", measure);
     }
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setHasRoom(Math.round(entry.contentRect.width) > 0);
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, [active]);
@@ -144,25 +150,39 @@ function WorkBoardAvatarPile() {
   useEffect(() => {
     const element = stage.current;
     if (!element) return;
-    const reducedMotion = window.matchMedia?.(
-      "(prefers-reduced-motion: reduce)",
-    );
     let disposed = false;
     let visible = !("IntersectionObserver" in window);
+    let hasVisibleBounds = false;
     let preparing = false;
     let played = false;
     let stop: (() => void) | undefined;
-    let width = element.clientWidth;
-    let height = element.clientHeight;
+    const observesSize = typeof ResizeObserver !== "undefined";
+    let size: { width: number; height: number } | undefined;
+
+    function stopAnimation() {
+      stop?.();
+      stop = undefined;
+    }
+
+    function updateSize(width: number, height: number) {
+      if (size?.width === width && size.height === height) return false;
+      // 首次有效尺寸为已按视区结果启动的动画建立后续缩放基准。
+      if (size || !width || !height) stopAnimation();
+      size = { width, height };
+      return true;
+    }
 
     function sync() {
       if (!element || disposed) return;
-      if (reducedMotion?.matches || document.hidden || !visible) {
-        stop?.();
-        stop = undefined;
+      if (document.hidden || !visible || prefersReducedMotion()) {
+        stopAnimation();
         return;
       }
-      if (stop || preparing || !element.clientWidth) return;
+      if (!observesSize) updateSize(element.clientWidth, element.clientHeight);
+      const hasSize = size
+        ? size.width > 0 && size.height > 0
+        : hasVisibleBounds;
+      if (stop || preparing || !hasSize) return;
       if (attachPhysics) {
         stop = attachPhysics(element, !played);
         if (stop) {
@@ -180,39 +200,42 @@ function WorkBoardAvatarPile() {
       });
     }
     // 直接打开看板时，在等待视区观察结果的同时准备物理模块。
-    if (!reducedMotion?.matches) void prepareWorkBoardAvatarPhysics();
+    if (!prefersReducedMotion() && !document.hidden)
+      void prepareWorkBoardAvatarPhysics();
     const observer =
       "IntersectionObserver" in window
         ? new IntersectionObserver(([entry]) => {
             visible = Boolean(entry?.isIntersecting);
+            hasVisibleBounds = Boolean(
+              entry?.isIntersecting &&
+              Math.round(entry.boundingClientRect.width) > 0 &&
+              Math.round(entry.boundingClientRect.height) > 0,
+            );
             sync();
           })
         : undefined;
     observer?.observe(element);
-    const resizeObserver =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(() => {
-            const nextWidth = element.clientWidth;
-            const nextHeight = element.clientHeight;
-            if (width === nextWidth && height === nextHeight) return;
-            width = nextWidth;
-            height = nextHeight;
-            stop?.();
-            stop = undefined;
-            sync();
-          });
+    const resizeObserver = observesSize
+      ? new ResizeObserver(([entry]) => {
+          if (!entry || disposed) return;
+          const { width, height } = entry.contentRect;
+          // 物理舞台使用整数 CSS 像素，亚像素变化无需重启。
+          if (updateSize(Math.round(width), Math.round(height))) sync();
+        })
+      : undefined;
     resizeObserver?.observe(element);
+    if (!resizeObserver) window.addEventListener("resize", sync);
     document.addEventListener("visibilitychange", sync);
-    reducedMotion?.addEventListener("change", sync);
+    const unsubscribe = subscribeReducedMotion(sync);
     sync();
     return () => {
       disposed = true;
-      stop?.();
+      stopAnimation();
       observer?.disconnect();
       resizeObserver?.disconnect();
+      if (!resizeObserver) window.removeEventListener("resize", sync);
       document.removeEventListener("visibilitychange", sync);
-      reducedMotion?.removeEventListener("change", sync);
+      unsubscribe();
     };
   }, []);
 

@@ -55,3 +55,45 @@
 .shell-header-tab[data-fixed]:has(+ .shell-header-tab) {
   margin-inline-end: var(--spacing);
 }
+
+.shell-header-tab-track:has(.shell-header-tab[data-collapsible])
+  > .shell-header-tab-list {
+  transition: margin-inline-start var(--duration-standard) var(--ease-ui);
+}
+.shell-header-tab[data-fixed][data-collapsible] {
+  transition:
+    width var(--duration-standard) var(--ease-ui),
+    min-width var(--duration-standard) var(--ease-ui),
+    margin-inline-end var(--duration-standard) var(--ease-ui),
+    opacity var(--duration-quick) var(--ease-ui),
+    color var(--duration-quick) var(--ease-ui);
+}
+.shell-header-tab[data-fixed][data-collapsible] .shell-header-tab-select {
+  transition: translate var(--duration-standard) var(--ease-ui);
+}
+.shell-header-tab[data-fixed][data-icon-only][data-collapsed] {
+  width: 0;
+  min-width: 0;
+  margin-inline-end: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.shell-header-tab[data-fixed][data-collapsed] .shell-header-tab-select {
+  translate: calc(-2 * var(--spacing));
+}
+/* 收起后回收首列遗留的页签间距。 */
+.shell-header-tab-track:has(.shell-header-tab[data-fixed][data-collapsed]) {
+  scroll-padding-inline-start: calc(2 * var(--spacing));
+}
+.shell-header-tab-track:has(.shell-header-tab[data-fixed][data-collapsed])
+  > .shell-header-tab-list {
+  margin-inline-start: calc(-1 * var(--spacing));
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell-header-tab-track:has(.shell-header-tab[data-collapsible])
+    > .shell-header-tab-list,
+  .shell-header-tab[data-fixed][data-collapsible],
+  .shell-header-tab[data-fixed][data-collapsible] .shell-header-tab-select {
+    transition: none;
+  }
+}

@@ -1,22 +1,12 @@
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-  type InfiniteData,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import {
-  chatListInfiniteOptions,
-  chatListKey,
-  getChatOptions,
-} from "../api/chat-queries";
+import { chatListInfiniteOptions, getChatOptions } from "../api/chat-queries";
 import { resolveChatRecentTarget } from "../model/resolve-chat-recent-target";
 import { ChatPageContent } from "./chat-page";
 import { listWakersOptions } from "@/modules/waker";
-import type { ListChatsResponse } from "@/shared/api/generated/types.gen";
 import {
   clearChatLastActiveIfMatches,
   chatHref,
@@ -41,43 +31,47 @@ export function ChatEntryPage({
   const [searchParams] = useSearchParams();
   const requestedWakerId = searchParams.get("wakerId")?.trim() ?? "";
   const resolveRecent = !chatId && !searchParams.get("draftId");
+  const entryActive = sceneActive && routeCurrent;
   useLayoutEffect(() => {
-    if (!requestedWakerId) return;
+    if (!entryActive || !requestedWakerId) return;
     writeChatLastWakerId(requestedWakerId);
-  }, [requestedWakerId]);
+  }, [entryActive, requestedWakerId]);
   const { t } = useTranslation("chat");
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const wakersOptions = listWakersOptions({
     query: { pageNum: 1, pageSize: 100 },
   });
-  const wakersQuery = useQuery({ ...wakersOptions, enabled: resolveRecent });
-  const cachedWakers = queryClient.getQueryData(wakersOptions.queryKey);
-  const wakers = wakersQuery.data?.resources ?? cachedWakers?.resources ?? [];
-  const lastWakerId = readChatLastWakerId();
-  const lastActive = readChatLastActive();
+  const wakersQuery = useQuery({
+    ...wakersOptions,
+    enabled: entryActive && resolveRecent,
+    subscribed: entryActive && !chatId,
+  });
+  const wakers = chatId ? [] : (wakersQuery.data?.resources ?? []);
+  const lastWakerId = chatId ? undefined : readChatLastWakerId();
+  const lastActive = resolveRecent ? readChatLastActive() : undefined;
   const requestedWakerReady = Boolean(requestedWakerId);
-  const wakerId =
-    resolveChatRecentTarget({
-      requestedWakerId,
-      lastWakerId,
-      wakers,
-    }).wakerId || "";
+  const wakerId = chatId
+    ? ""
+    : resolveChatRecentTarget({
+        requestedWakerId,
+        lastWakerId,
+        wakers,
+      }).wakerId;
   const listOptions = chatListInfiniteOptions(wakerId || "pending");
-  const cachedList = queryClient.getQueryData<InfiniteData<ListChatsResponse>>(
-    chatListKey(wakerId || "pending"),
-  );
   const preferredChatId =
     resolveRecent && wakerId && lastActive?.wakerId === wakerId
       ? lastActive.chatId
       : undefined;
+  const readPreferred =
+    entryActive &&
+    Boolean(preferredChatId) &&
+    (requestedWakerReady || wakersQuery.isSuccess);
   const lastActiveQuery = useQuery({
     ...getChatOptions({
       path: { chatId: preferredChatId ?? "pending" },
     }),
-    enabled:
-      Boolean(preferredChatId) &&
-      (requestedWakerReady || wakersQuery.isSuccess),
+    enabled: readPreferred,
+    subscribed: readPreferred,
   });
   const lastActiveChat = lastActiveQuery.data?.chat;
   const verifiedChat =
@@ -95,35 +89,44 @@ export function ChatEntryPage({
         lastActiveQuery.fetchStatus === "idle")),
   );
   useLayoutEffect(() => {
-    if (preferredUnavailable && preferredChatId)
+    if (entryActive && preferredUnavailable && preferredChatId)
       clearChatLastActiveIfMatches(preferredChatId);
-  }, [preferredChatId, preferredUnavailable]);
+  }, [entryActive, preferredChatId, preferredUnavailable]);
 
+  const readHistory =
+    entryActive &&
+    resolveRecent &&
+    Boolean(wakerId) &&
+    (requestedWakerReady || wakersQuery.isSuccess);
   const chatsQuery = useInfiniteQuery({
     ...listOptions,
-    enabled:
-      resolveRecent &&
-      Boolean(wakerId) &&
-      (requestedWakerReady || wakersQuery.isSuccess),
+    enabled: readHistory,
+    subscribed: readHistory,
   });
   const waitingForPreferred = Boolean(
     preferredChatId && !verifiedChat && !preferredUnavailable,
   );
   const rejectedChatId = preferredUnavailable ? preferredChatId : undefined;
-  const latestChat = waitingForPreferred
-    ? undefined
-    : (chatsQuery.data ?? cachedList)?.pages
-        .flatMap((page) => page.resources ?? [])
-        .find((chat) => chat.id && chat.id !== rejectedChatId);
-  const resolvedTarget = resolveChatRecentTarget({
-    requestedWakerId,
-    lastWakerId,
-    lastActive: verifiedChat,
-    wakers,
-    latestChat,
-  });
+  let latestChat;
+  if (resolveRecent && !waitingForPreferred && !verifiedChat) {
+    for (const page of chatsQuery.data?.pages ?? []) {
+      latestChat = page.resources?.find(
+        (chat) => chat.id && chat.id !== rejectedChatId,
+      );
+      if (latestChat) break;
+    }
+  }
+  const resolvedTarget = resolveRecent
+    ? resolveChatRecentTarget({
+        requestedWakerId,
+        lastWakerId,
+        lastActive: verifiedChat,
+        wakers,
+        latestChat,
+      })
+    : undefined;
   const resolvedChatHref =
-    resolveRecent && resolvedTarget.kind === "chat"
+    resolvedTarget?.kind === "chat"
       ? chatHref(resolvedTarget.chatId, resolvedTarget.wakerId)
       : "";
 
@@ -143,7 +146,7 @@ export function ChatEntryPage({
       />
     );
 
-  if (resolvedTarget.kind === "chat") {
+  if (resolvedTarget?.kind === "chat") {
     return (
       <ChatPageContent
         chatId={resolvedTarget.chatId}

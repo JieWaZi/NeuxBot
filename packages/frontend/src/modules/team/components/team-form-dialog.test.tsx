@@ -38,8 +38,10 @@ afterAll(() => {
 
 const fixtures = vi.hoisted(() => ({
   update: vi.fn(),
+  updateSettings: vi.fn(),
   runtimesError: false,
   wakersError: false,
+  memberReads: vi.fn<(search: string) => void>(),
   wakers: [
     { id: "waker-1", name: "伙伴一", roleName: "开发" },
     { id: "waker-2", name: "伙伴二", roleName: "测试" },
@@ -48,6 +50,10 @@ const fixtures = vi.hoisted(() => ({
 }));
 
 vi.mock("@/shared/api/generated/@tanstack/react-query.gen", () => ({
+  updateChannelSettingsMutation: () => ({
+    mutationFn: fixtures.updateSettings,
+  }),
+  listAiAccountsQueryKey: () => ["ai-accounts"],
   listAiAccountsOptions: () => ({
     queryKey: ["ai-accounts"],
     queryFn: async () => ({
@@ -137,6 +143,7 @@ vi.mock("../api/channel-queries", () => ({
     queryKey: ["wakers", query],
     initialPageParam: 1,
     queryFn: async () => {
+      fixtures.memberReads(query);
       if (fixtures.wakersError) throw new Error("wakers unavailable");
       return {
         pageNum: 1,
@@ -169,12 +176,70 @@ function selectMember(name: string) {
   fireEvent.click(screen.getByRole("checkbox", { name: new RegExp(name) }));
 }
 
+it("添加成员只显示成员选择并提交成员配置", async () => {
+  const user = userEvent.setup();
+  fixtures.updateSettings.mockReset().mockResolvedValue({});
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <TeamFormDialog
+          open
+          membersOnly
+          onOpenChange={vi.fn()}
+          detail={{
+            channel: { id: "team", name: "交付", leadWakerId: "waker-1" },
+            members: fixtures.wakers.slice(0, 2).map((waker) => ({
+              waker,
+              runtimeId: "codex",
+              permissionLevel: "auto",
+            })),
+          }}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole("dialog", { name: "添加成员" })).toBeVisible();
+  expect(screen.queryByLabelText("团队名称")).toBeNull();
+  expect(screen.queryByLabelText("团队说明")).toBeNull();
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  const next = await screen.findByRole("checkbox", { name: /伙伴三/ });
+  expect(screen.queryByRole("checkbox", { name: /伙伴一|伙伴二/ })).toBeNull();
+  await waitFor(() => expect(next).toBeEnabled());
+  await user.click(next);
+  expect(
+    screen.queryByRole("button", { name: /团队负责人|移除伙伴/ }),
+  ).toBeNull();
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(fixtures.updateSettings).toHaveBeenCalledOnce());
+  const request = fixtures.updateSettings.mock.calls[0]?.[0];
+  expect(request).not.toHaveProperty("body.identity");
+  expect(request).toHaveProperty("body.membership.leadWakerId", "waker-1");
+  expect(request).toHaveProperty(
+    "body.membership.members.2.wakerId",
+    "waker-3",
+  );
+});
+
 beforeEach(() => {
   fixtures.runtimesError = false;
   fixtures.wakersError = false;
+  fixtures.memberReads.mockClear();
 });
 
 describe("TeamFormDialog", () => {
+  it("团队成员搜索一次提交连续输入的关键词", async () => {
+    renderDialog();
+    await screen.findByText("伙伴一");
+    fixtures.memberReads.mockClear();
+    const search = screen.getByRole("searchbox", { name: "搜索伙伴" });
+    for (const value of ["伙", "伙伴", "伙伴三"])
+      fireEvent.change(search, { target: { value } });
+    expect(fixtures.memberReads).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(fixtures.memberReads).toHaveBeenCalledExactlyOnceWith("伙伴三"),
+    );
+  });
+
   it("第一个选中的伙伴默认成为负责人，之后仍可手动切换", async () => {
     renderDialog();
 

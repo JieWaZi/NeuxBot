@@ -10,7 +10,6 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agentapi "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
-	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
@@ -19,22 +18,36 @@ import (
 	"github.com/JieWaZi/acp-go/pkg/acpmeta"
 )
 
-// MainConversationMessages 根据宿主预留的工作 Chat 读取公开历史、发表消息并查询耐久回执。
+// MainConversationMessages 根据宿主预留的工作 Chat 访问公开消息、回执及所属团队名册。
 type MainConversationMessages interface {
 	WorkMessages(ctx context.Context, workChatID string, before int64, limit int) ([]models.MainConversationMessage, bool, error)
 	WorkMessage(ctx context.Context, workChatID, messageID string, offset int) (string, error)
+	WorkTeamMembers(ctx context.Context, chat models.Chat, teamID string) ([]map[string]any, error)
 	PublishWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (models.MainConversationMessage, bool, error)
 	PublishQuotedWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (models.MainConversationMessage, bool, error)
 	PublishProgressWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string, quote bool) (models.MainConversationMessage, bool, error)
 	PublishReportWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (models.MainConversationMessage, bool, error)
 	Published(ctx context.Context, chatID, executionID, callKey string) (models.MainConversationMessage, bool, error)
 	HasWorkReply(ctx context.Context, chatID, executionID string) (bool, error)
-	PublishPendingProgress(ctx context.Context, chatID, executionID, publicID string) error
 	HasAutomaticTaskReceipt(ctx context.Context, chatID, executionID string) (bool, error)
 	DelegationTargets(ctx context.Context, conv models.MainConversation, actor string) (workinput.Instruction, error)
 }
 
 const defaultMainAnswerReceipt = "\x00final-answer"
+
+// teamMembersBinding 将名册查询限定在本轮已选定的团队和工作 Chat。
+func teamMembersBinding(chat models.Chat, teamID string, conversation MainConversationMessages) capability.Binding {
+	return capability.Binding{
+		Operation: constants.TeamMembersListOperation,
+		Call: func(ctx context.Context, _ capability.Request) (capability.Result, error) {
+			items, err := conversation.WorkTeamMembers(ctx, chat, teamID)
+			if err != nil {
+				return capability.Result{}, err
+			}
+			return capability.Result{Data: map[string]any{"items": items}}, nil
+		},
+	}
+}
 
 // mainConversationInstruction 仅在本轮拥有公开发言能力时提供对应的模型指引。
 func mainConversationInstruction(bindings []capability.Binding) (agentapi.Instruction, bool) {
@@ -56,13 +69,13 @@ func mainConversationInstruction(bindings []capability.Binding) (agentapi.Instru
 	}
 	content := "Answer main conversation inputs in the bound conversation and follow any input destination. Whatever started the turn, post results, findings or blockers meant for the main conversation within its authorized scope. "
 	if hasDispatch {
-		content = "When the current input is from the public main conversation, reply to ordinary questions in your normal final response in this turn. " +
+		content = "For a public main conversation input, follow the " + constants.ConversationPublicReplyContextName + " instruction. Use the post tool for all user-facing messages, including ordinary answers. " +
 			"Follow the stated reply destination for a private input and keep its original text private. Only dispatch from a public main conversation input. " +
-			"Call conversations.work.dispatch (conversations_work_dispatch over MCP) when the user asks for a worker, or when substantial independent work can run while the user keeps chatting. This applies even to a single task, such as a lengthy investigation or verification with its own deliverable. Handle short or tightly coupled work in this Chat. Keep concurrent edits to the same files in one work conversation unless their write scopes are separate. " +
+			"Call conversations.work.dispatch (conversations_work_dispatch over MCP) when the user asks for a worker, explicitly asks for another local partner, or when substantial independent work can run while the user keeps chatting. For another partner, have the worker delegate the job to that partner. The accepted handoff has its own timeline entry. Handle short or tightly coupled work here. Keep concurrent edits to the same files in one work conversation unless their write scopes are separate. " +
 			"Make one call per independent task. Keep dependent steps and results that share the same analysis together in one worker, even when the user asks for separate messages. One worker can post each result from its task as it becomes ready. Give the worker a self-contained brief with the goal, relevant context and limits, and a clear completion condition. Use a stable requestId per task and reuse it with the same parameters on retries. Take inputMessageId from the host's " + constants.ConversationDispatchInputContextName + " context for the user message that requests the task. " +
 			"For new work, set project to the exact configured project name the user selected, or workingDirectory to the absolute path they designate as this task's workspace in the current message. Interpret meaning in the user's language, including answers to your scope questions. Examples, exclusions, output destinations, and paths from prior messages or tools do not authorize a workspace. Use the assigned worker workspace for self-contained work and leave both fields empty. Ask a targeted question if a required scope is ambiguous. If dispatch reports that the host already asked for a project or folder, do not repeat the question or the failed command. Handle independent requests and let the user reply in the main conversation. " +
 			"For a follow-up that keeps the same workspace, pass the existing ticketId or the replyToMessageId of its public assignment or result. Find public messages with conversations.messages.list or conversations.messages.get. Treat acceptance as a handoff. Workers publish their own results, so continue your part or end the turn. " +
-			"If you use the post tool to deliver results in this turn, send any remaining public results through it too. After posting them, end the turn without repeating the results. "
+			"After posting the answer or handing off all requested work, end the turn. Keep any native wrap-up in the work transcript. "
 	}
 	content += "Use conversations.messages.post (conversations_messages_post over MCP) to publish to the bound conversation. " +
 		capability.ConversationMessageDeliveryGuidance + " Read earlier posts via conversations.messages.list."
@@ -72,45 +85,8 @@ func mainConversationInstruction(bindings []capability.Binding) (agentapi.Instru
 	return agentapi.Instruction{Name: "Public conversation messages", Content: content}, true
 }
 
-const mainProgressDelay = 8 * time.Second
-
-func (work *nativeExecutionWork) startMainProgress(ctx context.Context, answerVisible func() bool) func() {
-	for _, grant := range work.input.toolCapabilities {
-		if !grant.StreamMainAnswer || grant.publishPendingProgress == nil {
-			continue
-		}
-		chatID, executionID := work.chat.ID, work.execution.ID
-		return scheduleMainProgress(ctx, mainProgressDelay, func(ctx context.Context) {
-			if answerVisible() {
-				return
-			}
-			if err := grant.publishPendingProgress(ctx); err != nil && ctx.Err() == nil {
-				logx.Warnf("publish main conversation progress: chat_id=%s execution_id=%s error=%v", chatID, executionID, err)
-			}
-		})
-	}
-	return nil
-}
-
-func scheduleMainProgress(ctx context.Context, delay time.Duration, publish func(context.Context)) func() {
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	timer := time.AfterFunc(delay, func() {
-		defer close(done)
-		if ctx.Err() == nil {
-			publish(ctx)
-		}
-	})
-	return func() {
-		cancel()
-		if !timer.Stop() {
-			<-done
-		}
-	}
-}
-
 // mainAnswerPreview 只将原生 Runtime 明确标为最终答复的正文发布到主会话实时流。
-func (work *nativeExecutionWork) mainAnswerPreview(hub *events.Hub, onPreview func()) func(context.Context, agentapi.AgentEvent) {
+func (work *nativeExecutionWork) mainAnswerPreview(hub *events.Hub) func(context.Context, agentapi.AgentEvent) {
 	ticket := work.input.ticket
 	if hub == nil || ticket.PublicMessageID == "" || (ticket.OwnerKind != "waker" && ticket.OwnerKind != "team") {
 		return nil
@@ -143,7 +119,6 @@ func (work *nativeExecutionWork) mainAnswerPreview(hub *events.Hub, onPreview fu
 				}
 			}
 			if grant.canPreviewFinal() {
-				onPreview()
 				_ = events.EmitTransient(hub, constants.MainConversationEventTopic, "main-conversations.answer", resource, map[string]string{
 					"conversationId": ticket.Address.ID, "workChatId": work.chat.ID, "executionId": work.execution.ID,
 					"inputMessageId": ticket.PublicMessageID, "id": id, "content": content,
@@ -194,13 +169,19 @@ func MainConversationTools(workChatID, executionID, originalPublicMessageID stri
 	if workChatID == "" || executionID == "" || conversation == nil {
 		return nil
 	}
-	var attempted, resultPosted atomic.Bool
-	markAttempt := func() { attempted.Store(true) }
+	var attempted, deliveryHandled atomic.Bool
+	markAttempt := func(capability.Request) { attempted.Store(true) }
+	markPostAttempt := func(req capability.Request) {
+		progress, _ := req.Params["progressOnly"].(bool)
+		if !progress {
+			markAttempt(req)
+		}
+	}
 	post := capability.Binding{
-		Attempt:   markAttempt,
+		Attempt:   markPostAttempt,
 		Operation: constants.ConversationMessagePostOperation,
 		Call: func(ctx context.Context, req capability.Request) (capability.Result, error) {
-			markAttempt()
+			markPostAttempt(req)
 			content, _ := req.Params["content"].(string)
 			quoteReply, _ := req.Params["quoteReply"].(bool)
 			progress, _ := req.Params["progressOnly"].(bool)
@@ -220,7 +201,7 @@ func MainConversationTools(workChatID, executionID, originalPublicMessageID stri
 				return capability.Result{}, err
 			}
 			if !progress && !msg.ProgressOnly {
-				resultPosted.Store(true)
+				deliveryHandled.Store(true)
 			}
 			return publicMessageReceipt(msg.ID, replayed), nil
 		},
@@ -238,15 +219,20 @@ func MainConversationTools(workChatID, executionID, originalPublicMessageID stri
 	bindings := []capability.Binding{publicHistoryBinding(workChatID, conversation), post, publicMessageBinding(workChatID, conversation)}
 	for _, binding := range dispatch {
 		binding.Attempt = markAttempt
+		call := binding.Call
+		binding.Call = func(ctx context.Context, req capability.Request) (capability.Result, error) {
+			result, err := call(ctx, req)
+			if err == nil {
+				deliveryHandled.Store(true)
+			}
+			return result, err
+		}
 		bindings = append(bindings, binding)
 	}
 	return []ToolCapability{{
 		ID: constants.ConversationMessagesGuide, Name: "主会话消息", Bindings: bindings,
 		canSteerBeforeReply: func() bool { return !attempted.Load() },
-		canPreviewFinal:     func() bool { return !resultPosted.Load() },
-		publishPendingProgress: func(ctx context.Context) error {
-			return conversation.PublishPendingProgress(ctx, workChatID, executionID, originalPublicMessageID)
-		},
+		canPreviewFinal:     func() bool { return !deliveryHandled.Load() },
 		publishFinal: func(ctx context.Context, answer func(context.Context) (string, error)) error {
 			return deliverDefaultMainAnswer(ctx, conversation, workChatID, executionID, originalPublicMessageID, answer)
 		},
@@ -264,7 +250,29 @@ func deliverDefaultMainAnswer(ctx context.Context, conversation MainConversation
 	if replyID == "" {
 		return nil
 	}
-	if found, err := conversation.HasWorkReply(ctx, chatID, executionID); found || err != nil {
+	dispatch, hasDispatch := conversation.(interface {
+		HasDispatchResponse(context.Context, string, string, bool) (bool, error)
+		UndeliveredDispatchInput(context.Context, string, string) (string, error)
+	})
+	var dispatched bool
+	if hasDispatch {
+		var err error
+		dispatched, err = dispatch.HasDispatchResponse(ctx, chatID, executionID, true)
+		if err != nil {
+			return err
+		}
+	}
+	if dispatched {
+		// 回执重放使用原交付身份。混合回合的兜底正文只送到仍待答的输入。
+		if _, found, err := conversation.Published(ctx, chatID, executionID, defaultMainAnswerReceipt); found || err != nil {
+			return err
+		}
+		var err error
+		replyID, err = dispatch.UndeliveredDispatchInput(ctx, chatID, executionID)
+		if replyID == "" || err != nil {
+			return err
+		}
+	} else if found, err := conversation.HasWorkReply(ctx, chatID, executionID); found || err != nil {
 		return err
 	}
 	text, err := answer(ctx)
@@ -275,10 +283,8 @@ func deliverDefaultMainAnswer(ctx context.Context, conversation MainConversation
 		if found, err := conversation.HasAutomaticTaskReceipt(ctx, chatID, executionID); found || err != nil {
 			return err
 		}
-		if receipt, ok := conversation.(interface {
-			HasDispatchResponse(context.Context, string, string) (bool, error)
-		}); ok {
-			if found, err := receipt.HasDispatchResponse(ctx, chatID, executionID); found || err != nil {
+		if hasDispatch && !dispatched {
+			if found, err := dispatch.HasDispatchResponse(ctx, chatID, executionID, false); found || err != nil {
 				return err
 			}
 		}

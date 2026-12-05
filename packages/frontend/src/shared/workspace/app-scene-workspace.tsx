@@ -37,6 +37,8 @@ export type AppSceneWorkspace = {
 };
 
 const AppSceneWorkspaceContext = createContext<AppSceneWorkspace | null>(null);
+const SceneActiveContext = createContext(true);
+const SceneMountKeyContext = createContext<string | undefined>(undefined);
 
 export function AppSceneWorkspaceContextProvider({
   children,
@@ -45,9 +47,24 @@ export function AppSceneWorkspaceContextProvider({
   children: ReactNode;
   value: AppSceneWorkspace;
 }) {
+  const selected = value.snapshot.tabs.find(
+    (tab) => tab.id === value.snapshot.activeTabId,
+  );
+  const route = value.snapshot.tabs.find(
+    (tab) => tab.id === value.routeSceneId,
+  );
   return (
     <AppSceneWorkspaceContext.Provider value={value}>
-      {children}
+      <SceneActiveContext.Provider
+        value={
+          value.snapshot.activeTabId === value.routeSceneId ||
+          selected?.ownerTabId === value.routeSceneId
+        }
+      >
+        <SceneMountKeyContext.Provider value={route?.mountKey}>
+          {children}
+        </SceneMountKeyContext.Provider>
+      </SceneActiveContext.Provider>
     </AppSceneWorkspaceContext.Provider>
   );
 }
@@ -66,37 +83,29 @@ export function useOptionalAppSceneWorkspace() {
 
 /** 呈现生命周期沿用 Scene 的挂载身份；嵌入入口显式提供所属工作区身份。 */
 export function useScenePresentationKey(explicitKey?: string): string {
-  const workspace = useOptionalAppSceneWorkspace();
+  const mountKey = useContext(SceneMountKeyContext);
   if (explicitKey) return explicitKey;
-  const scene = workspace?.snapshot.tabs.find(
-    (tab) => tab.id === workspace.routeSceneId,
-  );
-  if (!scene?.mountKey) {
+  if (!mountKey) {
     throw new Error(i18n.t("common:errors.chatSceneMissing"));
   }
-  return scene.mountKey;
+  return mountKey;
 }
 
 /** 当前渲染树是否对应用户选中的 Scene Tab。 */
 export function useRouteSceneActive() {
-  const workspace = useOptionalAppSceneWorkspace();
-  if (!workspace) return true;
-  if (workspace.snapshot.activeTabId === workspace.routeSceneId) return true;
-  const active = workspace.snapshot.tabs.find(
-    (tab) => tab.id === workspace.snapshot.activeTabId,
-  );
-  return (
-    active?.id === workspace.routeSceneId ||
-    active?.ownerTabId === workspace.routeSceneId
-  );
+  return useContext(SceneActiveContext);
 }
 
 export function AppSceneRouteScope({
   children,
   routeSceneId,
+  active,
+  mountKey,
 }: {
   children: ReactNode;
   routeSceneId: string;
+  active: boolean;
+  mountKey?: string;
 }) {
   const workspace = useAppSceneWorkspace();
   const value = useMemo(
@@ -106,7 +115,11 @@ export function AppSceneRouteScope({
 
   return (
     <AppSceneWorkspaceContext.Provider value={value}>
-      {children}
+      <SceneActiveContext.Provider value={active}>
+        <SceneMountKeyContext.Provider value={mountKey}>
+          {children}
+        </SceneMountKeyContext.Provider>
+      </SceneActiveContext.Provider>
     </AppSceneWorkspaceContext.Provider>
   );
 }

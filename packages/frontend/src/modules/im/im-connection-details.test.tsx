@@ -22,6 +22,7 @@ import type * as SDK from "@/shared/api/generated/sdk.gen";
 import "@/shared/i18n";
 import { IMConnectionDetails } from "./im-connection-details";
 import { IMConnectionDetailPage } from "./im-connection-detail-page";
+import { imQueryKeys } from "./queries";
 
 const api = vi.hoisted(() => ({
   connections: vi.fn<(options?: unknown) => Promise<{ data: object }>>(),
@@ -39,6 +40,7 @@ const api = vi.hoisted(() => ({
   conversations: vi.fn<(options: unknown) => Promise<{ data: object }>>(
     async () => ({ data: { resources: [] } }),
   ),
+  wakerDirectory: vi.fn(),
   selectConversation: vi.fn<(options: unknown) => Promise<{ data: object }>>(
     async () => ({ data: {} }),
   ),
@@ -74,9 +76,12 @@ vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
     data: { id: "login", status: "wait", qrContent: "https://example.invalid" },
   }),
   cancelImLogin: async () => ({ data: {} }),
-  listWakers: async () => ({
-    data: { resources: [{ id: "waker", name: "日常助理" }], totalSize: 1 },
-  }),
+  listWakers: async () => {
+    api.wakerDirectory();
+    return {
+      data: { resources: [{ id: "waker", name: "日常助理" }], totalSize: 1 },
+    };
+  },
   listChannels: async () => ({
     data: {
       resources: [
@@ -136,6 +141,7 @@ beforeEach(() => {
     },
   });
   api.catalog.mockReset();
+  api.wakerDirectory.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -181,6 +187,42 @@ function show(initialBindingId?: string, page = false) {
   );
   return { onClose, client };
 }
+
+it("更换授权排序复用会话查询，新增授权复用执行者目录", async () => {
+  const binding = (id: string, name: string) => ({
+    id,
+    name,
+    wakerId: "waker",
+    connectionId: "connection",
+    state: "approved",
+  });
+  const first = binding("first", "第一条授权");
+  const second = binding("second", "第二条授权");
+  api.bindings.mockResolvedValue({
+    data: { resources: [first, second], totalSize: 2 },
+  });
+  const { client } = show();
+  await screen.findByRole("heading", { name: second.name });
+  await waitFor(() => expect(api.conversations).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(api.wakerDirectory).toHaveBeenCalledOnce());
+  await act(async () => {
+    client.setQueryData(imQueryKeys.bindings("connection"), [second, first]);
+  });
+  expect(api.conversations).toHaveBeenCalledTimes(2);
+
+  const third = binding("third", "第三条授权");
+  await act(async () => {
+    client.setQueryData(imQueryKeys.bindings("connection"), [
+      second,
+      first,
+      third,
+    ]);
+  });
+  expect(
+    await screen.findByRole("heading", { name: third.name }),
+  ).toBeVisible();
+  expect(api.wakerDirectory).toHaveBeenCalledOnce();
+});
 
 it("详情正文首屏读取内容使用骨架，始终不创建弹窗", async () => {
   api.connections.mockImplementation(() => new Promise(() => {}));

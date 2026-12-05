@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useVisibleScene } from "@/shared/api/chat-reading";
@@ -7,6 +7,7 @@ import { ApiError } from "@/shared/api/errors";
 import type { ListUsageGroupsResponse } from "@/shared/api/generated/types.gen";
 import { listRuntimesOptions } from "@/shared/api/runtime-queries";
 import { useQueryEvents } from "@/shared/api/use-query-events";
+import { StaticAvatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import { DateRangePicker } from "@/shared/ui/date-range-picker";
 import { PageHeader } from "@/shared/ui/page-header";
@@ -30,6 +31,8 @@ import {
   usageFiltersSearch,
   type UsageFilters,
 } from "../model/usage-filters";
+
+const noGroups: NonNullable<ListUsageGroupsResponse["groups"]> = [];
 
 function nextCursor(page: ListUsageGroupsResponse) {
   return page.hasMore ? page.nextCursor : undefined;
@@ -87,7 +90,7 @@ export function UsagePage({
 }: {
   search: URLSearchParams;
   onSearchChange: (search: URLSearchParams) => void;
-  wakerOptions?: readonly { value: string; label: string }[];
+  wakerOptions?: readonly { value: string; label: string; avatar?: string }[];
 }) {
   const { t } = useTranslation("usage");
   const active = useVisibleScene();
@@ -95,9 +98,14 @@ export function UsagePage({
   const runtimes = useQuery({
     ...listRuntimesOptions(),
     enabled: active,
+    subscribed: active,
   });
   const options = usageSummaryOptions(filters);
-  const summary = useQuery({ ...options, enabled: active });
+  const summary = useQuery({
+    ...options,
+    enabled: active,
+    subscribed: active,
+  });
   const { refetch: refreshSummary } = summary;
   const snapshot = summary.data?.snapshot ?? "";
   const scope = JSON.stringify([
@@ -116,12 +124,18 @@ export function UsagePage({
   const previous = published?.scope === scope ? published : undefined;
   const sameGroup = previous?.groupBy === filters.groupBy;
   const dayInReport = filters.groupBy === "day";
+  const dayInPreviousReport = previous?.groupBy === "day";
+  const trackPrevious = Boolean(previous && previous.snapshot !== snapshot);
   const nextHasUsage = Boolean(
     summary.data && summary.data.metrics?.invocations !== 0,
   );
+  const readGroups = active && Boolean(snapshot);
+  const readTrend = readGroups && !dayInReport && nextHasUsage;
+  const readProviders = readGroups && !filters.provider && nextHasUsage;
   const groups = useInfiniteQuery({
     ...usageGroupsOptions(filters, snapshot),
-    enabled: active && Boolean(snapshot),
+    enabled: readGroups,
+    subscribed: readGroups,
     ...groupPagination,
   });
   const retained = useInfiniteQuery({
@@ -130,26 +144,31 @@ export function UsagePage({
       previous?.snapshot ?? "",
     ),
     enabled: false,
+    subscribed: active && trackPrevious,
     ...groupPagination,
   });
   // 候选快照的各区并行读取，不能等明细发布后才让图表和占比重新加载。
   const trend = useInfiniteQuery({
     ...usageGroupsOptions({ ...filters, groupBy: "day" }, snapshot),
     ...groupPagination,
-    enabled: active && !dayInReport && Boolean(snapshot) && nextHasUsage,
+    enabled: readTrend,
+    subscribed: readTrend,
   });
-  const retainedDays = useInfiniteQuery({
+  const previousTrend = useInfiniteQuery({
     ...usageGroupsOptions(
       { ...filters, groupBy: "day" },
       previous?.snapshot ?? "",
     ),
     ...groupPagination,
     enabled: false,
+    subscribed: active && trackPrevious && !dayInPreviousReport,
   });
+  const retainedDays = dayInPreviousReport ? retained : previousTrend;
   const providers = useInfiniteQuery({
     ...usageGroupsOptions({ ...filters, groupBy: "provider" }, snapshot),
     ...groupPagination,
-    enabled: active && !filters.provider && Boolean(snapshot) && nextHasUsage,
+    enabled: readProviders,
+    subscribed: readProviders,
   });
   const retainedProviders = useInfiniteQuery({
     ...usageGroupsOptions(
@@ -158,10 +177,9 @@ export function UsagePage({
     ),
     ...groupPagination,
     enabled: false,
+    subscribed: active && trackPrevious && !filters.provider,
   });
-  const replacing = Boolean(
-    previous && previous.snapshot !== snapshot && retained.data,
-  );
+  const replacing = trackPrevious && Boolean(retained.data);
   const groupsReady = useSnapshotDepth(
     groups,
     replacing && sameGroup ? (retained.data?.pages.length ?? 1) : 1,
@@ -216,6 +234,15 @@ export function UsagePage({
     queryKeys: [options.queryKey],
     active,
   });
+  useQueryEvents({
+    topic: "entities",
+    resource: { kind: "global" },
+    eventTypes: ["entities.changed"],
+    eventFilter: ({ resource }) =>
+      resource.kind === "waker" || resource.kind === "global",
+    queryKeys: [options.queryKey],
+    active: active && filters.groupBy === "waker",
+  });
   const retried = useRef("");
   const snapshotExpired = [
     groups.error,
@@ -249,16 +276,21 @@ export function UsagePage({
   const confirmedEmpty =
     displaySummary?.metrics?.invocations === 0 &&
     !displaySummary.coverage?.reasons?.includes("native_projection_incomplete");
-  const providerRows =
-    displayProviders.data?.pages.flatMap((page) => page.groups ?? []) ?? [];
+  const providerRows = useMemo(
+    () =>
+      displayProviders.data?.pages.flatMap((page) => page.groups ?? []) ?? [],
+    [displayProviders.data],
+  );
   const providerIds = [
     ...(runtimes.data?.resources?.flatMap(({ id }) => (id ? [id] : [])) ?? []),
     ...providerRows.flatMap(({ key }) => (key ? [key] : [])),
   ];
   const rows =
     displayGroupsData?.pages.flatMap((page) => page.groups ?? []) ?? [];
-  const dailyRows =
-    daily.data?.pages.flatMap((page) => page.groups ?? []) ?? [];
+  const dailyRows = useMemo(
+    () => daily.data?.pages.flatMap((page) => page.groups ?? []) ?? [],
+    [daily.data],
+  );
   const breakdownPending =
     !displayGroupsData &&
     (displayGroups.isPending ||
@@ -303,7 +335,14 @@ export function UsagePage({
               {wakerOptions.length ? (
                 <div className="min-w-0">
                   <SearchableMultiSelect
-                    options={wakerOptions}
+                    options={wakerOptions.map(({ value, label, avatar }) => ({
+                      value,
+                      label,
+                      icon: (
+                        <StaticAvatar name={label} src={avatar} size="xs" />
+                      ),
+                    }))}
+                    popoverWidth="compact"
                     value={filters.wakerIds}
                     onValueChange={(wakerIds) =>
                       update({ wakerIds: wakerIds.slice(0, 100) })
@@ -343,7 +382,7 @@ export function UsagePage({
         ) : null}
         <div className="min-w-0 space-y-3">
           <UsageTrend
-            groups={hasUsage ? dailyRows : []}
+            groups={hasUsage ? dailyRows : noGroups}
             from={fromDate}
             to={toDate}
             hasMore={hasUsage && daily.hasNextPage}

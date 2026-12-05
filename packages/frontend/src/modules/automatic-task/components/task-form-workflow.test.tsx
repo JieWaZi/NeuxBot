@@ -198,6 +198,7 @@ it("全局定时工作流默认关闭回报，选择团队后保存收件主体"
   await user.click(
     await screen.findByRole("option", { name: "仅在有变化时汇报" }),
   );
+  expect(screen.getByText("由工作流的运行结果决定是否汇报。")).toBeVisible();
   await user.click(save);
   await waitFor(() =>
     expect(update).toHaveBeenCalledWith(

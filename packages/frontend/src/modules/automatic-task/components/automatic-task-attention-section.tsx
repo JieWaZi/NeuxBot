@@ -7,6 +7,7 @@ import { listAutomaticTaskAttentionOptions } from "@/shared/api/generated/@tanst
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { automaticRunHref } from "../model/task-navigation";
 import { Card } from "@/shared/ui/card";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { RunState } from "./task-presentation";
 
 export function AutomaticTaskAttentionSection({
@@ -15,10 +16,13 @@ export function AutomaticTaskAttentionSection({
   wakerId: string;
 }) {
   const { t } = useTranslation("automaticTask");
+  const active = useRouteSceneActive();
   const query = useQuery({
     ...listAutomaticTaskAttentionOptions(
       withLocalErrorSurface({ path: { wakerId } }),
     ),
+    enabled: active && Boolean(wakerId),
+    subscribed: active,
   });
   useQueryEvents({
     topic: "automatic-tasks",
@@ -27,6 +31,7 @@ export function AutomaticTaskAttentionSection({
       listAutomaticTaskAttentionOptions({ path: { wakerId } }).queryKey,
     ],
     enabled: Boolean(wakerId),
+    active,
   });
   const pending = (query.data?.runs || []).filter(
     (run) => run.state === "waiting_approval" || run.state === "waiting_input",

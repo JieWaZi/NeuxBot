@@ -417,11 +417,21 @@ it("整理Wiki接纳后关闭配置弹窗，不打开结果或伙伴聊天", asy
   );
   const user = userEvent.setup();
   show("/knowledge/kb");
-  const maintain = await screen.findByRole("button", { name: "整理 Wiki" });
-  await waitFor(() => expect(maintain).toBeEnabled());
+  await vi.dynamicImportSettled();
+  await screen.findByRole("heading", { name: library.name }, { timeout: 5000 });
+  const maintain = await waitFor(() => {
+    const button = screen.getByRole("button", { name: "整理 Wiki" });
+    expect(button).toBeEnabled();
+    return button;
+  });
   await user.click(maintain);
-  const dialog = await screen.findByRole("dialog");
-  await within(dialog).findByRole("combobox", { name: "模型" });
+  await vi.dynamicImportSettled();
+  const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+  await within(dialog).findByRole(
+    "combobox",
+    { name: "模型" },
+    { timeout: 5000 },
+  );
   expect(
     within(dialog).queryByRole("button", { name: /已选 .*个文件/ }),
   ).not.toBeInTheDocument();
@@ -812,8 +822,9 @@ it.each(["network", "partial500"])(
     const user = userEvent.setup();
     show("/knowledge");
     await user.click(screen.getByRole("button", { name: "新建知识库" }));
+    await vi.dynamicImportSettled();
     await user.type(
-      await screen.findByRole("textbox", { name: "名称" }),
+      await screen.findByRole("textbox", { name: "名称" }, { timeout: 5000 }),
       "通用资料库",
     );
     await user.click(screen.getByRole("button", { name: "创建知识库" }));
@@ -823,7 +834,8 @@ it.each(["network", "partial500"])(
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "取消" }));
     await user.click(screen.getByRole("button", { name: "新建知识库" }));
-    expect(screen.getByRole("textbox", { name: "名称" })).toBeDisabled();
+    await vi.dynamicImportSettled();
+    expect(await screen.findByRole("textbox", { name: "名称" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "创建知识库" }));
     await waitFor(() => expect(requests).toHaveLength(2));
     expect(requests[1]).toEqual(requests[0]);

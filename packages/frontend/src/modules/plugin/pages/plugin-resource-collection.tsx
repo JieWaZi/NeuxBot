@@ -36,7 +36,10 @@ import {
   pluginNeedsAuthorization,
   pluginLocale,
 } from "../model/plugin-view";
-import { usePluginBrowsePages } from "../api/use-plugin-browse";
+import {
+  pluginBrowseChanged,
+  usePluginBrowsePages,
+} from "../api/use-plugin-browse";
 import {
   pluginBrowseCategory,
   pluginBrowseGroups,
@@ -99,6 +102,7 @@ export function usePartnerPluginResources(wakerId: string, search = "") {
     queryKeys: [[...installedKey, "infinite"]],
     active,
     enabled: Boolean(wakerId),
+    eventFilter: pluginBrowseChanged,
   });
   const details = installed.items.filter((detail) =>
     Boolean(detail.plugin?.id),

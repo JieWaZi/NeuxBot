@@ -67,7 +67,9 @@ type ChatComposerControlsProps = {
   onPickDirectory: () => void | Promise<void>;
   onSelectManaged: () => void;
   onSelectProject: (projectId: string) => void;
+  onManageProjects?: () => void;
   projects: ProjectResource[];
+  projectScope?: "team";
   runtimeId: string;
   runtimes: RuntimeOption[];
   selectedDraftProject?: ProjectResource;
@@ -118,7 +120,9 @@ export function useChatComposerControls({
   onPickDirectory,
   onSelectManaged,
   onSelectProject,
+  onManageProjects,
   projects,
+  projectScope,
   runtimeId,
   runtimes,
   selectedDraftProject,
@@ -175,10 +179,12 @@ export function useChatComposerControls({
   ) : (
     <WorkspaceScopePicker
       projects={projects}
+      projectScope={projectScope}
       projectId={selectedDraftProject?.id}
       ownerId={selectedWakerId}
       onManageProjects={
-        projectWorkbench ? () => projectWorkbench.open() : undefined
+        onManageProjects ??
+        (projectWorkbench ? () => projectWorkbench.open() : undefined)
       }
       onPickDirectory={onPickDirectory}
       onSelectManaged={onSelectManaged}

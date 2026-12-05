@@ -184,7 +184,7 @@ func catalog() []Operation {
 		operation("workflow.evidence.list", "Read original execution and external-effect evidence.", read, immediate, "workflow.authoring", text("runId", true), text("cursor", false)),
 		operation("workflow.results.schema", "Read the current worker attempt's output schema.", read, immediate, "workflow.results"),
 		operation("workflow.results.submit", "Submit a candidate result; execution success is confirmed separately.", mutation, candidate, "workflow.results", Field{Name: "data", Schema: map[string]any{}, Required: true}),
-		operation("team.members.list", "Read the current thread's member identities and roles.", read, immediate, "team.lead"),
+		operation(constants.TeamMembersListOperation, "Read the currently bound team's member identities and roles.", read, immediate, "team.lead"),
 		operation("team.tasks.list", "Read the current thread's task board.", read, immediate, "team.lead", append([]Field{text("query", false)}, page...)...),
 		operation("team.tasks.get", "Read one task in the current thread.", read, immediate, "team.lead", text("taskId", true)),
 		operation("team.tasks.create", "Assign a formal task to a non-lead member.", mutation, accepted, "team.lead", text("assigneeWakerId", true), text("subject", true), text("description", true), scalar("priority", "integer", false), list("dependencyTaskIds"), scalar("requiresHumanReview", "boolean", false), scalar("directDelivery", "boolean", false)),
@@ -193,9 +193,9 @@ func catalog() []Operation {
 		operation("team.tasks.retry", "Explicitly retry a failed task within its retry allowance.", mutation, accepted, "team.lead", text("taskId", true), text("assigneeWakerId", false)),
 		operation("team.tasks.cancel", "Cancel a task when its actual state permits it.", mutation, accepted, "team.lead", text("taskId", true)),
 		operation("team.reports.submit", "Submit the current member attempt's factual work report.", mutation, candidate, "team.member", Field{Name: "text", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 4000}, Required: true}, scalar("readyForUser", "boolean", false)),
-		operation("memory.entries.search", "Search the authorized partner's memories.", read, immediate, "memory", text("query", true), Field{Name: "topK", Schema: map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}),
+		operation("memory.entries.search", "Search memories belonging to the partner or team bound to this execution.", read, immediate, "memory", text("query", true), Field{Name: "topK", Schema: map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}),
 		operation("memory.entries.get", "Read one visible memory entry.", read, immediate, "memory", text("memoryId", true)),
-		operation("memory.entries.create", "Save one stable fact as a regular memory for the authorized partner.", mutation, immediate, "memory", text("content", true)),
+		operation("memory.entries.create", "Save one stable fact as a regular memory for the authorized partner or team.", mutation, immediate, "memory", text("content", true)),
 		operation("memory.entries.update", "Replace the content of one visible memory.", mutation, immediate, "memory", text("memoryId", true), text("content", true)),
 		operation("memory.entries.forget", "Forget one visible memory while retaining its change history.", mutation, immediate, "memory", text("memoryId", true)),
 		operation(constants.WakerProfileInterviewOperation, "Ask two or three tailored multiple-choice partner setup questions. Each answer can combine several choices and optional Other text.", mutation, accepted, constants.WakerProfileOnboardingGuide, text("message", true), Field{Name: "questions", Required: true, Schema: wakerInterviewSchema()}),
@@ -485,7 +485,7 @@ func outputSchema(id string) map[string]any {
 		return object("schema", "nodeId", "guidance")
 	case "workflow.results.submit":
 		return object("submitted", "executionId", "attemptGeneration")
-	case "team.members.list":
+	case constants.TeamMembersListOperation:
 		return object("items")
 	case "team.tasks.get":
 		return object("id", "threadId", "senderWakerId", "assigneeWakerId", "subject", "description", "status", "priority", "requiresHumanReview", "directDelivery", "currentFence", "result", "errorMessage", "changedPaths", "createdAt", "updatedAt", "startedAt", "finishedAt", "cancelRequestedAt")
@@ -504,7 +504,7 @@ func outputSchema(id string) map[string]any {
 	case "memory.entries.search":
 		return object("items", "mode", "indexConflict")
 	case "memory.entries.get":
-		return object("memoryId", "scope", "content", "createdAt", "updatedAt")
+		return object("memoryId", "core", "content", "createdAt", "updatedAt")
 	case "memory.entries.create", "memory.entries.update", "memory.entries.forget":
 		return object("memoryId", "duplicate")
 	case "skills.packages.list", "mcp.connectors.list":
@@ -559,7 +559,7 @@ func (o Operation) DisplayLabel() string {
 		"workflow.source.get": "读取工作流", "workflow.source.validate": "检查工作流", "workflow.source.save": "保存工作流", "workflow.sdk.get": "了解工作流能力", "workflow.resources.list": "查看可用伙伴与资源", "workflow.annotations.list": "查看修改要求", "workflow.evidence.list": "查看执行记录",
 		"workflow.definitions.create": "创建工作流草稿",
 		"workflow.definitions.list":   "查看可用工作流", "workflow.definitions.describe": "查看工作流参数", "workflow.runs.start": "提交工作流运行", "workflow.runs.list": "查看对话中的运行", "workflow.runs.repeat": "再次执行原运行", "workflow.runs.get": "查看执行进度", "workflow.runs.cancel": "请求停止工作流", "workflow.runs.wait": "等待工作流运行", "workflow.results.schema": "查看步骤结果格式", "workflow.results.submit": "提交步骤候选结果",
-		"team.members.list": "查看团队成员", "team.tasks.list": "查看团队任务", "team.tasks.get": "查看任务详情", "team.tasks.create": "分配团队任务", "team.tasks.update": "更新团队任务", "team.tasks.follow-up": "补充团队任务", "team.tasks.retry": "请求重试任务", "team.tasks.cancel": "请求停止任务", "team.reports.submit": "提交工作报告",
+		constants.TeamMembersListOperation: "查看团队成员", "team.tasks.list": "查看团队任务", "team.tasks.get": "查看任务详情", "team.tasks.create": "分配团队任务", "team.tasks.update": "更新团队任务", "team.tasks.follow-up": "补充团队任务", "team.tasks.retry": "请求重试任务", "team.tasks.cancel": "请求停止任务", "team.reports.submit": "提交工作报告",
 		"memory.entries.search": "搜索记忆", "memory.entries.get": "查看记忆", "memory.entries.create": "保存记忆", "memory.entries.update": "更新记忆", "memory.entries.forget": "遗忘记忆",
 		"skills.packages.list": "查看技能列表", "skills.packages.get": "读取技能", "skills.packages.create": "新建技能", "skills.packages.revise": "更新技能", "skills.packages.uninstall": "卸载技能", "skills.packages.delete": "删除技能",
 		"mcp.connectors.list": "查看 MCP 列表", "mcp.connectors.get": "读取 MCP 配置", "mcp.connectors.create": "添加 MCP", "mcp.connectors.update": "更新 MCP", "mcp.connectors.test": "测试 MCP", "mcp.connectors.detach": "解绑 MCP", "mcp.connectors.delete": "删除 MCP",

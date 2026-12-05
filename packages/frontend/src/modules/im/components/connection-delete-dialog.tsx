@@ -8,6 +8,7 @@ import {
 } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import type { IMConnection } from "../types";
 import { imConnectionDependencyOptions } from "../queries";
 import {
@@ -25,10 +26,13 @@ export function ConnectionDeleteDialog({
   onDeleted: () => void;
 }) {
   const { t } = useTranslation("im");
+  const active = useRouteSceneActive();
   const dialogFocus = useDialogFocusRestore();
-  const dependencies = useQuery(
-    imConnectionDependencyOptions(connection.id || ""),
-  );
+  const dependencies = useQuery({
+    ...imConnectionDependencyOptions(connection.id || ""),
+    enabled: active && Boolean(connection.id),
+    subscribed: active,
+  });
   const remove = useMutation({
     mutationFn: () =>
       deleteImConnection(
@@ -85,11 +89,11 @@ export function ConnectionDeleteDialog({
           <Button
             variant="danger"
             disabled={
-              remove.isPending ||
               dependencies.isPending ||
               Boolean(dependencies.error) ||
               connectionDeletionBlocked(dependencies.data)
             }
+            loading={remove.isPending}
             onClick={() => remove.mutate()}
           >
             {t("delete")}

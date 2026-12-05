@@ -218,11 +218,16 @@ it("aliases share one canonical resource read and keep the other visible consume
   expect(bridge.read).toHaveBeenCalledTimes(1);
   expect(bridge.stat).toHaveBeenCalledTimes(1);
   expect(bridge.observe).toHaveBeenCalledTimes(1);
+  expect(createObjectURL).toHaveBeenCalledTimes(1);
   const secondURL = screen
     .getByRole("img", { name: "第二张" })
     .getAttribute("src");
+  expect(screen.getByRole("img", { name: "第一张" })).toHaveAttribute(
+    "src",
+    secondURL,
+  );
   view.rerender(images(false, true));
-  expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+  expect(revokeObjectURL).not.toHaveBeenCalled();
   expect(screen.getByRole("img", { name: "第二张" })).toHaveAttribute(
     "src",
     secondURL,
@@ -240,7 +245,7 @@ it("aliases share one canonical resource read and keep the other visible consume
         .findAll({ queryKey: ["workspace-markdown-image"] }),
     ).toHaveLength(0),
   );
-  expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+  expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith(secondURL);
   expect(bridge.observe.mock.calls[0]?.[3]?.aborted).toBe(true);
   view.unmount();
 });

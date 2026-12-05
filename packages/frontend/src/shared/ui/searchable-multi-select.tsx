@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { consumeOverlayWheelScroll } from "@/shared/lib/overlay-scroll-wheel";
 import { Button } from "@/shared/ui/button";
@@ -11,6 +11,7 @@ import { SearchField } from "@/shared/ui/search-field";
 export type SearchableMultiSelectOption = {
   value: string;
   label: string;
+  icon?: ReactNode;
 };
 
 type SearchableMultiSelectProps = {
@@ -25,6 +26,7 @@ type SearchableMultiSelectProps = {
   clearSearchLabel: string;
   clearSelectionLabel?: string;
   createLabel?: string;
+  popoverWidth?: "trigger" | "compact";
   size?: FieldControlTriggerProps["size"];
   disabled?: boolean;
 };
@@ -41,6 +43,7 @@ export function SearchableMultiSelect({
   clearSearchLabel,
   clearSelectionLabel,
   createLabel,
+  popoverWidth = "trigger",
   size = "sm",
   disabled = false,
 }: SearchableMultiSelectProps) {
@@ -80,7 +83,7 @@ export function SearchableMultiSelect({
         </PopoverTrigger>
         <PopoverContent
           align="start"
-          width="trigger"
+          width={popoverWidth}
           className="flex flex-col p-2"
         >
           <div className="flex shrink-0 items-center gap-2">
@@ -149,10 +152,11 @@ export function SearchableMultiSelect({
                   />
                   <label
                     htmlFor={`${id}-${index}`}
-                    className="type-ui min-w-0 flex-1 cursor-pointer truncate py-1"
+                    className="type-ui flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1"
                     title={option.value}
                   >
-                    {option.label}
+                    {option.icon}
+                    <span className="min-w-0 truncate">{option.label}</span>
                   </label>
                 </div>
               ))

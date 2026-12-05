@@ -610,10 +610,13 @@ export function createCoreWorkspaceServices(
       });
       return true;
     },
-    async list_chat_workspace_files({ chatId, root }) {
+    async list_chat_workspace_files({ chatId, root, signal }) {
+      signal?.throwIfAborted();
       const current = await chatScope(chatId);
+      signal?.throwIfAborted();
       const { data } = await api.listChatFiles({
         query: { scopeId: current.id, root },
+        signal,
         throwOnError: true,
       });
       return chatFilesSchema.parse(data);

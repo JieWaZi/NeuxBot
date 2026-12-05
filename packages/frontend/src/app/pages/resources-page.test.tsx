@@ -37,7 +37,7 @@ function ResourceNavigation() {
     </>
   );
 }
-import { WorkflowListPage } from "@/modules/workflow/pages/workflow-list-page";
+import { WorkflowListPage } from "@/modules/workflow/workflow-route-entry";
 vi.mock("@/modules/plugin", async (original) => ({
   ...(await original<typeof PluginModule>()),
   usePluginBrowse: () => ({ entries: [], isError: false, hasNextPage: false }),

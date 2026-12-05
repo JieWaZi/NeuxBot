@@ -170,9 +170,8 @@ export function RetryRunDialog({
               {t("close")}
             </Button>
             <Button
-              disabled={
-                !plan.data?.allowed || retry.isPending || plan.isFetching
-              }
+              disabled={!plan.data?.allowed || plan.isFetching}
+              loading={retry.isPending}
               onClick={() => void submit()}
             >
               {t("rerun")}

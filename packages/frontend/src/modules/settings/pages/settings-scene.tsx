@@ -1,4 +1,5 @@
-import { lazy, Suspense, useSyncExternalStore, type ReactNode } from "react";
+import { Suspense, useSyncExternalStore, type ReactNode } from "react";
+import { createPanelLoader } from "@/shared/hooks/create-panel-loader";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -33,21 +34,15 @@ import {
 } from "@/shared/ui/select";
 
 // 配置面板仅在对应分类打开时加载，不增加工作台首屏成本。
-const RuntimeEnvironmentsSection = lazy(() =>
-  import("../components/runtime-environments-section").then((module) => ({
-    default: module.RuntimeEnvironmentsSection,
-  })),
+const useRuntimePanel = createPanelLoader(
+  () => import("../components/runtime-environments-section"),
 );
-const IntegrationsSection = lazy(() =>
-  import("../components/integrations-section").then((module) => ({
-    default: module.IntegrationsSection,
-  })),
+const useIntegrationsPanel = createPanelLoader(
+  () => import("../components/integrations-section"),
 );
 
-const StorageSettings = lazy(() =>
-  import("../components/storage-settings").then((module) => ({
-    default: module.StorageSettings,
-  })),
+const useStoragePanel = createPanelLoader(
+  () => import("../components/storage-settings"),
 );
 
 function GeneralSettings() {
@@ -221,6 +216,23 @@ export function SettingsScene({
   const { t } = useTranslation(["appSettings", "storage"]);
   const storagePartnerId = section === "storage" ? storageOwnerId : undefined;
   const detailId = section === "storage" ? storagePartnerId : runtimeId;
+  const runtime = useRuntimePanel(section === "agents");
+  const integrations = useIntegrationsPanel(section === "integrations");
+  const storage = useStoragePanel(section === "storage");
+  const loading = (
+    <>
+      {showSceneChrome && section === "agents" ? (
+        <SceneBreadcrumbs
+          ariaLabel={t("sceneLabel")}
+          items={[{ label: t("sections.runtimeEnvironments") }]}
+        />
+      ) : null}
+      {showSceneChrome && storagePartnerId ? (
+        <StorageBreadcrumbs partnerTitle={t("storage:wakers")} />
+      ) : null}
+      <SettingsLoading />
+    </>
+  );
 
   return (
     <>
@@ -250,40 +262,39 @@ export function SettingsScene({
             className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto"
           >
             <div className="max-w-settings-content mx-auto w-full px-4 py-6 @[42.5rem]/settings-scene:px-8">
-              <Suspense
-                fallback={
-                  <>
-                    {showSceneChrome && section === "agents" ? (
-                      <SceneBreadcrumbs
-                        ariaLabel={t("sceneLabel")}
-                        items={[{ label: t("sections.runtimeEnvironments") }]}
-                      />
-                    ) : null}
-                    {showSceneChrome && storagePartnerId ? (
-                      <StorageBreadcrumbs partnerTitle={t("storage:wakers")} />
-                    ) : null}
-                    <SettingsLoading />
-                  </>
-                }
-              >
+              <Suspense fallback={loading}>
                 {section === "storage" ? (
-                  <StorageSettings
-                    partnerId={storagePartnerId}
-                    showSceneChrome={showSceneChrome}
-                  />
+                  storage ? (
+                    <storage.StorageSettings
+                      partnerId={storagePartnerId}
+                      showSceneChrome={showSceneChrome}
+                    />
+                  ) : (
+                    loading
+                  )
                 ) : null}
                 {section === "general" ? <GeneralSettings /> : null}
                 {section === "agents" ? (
-                  <RuntimeEnvironmentsSection
-                    runtimeId={runtimeId}
-                    partnerReviewDetail={partnerReviewDetail}
-                    onOpenRuntime={onOpenRuntime ?? (() => undefined)}
-                    onBack={onRuntimeBack ?? (() => undefined)}
-                    showSceneChrome={showSceneChrome}
-                  />
+                  runtime ? (
+                    <runtime.RuntimeEnvironmentsSection
+                      runtimeId={runtimeId}
+                      partnerReviewDetail={partnerReviewDetail}
+                      onOpenRuntime={onOpenRuntime ?? (() => undefined)}
+                      onBack={onRuntimeBack ?? (() => undefined)}
+                      showSceneChrome={showSceneChrome}
+                    />
+                  ) : (
+                    loading
+                  )
                 ) : null}
                 {section === "integrations" ? (
-                  <IntegrationsSection imContent={imIntegrationContent} />
+                  integrations ? (
+                    <integrations.IntegrationsSection
+                      imContent={imIntegrationContent}
+                    />
+                  ) : (
+                    loading
+                  )
                 ) : null}
               </Suspense>
             </div>

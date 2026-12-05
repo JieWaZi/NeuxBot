@@ -44,7 +44,11 @@ export function WakerProfileSection({
   const options = getWakerDocumentOptions(
     withLocalErrorSurface({ path: { wakerId, kind: "agents" } }),
   );
-  const query = useQuery({ ...options, enabled: Boolean(wakerId) && visible });
+  const query = useQuery({
+    ...options,
+    enabled: active && Boolean(wakerId),
+    subscribed: active,
+  });
   const content = query.data?.content ?? "";
   const [editing, setEditing] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);

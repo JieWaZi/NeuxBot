@@ -660,7 +660,7 @@ function TeamChatView({
             {
               wakerId: item.wakerId,
               name: member?.name ?? t("wakerFallback"),
-              avatar: member?.avatar,
+              avatar: member ? member.avatar : null,
               sourceChatId: item.message.sourceChatId ?? item.chatId,
               displayAsParticipant:
                 item.message.role === "user" &&
@@ -1272,15 +1272,12 @@ function TeamChatView({
     ? teamContext.members.find((member) => member.id === activeMemberWakerId)
     : undefined;
   const teamLeadMember = teamContext.members.find((member) => member.isLead);
-  const wakerName =
-    selectedTeamMember?.name ??
-    teamLeadMember?.name ??
-    selectedWaker?.name ??
-    t("wakerFallback");
-  const conversationAvatar =
-    selectedTeamMember?.avatar ??
-    teamLeadMember?.avatar ??
-    selectedWaker?.avatar;
+  const avatarOwner = activeMemberWakerId
+    ? (selectedTeamMember ??
+      (selectedWaker?.id === activeMemberWakerId ? selectedWaker : undefined))
+    : (teamLeadMember ?? selectedWaker);
+  const wakerName = avatarOwner?.name ?? t("wakerFallback");
+  const conversationAvatar = avatarOwner ? avatarOwner.avatar : null;
   const conversationWakerId = selectedWakerID;
   const teamReplyAuthorNames = useMemo(() => {
     const names = Object.fromEntries(
@@ -1383,7 +1380,7 @@ function TeamChatView({
     updateViewState: updateChatViewState,
     workspaceDirectory,
     workspaceFiles,
-    workspacePanelOpen: chatRightPanel === "workspace",
+    workspacePanelOpen: sceneActive && chatRightPanel === "workspace",
     workspaceScopeKey,
     onOpenWorkbench: () => setChatRightPanel("workspace"),
   });
@@ -1592,6 +1589,10 @@ function TeamChatView({
         ? { ...workflowPicker, addPastedFiles }
         : undefined,
       composerSendBlocked: workflowMentionConflict || attachmentsPending,
+      composerSelectionScopeKey: JSON.stringify([
+        workspaceScopeKey,
+        selectedWakerID,
+      ]),
       selectedPluginIds: selectedPluginIDs,
       onPluginSelectionChange: setSelectedPluginIDs,
       composerConnectors: enabledConnectors,

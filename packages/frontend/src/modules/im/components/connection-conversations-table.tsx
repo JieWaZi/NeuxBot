@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Badge } from "@/shared/ui/badge";
 import { SettingsCard, SettingsGroup } from "@/modules/settings";
 import { useTranslation } from "react-i18next";
@@ -30,13 +30,27 @@ export function ConnectionConversationsTable({
 }) {
   const { t, i18n } = useTranslation("im");
   const [requestedPage, setRequestedPage] = useState(1);
-  const bindingIds = bindings.flatMap((binding) => binding.id || []);
-  const bindingsById = new Map(
-    bindings.map((binding) => [binding.id, binding]),
-  );
+  const { bindingIds, bindingsById, bindingOrder } = useMemo(() => {
+    const ids = bindings.flatMap((binding) => binding.id || []);
+    return {
+      bindingIds: ids,
+      bindingsById: new Map(bindings.map((binding) => [binding.id, binding])),
+      bindingOrder: new Map(ids.map((id, index) => [id, index])),
+    };
+  }, [bindings]);
   const query = useIMConversations(connectionId, bindingIds, ready);
   const pageSize = 10;
-  const rows = query.data || [];
+  const rows = useMemo(
+    () =>
+      [...(query.data ?? [])].sort(
+        (left, right) =>
+          (right.conversation.createdAt ?? 0) -
+            (left.conversation.createdAt ?? 0) ||
+          (bindingOrder.get(left.bindingId) ?? 0) -
+            (bindingOrder.get(right.bindingId) ?? 0),
+      ),
+    [bindingOrder, query.data],
+  );
   const showChatSource = bindings.length > 1;
   const page = Math.min(
     requestedPage,

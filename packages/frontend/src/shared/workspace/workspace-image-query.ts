@@ -6,22 +6,12 @@ import {
   statWorkspaceResource,
 } from "@/shared/platform";
 import type { ResolvedFileReference } from "./file-reference";
+import {
+  isWorkspaceRasterMedia,
+  workspaceImageBlob,
+} from "./workspace-image-source";
 
-const imageTypesByExtension = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-};
-const imageTypes = new Set(Object.values(imageTypesByExtension));
-
-export function isWorkspaceMarkdownImagePath(path: string) {
-  const extension = /\.([a-z]+)$/i.exec(path)?.[1]?.toLowerCase();
-  return (
-    extension !== undefined && Object.hasOwn(imageTypesByExtension, extension)
-  );
-}
+export { isWorkspaceMarkdownImagePath } from "./workspace-image-source";
 
 export class WorkspaceImageError extends Error {
   constructor(readonly reason: "failed" | "tooLarge" | "unsupported") {
@@ -34,7 +24,8 @@ function checkImage(size: number, mediaType: string) {
     throw new WorkspaceImageError("failed");
   if (size > workspaceSingleFileBytesLimit)
     throw new WorkspaceImageError("tooLarge");
-  if (!imageTypes.has(mediaType)) throw new WorkspaceImageError("unsupported");
+  if (!isWorkspaceRasterMedia(mediaType))
+    throw new WorkspaceImageError("unsupported");
 }
 
 /** 规范文件身份共用一次有界读取；最后一个可见消费者离开即释放缓存和传输。 */
@@ -65,9 +56,7 @@ export function workspaceImageOptions(
       // stat 与 read 之间文件可能被替换，读取结果仍须独立满足大小和媒体类型约束。
       checkImage(resource.size, resource.mediaType);
       checkImage(resource.bytes.byteLength, resource.mediaType);
-      return new Blob([Uint8Array.from(resource.bytes)], {
-        type: resource.mediaType,
-      });
+      return workspaceImageBlob(resource.bytes, resource.mediaType);
     },
     staleTime: Infinity,
     gcTime: 0,

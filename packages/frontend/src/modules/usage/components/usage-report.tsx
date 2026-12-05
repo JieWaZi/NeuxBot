@@ -7,6 +7,7 @@ import type {
   ListUsageGroupsResponse,
   ListRuntimesResponse,
 } from "@/shared/api/generated/types.gen";
+import { localizedNumberFormat } from "@/shared/i18n/format";
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
@@ -26,16 +27,16 @@ import { usageSeries } from "../model/usage-series";
 
 type Metrics = NonNullable<Summary["metrics"]>;
 type Group = NonNullable<ListUsageGroupsResponse["groups"]>[number];
+const deletedWakerGroupKey = "~deleted";
+const numbers = localizedNumberFormat();
 
 function TokenValue({ metrics }: { metrics: Metrics }) {
-  const { t, i18n } = useTranslation("usage");
+  const { t } = useTranslation("usage");
   const known = metrics.totalWithCacheRead ?? metrics.knownTotalWithCacheRead;
   return known == null ? (
     <span className="text-content-secondary">{t("unknown")}</span>
   ) : (
-    <span className="tabular-nums">
-      {formatUsageTokens(known, i18n.resolvedLanguage)}
-    </span>
+    <span className="tabular-nums">{formatUsageTokens(known)}</span>
   );
 }
 
@@ -55,8 +56,7 @@ export function UsageOverview({
   provider?: string;
   pending?: boolean;
 }) {
-  const { t, i18n } = useTranslation("usage");
-  const locale = i18n.resolvedLanguage;
+  const { t } = useTranslation("usage");
   const { coverage, metrics = {} } = pending ? {} : (summary ?? {});
   const { invocations, missingUsageInvocations, incompleteUsageInvocations } =
     metrics;
@@ -69,7 +69,6 @@ export function UsageOverview({
     : (metrics.totalWithCacheRead ?? metrics.knownTotalWithCacheRead);
   const recorded =
     !empty && total != null && (metrics.totalWithCacheRead == null || partial);
-  const numbers = new Intl.NumberFormat(locale);
   const completeReasoning = metrics.tokens?.reasoning;
   const reasoning = empty
     ? 0
@@ -165,7 +164,7 @@ export function UsageOverview({
                 ) : count == null ? (
                   t("unknown")
                 ) : (
-                  formatUsageTokens(count, locale)
+                  formatUsageTokens(count)
                 )}
               </dd>
             </div>
@@ -202,8 +201,7 @@ export function UsageReport({
   emptyLabel?: string;
   onLoadMore: () => void;
 }) {
-  const { t, i18n } = useTranslation("usage");
-  const numbers = new Intl.NumberFormat(i18n.resolvedLanguage);
+  const { t } = useTranslation("usage");
   const lines = groups.map(({ metrics }) =>
     metrics?.totalWithCacheRead == null &&
     metrics?.knownTotalWithCacheRead != null
@@ -286,12 +284,19 @@ export function UsageReport({
           {(pending ? [] : groups).map((group) => {
             const metrics = group.metrics ?? {};
             const runtime = runtimes.find(({ id }) => id === group.provider);
-            const label = group.key
-              ? groupBy === "waker"
-                ? (names.get(group.key) ?? group.key)
-                : runtime?.models?.find(({ id }) => id === group.key)?.name ||
-                  group.key
-              : t("unknown");
+            let label = t("unknown");
+            if (group.key) {
+              if (groupBy === "waker") {
+                label =
+                  group.key === deletedWakerGroupKey
+                    ? t("deletedWakers")
+                    : (names.get(group.key) ?? group.key);
+              } else {
+                label =
+                  runtime?.models?.find(({ id }) => id === group.key)?.name ||
+                  group.key;
+              }
+            }
             const recorded =
               metrics.totalWithCacheRead == null &&
               metrics.knownTotalWithCacheRead != null;

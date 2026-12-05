@@ -2,13 +2,19 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   localApiErrorMessage,
   withLocalErrorMutation,
+  withLocalErrorSurface,
 } from "@/shared/api/local-error-surface";
+import {
+  createTeamMemory,
+  updateTeamMemory,
+} from "@/shared/api/generated/sdk.gen";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
   createMemoryMutation,
   invalidatePartnerMemory,
+  invalidateTeamMemory,
   updateMemoryMutation,
 } from "../api/memory-queries";
 import type { MemoryResource } from "../model/types";
@@ -29,7 +35,8 @@ type Props = {
   layout?: "dialog" | "pane";
   onOpenChange: (open: boolean) => void;
   open: boolean;
-  wakerId: string;
+  wakerId?: string;
+  teamId?: string;
 };
 
 export function MemoryFormDialog({ ...props }: Props) {
@@ -42,7 +49,8 @@ function OpenMemoryFormDialog({
   layout = "dialog",
   onOpenChange,
   open,
-  wakerId,
+  wakerId = "",
+  teamId,
 }: Props) {
   const { t } = useTranslation("memory");
   const queryClient = useQueryClient();
@@ -55,7 +63,34 @@ function OpenMemoryFormDialog({
   const updateMemory = useMutation(
     withLocalErrorMutation(updateMemoryMutation()),
   );
-  const pending = createMemory.isPending || updateMemory.isPending;
+  const saveTeamMemory = useMutation({
+    mutationFn: async (content: string) => {
+      if (!teamId) return;
+      const body = { content };
+      if (memory?.id) {
+        await updateTeamMemory(
+          withLocalErrorSurface({
+            body,
+            path: { teamId, memoryId: memory.id },
+            throwOnError: true,
+          }),
+        );
+      } else {
+        await createTeamMemory(
+          withLocalErrorSurface({
+            body,
+            path: { teamId },
+            throwOnError: true,
+          }),
+        );
+      }
+      await invalidateTeamMemory(queryClient, teamId);
+    },
+  });
+  const pending =
+    createMemory.isPending ||
+    updateMemory.isPending ||
+    saveTeamMemory.isPending;
 
   const close = () => {
     onOpenChange(false);
@@ -68,6 +103,11 @@ function OpenMemoryFormDialog({
     }
     const body = { content: normalized };
     try {
+      if (teamId) {
+        await saveTeamMemory.mutateAsync(normalized);
+        close();
+        return;
+      }
       if (memory?.id) {
         await updateMemory.mutateAsync({
           body,

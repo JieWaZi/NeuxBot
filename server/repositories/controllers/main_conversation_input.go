@@ -160,12 +160,16 @@ func (c *MainConversationInputController) InsertWithPublication(ctx context.Cont
 			}
 		} else {
 			var work models.MainConversationWork
-			filter := db.Select("work_chat_id").Where("work_chat_id = ? AND conversation_id = ?", row.WorkChatID, row.ConversationID)
+			filter := db.Select("work_chat_id", "scope_key").Where("work_chat_id = ? AND conversation_id = ?", row.WorkChatID, row.ConversationID)
 			if err := filter.Limit(1).Find(&work).Error; err != nil {
 				return mainInputDatabaseError("authorize_main_input_source", row.WorkChatID, err)
 			}
 			if work.WorkChatID == "" {
 				return status_error.ChatNotFound.WithField("chatId", row.WorkChatID)
+			}
+			// 普通输入准备期间可能已开始新对话，接纳时不能重新使用退出的默认来源。
+			if work.IsRetiredDefaultSource() && !row.PrivateSource && !row.StartWork && row.PublicReplyID == "" {
+				return status_error.CreateRequestConflict
 			}
 		}
 		queued := row

@@ -118,7 +118,8 @@ func ResumeDelegatingWork(ctx context.Context, core Service, resume workticket.D
 func delegationReportReferences(reports []models.WorkTicketReport) string {
 	references := make([]map[string]string, 0, len(reports))
 	for _, report := range reports {
-		references = append(references, map[string]string{"ticketId": report.TicketID, "reportId": report.ID, "status": string(report.Status)})
+		reference := map[string]string{"ticketId": report.TicketID, "reportId": report.ID, "status": string(report.Status)}
+		references = append(references, reference)
 	}
 	encoded, _ := json.Marshal(references)
 	return string(encoded)
@@ -126,7 +127,7 @@ func delegationReportReferences(reports []models.WorkTicketReport) string {
 
 func delegationWakeContext(input WorkTicketInput) agent.Instruction {
 	kind := "reports_returned"
-	action := "Read the full text of each relevant report in Direct delegated work reports using work.tickets.results with its reportId, then continue the original request. If delegated work failed, explain the known cause, which results remain unavailable, and what can still be done with verified results. Use blocked if you cannot obtain verified results that satisfy the request."
+	action := "Read the full text of each relevant report in Direct delegated work reports using work.tickets.results with its reportId, then continue the original request. Deliver the user-facing result in your own voice through your ticket. Attribute another partner's words to that partner when quoting them. If delegated work failed, explain the known cause, which results remain unavailable, and what can still be done with verified results. Use blocked if you cannot obtain verified results that satisfy the request."
 	switch {
 	case input.DelegationReplyID != "":
 		kind = "requester_answered"

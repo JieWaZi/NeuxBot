@@ -2,7 +2,7 @@ import { i18n } from "@/shared/i18n";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as Xterm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -16,8 +16,10 @@ import {
   writeTerminal,
 } from "@/shared/platform";
 import { logger } from "@/shared/diagnostics/logger";
+import { cn } from "@/shared/lib/cn";
 
 type ChatTerminalPanelProps = {
+  active?: boolean;
   chatId?: string;
   onSessionBound: (sessionId: string) => void;
   ownerKey: string;
@@ -35,6 +37,7 @@ function terminalErrorMessage(error: unknown, fallback: string) {
 
 /** The DOM emulator may detach; Main keeps the process and recovery screen. */
 export function ChatTerminalPanel({
+  active = true,
   chatId,
   onSessionBound,
   ownerKey,
@@ -45,6 +48,12 @@ export function ChatTerminalPanel({
   const containerRef = useRef<HTMLDivElement>(null);
   const bindingRef = useRef(onSessionBound);
   const initialSessionRef = useRef(sessionId);
+  const activeRef = useRef(active);
+  const updatePresentation = useRef<(active: boolean) => void>(undefined);
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    updatePresentation.current?.(active);
+  }, [active]);
   useEffect(() => {
     bindingRef.current = onSessionBound;
   }, [onSessionBound]);
@@ -55,7 +64,7 @@ export function ChatTerminalPanel({
     const rootStyle = getComputedStyle(document.documentElement);
     const terminal = new Xterm({
       convertEol: true,
-      cursorBlink: true,
+      cursorBlink: false,
       fontFamily: 'ui-monospace, "SFMono-Regular", Menlo, monospace',
       fontSize: 12,
       scrollback: 2_000,
@@ -76,6 +85,7 @@ export function ChatTerminalPanel({
     let sequence = 0;
     let ready = false;
     let recovering = false;
+    let showing = false;
     let pendingBytes = 0;
     const pending = new Map<number, string>();
     let reportedInputError = false;
@@ -155,7 +165,7 @@ export function ChatTerminalPanel({
         terminal.writeln(`\r\n${t("terminalExited")}`);
     });
     const dataDisposable = terminal.onData((data) => {
-      if (!currentSessionId || !currentAttachmentId) return;
+      if (!showing || !currentSessionId || !currentAttachmentId) return;
       void writeTerminal(currentSessionId, currentAttachmentId, data).catch(
         (error: unknown) => {
           if (reportedInputError) return;
@@ -167,6 +177,7 @@ export function ChatTerminalPanel({
     const resize = () => {
       if (
         disposed ||
+        !showing ||
         container.clientWidth < 120 ||
         container.clientHeight < 80
       )
@@ -184,8 +195,6 @@ export function ChatTerminalPanel({
       });
     };
     const observer = new ResizeObserver(resize);
-    observer.observe(container);
-    resize();
     const refreshTheme = () => {
       const styles = getComputedStyle(document.documentElement);
       terminal.options.theme = {
@@ -197,10 +206,26 @@ export function ChatTerminalPanel({
       };
     };
     const themeObserver = new MutationObserver(refreshTheme);
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
+    const setPresentationActive = (visible: boolean) => {
+      if (showing === visible) return;
+      showing = visible;
+      terminal.options.cursorBlink = visible;
+      if (visible) {
+        refreshTheme();
+        resize();
+        observer.observe(container);
+        themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-theme"],
+        });
+      } else {
+        observer.disconnect();
+        themeObserver.disconnect();
+      }
+    };
+    // 隐藏时保留原 PTY 附件及滚动记录，避免触发 Core 的断线回收。
+    updatePresentation.current = setPresentationActive;
+    setPresentationActive(activeRef.current);
 
     void (async () => {
       if (!chatId) throw new Error(t("terminalScopeRequired"));
@@ -237,6 +262,7 @@ export function ChatTerminalPanel({
 
     return () => {
       disposed = true;
+      updatePresentation.current = undefined;
       observer.disconnect();
       themeObserver.disconnect();
       dataDisposable.dispose();
@@ -262,7 +288,11 @@ export function ChatTerminalPanel({
   return (
     <section
       data-chat-terminal-view
-      className="bg-surface absolute inset-0 flex min-h-0 flex-col overflow-hidden"
+      className={cn(
+        "bg-surface absolute inset-0 min-h-0 flex-col overflow-hidden",
+        active ? "flex" : "hidden",
+      )}
+      hidden={!active}
       aria-label={t("terminal")}
     >
       <div className="min-h-0 flex-1 p-2">

@@ -7,6 +7,11 @@ var Router = ginx.NewRouter(ginx.Group("/memory"))
 
 func init() {
 	Router.Register(&ListMemories{})
+	Router.Register(&ListTeamMemories{})
+	Router.Register(&CreateTeamMemory{})
+	Router.Register(&UpdateTeamMemory{})
+	Router.Register(&DeleteTeamMemory{})
+	Router.Register(&SetTeamMemoryCore{})
 	Router.Register(&CreateMemory{})
 	Router.Register(&UpdateMemory{})
 	Router.Register(&SetMemoryCore{})

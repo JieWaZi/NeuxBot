@@ -66,7 +66,11 @@ describe("ResourceBatchDeleteDialog", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: "确认删除" }));
-    expect(screen.getByRole("button", { name: "正在删除…" })).toBeDisabled();
+    const confirm = screen.getByRole("button", { name: "正在删除…" });
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    expect(confirm).toHaveFocus();
+    await user.click(confirm);
+    await user.keyboard("{Enter}");
     await user.keyboard("{Escape}");
     expect(onOpenChange).not.toHaveBeenCalled();
     finish();

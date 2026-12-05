@@ -191,7 +191,8 @@ function SidebarHarness({
             },
           ]}
           onPreferencesChange={setPreferences}
-          preferences={preferences}
+          collapsedTaskGroups={preferences.collapsedGroups.tasks}
+          sidebarProjectIds={preferences.sidebarProjectIds}
           activeChatId={resolvedThreadId}
         />
       ) : (
@@ -252,8 +253,8 @@ describe("团队导航菜单", () => {
   });
 
   it.each([
-    ["zh-CN", "无项目"],
-    ["en-US", "No project"],
+    ["zh-CN", "未归类"],
+    ["en-US", "Ungrouped"],
   ])("%s 团队临时会话共用一个分组", async (language, label) => {
     await i18n.changeLanguage(language);
     try {

@@ -24,7 +24,8 @@ async function fixture(t) {
   const renderer = path.join(root, "desktop");
   const dependency = path.join(root, "node_modules/@neuxbot/bloub");
   const assets = path.join(dependency, "neuxbot/materials");
-  await mkdir(frontend, { recursive: true });
+  const localAssets = path.join(frontend, "src/shared/companion/assets");
+  await mkdir(localAssets, { recursive: true });
   await mkdir(renderer, { recursive: true });
   await mkdir(assets, { recursive: true });
   await mkdir(path.join(dependency, "neuxbot/src/materials"), {
@@ -44,13 +45,22 @@ async function fixture(t) {
   );
   await writeFile(path.join(assets, "body-plush.png"), Buffer.alloc(8192, 1));
   await writeFile(
+    path.join(assets, "body-balloon.svg"),
+    `<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/>${" ".repeat(8192)}</svg>`,
+  );
+  await writeFile(
     path.join(assets, "body-particles.svg"),
     `<svg xmlns="http://www.w3.org/2000/svg">${" ".repeat(8192)}</svg>`,
+  );
+  await writeFile(
+    path.join(localAssets, "body-particles.png"),
+    Buffer.alloc(8192, 3),
   );
   await writeFile(
     path.join(dependency, "neuxbot/src/materials/catalogue.ts"),
     `export const TEXTURES = {
       plush: new URL("../../materials/body-plush.png", import.meta.url).href,
+      balloon: new URL("../../materials/body-balloon.svg", import.meta.url).href,
       particles: new URL("../../materials/body-particles.svg", import.meta.url).href,
     };`,
   );
@@ -71,7 +81,7 @@ async function fixture(t) {
   return { root, frontend, renderer, html };
 }
 
-test("Bloub 首帧 preload 与包内纹理 URL 共享构建实体，不把图片内联到 JS", async (t) => {
+test("Bloub 首帧预载共用软胶素材，粒子仅发布透明栅格图集", async (t) => {
   const { frontend, renderer } = await fixture(t);
   for (const base of ["./", "/"]) {
     const result = await build({
@@ -84,33 +94,43 @@ test("Bloub 首帧 preload 与包内纹理 URL 共享构建实体，不把图片
     });
     const assets = result.output.filter(
       (item) =>
-        item.type === "asset" && /body-(plush|particles)/.test(item.fileName),
+        item.type === "asset" &&
+        /body-(plush|particles|balloon)/.test(item.fileName),
     );
-    assert.equal(assets.length, 2);
-    const plush = assets.find((item) => item.fileName.endsWith(".png"));
-    const particles = assets.find((item) => item.fileName.endsWith(".svg"));
-    assert.ok(plush && particles);
+    assert.equal(assets.length, 3);
+    const plush = assets.find((item) => item.fileName.includes("body-plush"));
+    const particles = assets.find((item) =>
+      item.fileName.includes("body-particles"),
+    );
+    const balloon = assets.find((item) =>
+      item.fileName.includes("body-balloon"),
+    );
+    assert.ok(plush && particles && balloon);
+    assert.ok(particles.fileName.endsWith(".png"));
+    assert.deepEqual(Buffer.from(particles.source), Buffer.alloc(8192, 3));
     const html = String(
       result.output.find((item) => item.fileName === "index.html").source,
     );
-    assert.ok(html.includes(`href="${base}${plush.fileName}"`));
+    assert.ok(html.includes(`href="${base}${balloon.fileName}"`));
     const javascript = result.output
       .filter((item) => item.type === "chunk")
       .map((item) => item.code)
       .join("\n");
     assert.ok(javascript.includes(path.basename(plush.fileName)));
     assert.ok(javascript.includes(path.basename(particles.fileName)));
+    assert.ok(javascript.includes(path.basename(balloon.fileName)));
     assert.ok(!javascript.includes("data:image"));
   }
 });
 
-test("Bloub 开发首帧 preload 与默认预构建依赖使用同一纹理 URL", async (t) => {
+test("Bloub 开发时预载和纹理使用同一个软胶 URL，粒子对应新图集", async (t) => {
   const { root, frontend, renderer, html } = await fixture(t);
   const server = await createServer({
     root: renderer,
     configFile: false,
     logLevel: "silent",
     plugins: [bloubTexturePreload(frontend)],
+    optimizeDeps: { exclude: ["@neuxbot/bloub"] },
     server: { middlewareMode: true, fs: { allow: [root] } },
   });
   try {
@@ -120,9 +140,13 @@ test("Bloub 开发首帧 preload 与默认预构建依赖使用同一纹理 URL"
     const imported = main.code.match(/from "([^"]+)"/)?.[1];
     assert.ok(imported);
     const catalogue = await server.transformRequest(imported);
-    const textureURL = catalogue.code.match(/plush: new URL\("([^"]+)"/)?.[1];
+    const textureURL = catalogue.code.match(/balloon: new URL\("([^"]+)"/)?.[1];
     assert.ok(textureURL?.startsWith("/@fs/"));
     assert.ok(page.includes(`href="${textureURL}"`));
+    assert.match(
+      catalogue.code,
+      /particles: new URL\("[^"]+\/body-particles\.png"/,
+    );
   } finally {
     await server.close();
   }

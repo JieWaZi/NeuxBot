@@ -14,23 +14,36 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useDeferredValue,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
+  type ReactElement,
   type ReactNode,
   type SetStateAction,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { WakerShowcaseDialog, type Waker } from "@/modules/waker";
+import {
+  PartnerPicker,
+  WakerShowcaseDialog,
+  type Waker,
+} from "@/modules/waker";
 import { ProjectCatalogPane } from "@/modules/project";
 import { WorkspaceProjectWorkbench } from "@/modules/chat";
+import { useSettingsNavigationGuard } from "@/modules/settings";
+import {
+  workAttentionHref,
+  type WorkAttentionTarget,
+} from "@/modules/work-board";
+import { prepareShowcaseTextures } from "@/shared/companion/prepared-appearance";
 import { trackHorizontalDrag } from "@/shared/lib/horizontal-drag";
 import type { GithubComJieWaZiNeuxBotServerApisChannelsChannelDetail as ChannelDetail } from "@/shared/api/generated/types.gen";
 import { cn } from "@/shared/lib/cn";
@@ -41,8 +54,13 @@ import { resolveAppNavigation, type AppModuleId } from "./app-navigation-model";
 import { SidebarTaskList } from "./sidebar-task-list";
 import { sidebarProjectGroupKey } from "./sidebar-task-group";
 import { useSidebarWorkMotion } from "./sidebar-work-motion";
-import { SidebarWorkTree } from "./sidebar-work-tree";
-import { EntityNavigation, type NavigationEntity } from "./entity-navigation";
+import { useSidebarWidthMotion } from "./use-sidebar-width-motion";
+import { SidebarWorkScope, SidebarWorkTree } from "./sidebar-work-tree";
+import {
+  EntityNavigation,
+  EntityRowSkeleton,
+  type NavigationEntity,
+} from "./entity-navigation";
 import { SidebarConversationSearch } from "./sidebar-conversation-search";
 import {
   SidebarConversationAction,
@@ -148,10 +166,20 @@ function captureShowcase(waker: Waker, origin: HTMLElement) {
 }
 
 export function PartnerNavigationLayout(props: PartnerNavigationLayoutProps) {
+  const kind = props.chatPanelOwner?.kind;
+  const id = props.chatPanelOwner?.id;
+  const emptyOwner = props.chatPanelOwner === null ? null : undefined;
+  const chatPanelOwner = useMemo(
+    () => (kind && id !== undefined ? { kind, id } : emptyOwner),
+    [emptyOwner, id, kind],
+  );
   return (
-    <ChatPanelContext.Provider value={props.chatPanelOwner}>
+    <ChatPanelContext.Provider value={chatPanelOwner}>
       <FloatingChatLauncherProvider>
-        <PartnerNavigationLayoutContent {...props} />
+        <PartnerNavigationLayoutContent
+          {...props}
+          chatPanelOwner={chatPanelOwner}
+        />
       </FloatingChatLauncherProvider>
     </ChatPanelContext.Provider>
   );
@@ -187,58 +215,87 @@ function PartnerNavigationLayoutContent({
   wakers,
 }: PartnerNavigationLayoutProps) {
   const navigate = useNavigate();
+  const guardSettingsNavigation = useSettingsNavigationGuard();
   const { t } = useTranslation("common");
   const sidebarBodyId = useId();
   const appScenes = useOptionalAppSceneWorkspace();
-  const openNewOwnerChat = (
-    owner: ChatSceneOwner,
-    panel?: ChatPanelOwner,
-    projectId?: string,
-  ) => {
-    if (
-      !projectId &&
-      owner.kind === "waker" &&
-      appScenes?.openNewChat?.(owner, panel)
-    )
-      return;
-    navigate(
-      owner.kind === "waker"
-        ? chatDraftHref(owner.id, undefined, projectId)
-        : chatDraftHref(undefined, owner.id, projectId),
-      { flushSync: true, state: withChatPanelOwner(undefined, panel) },
-    );
-  };
+  const openNewChat = appScenes?.openNewChat;
+  const openNewOwnerChat = useCallback(
+    (owner: ChatSceneOwner, panel?: ChatPanelOwner, projectId?: string) => {
+      if (!projectId && owner.kind === "waker" && openNewChat?.(owner, panel))
+        return;
+      navigate(
+        owner.kind === "waker"
+          ? chatDraftHref(owner.id, undefined, projectId)
+          : chatDraftHref(undefined, owner.id, projectId),
+        { flushSync: true, state: withChatPanelOwner(undefined, panel) },
+      );
+    },
+    [openNewChat, navigate],
+  );
   const location = useLocation();
+  const currentRouteKey = useRef(location.key);
+  useLayoutEffect(() => {
+    currentRouteKey.current = location.key;
+  }, [location.key]);
   const [projectRoute, setProjectRoute] = useState<string>();
   const projectOrigin = useRef<HTMLElement | undefined>(undefined);
   const [projectFocus, setProjectFocus] = useState<{ key: string }>();
-  const openProjectCatalog = (origin?: HTMLElement) => {
+  const openProjectCatalog = useCallback((origin?: HTMLElement) => {
     projectOrigin.current = origin;
-    setProjectRoute(location.key);
-  };
-  const closeProjectCatalog = (restoreFocus = true) => {
+    setProjectRoute(currentRouteKey.current);
+  }, []);
+  const closeProjectCatalog = useCallback((restoreFocus = true) => {
     setProjectRoute(undefined);
     const origin = projectOrigin.current;
     projectOrigin.current = undefined;
     if (restoreFocus) origin?.focus();
-  };
-  const addSidebarProject = (projectId: string, name: string) => {
-    const key = sidebarProjectGroupKey(name);
-    onPreferencesChange((current) => ({
-      ...current,
-      sidebarProjectIds: [
-        ...new Set([...(current.sidebarProjectIds ?? []), projectId]),
-      ],
-      collapsedGroups: {
-        ...current.collapsedGroups,
-        tasks: (current.collapsedGroups.tasks ?? []).filter(
-          (group) => group !== key,
-        ),
-      },
-    }));
-    closeProjectCatalog(false);
-    setProjectFocus({ key });
-  };
+  }, []);
+  const addSidebarProject = useCallback(
+    (projectId: string, name: string) => {
+      const key = sidebarProjectGroupKey(name);
+      onPreferencesChange((current) => ({
+        ...current,
+        sidebarProjectIds: [
+          ...new Set([...(current.sidebarProjectIds ?? []), projectId]),
+        ],
+        collapsedGroups: {
+          ...current.collapsedGroups,
+          tasks: (current.collapsedGroups.tasks ?? []).filter(
+            (group) => group !== key,
+          ),
+        },
+      }));
+      closeProjectCatalog(false);
+      setProjectFocus({ key });
+    },
+    [closeProjectCatalog, onPreferencesChange],
+  );
+  const projectRequested = projectRoute === location.key;
+  const projectWorkbench = useMemo(
+    () => ({
+      requested: projectRequested,
+      open: openProjectCatalog,
+      close: closeProjectCatalog,
+      title: t("partnerNavigation.newSidebarProject"),
+      icon: FolderPlus,
+      pane: (close: () => void) => (
+        <ProjectCatalogPane
+          onBack={close}
+          onAdd={addSidebarProject}
+          addedProjectIds={preferences.sidebarProjectIds ?? []}
+        />
+      ),
+    }),
+    [
+      projectRequested,
+      openProjectCatalog,
+      closeProjectCatalog,
+      addSidebarProject,
+      preferences.sidebarProjectIds,
+      t,
+    ],
+  );
   const workflowChatOpen = /^\/workflows\/[^/]+(?:\/runs\/[^/]+)?$/.test(
     location.pathname,
   );
@@ -254,8 +311,9 @@ function PartnerNavigationLayoutContent({
       ),
     [channels],
   );
-  const availableWakerKeys = wakers.flatMap((waker) =>
-    waker.id ? [`waker:${waker.id}`] : [],
+  const availableWakerKeys = useMemo(
+    () => wakers.flatMap((waker) => (waker.id ? [`waker:${waker.id}`] : [])),
+    [wakers],
   );
   useEffect(() => {
     if (availableTeamKeys.length === 0) return;
@@ -273,35 +331,54 @@ function PartnerNavigationLayoutContent({
       return { ...current, railOrder: nextOrder };
     });
   }, [availableTeamKeys, onPreferencesChange]);
-  const navigationEntityByKey = new Map<string, NavigationEntity>();
-  for (const waker of wakers) {
-    if (!waker.id) continue;
-    navigationEntityByKey.set(`waker:${waker.id}`, {
-      id: waker.id,
-      key: `waker:${waker.id}`,
-      kind: "waker",
-      waker,
-      attention: executorAttention?.get(waker.id),
-    });
-  }
-  for (const team of channels) {
-    const channelId = team.channel?.id;
-    if (!channelId) continue;
-    navigationEntityByKey.set(`team:${channelId}`, {
-      id: channelId,
-      key: `team:${channelId}`,
-      kind: "team",
-      team,
-      attention: executorAttention?.get(channelId),
-    });
-  }
-  const railItems = {
-    waker: reconcilePartnerOrder(
+  const navigationEntityByKey = useMemo(() => {
+    const entries = new Map<string, NavigationEntity>();
+    for (const waker of wakers) {
+      if (!waker.id) continue;
+      entries.set(`waker:${waker.id}`, {
+        id: waker.id,
+        key: `waker:${waker.id}`,
+        kind: "waker",
+        waker,
+        attention: executorAttention?.get(waker.id),
+      });
+    }
+    for (const team of channels) {
+      const channelId = team.channel?.id;
+      if (!channelId) continue;
+      entries.set(`team:${channelId}`, {
+        id: channelId,
+        key: `team:${channelId}`,
+        kind: "team",
+        team,
+        attention: executorAttention?.get(channelId),
+      });
+    }
+    return entries;
+  }, [wakers, channels, executorAttention]);
+  const railItems = useMemo(
+    () => ({
+      waker: reconcilePartnerOrder(
+        availableWakerKeys,
+        navigationGroups.wakerOrder.map((id) => `waker:${id}`),
+      ),
+      team: reconcilePartnerOrder(availableTeamKeys, preferences.railOrder),
+    }),
+    [
       availableWakerKeys,
-      navigationGroups.wakerOrder.map((id) => `waker:${id}`),
-    ),
-    team: reconcilePartnerOrder(availableTeamKeys, preferences.railOrder),
-  };
+      availableTeamKeys,
+      navigationGroups.wakerOrder,
+      preferences.railOrder,
+    ],
+  );
+  const orderedItems = useMemo(() => {
+    const resolve = (keys: string[]) =>
+      keys.flatMap((key) => {
+        const item = navigationEntityByKey.get(key);
+        return item ? [item] : [];
+      });
+    return { waker: resolve(railItems.waker), team: resolve(railItems.team) };
+  }, [navigationEntityByKey, railItems]);
   const selectedRailItem = navigationEntityByKey.get(selectedRailKey);
   const resizeCleanup = useRef<() => void>(() => undefined);
   const [sidebarResizing, setSidebarResizing] = useState(false);
@@ -313,6 +390,12 @@ function PartnerNavigationLayoutContent({
     rect: { height: number; left: number; top: number; width: number };
     waker: Waker;
   } | null>(null);
+  const showcaseTextureCleanup = useRef<(() => void) | undefined>(undefined);
+  const releaseShowcaseTextures = useCallback(() => {
+    showcaseTextureCleanup.current?.();
+    showcaseTextureCleanup.current = undefined;
+  }, []);
+  useEffect(() => releaseShowcaseTextures, [releaseShowcaseTextures]);
   useEffect(() => () => resizeCleanup.current(), []);
   const updateOrder = (
     sourceId: string,
@@ -347,12 +430,24 @@ function PartnerNavigationLayoutContent({
   const hasSidebar = pageSidebar || partnerContext;
   const sidebarCollapsed = hasSidebar && preferences.globalSidebarCollapsed;
   const sidebarExpanded = hasSidebar && !sidebarCollapsed;
+  const {
+    frame: sidebarFrame,
+    prepareToggle: prepareSidebarToggle,
+    animating: sidebarAnimating,
+    layoutWidth: sidebarLayoutWidth,
+  } = useSidebarWidthMotion({
+    expanded: sidebarExpanded,
+    canAnimate: hasSidebar && !sidebarResizing,
+    width: contextSidebarWidth + 1,
+    route: location.key,
+  });
   const sidebarToggleLabel = t(
     sidebarCollapsed
       ? "appNavigation.expandSidebar"
       : "appNavigation.collapseSidebar",
   );
   const toggleSidebar = () => {
+    prepareSidebarToggle();
     resizeCleanup.current();
     setSidebarResizing(false);
     onPreferencesChange((current) => ({
@@ -400,7 +495,10 @@ function PartnerNavigationLayoutContent({
   const sidebarSearchOrigin = useRef<HTMLElement | null>(null);
   const sidebarView = preferences.conversationSidebarView ?? "partners";
   const conversationFilter = preferences.conversationFilter ?? "all";
-  const allConversationItems = [...navigationEntityByKey.values()];
+  const allConversationItems = useMemo(
+    () => [...navigationEntityByKey.values()],
+    [navigationEntityByKey],
+  );
   const historyOwner =
     chatHistoryItem ??
     navigationEntityByKey.get(
@@ -408,10 +506,25 @@ function PartnerNavigationLayoutContent({
         ? (railItems.waker[0] ?? railItems.team[0])
         : railItems[conversationFilter][0]) ?? "",
     );
-  const sidebarEntityName = (key: string) => {
-    const item = navigationEntityByKey.get(key);
-    return item?.kind === "waker" ? item.waker.name : item?.team.channel?.name;
-  };
+  const startProjectTask = useCallback(
+    (owner: NavigationEntity, projectId: string) =>
+      openNewOwnerChat(owner, chatPanelOwner, projectId),
+    [openNewOwnerChat, chatPanelOwner],
+  );
+  const startPartnerTask = useCallback(
+    (wakerId: string) =>
+      openNewOwnerChat({ kind: "waker", id: wakerId }, chatPanelOwner),
+    [openNewOwnerChat, chatPanelOwner],
+  );
+  const sidebarEntityName = useCallback(
+    (key: string) => {
+      const item = navigationEntityByKey.get(key);
+      return item?.kind === "waker"
+        ? item.waker.name
+        : item?.team.channel?.name;
+    },
+    [navigationEntityByKey],
+  );
   const openSidebarSearch = useCallback(
     (origin?: HTMLElement) => {
       sidebarSearchOrigin.current =
@@ -425,10 +538,153 @@ function PartnerNavigationLayoutContent({
   );
   const searchAvailable =
     partnerContext && !pageSidebar && !showPartnerSettingsNavigation;
-  const workVisible =
-    searchAvailable && sidebarExpanded && sidebarView === "partners";
+  // 外层按钮、裁切和 inert 由即时展开状态控制，逐主体恢复查询在随后提交。
+  const showWorkRows = useDeferredValue(
+    sidebarExpanded && sidebarView === "partners",
+  );
+  const workVisible = searchAvailable && showWorkRows;
   const { viewport: workViewport, capture: captureWorkLayout } =
     useSidebarWorkMotion(workVisible);
+  const workScope = useMemo(
+    () => ({ active: workVisible, captureLayout: captureWorkLayout }),
+    [captureWorkLayout, workVisible],
+  );
+  const deleteNavigationOwner = (item: NavigationEntity) => {
+    if (item.kind === "team") {
+      onPreferencesChange((current) =>
+        current.currentRailKey === item.key
+          ? { ...current, currentRailKey: "" }
+          : current,
+      );
+      if (
+        location.pathname === `/teams/${item.id}` ||
+        location.pathname.startsWith(`/teams/${item.id}/`)
+      )
+        navigate("/chat", { replace: true });
+      return;
+    }
+    void navigationGroups.refresh();
+    const owner = mainConversationOwner(location.pathname);
+    if (
+      owner
+        ? owner.kind === "waker" && owner.id === item.id
+        : selectedRailKey === item.key &&
+          (location.pathname === "/chat" || activeChatId)
+    )
+      navigate("/wakers", { replace: true });
+  };
+  const rowActions = {
+    onManageEntities,
+    onSelectPartner,
+    onSelectTeam,
+    updateOrder,
+    deleteNavigationOwner,
+    openNewOwnerChat,
+    move: navigationGroups.move,
+  };
+  const navigationActions = useRef(rowActions);
+  useLayoutEffect(() => {
+    // 动作读取最近一次提交的路由和偏好，身份行不跟随 Shell 回调的创建频率重新渲染。
+    navigationActions.current = rowActions;
+  });
+  const manageEntities = useCallback(
+    (kind: NavigationEntity["kind"]) =>
+      navigationActions.current.onManageEntities(kind),
+    [],
+  );
+  const selectPartner = useCallback(
+    (id: string) => navigationActions.current.onSelectPartner(id),
+    [],
+  );
+  const selectTeam = useCallback(
+    (id: string) => navigationActions.current.onSelectTeam(id),
+    [],
+  );
+  const openSidebarRequest = useCallback(
+    (request: WorkAttentionTarget, partnerId: string) =>
+      guardSettingsNavigation(() => {
+        navigate(workAttentionHref(request), {
+          flushSync: true,
+          state: withChatPanelOwner(undefined, {
+            kind: "waker",
+            id: partnerId,
+          }),
+        });
+      }),
+    [guardSettingsNavigation, navigate],
+  );
+  const reorderEntities = useCallback(
+    (sourceId: string, targetId: string, placement: NavigationDropPlacement) =>
+      navigationActions.current.updateOrder(sourceId, targetId, placement),
+    [],
+  );
+  const showcaseWaker = useCallback(
+    (waker: Waker, origin: HTMLElement) => {
+      const nextTextureCleanup = prepareShowcaseTextures(
+        waker.avatar,
+        waker.name?.trim() || t("partnerNavigation.partner"),
+      );
+      releaseShowcaseTextures();
+      showcaseTextureCleanup.current = nextTextureCleanup;
+      setShowcase(captureShowcase(waker, origin));
+    },
+    [releaseShowcaseTextures, t],
+  );
+  const { canMove, groups, migrationResolved } = navigationGroups;
+  const renderSidebarRow = useCallback(
+    (item: NavigationEntity, row: (trailing?: ReactNode) => ReactElement) => (
+      <SidebarWorkTree
+        key={item.key}
+        kind={item.kind}
+        id={item.id}
+        sourceName={sidebarEntityName}
+        active={
+          conversationFilter === "all" || conversationFilter === item.kind
+        }
+        renderOwner={(disclosure) =>
+          item.kind === "team" ? (
+            <TeamNavigationMenu
+              key={item.key}
+              detail={item.team}
+              onNewChat={() =>
+                navigationActions.current.openNewOwnerChat({
+                  kind: item.kind,
+                  id: item.id,
+                })
+              }
+              onDeleted={() =>
+                navigationActions.current.deleteNavigationOwner(item)
+              }
+            >
+              {row(disclosure)}
+            </TeamNavigationMenu>
+          ) : (
+            <WakerNavigationMenu
+              key={item.key}
+              waker={item.waker}
+              wakerId={item.id}
+              groups={groups}
+              canMove={canMove}
+              canDuplicate={migrationResolved}
+              onNewChat={() =>
+                navigationActions.current.openNewOwnerChat({
+                  kind: item.kind,
+                  id: item.id,
+                })
+              }
+              onMove={(name) => navigationActions.current.move(item.id, name)}
+              onDeleted={() =>
+                navigationActions.current.deleteNavigationOwner(item)
+              }
+            >
+              {row(disclosure)}
+            </WakerNavigationMenu>
+          )
+        }
+      />
+    ),
+    [canMove, conversationFilter, groups, migrationResolved, sidebarEntityName],
+  );
   if (!searchAvailable && sidebarSearchOpen) setSidebarSearchOpen(false);
   const restoreSearchFocus = (restore: boolean) => {
     const origin = sidebarSearchOrigin.current;
@@ -478,13 +734,13 @@ function PartnerNavigationLayoutContent({
           }
         />
         <div
+          ref={sidebarFrame}
           data-app-workspace-frame
+          data-sidebar-animating={sidebarAnimating || undefined}
           data-page-sidebar={pageSidebar || undefined}
           className={cn(
-            "app-workspace-frame duration-layout ease-ui relative isolate grid min-h-0 min-w-0 grid-cols-[var(--shell-sidebar-body-width)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden motion-reduce:transition-none",
-            hasSidebar && !sidebarResizing
-              ? "transition-[--shell-sidebar-body-width]"
-              : "transition-none",
+            "app-workspace-frame relative isolate grid min-h-0 min-w-0 grid-cols-[var(--shell-sidebar-layout-width)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden",
+            sidebarResizing && "transition-none",
           )}
           style={
             {
@@ -492,6 +748,7 @@ function PartnerNavigationLayoutContent({
               "--shell-sidebar-body-width": sidebarExpanded
                 ? `${contextSidebarWidth + 1}px`
                 : "0px",
+              "--shell-sidebar-layout-width": `${sidebarLayoutWidth}px`,
               "--shell-sidebar-toolbar-min-width": hasSidebar
                 ? "var(--shell-sidebar-compact-width)"
                 : "var(--shell-context-width)",
@@ -501,6 +758,7 @@ function PartnerNavigationLayoutContent({
             } as CSSProperties
           }
         >
+          <div aria-hidden="true" className="app-workspace-surface" />
           <div
             className="app-context-sidebar col-start-1 row-start-1 grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[var(--shell-sidebar-header-height)_minmax(0,1fr)]"
             data-app-context-sidebar
@@ -545,7 +803,7 @@ function PartnerNavigationLayoutContent({
               </div>
             </div>
             <div
-              className="app-sidebar-body relative min-h-0 min-w-0 overflow-hidden"
+              className="app-sidebar-body min-h-0 min-w-0 overflow-hidden"
               aria-hidden={!sidebarExpanded || undefined}
               hidden={!hasSidebar}
               id={sidebarBodyId}
@@ -592,158 +850,67 @@ function PartnerNavigationLayoutContent({
                         onManageEntities={onManageEntities}
                         onOpenSearch={openSidebarSearch}
                       />
-                      <div
-                        ref={workViewport}
-                        className="scrollbar-hidden min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pb-2"
-                      >
-                        {conversationFilter === "all" &&
-                          !allConversationItems.length &&
-                          (entityStatus?.waker ?? "ready") === "ready" &&
-                          (entityStatus?.team ?? "ready") === "ready" && (
-                            <p className="text-content-muted type-ui px-2 py-4 text-center">
-                              {t("partnerNavigation.noChats")}
-                            </p>
-                          )}
-                        {(["waker", "team"] as const).map((mode) => {
-                          const status = entityStatus?.[mode] ?? "ready";
-                          const modeVisible =
-                            conversationFilter === mode ||
-                            (conversationFilter === "all" &&
-                              (railItems[mode].length > 0 ||
-                                status !== "ready"));
-                          return (
-                            <div key={mode} hidden={!modeVisible}>
-                              <EntityNavigation
-                                canReorder={
-                                  modeVisible &&
-                                  (mode !== "waker" || navigationGroups.canMove)
-                                }
-                                collapsed={false}
-                                embedded
-                                entityStatus={status}
-                                mode={mode}
-                                onManageEntities={onManageEntities}
-                                onReorder={updateOrder}
-                                onRetryGroupImport={
-                                  navigationGroups.retryImport
-                                }
-                                onSelectPartner={onSelectPartner}
-                                onSelectTeam={onSelectTeam}
-                                onShowcaseWaker={(waker, origin) =>
-                                  setShowcase(captureShowcase(waker, origin))
-                                }
-                                selectedKey={selectedRailKey}
-                                items={railItems[mode].flatMap((key) => {
-                                  const item = navigationEntityByKey.get(key);
-                                  return item ? [item] : [];
-                                })}
-                                wakerGroups={navigationGroups.groups}
-                                renderTeamRow={(item, row) => (
-                                  <SidebarWorkTree
-                                    key={item.key}
-                                    kind={item.kind}
-                                    id={item.id}
-                                    sourceName={sidebarEntityName}
-                                    active={workVisible && modeVisible}
-                                    captureLayout={captureWorkLayout}
-                                    renderOwner={(disclosure) => (
-                                      <TeamNavigationMenu
-                                        key={item.key}
-                                        detail={item.team}
-                                        onNewChat={() =>
-                                          openNewOwnerChat({
-                                            kind: "team",
-                                            id: item.id,
-                                          })
-                                        }
-                                        onDeleted={() => {
-                                          onPreferencesChange((current) =>
-                                            current.currentRailKey === item.key
-                                              ? {
-                                                  ...current,
-                                                  currentRailKey: "",
-                                                }
-                                              : current,
-                                          );
-                                          if (
-                                            location.pathname ===
-                                              `/teams/${item.id}` ||
-                                            location.pathname.startsWith(
-                                              `/teams/${item.id}/`,
-                                            )
-                                          )
-                                            navigate("/chat", {
-                                              replace: true,
-                                            });
-                                        }}
-                                      >
-                                        {row(disclosure)}
-                                      </TeamNavigationMenu>
-                                    )}
-                                  />
-                                )}
-                                renderWakerRow={(item, row) => (
-                                  <SidebarWorkTree
-                                    key={item.key}
-                                    kind={item.kind}
-                                    id={item.id}
-                                    sourceName={sidebarEntityName}
-                                    active={workVisible && modeVisible}
-                                    captureLayout={captureWorkLayout}
-                                    renderOwner={(disclosure) => (
-                                      <WakerNavigationMenu
-                                        key={item.key}
-                                        waker={item.waker}
-                                        wakerId={item.id}
-                                        groups={navigationGroups.groups}
-                                        canMove={navigationGroups.canMove}
-                                        canDuplicate={
-                                          navigationGroups.migrationResolved
-                                        }
-                                        onNewChat={() =>
-                                          openNewOwnerChat({
-                                            kind: "waker",
-                                            id: item.id,
-                                          })
-                                        }
-                                        onMove={(name) =>
-                                          navigationGroups.move(item.id, name)
-                                        }
-                                        onDeleted={() => {
-                                          void navigationGroups.refresh();
-                                          const owner = mainConversationOwner(
-                                            location.pathname,
-                                          );
-                                          if (
-                                            owner
-                                              ? owner.kind === "waker" &&
-                                                owner.id === item.id
-                                              : selectedRailKey === item.key &&
-                                                (location.pathname ===
-                                                  "/chat" ||
-                                                  activeChatId)
-                                          )
-                                            navigate("/wakers", {
-                                              replace: true,
-                                            });
-                                        }}
-                                      >
-                                        {row(disclosure)}
-                                      </WakerNavigationMenu>
-                                    )}
-                                  />
-                                )}
+                      <SidebarWorkScope value={workScope}>
+                        <div
+                          ref={workViewport}
+                          className="scrollbar-hidden min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pb-2"
+                        >
+                          {conversationFilter === "all" &&
+                            !allConversationItems.length &&
+                            (entityStatus?.waker ?? "ready") === "ready" &&
+                            (entityStatus?.team ?? "ready") === "ready" && (
+                              <p className="text-content-muted type-ui px-2 py-4 text-center">
+                                {t("partnerNavigation.noChats")}
+                              </p>
+                            )}
+                          {(["waker", "team"] as const).map((mode) => {
+                            const status = entityStatus?.[mode] ?? "ready";
+                            const modeVisible =
+                              conversationFilter === mode ||
+                              (conversationFilter === "all" &&
+                                (railItems[mode].length > 0 ||
+                                  status !== "ready"));
+                            return (
+                              <div key={mode} hidden={!modeVisible}>
+                                <EntityNavigation
+                                  canReorder={
+                                    modeVisible &&
+                                    (mode !== "waker" ||
+                                      navigationGroups.canMove)
+                                  }
+                                  collapsed={false}
+                                  embedded
+                                  entityStatus={status}
+                                  mode={mode}
+                                  onManageEntities={manageEntities}
+                                  onOpenRequest={openSidebarRequest}
+                                  onReorder={reorderEntities}
+                                  onRetryGroupImport={
+                                    navigationGroups.retryImport
+                                  }
+                                  onSelectPartner={selectPartner}
+                                  onSelectTeam={selectTeam}
+                                  onShowcaseWaker={showcaseWaker}
+                                  selectedKey={selectedRailKey}
+                                  items={orderedItems[mode]}
+                                  wakerGroups={navigationGroups.groups}
+                                  renderTeamRow={renderSidebarRow}
+                                  renderWakerRow={renderSidebarRow}
+                                />
+                              </div>
+                            );
+                          })}
+                          {taskOwnerPagination &&
+                            sidebarView === "partners" &&
+                            sidebarExpanded &&
+                            searchAvailable && (
+                              <ResourceInfiniteScroll
+                                {...taskOwnerPagination}
+                                pendingContent={<EntityRowSkeleton />}
                               />
-                            </div>
-                          );
-                        })}
-                        {taskOwnerPagination &&
-                          sidebarView === "partners" &&
-                          sidebarExpanded &&
-                          searchAvailable && (
-                            <ResourceInfiniteScroll {...taskOwnerPagination} />
-                          )}
-                      </div>
+                            )}
+                        </div>
+                      </SidebarWorkScope>
                     </div>
                     <div
                       data-sidebar-page="conversations"
@@ -763,15 +930,8 @@ function PartnerNavigationLayoutContent({
                           onOpenSearch={openSidebarSearch}
                           onOpenProjects={openProjectCatalog}
                           projectFocus={projectFocus}
-                          onStartProjectTask={(owner, projectId) =>
-                            openNewOwnerChat(owner, chatPanelOwner, projectId)
-                          }
-                          onNewTask={
-                            historyOwner
-                              ? () =>
-                                  openNewOwnerChat(historyOwner, chatPanelOwner)
-                              : undefined
-                          }
+                          onStartProjectTask={startProjectTask}
+                          onNewTask={startPartnerTask}
                         />
                       )}
                     </div>
@@ -790,7 +950,7 @@ function PartnerNavigationLayoutContent({
                     options={[
                       {
                         icon: <Bot aria-hidden="true" strokeWidth={1.5} />,
-                        label: t("partnerNavigation.bot"),
+                        label: t("partnerNavigation.partnerList"),
                         value: "partners",
                       },
                       {
@@ -817,7 +977,7 @@ function PartnerNavigationLayoutContent({
                 </div>
               ) : null}
             </div>
-            {sidebarExpanded ? (
+            {sidebarExpanded && !sidebarAnimating ? (
               <div
                 className="absolute end-0 top-(--shell-titlebar-height) bottom-0 z-10"
                 onDoubleClick={() =>
@@ -854,6 +1014,7 @@ function PartnerNavigationLayoutContent({
           </div>
           <section
             aria-label={t("sceneWorkspace")}
+            data-app-scene-workspace
             data-content-spans-sidebar={!sidebarExpanded || undefined}
             className="relative col-start-2 row-start-1 grid min-h-0 min-w-0 grid-rows-[var(--shell-titlebar-height)_minmax(0,1fr)] overflow-hidden"
           >
@@ -861,8 +1022,9 @@ function PartnerNavigationLayoutContent({
               <SceneChromeHost>{renderTitlebar?.(null)}</SceneChromeHost>
             </div>
             <div
+              data-app-scene-body
               className={cn(
-                "grid h-full min-h-0 min-w-0",
+                "row-start-2 grid h-full min-h-0 min-w-0",
                 sceneContentFlush || showPartnerSettingsNavigation
                   ? "pl-0"
                   : "pl-4",
@@ -873,22 +1035,7 @@ function PartnerNavigationLayoutContent({
             >
               {showContextSidebar ? contextSidebar : null}
               <div className="app-scene-body-clip h-full min-h-0 min-w-0">
-                <WorkspaceProjectWorkbench.Provider
-                  value={{
-                    requested: projectRoute === location.key,
-                    open: openProjectCatalog,
-                    close: closeProjectCatalog,
-                    title: t("partnerNavigation.newSidebarProject"),
-                    icon: FolderPlus,
-                    pane: (close) => (
-                      <ProjectCatalogPane
-                        onBack={close}
-                        onAdd={addSidebarProject}
-                        addedProjectIds={preferences.sidebarProjectIds ?? []}
-                      />
-                    ),
-                  }}
-                >
+                <WorkspaceProjectWorkbench.Provider value={projectWorkbench}>
                   {children}
                 </WorkspaceProjectWorkbench.Provider>
               </div>
@@ -918,7 +1065,9 @@ function PartnerNavigationLayoutContent({
           originRect={showcase?.rect}
           waker={showcase?.waker ?? null}
           onOpenChange={(open) => {
-            if (!open) setShowcase(null);
+            if (open) return;
+            releaseShowcaseTextures();
+            setShowcase(null);
           }}
         />
       </div>
@@ -980,7 +1129,7 @@ function ChatHistoryPanel({
   teamContext?: { channelId: string; threadId?: string };
   onOpenSearch: (origin: HTMLElement) => void;
   onOpenProjects: (origin: HTMLElement) => void;
-  onNewTask?: () => void;
+  onNewTask: (wakerId: string) => void;
   projectFocus?: { key: string };
   onStartProjectTask: (owner: NavigationEntity, projectId: string) => void;
 }) {
@@ -999,13 +1148,29 @@ function ChatHistoryPanel({
           label={t("partnerNavigation.newSidebarProject")}
           onClick={(event) => onOpenProjects(event.currentTarget)}
         />
-        {onNewTask && (
-          <SidebarConversationAction
-            icon={Plus}
-            label={t("partnerNavigation.newSidebarTask")}
-            onClick={onNewTask}
+        <Tooltip>
+          <PartnerPicker
+            selected={[]}
+            onChange={([wakerId]) => {
+              if (wakerId) onNewTask(wakerId);
+            }}
+            actionTrigger={
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t("partnerNavigation.newSidebarTask")}
+                >
+                  <Plus aria-hidden="true" strokeWidth={1.5} />
+                </Button>
+              </TooltipTrigger>
+            }
           />
-        )}
+          <TooltipContent>
+            {t("partnerNavigation.newSidebarTask")}
+          </TooltipContent>
+        </Tooltip>
       </SidebarConversationHeader>
       <div
         className="scrollbar-hidden min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-2"
@@ -1015,7 +1180,8 @@ function ChatHistoryPanel({
           activeChatId={activeChatId}
           owners={owners}
           onPreferencesChange={onPreferencesChange}
-          preferences={preferences}
+          collapsedTaskGroups={preferences.collapsedGroups.tasks}
+          sidebarProjectIds={preferences.sidebarProjectIds}
           projectFocus={projectFocus}
           onStartProjectTask={onStartProjectTask}
         />

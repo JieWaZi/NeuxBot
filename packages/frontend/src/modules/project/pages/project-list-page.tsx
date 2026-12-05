@@ -1,4 +1,6 @@
 import { useResourceSelection } from "@/shared/hooks/use-resource-selection";
+import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
   ResourceSelection,
   ResourceSelectionActions,
@@ -47,6 +49,7 @@ function WakerProjectList({ wakerId }: { wakerId: string }) {
   const { t } = useTranslation("project");
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const active = useRouteSceneActive();
   const search = searchParams.get("search") ?? "";
   const queryClient = useQueryClient();
   const deleteProject = useMutation(
@@ -54,11 +57,13 @@ function WakerProjectList({ wakerId }: { wakerId: string }) {
   );
   const [batchTargets, setBatchTargets] = useState<ResourceDeleteTarget[]>([]);
   const [creating, setCreating] = useState(false);
-  const query = useQuery(
-    listProjectsOptions({
+  const query = useQuery({
+    ...listProjectsOptions({
       query: { pageNum: 1, pageSize: 50, search: search || undefined },
     }),
-  );
+    enabled: active,
+    subscribed: active,
+  });
   const projects = query.data?.resources ?? [];
   const selection = useResourceSelection(
     projects.flatMap((project) =>
@@ -115,13 +120,21 @@ function WakerProjectList({ wakerId }: { wakerId: string }) {
           appearance="catalog"
           filters={
             <>
-              <ResourcePageSearchField
-                appearance="catalog"
-                aria-label={t("search")}
-                placeholder={t("search")}
+              <RouteSearchDraft
                 value={search}
-                onChange={(event) => changeSearch(event.target.value)}
-              />
+                routeKey={JSON.stringify([wakerId, search])}
+                active={active}
+                onCommit={changeSearch}
+              >
+                {(input) => (
+                  <ResourcePageSearchField
+                    appearance="catalog"
+                    aria-label={t("search")}
+                    placeholder={t("search")}
+                    {...input}
+                  />
+                )}
+              </RouteSearchDraft>
               <PageAction
                 appearance="catalog"
                 intent="primary"

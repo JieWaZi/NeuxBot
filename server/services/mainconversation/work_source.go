@@ -166,13 +166,19 @@ func (s *Service) WorkPublications(ctx context.Context, work models.MainConversa
 	return s.store.WorkPublications(ctx, work, executionIDs)
 }
 
-// authorizedWork 确认原执行者仍有权在所属公开会话中使用工具。
-func (s *Service) authorizedWork(ctx context.Context, chatID string) (models.MainConversationWork, models.MainConversation, error) {
+// workConversation 读取来源与它所属的公开会话。
+func (s *Service) workConversation(ctx context.Context, chatID string) (models.MainConversationWork, models.MainConversation, error) {
 	w, err := s.store.Work(ctx, chatID)
 	if err != nil {
 		return w, models.MainConversation{}, err
 	}
 	conv, err := s.store.Get(ctx, w.ConversationID)
+	return w, conv, err
+}
+
+// authorizedWork 确认原执行者仍有权在所属公开会话中使用工具。
+func (s *Service) authorizedWork(ctx context.Context, chatID string) (models.MainConversationWork, models.MainConversation, error) {
+	w, conv, err := s.workConversation(ctx, chatID)
 	if err != nil {
 		return w, conv, err
 	}
@@ -215,8 +221,15 @@ func (s *Service) ValidateWorkEntry(ctx context.Context, chatID string, fromMain
 
 // AuthorizeWorkActor 核对来源归属与仍有权在该来源执行的原伙伴。
 func (s *Service) AuthorizeWorkActor(ctx context.Context, chat models.Chat) error {
-	return s.tx.Transaction(ctx, func(tx context.Context) error {
-		work, _, err := s.authorizedWork(tx, chat.ID)
+	_, _, err := s.AuthorizeWorkActorSource(ctx, chat)
+	return err
+}
+
+// AuthorizeWorkActorSource 在核对原伙伴权限时返回同一快照内的工作来源和公开会话。
+func (s *Service) AuthorizeWorkActorSource(ctx context.Context, chat models.Chat) (work models.MainConversationWork, conversation models.MainConversation, err error) {
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		var err error
+		work, conversation, err = s.authorizedWork(tx, chat.ID)
 		if err != nil {
 			return err
 		}
@@ -225,6 +238,10 @@ func (s *Service) AuthorizeWorkActor(ctx context.Context, chat models.Chat) erro
 		}
 		return nil
 	})
+	if err != nil {
+		return models.MainConversationWork{}, models.MainConversation{}, err
+	}
+	return work, conversation, nil
 }
 
 // DefaultDispatchOrigin 核对本轮的默认 Chat 与公开输入绑定。删除后的绑定仍可读取原派工回执。

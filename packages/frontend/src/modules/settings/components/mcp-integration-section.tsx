@@ -1,9 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
 import { useId, useState } from "react";
 import {
   integrationMcpServiceMutation,
-  integrationServiceOptions,
   integrationServiceQueryKey,
 } from "@/shared/api/integration-service";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
@@ -13,16 +12,22 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { SettingsCard, SettingsGroup, SettingsRow } from "@/modules/settings";
 import { mcpClientConfig, mcpConnection } from "../lib/mcp-connection";
 import { useIntegrationCopy } from "../use-integration-copy";
+import {
+  useIntegrationService,
+  type IntegrationServiceRead,
+} from "../api/integration-queries";
 
 export function MCPIntegrationSection({
   onOpenAPI,
+  service: sharedService,
 }: {
   onOpenAPI?: () => void;
+  service?: IntegrationServiceRead;
 }) {
   const t = useIntegrationCopy();
   const id = useId();
   const client = useQueryClient();
-  const service = useQuery(integrationServiceOptions());
+  const service = useIntegrationService(sharedService);
   const connection = mcpConnection(service.data?.publicBaseUrl);
   const config = connection ? mcpClientConfig(connection.url) : undefined;
   const [copied, setCopied] = useState<string>();

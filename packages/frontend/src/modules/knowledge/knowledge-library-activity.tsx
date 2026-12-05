@@ -55,6 +55,8 @@ const outcomes = [
   ["denied", "activityDenied"],
 ] as const;
 type Entry = NonNullable<ListLibraryActivityResponse["data"]>[number];
+const dateFormat = localizedDateTimeFormat();
+const timeFormat = localizedDateTimeFormat({ timeStyle: "medium" });
 
 function details(entry: Entry): Record<string, unknown> {
   const value: unknown = entry.details;
@@ -299,13 +301,9 @@ export function KnowledgeLibraryActivity({ library }: { library: Library }) {
                 <TableCell className="type-caption text-content-secondary">
                   {date && !Number.isNaN(date.getTime()) ? (
                     <>
-                      <span className="block">
-                        {localizedDateTimeFormat().format(date)}
-                      </span>
+                      <span className="block">{dateFormat.format(date)}</span>
                       <span className="block tabular-nums">
-                        {localizedDateTimeFormat({
-                          timeStyle: "medium",
-                        }).format(date)}
+                        {timeFormat.format(date)}
                       </span>
                     </>
                   ) : (

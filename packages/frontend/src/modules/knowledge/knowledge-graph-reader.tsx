@@ -53,6 +53,7 @@ export function KnowledgeGraphReader({
   const page = useQuery({
     ...graphPageOptions(resource, node.slug, node.pageId),
     enabled: active && visible,
+    subscribed: active && visible,
   });
   const isIndex =
     (page.data?.pageType || node.page_type) === "index" ||

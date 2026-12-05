@@ -19,6 +19,8 @@ import {
 import { Button } from "@/shared/ui/button";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { PaginatedTable } from "@/shared/ui/paginated-table";
+import { QueryRefreshError } from "@/shared/ui/query-state";
+import { ResourceLoadingState } from "@/shared/ui/resource-loading-state";
 import { ResourceFilterSelect } from "@/shared/ui/resource-filter-select";
 import {
   PageAction,
@@ -31,14 +33,8 @@ import {
 } from "@/shared/ui/resource-page";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { OverviewCard } from "@/shared/ui/overview-card";
-import { Switch } from "@/shared/ui/switch";
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/shared/ui/table";
+import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
+import { TableBody, TableHead, TableHeader, TableRow } from "@/shared/ui/table";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
   listGlobalAutomaticTasksOptions,
@@ -46,22 +42,17 @@ import {
   setAutomaticTaskEnabledMutation,
 } from "../api/task-queries";
 import { TaskFormDialog } from "../components/task-dialogs";
-import {
-  formatTime,
-  RunState,
-  scheduleSummary,
-  useTaskPaginationLabels,
-} from "../components/task-presentation";
-import {
-  WorkExecutorAvatar,
-  automaticTaskExecutorRef,
-} from "@/modules/work-board";
+import { AutomaticTaskTableRow } from "../components/automatic-task-table-row";
+import { useTaskPaginationLabels } from "../components/task-presentation";
 import type { SavedTask } from "../model/types";
 
+const pageSize = 20;
+
 export function AutomaticTaskListPage() {
-  const { t, i18n } = useTranslation("automaticTask");
+  const { t } = useTranslation("automaticTask");
   const [params, setParams] = useSearchParams();
   const wakerId = params.get("wakerId") || "";
+  const channelId = params.get("channelId") || "";
   const executorKind =
     params.get("executorKind") === "team"
       ? "team"
@@ -92,19 +83,23 @@ export function AutomaticTaskListPage() {
   const [creatingLocally, setCreating] = useState(false);
   const creating = creatingLocally || params.get("create") === "1";
   const labels = useTaskPaginationLabels();
+  const listOptions = listGlobalAutomaticTasksOptions(
+    withLocalErrorSurface({
+      query: {
+        query: queryText,
+        pageNum: page,
+        pageSize,
+        ...(channelId ? { channelId } : {}),
+        ...(trigger !== "all" ? { trigger } : {}),
+        ...(executorKind !== "all" ? { executorKind } : {}),
+        ...(enabled !== "all" ? { enabled: enabled === "enabled" } : {}),
+      },
+    }),
+  );
   const query = useQuery({
-    ...listGlobalAutomaticTasksOptions(
-      withLocalErrorSurface({
-        query: {
-          query: queryText,
-          pageNum: page,
-          pageSize: 20,
-          ...(trigger !== "all" ? { trigger } : {}),
-          ...(executorKind !== "all" ? { executorKind } : {}),
-          ...(enabled !== "all" ? { enabled: enabled === "enabled" } : {}),
-        },
-      }),
-    ),
+    ...listOptions,
+    enabled: active,
+    subscribed: active,
   });
   useQueryEvents({
     topic: "automatic-tasks",
@@ -127,6 +122,8 @@ export function AutomaticTaskListPage() {
         const next = new URLSearchParams(previous);
         if (value && value !== "all") next.set(key, value);
         else next.delete(key);
+        if (key === "executorKind" && value !== "team")
+          next.delete("channelId");
         if (key !== "page") next.delete("page");
         return next;
       },
@@ -136,6 +133,12 @@ export function AutomaticTaskListPage() {
     setCreating(false);
     change("create", "");
     if (receipt.taskId) navigate(`/automatic-tasks/${receipt.taskId}`);
+  };
+  const keepPageInRange = () => {
+    const total = client.getQueryData(listOptions.queryKey)?.totalSize;
+    if (total === undefined) return;
+    const lastPage = Math.max(1, Math.ceil(total / pageSize));
+    if (page > lastPage) change("page", lastPage === 1 ? "" : String(lastPage));
   };
   const counts = query.data?.counts;
   const filtered = Boolean(
@@ -280,12 +283,20 @@ export function AutomaticTaskListPage() {
                 { value: "disabled", label: t("disabled") },
               ]}
             />
-            <ResourcePageSearchField
-              aria-label={t("search")}
-              placeholder={t("search")}
+            <RouteSearchDraft
               value={queryText}
-              onChange={(event) => change("search", event.target.value)}
-            />
+              routeKey={queryText}
+              active={active}
+              onCommit={(value) => change("search", value)}
+            >
+              {(input) => (
+                <ResourcePageSearchField
+                  aria-label={t("search")}
+                  placeholder={t("search")}
+                  {...input}
+                />
+              )}
+            </RouteSearchDraft>
           </>
         }
       >
@@ -301,8 +312,8 @@ export function AutomaticTaskListPage() {
           </p>
         ) : null}
         {query.isPending ? (
-          <Skeleton className="h-64 w-full rounded-lg" />
-        ) : query.isError ? (
+          <ResourceLoadingState layout="rows" />
+        ) : query.isError && !query.data ? (
           <EmptyState
             title={t("loadFailed")}
             description={localApiErrorMessage(query.error, t("actionFailed"))}
@@ -319,138 +330,85 @@ export function AutomaticTaskListPage() {
             description={t(filtered ? "noResultsHint" : "emptyHint")}
           />
         ) : (
-          <PaginatedTable
-            className="min-w-[900px]"
-            pagination={{
-              labels,
-              page,
-              pageSize: 20,
-              totalItems: query.data.totalSize || 0,
-              onPageChange: (value) => change("page", String(value)),
-            }}
-          >
-            <TableHeader>
-              <TableRow>
-                {[
-                  "name",
-                  "executor",
-                  "filterTrigger",
-                  "nextRun",
-                  "lastRun",
-                  "runCount",
-                  "result",
-                  "status",
-                ].map((key) => (
-                  <TableHead key={key}>{t(key)}</TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {query.data.resources.map((task) => (
-                <TableRow
-                  key={task.id}
-                  tabIndex={0}
-                  className="hover:bg-muted/50 focus-visible:ring-ring cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset"
-                  onClick={() => navigate(`/automatic-tasks/${task.id}`)}
-                  onKeyDown={(event) => {
-                    if (
-                      event.target === event.currentTarget &&
-                      ["Enter", " "].includes(event.key)
-                    ) {
-                      event.preventDefault();
-                      navigate(`/automatic-tasks/${task.id}`);
+          <div className="flex min-w-0 flex-col gap-4">
+            <PaginatedTable
+              aria-label={t("all")}
+              className="min-w-[900px]"
+              pagination={
+                (query.data.totalSize ?? 0) > pageSize
+                  ? {
+                      labels,
+                      page,
+                      pageSize,
+                      totalItems: query.data.totalSize ?? 0,
+                      onPageChange: (value) => change("page", String(value)),
                     }
-                  }}
-                >
-                  <TableCell>
-                    <span className="font-medium">{task.name}</span>
-                    {task.configurationError ? (
-                      <p className="text-destructive type-caption mt-1">
-                        {t("configurationInvalid")}
-                      </p>
-                    ) : null}
-                  </TableCell>
-                  <TableCell>
-                    <WorkExecutorAvatar
-                      {...automaticTaskExecutorRef(task)}
-                      name={task.executorName || t("configurationInvalid")}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <p>
-                      {task.trigger === "api"
-                        ? t("api")
-                        : task.trigger === "event"
-                          ? task.event?.repository || t("event")
-                          : scheduleSummary(task.schedule, t)}
-                    </p>
-                    {task.trigger === "schedule" ? (
-                      <p className="text-content-secondary type-caption mt-1">
-                        {task.schedule?.timezone}
-                      </p>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    {task.trigger !== "schedule"
-                      ? "—"
-                      : formatTime(
-                          task.nextRunAt,
-                          task.schedule?.timezone,
-                          i18n.language,
-                        )}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    {formatTime(
-                      task.lastRun?.createdAt,
-                      task.schedule?.timezone,
-                      i18n.language,
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {t("countRuns", { count: task.runCount || 0 })}
-                  </TableCell>
-                  <TableCell>
-                    <RunState state={task.lastRun?.state} />
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        aria-label={t("toggle", { name: task.name })}
-                        checked={Boolean(task.enabled)}
-                        disabled={toggle.isPending}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          toggle.mutate({
-                            path: {
-                              wakerId: task.wakerId || "",
-                              taskId: task.id || "",
-                            },
-                            body: {
-                              enabled: !task.enabled,
-                              revision: task.revision || 0,
-                            },
-                          });
-                        }}
-                      />
-                      <span className="type-ui whitespace-nowrap">
-                        {t(task.enabled ? "enabled" : "disabled")}
-                      </span>
-                    </div>
-                  </TableCell>
+                  : undefined
+              }
+            >
+              <TableHeader>
+                <TableRow>
+                  {[
+                    "name",
+                    "executor",
+                    "filterTrigger",
+                    "nextRun",
+                    "lastRun",
+                    "runCount",
+                    "result",
+                    "status",
+                  ].map((key) => (
+                    <TableHead key={key}>{t(key)}</TableHead>
+                  ))}
                 </TableRow>
-              ))}
-            </TableBody>
-          </PaginatedTable>
+              </TableHeader>
+              <TableBody>
+                {query.data.resources.map((task) => {
+                  const taskId = task.id;
+                  if (!taskId) return null;
+                  return (
+                    <AutomaticTaskTableRow
+                      key={taskId}
+                      task={task}
+                      taskId={taskId}
+                      onOpen={() => navigate(`/automatic-tasks/${taskId}`)}
+                      togglePending={toggle.isPending}
+                      onToggle={() =>
+                        toggle.mutate({
+                          path: { wakerId: task.wakerId || "", taskId },
+                          body: {
+                            enabled: !task.enabled,
+                            revision: task.revision ?? 0,
+                          },
+                        })
+                      }
+                      onDeleted={keepPageInRange}
+                    />
+                  );
+                })}
+              </TableBody>
+            </PaginatedTable>
+            {query.isRefetchError ? (
+              <QueryRefreshError
+                error={query.error}
+                pending={query.isFetching}
+                onRetry={() => void query.refetch()}
+              />
+            ) : null}
+          </div>
         )}
       </div>
       <TaskFormDialog
-        key={wakerId}
+        key={channelId || wakerId}
         open={creating}
         onOpenChange={(open) => {
           setCreating(open);
           if (!open) change("create", "");
         }}
         wakerId={wakerId}
+        initialConfiguration={
+          channelId ? { channelId, targetKind: "team" } : undefined
+        }
         onSaved={saved}
       />
     </ResourcePageSurface>

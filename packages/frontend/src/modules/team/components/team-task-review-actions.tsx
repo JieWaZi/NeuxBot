@@ -150,7 +150,10 @@ export function TeamTaskReviewActions({
             <Button
               type="button"
               variant="danger"
-              disabled={disabled || !feedback.trim()}
+              disabled={
+                actionsDisabled || expectedFence <= 0 || !feedback.trim()
+              }
+              loading={review.isPending}
               onClick={() => void rejectTask()}
             >
               {t("taskBoard.confirmReject")}

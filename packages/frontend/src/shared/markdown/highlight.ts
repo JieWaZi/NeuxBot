@@ -1,7 +1,7 @@
 // Adapted from DeepSeek Harness ce7073d51254c26cd63b22a60835b8f948deb447.
 // Copyright (c) 2026 DeepSeek. MIT License; see THIRD_PARTY_NOTICES.md.
 /**
- * The client's ONE syntax highlighter: a synchronous fine-grained shiki core
+ * The shared syntax highlighter: a synchronous fine-grained shiki core
  * (JavaScript regex engine — no oniguruma WASM, bundle-friendly) with an
  * explicit grammar allowlist and a CSS-variables theme. Colors live in the
  * theme package's token sheets as `--shiki-*` custom properties (light and
@@ -14,12 +14,18 @@
  * so a session that never opens a code surface in one of those languages pays
  * neither the grammar modules nor their synchronous init. The first render of a
  * lazy language falls back to plain text while its grammar loads, then
- * {@link onGrammarLoaded} notifies subscribers to re-render with highlighting.
+ * {@link subscribeGrammarLoaded} notifies streaming subscribers to re-render.
  * An unknown or absent language falls back to plain text (no highlighting, still
  * monospace) — never an error.
  */
 
-import { createHighlighterCoreSync, createCssVariablesTheme } from "shiki/core";
+import { grammarForHint } from "./highlight-languages";
+export { grammarForHint, supportsHighlighting } from "./highlight-languages";
+import {
+  createHighlighterCoreSync,
+  createCssVariablesTheme,
+  hastToHtml,
+} from "shiki/core";
 import {
   createJavaScriptRegexEngine,
   defaultJavaScriptRegexConstructor,
@@ -150,151 +156,6 @@ const LAZY_GRAMMARS = new Map<string, () => Promise<LangModule>>([
   ["groovy", () => import("shiki/langs/groovy.mjs")],
 ]);
 
-/**
- * Language ids (and aliases) the highlighter accepts; everything else renders
- * plain. A Map, not an object: fence info strings are assistant-authored, so
- * a label like `constructor` or `__proto__` must miss instead of resolving an
- * inherited property and crashing the renderer inside shiki. Keys cover both
- * the markdown-fence aliases `CodeBlock` uses, the file-extension language ids
- * `@deepseek-ai/dsh-util-code-language` resolves, and the short ids
- * `readLangHintForPath` persists, so every caller resolves the same grammars.
- * A new short name in the shared table must be aliased here too. The JS family maps to the TypeScript grammar (see {@link LANGS} for
- * the JSX/TSX approximation). A value not in {@link LANGS} names a
- * {@link LAZY_GRAMMARS} entry loaded on first use.
- */
-const LANG_ALIASES = new Map<string, string>([
-  ["typescript", "typescript"],
-  ["ts", "typescript"],
-  ["tsx", "typescript"],
-  ["javascript", "typescript"],
-  ["js", "typescript"],
-  ["jsx", "typescript"],
-  ["shellscript", "shellscript"],
-  ["bash", "shellscript"],
-  ["sh", "shellscript"],
-  ["shell", "shellscript"],
-  ["zsh", "shellscript"],
-  ["json", "json"],
-  ["jsonc", "json"],
-  ["py", "python"],
-  ["python", "python"],
-  ["rb", "ruby"],
-  ["ruby", "ruby"],
-  ["go", "go"],
-  ["rs", "rust"],
-  ["rust", "rust"],
-  ["java", "java"],
-  ["c", "c"],
-  ["cpp", "cpp"],
-  ["cs", "csharp"],
-  ["csharp", "csharp"],
-  ["kotlin", "kotlin"],
-  ["swift", "swift"],
-  ["php", "php"],
-  ["yaml", "yaml"],
-  ["yml", "yaml"],
-  ["toml", "toml"],
-  ["ini", "ini"],
-  ["md", "markdown"],
-  ["markdown", "markdown"],
-  ["mdx", "mdx"],
-  ["html", "html"],
-  ["htm", "html"],
-  ["css", "css"],
-  ["scss", "scss"],
-  ["less", "less"],
-  ["sql", "sql"],
-  ["xml", "xml"],
-  ["lua", "lua"],
-  ["bat", "bat"],
-  ["batch", "bat"],
-  ["powershell", "powershell"],
-  ["ps1", "powershell"],
-  ["ps", "powershell"],
-  ["fish", "fish"],
-  ["properties", "ini"],
-  ["dotenv", "dotenv"],
-  ["env", "dotenv"],
-  ["log", "log"],
-  ["csv", "csv"],
-  ["diff", "diff"],
-  ["patch", "diff"],
-  ["http", "http"],
-  ["rst", "rst"],
-  ["latex", "latex"],
-  ["tex", "latex"],
-  ["bibtex", "bibtex"],
-  ["bib", "bibtex"],
-  ["asciidoc", "asciidoc"],
-  ["adoc", "asciidoc"],
-  ["r", "r"],
-  ["julia", "julia"],
-  ["jl", "julia"],
-  ["dart", "dart"],
-  ["scala", "scala"],
-  ["clojure", "clojure"],
-  ["clj", "clojure"],
-  ["erlang", "erlang"],
-  ["erl", "erlang"],
-  ["elixir", "elixir"],
-  ["ex", "elixir"],
-  ["exs", "elixir"],
-  ["haskell", "haskell"],
-  ["hs", "haskell"],
-  ["fsharp", "fsharp"],
-  ["fs", "fsharp"],
-  ["fsi", "fsharp"],
-  ["fsx", "fsharp"],
-  ["vb", "vb"],
-  ["vbnet", "vb"],
-  ["perl", "perl"],
-  ["pl", "perl"],
-  ["pm", "perl"],
-  ["verilog", "verilog"],
-  // Shiki's own `v` grammar is the V language; the fence label and the `.v`
-  // extension both name Verilog here, so a future V registration needs a
-  // different alias.
-  ["v", "verilog"],
-  ["system-verilog", "system-verilog"],
-  ["systemverilog", "system-verilog"],
-  ["sv", "system-verilog"],
-  ["svh", "system-verilog"],
-  ["graphql", "graphql"],
-  ["gql", "graphql"],
-  ["proto", "proto"],
-  ["protobuf", "proto"],
-  ["hcl", "hcl"],
-  ["tf", "hcl"],
-  ["tfvars", "hcl"],
-  ["nix", "nix"],
-  ["vue", "vue"],
-  ["svelte", "svelte"],
-  ["make", "make"],
-  ["makefile", "make"],
-  ["mk", "make"],
-  ["cmake", "cmake"],
-  ["groovy", "groovy"],
-  ["gradle", "groovy"],
-]);
-
-/**
- * Resolve a language hint to the grammar id {@link LANG_ALIASES} selects.
- * @param lang - Language hint from a code surface: a canonical grammar id or the read card's persisted short id.
- * @returns The resolved grammar id, or `undefined` when the table aliases no grammar.
- */
-export function grammarForHint(lang: string | undefined): string | undefined {
-  return lang === undefined ? undefined : LANG_ALIASES.get(lang.toLowerCase());
-}
-
-/**
- * Whether a language hint can use the shared syntax highlighter.
- * @param lang - Language hint from a code surface.
- * @returns Whether the hint resolves to a supported grammar.
- */
-export function supportsHighlighting(lang: string | undefined): boolean {
-  return grammarForHint(lang) !== undefined;
-}
-
 /** All token colors resolve through `--shiki-*` custom properties (theme package sheets). */
 const cssVariablesTheme = createCssVariablesTheme({
   name: "css-variables",
@@ -371,8 +232,8 @@ function highlighter(): HighlighterCore {
   return singleton;
 }
 
-/** Grammar ids whose lazy import is in flight or done, so it is requested once. */
-const requested = new Set<string>();
+/** Concurrent blocks waiting for a grammar share its import and preparation. */
+const grammarLoads = new Map<string, Promise<boolean>>();
 /** Subscribers re-rendered after a lazy grammar registers (React callers). */
 const listeners = new Set<() => void>();
 /** Bumped on each lazy-grammar load; the `useSyncExternalStore` snapshot. */
@@ -405,50 +266,54 @@ export function grammarLoadCount(): number {
 }
 
 /**
- * Ensure the grammar `resolved` names is registered. A boot grammar (not in
- * {@link LAZY_GRAMMARS}) and an already-loaded lazy grammar report ready
- * synchronously; a lazy grammar not yet loaded starts its import (once) and
- * reports not-ready, so the caller renders plain until a
- * {@link subscribeGrammarLoaded} listener fires.
+ * Start a grammar load once. Already available grammars need no promise;
+ * streaming callers can keep plain text while settled callers await readiness.
  * @param resolved - the grammar id an alias resolved to.
- * @returns whether the grammar is registered and ready to tokenize now.
+ * @returns Readiness for a deferred grammar, or undefined when already ready.
  */
-function ensureGrammar(resolved: string): boolean {
+function loadGrammar(resolved: string): Promise<boolean> | undefined {
   const load = LAZY_GRAMMARS.get(resolved);
-  // A boot grammar (already registered) has no lazy loader; it is always ready.
-  if (load === undefined) return true;
-  if (highlighter().getLoadedLanguages().includes(resolved)) return true;
-  if (!requested.has(resolved)) {
-    requested.add(resolved);
-    void load()
-      .then((mod) => {
-        highlighter().loadLanguageSync(mod.default);
-        // JS/TS 首次扫描沿用原来的预热，避免编译耗时占用用户代码的扫描预算。
-        if (resolved === "typescript") {
-          highlighter().codeToTokens("const answer: number = 42", {
-            lang: resolved,
-            theme: "css-variables",
-            tokenizeTimeLimit: 0,
-          });
-        }
-        loadCount += 1;
-        for (const listener of listeners) listener();
-      })
-      .catch(() => {
-        // 语法资源失败时保留纯文本；不阻断聊天或产生未处理 Promise。
-      });
-  }
-  return false;
+  if (load === undefined || singleton?.getLoadedLanguages().includes(resolved))
+    return undefined;
+  const existing = grammarLoads.get(resolved);
+  if (existing) return existing;
+  const promise = load()
+    .then((mod) => {
+      const instance = highlighter();
+      instance.loadLanguageSync(mod.default);
+      // JS/TS 首次扫描先编译语法，避免编译耗时占用用户代码的扫描预算。
+      if (resolved === "typescript") {
+        instance.codeToTokens("const answer: number = 42", {
+          lang: resolved,
+          theme: "css-variables",
+          tokenizeTimeLimit: 0,
+        });
+      }
+      loadCount += 1;
+      for (const listener of listeners) listener();
+      return true;
+    })
+    .catch(() => false);
+  grammarLoads.set(resolved, promise);
+  return promise;
 }
 
-// 高亮实例只在可视代码块请求时构建，离屏消息不预热语法引擎。
+function ensureGrammar(resolved: string): boolean {
+  return loadGrammar(resolved) === undefined;
+}
+
+const highlightOptions = (lang: string) => ({
+  lang,
+  theme: "css-variables",
+  tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
+});
 
 /**
  * Highlight `code` into shiki's HTML (a single `<pre class="shiki">` tree)
  * when `lang` maps to a registered grammar; `undefined` means the caller
  * renders its plain fallback. A lazy grammar not yet loaded returns `undefined`
  * for this call and loads in the background; subscribe with
- * {@link onGrammarLoaded} to re-highlight once it registers.
+ * {@link subscribeGrammarLoaded} to re-highlight once it registers.
  * @param code - the source text.
  * @param lang - the language hint (a markdown fence info string or a fixed caller id).
  * @returns the highlighted HTML, or `undefined` for unknown or not-yet-loaded languages.
@@ -460,11 +325,24 @@ export function highlightToHtml(
   const resolved = grammarForHint(lang);
   if (resolved === undefined) return undefined;
   if (!ensureGrammar(resolved)) return undefined;
-  return highlighter().codeToHtml(code, {
-    lang: resolved,
-    theme: "css-variables",
-    tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
-  });
+  return highlighter().codeToHtml(code, highlightOptions(resolved));
+}
+
+/** Render escaped code markup once its grammar is ready; the caller retains the outer pre. */
+export async function highlightCodeBody(
+  code: string,
+  lang: string,
+): Promise<string | undefined> {
+  const resolved = grammarForHint(lang);
+  if (!resolved || (await loadGrammar(resolved)) === false) return undefined;
+  const { children } = highlighter().codeToHast(
+    code,
+    highlightOptions(resolved),
+  );
+  const pre = children[0];
+  if (pre?.type === "element" && pre.tagName === "pre") {
+    return hastToHtml({ type: "root", children: pre.children });
+  }
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import {
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -26,9 +27,11 @@ import { trackHorizontalDrag } from "@/shared/lib/horizontal-drag";
 import {
   SceneChromePaneActionsPortal,
   SceneChromePortal,
+  useSceneChromeAccessoryWidthSetter,
 } from "@/shared/ui/scene-chrome-portal";
 import { SceneTabStrip } from "@/shared/ui/scene-tab-strip";
 import { Button } from "@/shared/ui/button";
+import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 import { CornerLauncherButton } from "@/shared/ui/corner-launcher-button";
 import { VerticalResizeHandle } from "@/shared/ui/vertical-resize-handle";
 import type { ChatSceneOwner } from "@/shared/workspace/app-scene-model";
@@ -52,17 +55,31 @@ import {
   WorkbenchOpeningProvider,
   WorkspaceProjectWorkbench,
 } from "./chat-workspace-host";
+import { createPanelLoader } from "@/shared/hooks/create-panel-loader";
+import type * as WorkbenchExports from "../workbench/right-workbench";
 import {
-  RightWorkbench,
-  type WorkbenchContentTab,
-} from "../workbench/right-workbench";
-import { useWorkbench } from "../workbench/workbench-store";
+  useWorkbench,
+  useWorkbenchWidth,
+  workbenchMinWidth,
+} from "../workbench/workbench-store";
 import type { WorkbenchFileWorkspaceProps } from "../workbench/file/workbench-file-workspace";
 import type { ScopedGitChangesProps } from "./scoped-git-changes";
-import {
-  workbenchMinWidth,
-  workbenchPaneWithTab,
-} from "../workbench/workbench-model";
+import { workbenchPaneWithTab } from "../workbench/workbench-model";
+
+const useWorkbenchModule = createPanelLoader(
+  () => import("../workbench/right-workbench"),
+);
+
+/** 工作台在第一次打开后才挂载，模块就绪的下一次提交即可使用顶栏和页签。 */
+function RightWorkbench(
+  props: ComponentProps<typeof WorkbenchExports.RightWorkbench>,
+) {
+  const { t } = useTranslation("common");
+  const module = useWorkbenchModule();
+  if (!module)
+    return <ContentLoadingState label={t("pageLoading")} className="h-full" />;
+  return <module.RightWorkbench {...props} />;
+}
 
 export type ChatWorkspaceAdapter = {
   identity: {
@@ -122,7 +139,7 @@ type ChatWorkspaceSurfaceProps = {
   allowSideChat?: boolean;
   gitRoots?: readonly string[];
   renderTeamMembers?: (onMemberOpened: () => void) => ReactNode;
-  settingsTab?: WorkbenchContentTab;
+  settingsTab?: WorkbenchExports.WorkbenchContentTab;
   requestedSettingsSection?: string;
   onOpenSettingsPanel?: () => void;
   showActivityIndicator?: boolean;
@@ -303,7 +320,7 @@ export function ChatWorkspaceSurface({
   const historyTabId = historyTab ? `workbench-tab-${historyTab.id}` : "";
   const historyLauncher = useRef<HTMLButtonElement>(null);
   const historyFocus = useRef<"tab" | "launcher" | null>(null);
-  useLayoutEffect(() => {
+  const restoreHistoryFocus = useCallback(() => {
     if (!sceneActive) {
       historyFocus.current = null;
       return;
@@ -318,11 +335,13 @@ export function ChatWorkspaceSurface({
     historyFocus.current = null;
     target.focus({ preventScroll: true });
   }, [historyTabId, historyVisible, sceneActive, showHistoryLauncher]);
+  useLayoutEffect(restoreHistoryFocus, [restoreHistoryFocus]);
   const layoutRef = useRef<HTMLDivElement>(null);
-  const [summaryPane, setSummaryPane] = useState<HTMLDivElement | null>(null);
+  const summaryPane = useRef<HTMLDivElement>(null);
+  const workbenchPresented = workbenchVisible && sceneActive;
   const [layoutWidth, setLayoutWidth] = useState(0);
   useLayoutEffect(() => {
-    if (!layoutRef.current) return;
+    if (!workbenchPresented || !layoutRef.current) return;
     const element = layoutRef.current;
     const update = () =>
       setLayoutWidth(
@@ -337,17 +356,33 @@ export function ChatWorkspaceSurface({
         : new ResizeObserver(update);
     observer?.observe(element);
     return () => observer?.disconnect();
-  }, []);
-  const preferredWidth = workbench.width;
+  }, [workbenchPresented]);
+  const [dragWidth, setDragWidth] = useState<number>();
+  const { width: workbenchWidth, setWidth: setWorkbenchWidth } =
+    useWorkbenchWidth();
   const workbenchOverlay =
     layoutWidth > 0
       ? layoutWidth < chatMinWidth + workbenchMinWidth
       : undefined;
   const widthLimit = maximumWorkbenchWidth(layoutWidth);
-  const displayWidth = Math.min(preferredWidth, widthLimit);
+  const displayWidth = Math.min(dragWidth ?? workbenchWidth, widthLimit);
+  const setChromeAccessoryWidth = useSceneChromeAccessoryWidthSetter();
+  useLayoutEffect(() => {
+    if (!setChromeAccessoryWidth || !workbenchPresented) return;
+    const scopeKey = identity.scopeKey;
+    setChromeAccessoryWidth(scopeKey, displayWidth, fullView, panelSide);
+    return () => setChromeAccessoryWidth(scopeKey, null);
+  }, [
+    displayWidth,
+    fullView,
+    identity.scopeKey,
+    panelSide,
+    setChromeAccessoryWidth,
+    workbenchPresented,
+  ]);
   const dragCleanup = useRef<(() => void) | undefined>(undefined);
   const lastVisibleWorkbenchScope = useRef<string | null>(null);
-  const [isResizing, setIsResizing] = useState(false);
+  const isResizing = dragWidth !== undefined;
   const [changesTarget, setChangesTarget] = useState<{
     scopeKey: string;
     root: string;
@@ -363,7 +398,15 @@ export function ChatWorkspaceSurface({
     comparisonBases?.scopeKey === gitScopeKey
       ? comparisonBases.repositories
       : undefined;
-  useEffect(() => () => dragCleanup.current?.(), []);
+  useLayoutEffect(
+    () => () => {
+      if (!dragCleanup.current) return;
+      dragCleanup.current();
+      dragCleanup.current = undefined;
+      setDragWidth(undefined);
+    },
+    [identity.scopeKey, panelSide, fullView, workbenchPresented],
+  );
 
   useLayoutEffect(() => {
     const staleTerminalTabs =
@@ -375,7 +418,7 @@ export function ChatWorkspaceSurface({
       dispatch({ type: "close", tabId: tab.id });
     }
     if (
-      workbenchVisible &&
+      workbenchPresented &&
       !projectCatalogRequested &&
       lastVisibleWorkbenchScope.current !== identity.scopeKey &&
       getSnapshot().tabs.length === 0
@@ -387,7 +430,7 @@ export function ChatWorkspaceSurface({
         rootPath: identity.workspaceDirectory,
       });
     }
-    lastVisibleWorkbenchScope.current = workbenchVisible
+    lastVisibleWorkbenchScope.current = workbenchPresented
       ? identity.scopeKey
       : null;
   }, [
@@ -399,13 +442,13 @@ export function ChatWorkspaceSurface({
     projectCatalogRequested,
     t,
     workbench.tabs,
-    workbenchVisible,
+    workbenchPresented,
   ]);
 
   const handlePanelDragStart = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
-    setIsResizing(true);
     dragCleanup.current?.();
+    setDragWidth(displayWidth);
     const startX = event.clientX;
     const startWidth = displayWidth;
     const layoutWidth =
@@ -424,9 +467,13 @@ export function ChatWorkspaceSurface({
             startWidth + (clientX - startX) * (panelSide === "left" ? 1 : -1),
           ),
         ),
-      onChange: (width) => dispatch({ type: "set-width", width }),
-      onCommit: () => {},
-      onFinish: () => setIsResizing(false),
+      // 拖动帧只更新可见宽度，结束时才保存和广播全局宽度。
+      onChange: setDragWidth,
+      onCommit: setWorkbenchWidth,
+      onFinish: () => {
+        dragCleanup.current = undefined;
+        setDragWidth(undefined);
+      },
     });
   };
 
@@ -449,13 +496,12 @@ export function ChatWorkspaceSurface({
               : undefined;
     if (width === undefined) return;
     event.preventDefault();
-    dispatch({
-      type: "set-width",
-      width: Math.min(
+    setWorkbenchWidth(
+      Math.min(
         maximumWorkbenchWidth(availableWidth),
         Math.max(workbenchMinWidth, width),
       ),
-    });
+    );
   };
 
   const tabs = adapter.tabs ?? workspace.snapshot.tabs;
@@ -545,10 +591,11 @@ export function ChatWorkspaceSurface({
       </Button>
     ) : undefined;
   const summary =
-    showSummary && chatPaneOpen && summaryPane ? (
+    showSummary && chatPaneOpen ? (
       <ChatSummary
         key={gitScopeKey}
-        pane={summaryPane}
+        active={sceneActive}
+        paneRef={summaryPane}
         chatId={identity.chatId}
         chatFiles={fileWorkspaceProps?.chatFiles ?? []}
         gitRoots={gitRoots}
@@ -704,7 +751,7 @@ export function ChatWorkspaceSurface({
             }
             sidebar={
               <div
-                ref={showSummary ? setSummaryPane : undefined}
+                ref={summaryPane}
                 className={cn(
                   "relative h-full min-h-0 min-w-0",
                   canvasInput !== undefined &&
@@ -768,7 +815,7 @@ export function ChatWorkspaceSurface({
         <ChatRightPanelHost
           id={panelId}
           hidden={canvasInput}
-          activePanel={workbenchVisible ? "workspace" : undefined}
+          activePanel={workbenchPresented ? "workspace" : undefined}
           fullscreen={fullView}
           overlay={workbenchOverlay}
           side={panelSide}
@@ -840,13 +887,13 @@ export function ChatWorkspaceSurface({
                   : undefined
               }
               onHeaderKeyDown={handleSettingsEscape}
+              onVisibleMount={restoreHistoryFocus}
               chatHistory={history}
               parentBusy={
                 adapter.snapshot.isRunning ||
                 adapter.snapshot.pendingApprovalCount > 0 ||
                 adapter.snapshot.pendingElicitationCount > 0
               }
-              displayWidth={displayWidth}
               defaultFileSource={defaultFileSource}
               allowSideChat={allowSideChat}
               onAddCodeReference={onAddCodeReference}
@@ -903,7 +950,7 @@ export function ChatWorkspaceSurface({
                     }
                   : undefined
               }
-              visible={workbenchVisible && sceneActive}
+              visible={workbenchPresented}
             />
           }
         />

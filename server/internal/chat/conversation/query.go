@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -262,8 +263,43 @@ func (s *Store) ReadExecutionQuestions(ctx context.Context, chatID string, execu
 				r.index.coverage.Stream, selected, indexQuestionRequested).
 			Order("cursor").Find(&anchors).Error
 	})
-	if err != nil || len(anchors) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	return readIndexedQuestions(ctx, r, anchors)
+}
+
+// ReadQuestionsSince 从原始提问时间读取当前公开时间窗内的问答。
+func (s *Store) ReadQuestionsSince(ctx context.Context, chatID string, since int64) ([]TimelineQuestion, error) {
+	r, err := s.openChat(ctx, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer r.close()
+	var positions []rowIndex
+	err = r.index.query(func(db *gorm.DB) error {
+		return db.Table("conversation_positions INDEXED BY "+questionTimeIndex).
+			Select("cursor", "message_ref", "execution_ref").
+			Where("stream = ? AND at >= ? AND kind = "+strconv.Itoa(int(indexQuestionRequested)), r.index.coverage.Stream, since).
+			Order("at, cursor").Find(&positions).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	anchors := make([]messageAnchor, 0, len(positions))
+	seen := make(map[int64]bool, len(positions))
+	for _, pos := range positions {
+		if pos.MessageRef != 0 && !seen[pos.MessageRef] {
+			anchors = append(anchors, messageAnchor{Ref: pos.MessageRef, Cursor: pos.Cursor, ExecutionRef: pos.ExecutionRef})
+			seen[pos.MessageRef] = true
+		}
+	}
+	return readIndexedQuestions(ctx, r, anchors)
+}
+
+func readIndexedQuestions(ctx context.Context, r chatReader, anchors []messageAnchor) ([]TimelineQuestion, error) {
+	if len(anchors) == 0 {
+		return nil, nil
 	}
 	refs := make([]int64, len(anchors))
 	for i, anchor := range anchors {

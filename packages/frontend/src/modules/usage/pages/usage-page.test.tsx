@@ -98,10 +98,10 @@ const novemberRange = `timezone=UTC&from=${Date.parse("2026-11-01")}&to=${Date.p
 function openPage(
   search = novemberRange,
   onSearchChange: (search: URLSearchParams) => void = () => {},
-) {
-  const client = new QueryClient({
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false, retryDelay: 0 } },
-  });
+  }),
+) {
   function Page() {
     const [params, setParams] = useState(() => new URLSearchParams(search));
     return (
@@ -133,6 +133,36 @@ beforeEach(() => {
   fixture.empty = false;
   fixture.groups.mockReset();
   fixture.summary.mockReset();
+});
+
+it("observes only the visible group queries and reuses the date report for the trend", async () => {
+  const client = new QueryClient();
+  fixture.groups.mockImplementation(async (snapshot, _, __, groupBy) =>
+    page(snapshot, groupBy === "day" ? "2026-11-01" : "test-model"),
+  );
+  openPage(novemberRange, undefined, client);
+  const observerCounts = () => {
+    const counts: Record<string, number> = {};
+    for (const query of client
+      .getQueryCache()
+      .findAll({ queryKey: ["usage-groups"] })) {
+      const groupBy = String(query.queryKey[2]);
+      const count = query.getObserversCount();
+      if (count) counts[groupBy] = (counts[groupBy] ?? 0) + count;
+    }
+    return counts;
+  };
+
+  expect(
+    await screen.findByRole("rowheader", { name: "2026-11-01" }),
+  ).toBeInTheDocument();
+  expect(observerCounts()).toEqual({ day: 1, provider: 1 });
+
+  await userEvent.click(screen.getByRole("radio", { name: "模型" }));
+  expect(
+    await screen.findByRole("rowheader", { name: "test-model" }),
+  ).toBeInTheDocument();
+  expect(observerCounts()).toEqual({ day: 1, model: 1, provider: 1 });
 });
 
 it("switches usage details with the shared shell segmented control", async () => {
@@ -269,6 +299,33 @@ it("offers only the four supported source filters and treats an old source link 
     "工作流",
     "自动任务",
   ]);
+});
+
+it("shows searchable partner options with static avatars in a wider popover", async () => {
+  const user = userEvent.setup();
+  const navigate = vi.fn();
+  fixture.groups.mockImplementation(async (snapshot) =>
+    page(snapshot, "2026-11-01"),
+  );
+  openPage(novemberRange, navigate);
+
+  await user.click(screen.getByRole("button", { name: "全部伙伴" }));
+  const popover = screen.getByRole("dialog");
+  expect(popover).toHaveClass("w-64", "max-w-[calc(100vw-32px)]");
+  const search = within(popover).getByRole("searchbox", { name: "搜索伙伴" });
+  await user.type(search, "测试");
+  const label = within(popover).getByText("测试伙伴");
+  expect(
+    label.closest("label")?.querySelector("[data-companion-avatar]"),
+  ).toBeInTheDocument();
+  expect(
+    within(popover).queryByRole("button", { name: "与 测试伙伴 互动" }),
+  ).not.toBeInTheDocument();
+  await user.click(label);
+  expect(
+    within(popover).getByRole("checkbox", { name: "测试伙伴" }),
+  ).toBeChecked();
+  expect(navigate.mock.lastCall?.[0].getAll("waker")).toEqual(["partner"]);
 });
 
 it("keeps the prior snapshot and page depth until the replacement is ready", async () => {

@@ -5,7 +5,7 @@ import {
   MoreHorizontal,
   Trash2,
 } from "lucide-react";
-import { useTranslation } from "react-i18next";
+import { localizedDateTimeFormat } from "@/shared/i18n/format";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Card, CardFooter } from "@/shared/ui/card";
@@ -19,6 +19,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
 import type { Library } from "./knowledge-model";
 import { useCopy } from "./use-copy";
 
+const dateTime = localizedDateTimeFormat({
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 export function KnowledgeLibraryCard({
   library,
   open,
@@ -31,17 +36,13 @@ export function KnowledgeLibraryCard({
   canDelete: boolean;
 }) {
   const t = useCopy();
-  const { i18n } = useTranslation("knowledge");
   const observedAt = library.pageTotalObservedAt
     ? new Date(library.pageTotalObservedAt)
     : undefined;
   const countHelp = t("remoteWikiCountHelp", {
     date:
       observedAt && Number.isFinite(observedAt.getTime())
-        ? new Intl.DateTimeFormat(i18n.language, {
-            dateStyle: "medium",
-            timeStyle: "short",
-          }).format(observedAt)
+        ? dateTime.format(observedAt)
         : t("unknown"),
   });
   const count =

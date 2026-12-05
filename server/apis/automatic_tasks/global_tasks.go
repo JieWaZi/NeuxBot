@@ -92,6 +92,8 @@ type ListGlobalAutomaticTasks struct {
 	Query string `in:"query" name:"query"`
 	// ExecutorKind 是伙伴、团队或工作流类型筛选，空值表示全部。
 	ExecutorKind string `in:"query" name:"executorKind" validate:"omitempty,oneof=waker team workflow"`
+	// 团队标识
+	ChannelID string `in:"query" name:"channelId" validate:"max=32"`
 	// Trigger 是定时或 API 筛选，空值表示全部。
 	Trigger constants.AutomaticTaskTrigger `in:"query" name:"trigger" validate:"omitempty,oneof=schedule api event"`
 	// Enabled 是可选启停状态筛选。
@@ -112,7 +114,7 @@ func (o *ListGlobalAutomaticTasks) Validate(*gin.Context) error {
 
 // Output 返回服务端全局分页结果与全部任务统计。
 func (o *ListGlobalAutomaticTasks) Output(ctx *gin.Context) (interface{}, error) {
-	resources, total, counts, err := global.ScheduleService.List(ctx, controllers.AutomaticTaskFilter{Query: o.Query, ExecutorKind: o.ExecutorKind, Trigger: o.Trigger, Enabled: o.Enabled, Limit: o.PageSize, Offset: (o.PageNum - 1) * o.PageSize})
+	resources, total, counts, err := global.ScheduleService.List(ctx, controllers.AutomaticTaskFilter{Query: o.Query, ExecutorKind: o.ExecutorKind, ChannelID: o.ChannelID, Trigger: o.Trigger, Enabled: o.Enabled, Limit: o.PageSize, Offset: (o.PageNum - 1) * o.PageSize})
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"unicode"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
@@ -285,31 +284,6 @@ func (s *Service) PublishDispatchPlan(ctx context.Context, chatID, executionID, 
 	return err
 }
 
-// PublishPendingProgress 在默认回合尚无公开交付时补发一次开工确认。
-func (s *Service) PublishPendingProgress(ctx context.Context, chatID, executionID, publicID string) error {
-	return s.tx.Transaction(ctx, func(tx context.Context) error {
-		conv, origin, err := s.DefaultDispatchOrigin(tx, chatID, executionID, publicID)
-		if err != nil || origin.RemovedAt != 0 {
-			return err
-		}
-		work := models.MainConversationWork{ConversationID: conv.ID, WorkChatID: chatID}
-		posts, err := s.store.WorkPublications(tx, work, []string{executionID})
-		if err != nil || len(posts) > 0 {
-			return err
-		}
-		handled, err := s.store.HasDispatchResponse(tx, conv.ID, chatID, executionID)
-		if err != nil || handled {
-			return err
-		}
-		text := "I’ve started working on this. I’ll share progress here as soon as I have an update."
-		if strings.ContainsFunc(origin.Content, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
-			text = "我已经开始处理。有进展或需要你补充时，我会在这里告诉你。"
-		}
-		_, _, err = s.PublishProgressWithReceipt(tx, chatID, executionID, "\x00pending-progress", text, publicID, false)
-		return err
-	})
-}
-
 // PublishWithReceipt 在同一次持久提交中区分首次发送和同键重投。
 func (s *Service) PublishWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (msg models.MainConversationMessage, replay bool, err error) {
 	return s.publish(ctx, chatID, executionID, callKey, content, replyID, false, false, false)
@@ -354,12 +328,25 @@ func (s *Service) HasWorkReply(ctx context.Context, chatID, executionID string) 
 }
 
 // HasDispatchResponse 核对默认回合是否已交付派工回执或范围问题。
-func (s *Service) HasDispatchResponse(ctx context.Context, chatID, executionID string) (bool, error) {
+func (s *Service) HasDispatchResponse(ctx context.Context, chatID, executionID string, acceptedOnly bool) (bool, error) {
 	work, conv, err := s.authorizedWork(ctx, chatID)
 	if err != nil || work.ScopeKey != DefaultWorkScope {
 		return false, err
 	}
-	return s.store.HasDispatchResponse(ctx, conv.ID, chatID, executionID)
+	return s.store.HasDispatchResponse(ctx, conv.ID, chatID, executionID, acceptedOnly)
+}
+
+// UndeliveredDispatchInput 查找获准的默认来源中尚未处理的公开输入。
+func (s *Service) UndeliveredDispatchInput(ctx context.Context, chatID, executionID string) (inputID string, err error) {
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		work, conv, err := s.authorizedWork(tx, chatID)
+		if err != nil || work.ScopeKey != DefaultWorkScope {
+			return err
+		}
+		inputID, err = s.store.UndeliveredDispatchInput(tx, conv.ID, chatID, executionID)
+		return err
+	})
+	return
 }
 
 // PublishReportWithReceipt 向已有交付正文关联工单报告，或提交一条新的公开消息。
@@ -457,7 +444,8 @@ func (s *Service) validateReply(ctx context.Context, message models.MainConversa
 	if userReply && origin.RemovedAt != 0 {
 		return origin, status_error.ChatReplyTargetUnavailable
 	}
-	if !transferredReply && origin.SourceChatID != message.SourceChatID && (!userReply || origin.SourceChatID != "") {
+	publicReportQuote := userReply && origin.SourceReadOnly && origin.IsReadablePublication() && !origin.AdmissionPending
+	if !transferredReply && !publicReportQuote && origin.SourceChatID != message.SourceChatID && (!userReply || origin.SourceChatID != "") {
 		if !userReply || message.ReplyToMessageID != targetID || origin.AdmissionPending {
 			return origin, status_error.ChatReplyTargetUnavailable
 		}

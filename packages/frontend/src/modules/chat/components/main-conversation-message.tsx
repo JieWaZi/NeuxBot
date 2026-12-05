@@ -1,28 +1,37 @@
-import { memo, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { memo, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import {
   localizedDateTimeFormat,
   localizedRelativeTimeFormat,
 } from "@/shared/i18n/format";
 import { MarkdownVisibility } from "@/shared/markdown/visibility";
 import { Button } from "@/shared/ui/button";
+import { toast } from "@/shared/ui/sonner";
 import { FileReferenceProvider } from "@/shared/workspace/file-reference-link";
-import {
-  sourceScopeOptions,
-  type ConversationSubject,
-  type PublicMessage,
+import type {
+  ConversationSubject,
+  PublicMessage,
 } from "../api/main-conversation";
+import {
+  isDefaultConversationReply,
+  partnerReplyAuthorId,
+  publicMessageContent,
+  type MainConversationFileScope,
+  type MainConversationProfile,
+} from "../model/main-conversation-message-data";
 import { AssistantMarkdown } from "./chat-message-content";
 import {
   ChatMessageAttachments,
   type ChatFileOpenRequest,
 } from "./chat-attachment";
 import { ChatReplyMessage, UserMessage } from "./chat-thread";
+import { ChatTimelineMarker } from "./chat-timeline-marker";
 import { MessageReplyAction, MessageReplyQuote } from "./chat-message-reply";
-import { ChatMessageActions } from "./chat-message-actions";
+import {
+  ChatMessageActions,
+  ChatMessageCopyButton,
+} from "./chat-message-actions";
 import { PublicMessageForkMenuItem } from "./chat-fork";
 import { MainConversationAvatar } from "./main-conversation-avatar";
 import { chatMessageReferenceChipClass } from "./chat-reference-chip";
@@ -42,6 +51,23 @@ const conversationDateTime = localizedDateTimeFormat({
   timeStyle: "short",
 });
 const conversationDay = localizedRelativeTimeFormat({ numeric: "auto" });
+
+export function MainConversationRestartMarker({ row }: { row: PublicMessage }) {
+  const { t } = useTranslation("chat");
+  const date = row.createdAt ? new Date(row.createdAt) : undefined;
+  return (
+    <div data-message-id={row.id}>
+      <ChatTimelineMarker>
+        {t("conversationRestarted")}
+        {date && (
+          <time dateTime={date.toISOString()} className="tabular-nums">
+            {conversationClock.format(date)}
+          </time>
+        )}
+      </ChatTimelineMarker>
+    </div>
+  );
+}
 
 export function MainConversationTimeDivider({
   date,
@@ -93,6 +119,9 @@ export function quotePublicMessage(
 function PublicConversationMessageView({
   subject,
   row,
+  partner,
+  replyAuthor,
+  sourceScope,
   quoted,
   quoteFeedback,
   inTimeline = true,
@@ -103,6 +132,7 @@ function PublicConversationMessageView({
   select,
   navigateToSource,
   openRecord,
+  avatarActivity,
   showWorkRecord,
   sourceBusy,
   defaultSource,
@@ -114,6 +144,9 @@ function PublicConversationMessageView({
 }: {
   subject: ConversationSubject;
   row: PublicMessage;
+  partner?: MainConversationProfile;
+  replyAuthor?: MainConversationProfile;
+  sourceScope?: MainConversationFileScope;
   quoted?: PublicMessage;
   quoteFeedback?: ReactNode;
   inTimeline?: boolean;
@@ -127,7 +160,8 @@ function PublicConversationMessageView({
     messageId?: string,
     publicationId?: string,
   ) => void;
-  openRecord?: (messageId: string) => void;
+  openRecord?: (messageId: string, defaultConversation: boolean) => void;
+  avatarActivity?: ComponentProps<typeof MainConversationAvatar>["activity"];
   showWorkRecord?: boolean;
   sourceBusy?: boolean;
   defaultSource?: boolean;
@@ -153,18 +187,11 @@ function PublicConversationMessageView({
       : undefined;
   const showIdentity = row.role === "assistant" && !continued;
   const memberWakerId = row.role === "user" ? row.memberWakerId : undefined;
-  const partner = useQuery({
-    ...getWakerOptions({
-      path: { wakerId: memberWakerId || row.sourceWakerId || "" },
-    }),
-    enabled:
-      active && Boolean(memberWakerId || (showIdentity && row.sourceWakerId)),
-  });
-  const name = partner.data?.name || t("wakerFallback");
+  const reportAuthorId = partnerReplyAuthorId(subject, row);
+  const name = partner?.name || t("wakerFallback");
   const originalWork = row.role === "assistant" ? row.originalWork : undefined;
   const originalTitle = originalWork?.title?.trim();
-  const content =
-    row.role === "user" ? (row.inputContent ?? row.content) : row.content;
+  const content = publicMessageContent(row);
   const workflowRun = row.workflowRun;
   const runLink =
     workflowRun?.definitionId && workflowRun.runId ? (
@@ -176,23 +203,12 @@ function PublicConversationMessageView({
         </Link>
       </Button>
     ) : null;
-  const scope = useQuery({
-    ...sourceScopeOptions(subject, workChatId),
-    enabled:
-      active &&
-      Boolean(
-        openSource &&
-        !row.sourceReadOnly &&
-        workChatId &&
-        (row.attachments?.length ||
-          row.codeReferences?.length ||
-          (content && /\]\(|\]\[|^\s*\[[^\]]+\]:/m.test(content))),
-      ),
-    staleTime: Infinity,
-  });
   const source =
-    active && !scope.isError && scope.data?.id === workChatId
-      ? scope.data
+    active &&
+    openSource &&
+    !row.sourceReadOnly &&
+    sourceScope?.id === workChatId
+      ? sourceScope
       : undefined;
   const openSourceFile = source
     ? (file: ChatFileOpenRequest) =>
@@ -245,14 +261,22 @@ function PublicConversationMessageView({
     ) : undefined;
   const actions = (
     <>
-      {selectReply && <MessageReplyAction onSelect={selectReply} />}
+      {selectReply && (
+        <MessageReplyAction label={t("reply")} onSelect={selectReply} />
+      )}
+      <ChatMessageCopyButton
+        getText={() => content ?? ""}
+        label={t("messageActions.copy")}
+        onError={() => toast.error(t("messageActions.copyFailed"))}
+      />
       <ChatMessageActions
-        copyText={content ?? ""}
+        getLabel={() => t("messageActions.more")}
+        deferMenu={inTimeline}
         onOpenWorkRecord={
-          (showWorkRecord || (row.sourceReadOnly && role === "assistant")) &&
+          role === "assistant" &&
+          (showWorkRecord || row.sourceReadOnly) &&
           workChatId &&
-          openSource &&
-          (!row.sourceReadOnly || role === "assistant")
+          openSource
             ? () => openSource(workChatId)
             : undefined
         }
@@ -279,19 +303,23 @@ function PublicConversationMessageView({
       />
     </>
   );
+  const defaultRecord = isDefaultConversationReply(row);
   const identity = showIdentity ? (
     <MainConversationAvatar
       name={name}
-      src={partner.data?.avatar}
+      src={partner?.avatar}
+      identityReady={Boolean(partner)}
       workChatId={workChatId}
+      activity={avatarActivity}
+      deferImage={deferLayout}
       openSource={openSource}
-      defaultConversation={defaultSource || (!workChatId && !originalWork)}
+      defaultConversation={defaultSource || defaultRecord}
       openRecord={
         active &&
         !workChatId &&
         (row.replyToMessageId || originalWork) &&
         openRecord
-          ? () => openRecord(id)
+          ? () => openRecord(id, defaultRecord)
           : undefined
       }
     />
@@ -341,52 +369,59 @@ function PublicConversationMessageView({
             {runLink && <div className="flex justify-end px-6">{runLink}</div>}
           </>
         ) : (
-          <ChatReplyMessage
-            message={message}
-            deferLayout={deferLayout}
-            variant={inTimeline ? "post" : undefined}
-            name={inTimeline && showIdentity ? name : undefined}
-            continued={continued}
-            identity={identity}
-            sideAction={inTimeline && !preview ? actions : undefined}
-            footer={inTimeline || preview ? undefined : actions}
-          >
-            {replyQuote ||
-            content ||
-            runLink ||
-            message.attachments?.length ||
-            originalWork?.ticketId ? (
-              <>
-                {replyQuote}
-                {content &&
-                  (row.readable ? (
-                    <div data-chat-readable-body>
-                      <AssistantMarkdown text={content} isTerminal={!preview} />
-                    </div>
-                  ) : (
-                    <AssistantMarkdown text={content} isTerminal={!preview} />
-                  ))}
-                {runLink}
-                {message.attachments?.length ? (
-                  <div className="flex flex-wrap items-start gap-1 py-1">
-                    <ChatMessageAttachments
-                      attachments={message.attachments}
-                      onOpenFile={openSourceFile}
+          <>
+            <ChatReplyMessage
+              message={message}
+              deferLayout={deferLayout}
+              variant={inTimeline ? "post" : undefined}
+              name={inTimeline && showIdentity ? name : undefined}
+              continued={continued}
+              identity={identity}
+              sideAction={inTimeline && !preview ? actions : undefined}
+              footer={inTimeline || preview ? undefined : actions}
+            >
+              {replyQuote ||
+              content ||
+              runLink ||
+              message.attachments?.length ||
+              originalWork?.ticketId ? (
+                <>
+                  {replyQuote}
+                  {content && (
+                    <AssistantMarkdown
+                      text={content}
+                      isTerminal={!preview}
+                      leadingText={
+                        reportAuthorId
+                          ? t("partnerReplyPrefix", {
+                              name: replyAuthor?.name || t("wakerFallback"),
+                            })
+                          : undefined
+                      }
                     />
-                  </div>
-                ) : null}
-                {originalWork?.chatId && originalWork.ticketId && (
-                  <p className="type-ui text-content-secondary wrap-anywhere">
-                    {originalTitle
-                      ? t("deletedWorkOriginWithTitle", {
-                          title: originalTitle,
-                        })
-                      : t("deletedWorkOrigin")}
-                  </p>
-                )}
-              </>
-            ) : null}
-          </ChatReplyMessage>
+                  )}
+                  {runLink}
+                  {message.attachments?.length ? (
+                    <div className="flex flex-wrap items-start gap-1 py-1">
+                      <ChatMessageAttachments
+                        attachments={message.attachments}
+                        onOpenFile={openSourceFile}
+                      />
+                    </div>
+                  ) : null}
+                  {originalWork?.chatId && originalWork.ticketId && (
+                    <p className="type-ui text-content-secondary wrap-anywhere">
+                      {originalTitle
+                        ? t("deletedWorkOriginWithTitle", {
+                            title: originalTitle,
+                          })
+                        : t("deletedWorkOrigin")}
+                    </p>
+                  )}
+                </>
+              ) : null}
+            </ChatReplyMessage>
+          </>
         )}
       </MarkdownVisibility>
     </FileReferenceProvider>

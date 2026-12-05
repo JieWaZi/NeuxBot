@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   FolderPlus,
   FilePlus2,
@@ -21,6 +21,79 @@ import { IconAction } from "./knowledge-controls";
 import type { WikiPageEntry, WikiTheme } from "./knowledge-wiki-queries";
 import { useCopy } from "./use-copy";
 import { useWikiCopy } from "./use-wiki-copy";
+
+type DirectoryFolder = WikiTheme & { id: string };
+
+function buildFolderTree(
+  themes: WikiTheme[],
+  contents: WikiPageEntry[],
+  rows: WikiPageEntry[],
+) {
+  const occupied = new Set([
+    ...contents.map((page) => page.themeId),
+    ...themes.map((theme) => theme.parentId),
+  ]);
+  const folders = themes.filter(
+    (theme): theme is DirectoryFolder =>
+      Boolean(theme.id) &&
+      (theme.systemKey !== "unclassified" || occupied.has(theme.id)),
+  );
+  const foldersById = new Map(folders.map((folder) => [folder.id, folder]));
+  const children = new Map<string, DirectoryFolder[]>();
+  const roots: DirectoryFolder[] = [];
+  for (const folder of folders) {
+    const parent = folder.parentId;
+    if (!parent || !foldersById.has(parent)) {
+      roots.push(folder);
+    } else {
+      const siblings = children.get(parent);
+      if (siblings) siblings.push(folder);
+      else children.set(parent, [folder]);
+    }
+  }
+
+  // 折叠只改变呈现。独立遍历归属关系，保留循环中无法从根到达的目录。
+  const reachable = new Set<string>();
+  function markReachable(root: DirectoryFolder) {
+    const pending = [root];
+    for (let folder = pending.pop(); folder; folder = pending.pop()) {
+      if (reachable.has(folder.id)) continue;
+      reachable.add(folder.id);
+      for (const child of children.get(folder.id) ?? []) pending.push(child);
+    }
+  }
+  roots.forEach(markReachable);
+  for (const folder of folders) {
+    if (!reachable.has(folder.id)) {
+      roots.push(folder);
+      markReachable(folder);
+    }
+  }
+
+  const pagesByFolder = new Map<string, WikiPageEntry[]>();
+  const rootPages: WikiPageEntry[] = [];
+  for (const page of rows) {
+    const parent = page.themeId;
+    if (!parent || !foldersById.has(parent)) {
+      rootPages.push(page);
+    } else {
+      const siblings = pagesByFolder.get(parent);
+      if (siblings) siblings.push(page);
+      else pagesByFolder.set(parent, [page]);
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const [parent, pages] of pagesByFolder) {
+    const visited = new Set<string>();
+    let id: string | undefined = parent;
+    while (id && !visited.has(id)) {
+      visited.add(id);
+      counts.set(id, (counts.get(id) ?? 0) + pages.length);
+      id = foldersById.get(id)?.parentId;
+    }
+  }
+  return { children, roots, pagesByFolder, rootPages, counts };
+}
 
 export function KnowledgeWikiTree({
   pages,
@@ -68,36 +141,40 @@ export function KnowledgeWikiTree({
     onTabChange?.(next);
   }
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
-  const summary = (p: WikiPageEntry) => p.pageType === "summary";
-  const index = pages.find((p) => p.pageType === "index");
-  const contents = pages.filter((p) => p.pageType !== "index");
-  const rows = contents.filter(
-    (p) =>
-      (tab === "summaries" ? summary(p) : !summary(p)) &&
-      `${p.title} ${p.summary} ${p.slug}`
-        .toLocaleLowerCase()
-        .includes(query.trim().toLocaleLowerCase()),
-  );
-  const folders = themes.filter(
-    (theme): theme is WikiTheme & { id: string } =>
-      Boolean(theme.id) &&
-      (theme.systemKey !== "unclassified" ||
-        contents.some((page) => page.themeId === theme.id) ||
-        themes.some((child) => child.parentId === theme.id)),
-  );
-  const folderIds = new Set(folders.map((f) => f.id));
-  const visible = new Set<string>();
-  const counts = new Map<string, number>();
-  for (const page of rows) {
-    let id = page.themeId;
-    const seen = new Set<string>();
-    while (id && !seen.has(id)) {
-      seen.add(id);
-      visible.add(id);
-      counts.set(id, (counts.get(id) ?? 0) + 1);
-      id = folders.find((f) => f.id === id)?.parentId;
+  const search = query.trim();
+  const { index, contents, articles, summaries } = useMemo(() => {
+    const contents: WikiPageEntry[] = [];
+    const articles: WikiPageEntry[] = [];
+    const summaries: WikiPageEntry[] = [];
+    let index: WikiPageEntry | undefined;
+    for (const page of pages) {
+      if (page.pageType === "index") {
+        index ??= page;
+      } else {
+        contents.push(page);
+        (page.pageType === "summary" ? summaries : articles).push(page);
+      }
     }
-  }
+    return { index, contents, articles, summaries };
+  }, [pages]);
+  const rows = useMemo(() => {
+    if (tab === "raw") return [];
+    const entries = tab === "summaries" ? summaries : articles;
+    if (!search) return entries;
+    const needle = search.toLocaleLowerCase();
+    return entries.filter((page) =>
+      `${page.title} ${page.summary} ${page.slug}`
+        .toLocaleLowerCase()
+        .includes(needle),
+    );
+  }, [articles, search, summaries, tab]);
+  const directory = useMemo(
+    () =>
+      tab === "raw" || tab === "summaries"
+        ? undefined
+        : buildFolderTree(themes, contents, rows),
+    [contents, rows, tab, themes],
+  );
   function toggle(id: string) {
     setClosed((current) => {
       const next = new Set(current);
@@ -153,21 +230,11 @@ export function KnowledgeWikiTree({
     );
   }
   const rendered = new Set<string>();
-  function folderRow(
-    folder: WikiTheme & { id: string },
-    depth: number,
-    ancestors: Set<string>,
-  ) {
-    if (
-      ancestors.has(folder.id) ||
-      rendered.has(folder.id) ||
-      (query.trim() && !visible.has(folder.id))
-    )
-      return null;
+  function folderRow(folder: DirectoryFolder, depth: number) {
+    const count = directory?.counts.get(folder.id) ?? 0;
+    if (rendered.has(folder.id) || (search && !count)) return null;
     rendered.add(folder.id);
-    const path = new Set([...ancestors, folder.id]);
-    const expanded = query.trim() ? true : !closed.has(folder.id);
-    const count = counts.get(folder.id) ?? 0;
+    const expanded = Boolean(search) || !closed.has(folder.id);
     return (
       <div key={folder.id} role="none">
         <div className="group/wiki-folder flex min-w-0 items-center">
@@ -245,38 +312,17 @@ export function KnowledgeWikiTree({
         </div>
         {expanded && (
           <div role="group">
-            {folders
-              .filter((f) => f.parentId === folder.id)
-              .map((f) => folderRow(f, depth + 1, path))}
-            {rows
-              .filter((p) => p.themeId === folder.id)
-              .map((p) => pageRow(p, depth + 1))}
+            {directory?.children
+              .get(folder.id)
+              ?.map((child) => folderRow(child, depth + 1))}
+            {directory?.pagesByFolder
+              .get(folder.id)
+              ?.map((page) => pageRow(page, depth + 1))}
           </div>
         )}
       </div>
     );
   }
-  const roots = folders.filter(
-    (f) => !f.parentId || !folderIds.has(f.parentId),
-  );
-  // 图可达性独立于展开状态；折叠不能把合法后代误判成孤立目录。
-  const reachable = new Set<string>();
-  function markReachable(id: string) {
-    if (reachable.has(id)) return;
-    reachable.add(id);
-    folders
-      .filter((f) => f.parentId === id)
-      .forEach((f) => markReachable(f.id));
-  }
-  roots.forEach((f) => markReachable(f.id));
-  const cycleRoots: typeof roots = [];
-  for (const folder of folders) {
-    if (!reachable.has(folder.id)) {
-      cycleRoots.push(folder);
-      markReachable(folder.id);
-    }
-  }
-  const tree = [...roots, ...cycleRoots].map((f) => folderRow(f, 0, new Set()));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <SearchField
@@ -303,13 +349,12 @@ export function KnowledgeWikiTree({
             {
               value: "knowledge",
               label: t("knowledge", {
-                count:
-                  contents.filter((p) => !summary(p)).length + (index ? 1 : 0),
+                count: articles.length + (index ? 1 : 0),
               }),
             },
             {
               value: "summaries",
-              label: t("summaries", { count: contents.filter(summary).length }),
+              label: t("summaries", { count: summaries.length }),
             },
             ...(onTabChange
               ? [
@@ -346,7 +391,7 @@ export function KnowledgeWikiTree({
               onKeyDown={keyboard}
             >
               {tab === "knowledge" &&
-                (!query.trim() || t("index").includes(query.trim())) && (
+                (!search || t("index").includes(search)) && (
                   <FileTreeRow
                     className="w-full"
                     aria-label={t("index")}
@@ -369,14 +414,11 @@ export function KnowledgeWikiTree({
                 rows.map((p) => pageRow(p, 0))
               ) : (
                 <>
-                  {tree}
-
-                  {rows
-                    .filter((p) => !p.themeId || !folderIds.has(p.themeId))
-                    .map((p) => pageRow(p, 0))}
+                  {directory?.roots.map((folder) => folderRow(folder, 0))}
+                  {directory?.rootPages.map((page) => pageRow(page, 0))}
                 </>
               )}
-              {!rows.length && query.trim() && (
+              {!rows.length && search && (
                 <p className="type-body text-muted-foreground p-3">
                   {t("noMatch")}
                 </p>

@@ -83,7 +83,7 @@ export function RunDeleteDialog({
           </Button>
           <Button
             variant="danger"
-            disabled={remove.isPending}
+            loading={remove.isPending}
             onClick={() => void confirmDelete()}
           >
             {t("deleteRunConfirm")}

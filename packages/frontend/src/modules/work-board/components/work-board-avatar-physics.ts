@@ -6,6 +6,7 @@ const dropInterval = 52;
 
 // 使用轮廓内的碰撞半径，头像画布的透明留白不参与碰撞。
 const radiusRatio = 0.36;
+const liveAngles = new WeakMap<HTMLElement, number>();
 
 export function dropWorkBoardAvatars(stage: HTMLElement, enter = true) {
   const width = stage.clientWidth;
@@ -38,11 +39,10 @@ export function dropWorkBoardAvatars(stage: HTMLElement, enter = true) {
     }
     const angle = enter
       ? (index % 2 ? 1 : -1) * 0.16
-      : node.hasAttribute("data-falling")
-        ? Number.parseFloat(node.style.getPropertyValue("--pile-live-angle"))
-        : (Number.parseFloat(node.style.getPropertyValue("--pile-rest-angle")) *
-            Math.PI) /
-          180;
+      : (liveAngles.get(node) ??
+        (Number.parseFloat(node.style.getPropertyValue("--pile-rest-angle")) *
+          Math.PI) /
+          180);
     const body = Bodies.circle(
       Math.max(radius, Math.min(width - radius, x)),
       y,
@@ -59,6 +59,9 @@ export function dropWorkBoardAvatars(stage: HTMLElement, enter = true) {
       node,
       body,
       diameter,
+      paintedX: Number.NaN,
+      paintedY: Number.NaN,
+      paintedAngle: Number.NaN,
     };
   });
   let frame = 0;
@@ -67,24 +70,46 @@ export function dropWorkBoardAvatars(stage: HTMLElement, enter = true) {
   let accumulator = 0;
   let released = 0;
   let entered = !enter;
+  let moving = false;
   let pointer: { x: number; y: number } | undefined;
 
   function draw() {
-    for (const { node, body, diameter } of pieces) {
+    for (const piece of pieces) {
+      const { node, body } = piece;
       const { x, y } = body.position;
       const angle = body.angle;
-      node.style.setProperty("--pile-live-x", `${(x / width) * 100}%`);
+      if (
+        x === piece.paintedX &&
+        y === piece.paintedY &&
+        angle === piece.paintedAngle
+      )
+        continue;
+
+      // 整个头像随刚体移动，直接更新外层变换，避免每帧刷新子树的继承变量。
       node.style.setProperty(
-        "--pile-live-y",
-        `calc(12px + var(--pile-size) * ${(floor - y) / diameter})`,
+        "transform",
+        `translate(calc(${x}px - 50%), calc(${y}px - 50%)) rotate(${angle}rad)`,
       );
-      node.style.setProperty("--pile-live-angle", `${angle}rad`);
-      node.dataset.falling = "";
+      piece.paintedX = x;
+      piece.paintedY = y;
+      piece.paintedAngle = angle;
+      liveAngles.set(node, angle);
+      if (!node.hasAttribute("data-falling")) node.dataset.falling = "";
     }
   }
 
   function queueFrame() {
-    if (!frame) frame = requestAnimationFrame(tick);
+    if (frame) return;
+    if (!moving) {
+      moving = true;
+      stage.dataset.pileMoving = "";
+    }
+    frame = requestAnimationFrame(tick);
+  }
+
+  function settle() {
+    moving = false;
+    delete stage.dataset.pileMoving;
   }
 
   function brush(event: PointerEvent) {
@@ -178,6 +203,7 @@ export function dropWorkBoardAvatars(stage: HTMLElement, enter = true) {
     // 拨动和落定始终沿用同一物理过程，停在新的平衡位置，不定时拉回旧坐标。
     if (entered && pieces.every(({ body }) => body.isSleeping)) {
       last = 0;
+      settle();
       return;
     }
     queueFrame();
@@ -200,9 +226,9 @@ export function dropWorkBoardAvatars(stage: HTMLElement, enter = true) {
     stage.removeEventListener("pointermove", brush);
     stage.removeEventListener("pointerleave", clearPointer);
     cancelAnimationFrame(frame);
+    settle();
+    // 保留最后一帧，恢复时由可见位置继续模拟。
     Composite.clear(engine.world, false);
     Engine.clear(engine);
-    // 保留最后一帧，恢复时由可见位置继续模拟，不切回初始静态构图。
-    draw();
   };
 }

@@ -6,12 +6,17 @@ import { ChatThread } from "./chat-thread";
 type ThreadProps = ComponentProps<typeof ChatThread>;
 type ForkSession = Omit<Parameters<typeof useChatFork>[0], "busy">;
 
-type ChatConversationProps = Omit<ThreadProps, "fork" | "showComposer"> & {
+type ChatConversationProps = Omit<ThreadProps, "fork" | "runtime"> & {
   /** 会话入口提供原 Chat、可分支的历史边界及当前授权。 */
   forkSession?: ForkSession;
-  /** 空值关闭输入区，省略时使用标准聊天输入区。 */
-  composer?: ReactNode;
-};
+} & (
+    | { runtime: NonNullable<ThreadProps["runtime"]>; composer?: undefined }
+    | {
+        runtime?: never;
+        /** 独立输入区管理自己的运行时，空值只展示正文。 */
+        composer: Exclude<ReactNode, undefined>;
+      }
+  );
 
 /** 普通聊天和来源工作记录共用消息、操作与输入区的装配。 */
 export function ChatConversation({
@@ -20,17 +25,12 @@ export function ChatConversation({
   ...thread
 }: ChatConversationProps) {
   const routed = useInRouterContext();
-  const showComposer = composer === undefined;
   return (
     <>
       {routed && forkSession ? (
-        <ForkableChatConversation
-          {...thread}
-          session={forkSession}
-          showComposer={showComposer}
-        />
+        <ForkableChatConversation {...thread} session={forkSession} />
       ) : (
-        <ChatThread {...thread} showComposer={showComposer} />
+        <ChatThread {...thread} />
       )}
       {composer}
     </>

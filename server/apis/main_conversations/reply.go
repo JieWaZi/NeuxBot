@@ -27,13 +27,23 @@ func (op *SendMainConversationMessage) resolveReply(ctx context.Context, convers
 	if err != nil {
 		return quoted, work, quote, err
 	}
-	if quoted.AdmissionPending || quoted.RemovedAt != 0 ||
+	if quoted.AdmissionPending || quoted.RemovedAt != 0 || quoted.Role == constants.MainConversationContextResetRole ||
 		(quoted.DefaultConversation && quoted.Role == string(constants.MessageRoleUser) && !op.Body.DefaultConversation) {
 		return quoted, work, quote, status_error.ChatReplyTargetUnavailable
 	}
 	if quoted.SourceChatID != "" {
 		work, err = service.Source(ctx, op.SubjectType, op.SubjectID, quoted.SourceChatID)
 		if err != nil {
+			if quoted.SourceReadOnly && util.HasStatusCode(err, status_error.ChatNotFound) && global.WorkTicketService != nil {
+				allowed, proofErr := global.WorkTicketService.AuthorizesReportSource(ctx, quoted)
+				if proofErr != nil {
+					return quoted, work, quote, proofErr
+				}
+				if allowed {
+					quote, err = publicReplyInstruction(quoted)
+					return quoted, models.MainConversationWork{}, quote, err
+				}
+			}
 			return quoted, work, quote, err
 		}
 	}

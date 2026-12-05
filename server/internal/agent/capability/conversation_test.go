@@ -139,7 +139,7 @@ func TestConversationPostAttemptsIncludeRejectedCommands(t *testing.T) {
 	path, activate, revoke, err := registry.PrepareConnection(root, "source", endpoint, GrantSpec{
 		ExecutionID: "work",
 		Bindings: []Binding{{Operation: constants.ConversationMessagePostOperation,
-			Attempt: func() { attempts++ },
+			Attempt: func(Request) { attempts++ },
 			Receipt: func(context.Context, string) (Result, error) { return Result{}, nil },
 			Call: func(context.Context, Request) (Result, error) {
 				t.Fatal("invalid command entered publisher")

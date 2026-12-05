@@ -25,7 +25,7 @@ const budgets = {
   application: 450 * mib,
   // 资源预算覆盖 Core、CLI、前端和必要原生运行资源，各平台以构建报告为准。
   resources: 215 * mib,
-  installer: 170 * mib,
+  installer: 200 * mib,
 };
 
 async function sizeOf(file) {

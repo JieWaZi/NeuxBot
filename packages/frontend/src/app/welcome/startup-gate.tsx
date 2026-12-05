@@ -105,7 +105,11 @@ export function StartupGate({ children }: { children: ReactNode }) {
   const [entered, setEntered] = useState(false);
   const client = useQueryClient();
   const options = listRuntimesOptions();
-  const snapshot = useQuery({ ...options, enabled: !entered });
+  const snapshot = useQuery({
+    ...options,
+    enabled: !entered,
+    subscribed: !entered,
+  });
   useQueryEvents({
     topic: "runtimes",
     eventFilter: isRuntimeConfigurationEvent,

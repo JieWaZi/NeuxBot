@@ -112,9 +112,8 @@ export function KnowledgeWikiRestore({
             {t("cancel")}
           </Button>
           <Button
-            disabled={
-              pending || !command.page?.version || !command.structureVersion
-            }
+            disabled={!command.page?.version || !command.structureVersion}
+            loading={pending}
             onClick={() => {
               void restore();
             }}

@@ -63,8 +63,8 @@ type WorkBoardController interface {
 	// AttachReadings 补齐指定窗口的会话阅读信息及游标。
 	AttachReadings(context.Context, string, []models.WorkBoardEntry, []string) (map[string]models.ChatReadingState, error)
 	ResolveWorkRef(context.Context, models.WorkRef) (models.WorkBoardEntry, error)
-	// ResolveChatOutcome 找到公开消息所属的普通会话或团队主对话。
-	ResolveChatOutcome(context.Context, string) (models.WorkBoardEntry, error)
+	// ResolveLiveOutcome 按原工作和执行判定成果提醒归属。
+	ResolveLiveOutcome(context.Context, models.WorkRef, string) (models.WorkBoardEntry, error)
 	// ResolveWorkRefs 校验一批原容器并返回仍可见的身份。
 	ResolveWorkRefs(context.Context, []models.WorkRef) (map[models.WorkRef]models.WorkBoardEntry, error)
 	// PublishReadingChanged 发布一批阅读确认的聚合失效。
@@ -123,7 +123,7 @@ CASE WHEN EXISTS(SELECT 1 FROM automatic_runs a WHERE a.chat_id=chat.id AND a.th
 chat.id AS chat_id, chat.team_id AS channel_id, COALESCE((SELECT definition_id FROM workflow_creation_sessions WHERE chat_id=chat.id),'') AS workflow_id, chat.waker_id,
 CASE WHEN chat.active_execution_id<>'' AND (chat.waiting_approval=1 OR chat.waiting_elicitation=1) THEN 'waiting'
  WHEN chat.active_execution_id<>'' THEN 'running' ELSE 'idle' END AS activity,
-chat.last_ended_execution_status AS last_status, chat.updated_at, chat.latest_readable_sequence,
+chat.last_ended_execution_status AS last_status, chat.updated_at, chat.latest_readable_sequence, chat.hidden_from_waker_history,
 0 AS approval_count,0 AS input_count,0 AS review_count
 FROM chats chat
 WHERE ` + workBoardIndependentChat + `

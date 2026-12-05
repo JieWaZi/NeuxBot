@@ -729,12 +729,12 @@ export function ChatGitActions({
             <Button
               size="sm"
               disabled={
-                run.isPending ||
                 disabled ||
                 unsuitableRemote ||
                 missingFiles ||
                 (namingBranch && !newBranchName.trim())
               }
+              loading={run.isPending}
               onClick={submit}
             >
               {run.isPending

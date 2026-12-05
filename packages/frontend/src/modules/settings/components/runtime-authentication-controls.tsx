@@ -3,6 +3,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,7 +13,10 @@ import {
   cancelRuntimeAuthenticationMutation,
   getRuntimeAuthenticationOptions,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
-import type { GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeOption as RuntimeOption } from "@/shared/api/generated/types.gen";
+import type {
+  GetRuntimeAuthenticationResponse,
+  GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeOption as RuntimeOption,
+} from "@/shared/api/generated/types.gen";
 import { getRuntimeAuthentication } from "@/shared/api/generated/sdk.gen";
 import { applicationErrorMessage } from "@/shared/api/error-presentation";
 import { registerCoreConnectionRecovery } from "@/shared/api/global-events";
@@ -65,9 +69,11 @@ export function runtimeAuthenticationOptions(runtimeId: string) {
 export function RuntimeSystemAccountActions({
   runtime,
   disabled,
+  authentication,
 }: {
   runtime: RuntimeOption;
   disabled?: boolean;
+  authentication?: UseQueryResult<GetRuntimeAuthenticationResponse>;
 }) {
   const { t } = useTranslation(["aiAccounts", "common"]);
   const active = useRouteSceneActive();
@@ -78,10 +84,14 @@ export function RuntimeSystemAccountActions({
     () => runtimeAuthenticationOptions(runtimeId),
     [runtimeId],
   );
-  const query = useQuery({
+  const readAuthentication =
+    active && Boolean(runtime.installed && runtimeId) && !authentication;
+  const local = useQuery({
     ...options,
-    enabled: active && Boolean(runtime.installed && runtimeId),
+    enabled: readAuthentication,
+    subscribed: readAuthentication,
   });
+  const query = authentication ?? local;
   useQueryEvents({
     topic: "runtimes",
     resource: { kind: "global" },

@@ -215,7 +215,7 @@ export function SkillVersionDiffDialog({
             </Button>
           </DialogClose>
           {!isCurrent ? (
-            <Button size="md" disabled={applying} onClick={onApply}>
+            <Button size="md" loading={applying} onClick={onApply}>
               {applying
                 ? t("detail.applyingVersion")
                 : t("detail.restoreVersion", { version: nextVersion })}

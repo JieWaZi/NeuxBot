@@ -88,7 +88,11 @@ func (t *Turn) applyHandoff(handoff *NativeHandoff) error {
 		}
 		turns = append(turns, handoffPairMessages(input, reply))
 	}
-	if history := boundedHandoffHistory(turns); len(history) != 0 {
+	if handoff.CompactionSource != nil {
+		if note := compactHandoffHistory(turns); note != "" {
+			t.input.Context = append(t.input.Context, TurnFact{Name: "Private handoff", Value: note})
+		}
+	} else if history := boundedHandoffHistory(turns); len(history) != 0 {
 		t.input.Context = append(t.input.Context, TurnFact{Name: "Recent conversation history", Value: history})
 	}
 	return nil
@@ -211,6 +215,40 @@ func boundedHandoffHistory(turns [][2]TextMessage) []TextMessage {
 	return ordered
 }
 
+func compactHandoffHistory(turns [][2]TextMessage) string {
+	if len(turns) == 0 {
+		return ""
+	}
+	const userLabel, assistantLabel = "User: ", "\nAssistant: "
+	limit := min(2048, (constants.RuntimeHandoffMaximumBytes/len(turns)-len(userLabel)-len(assistantLabel)-2)/2)
+	var note strings.Builder
+	for _, turn := range turns {
+		note.WriteString(userLabel)
+		note.WriteString(compactHistoryExcerpt(turn[0].Content, limit))
+		note.WriteString(assistantLabel)
+		note.WriteString(compactHistoryExcerpt(turn[1].Content, limit))
+		note.WriteString("\n\n")
+	}
+	return strings.TrimSpace(note.String())
+}
+
+func compactHistoryExcerpt(text string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) <= limit {
+		return text
+	}
+	const marker = "\n[Middle text omitted]\n"
+	head := (limit - len(marker)) / 2
+	tail := len(text) - (limit - len(marker) - head)
+	for !utf8.RuneStart(text[head]) {
+		head--
+	}
+	for !utf8.RuneStart(text[tail]) {
+		tail++
+	}
+	return text[:head] + marker + text[tail:]
+}
+
 func cloneBinding(binding NativeBinding) NativeBinding {
 	binding.Configuration = slices.Clone(binding.Configuration)
 	if binding.Handoff != nil {
@@ -219,6 +257,10 @@ func cloneBinding(binding NativeBinding) NativeBinding {
 		if copy.Summary != nil {
 			key := *copy.Summary
 			copy.Summary = &key
+		}
+		if copy.CompactionSource != nil {
+			key := *copy.CompactionSource
+			copy.CompactionSource = &key
 		}
 		if copy.Claim != nil {
 			claim := *copy.Claim

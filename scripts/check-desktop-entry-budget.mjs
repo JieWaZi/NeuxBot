@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url";
 
 const entryBudgetBytes = 500_000;
 const startupBudgetBytes = 4_500_000;
-const platformKey = "src/platform/index.ts";
+const nativePlatformKey = "src/platform/index.ts";
+const webHostKey = "src/web-application.tsx";
 const workspaceKey = "../packages/frontend/src/app/workspace.tsx";
+const queryClientKey = "../packages/frontend/src/app/workspace-query-client.ts";
 const welcomeKeys = [
   "../packages/frontend/src/shared/companion/companion-avatar.tsx",
   "../vendor/elastic-mesh/renderer.js",
@@ -13,18 +15,29 @@ const welcomeKeys = [
 ];
 
 /** 使用 Vite 生成的真实依赖图，避免正则漏掉压缩后的静态导入。 */
-export async function readStartupAssets(desktopDist) {
+export async function readStartupAssets(dist, host = "native") {
   const manifest = JSON.parse(
-    await readFile(path.join(desktopDist, ".vite/manifest.json"), "utf8"),
+    await readFile(path.join(dist, ".vite/manifest.json"), "utf8"),
   );
   const entry = manifest["index.html"];
-  if (!entry?.isEntry) throw new Error("未找到桌面端生产构建入口脚本");
+  if (!entry?.isEntry) throw new Error("未找到生产构建入口脚本");
+  const platformKey = host === "web" ? webHostKey : nativePlatformKey;
+  if (!entry.dynamicImports?.includes(platformKey))
+    throw new Error("未找到启动时等待的宿主入口");
+  const bootstrap = host === "web" ? manifest[webHostKey] : entry;
   if (
     !manifest[workspaceKey] ||
-    !entry.dynamicImports?.includes(workspaceKey)
-  ) {
+    !bootstrap?.dynamicImports?.includes(workspaceKey)
+  )
     throw new Error("未找到启动时等待的工作台入口");
-  }
+
+  const queryClient = manifest[queryClientKey];
+  // Rolldown 可为同一模块生成门面，宿主直接等待其中的实现块。
+  const queryClientEntry = bootstrap.dynamicImports?.find(
+    (key) => key === queryClientKey || queryClient?.imports?.includes(key),
+  );
+  if (!queryClient || !queryClientEntry)
+    throw new Error("未找到启动时等待的工作台查询入口");
 
   function collect(key, files) {
     const chunk = manifest[key];
@@ -39,16 +52,21 @@ export async function readStartupAssets(desktopDist) {
   const startupFiles = new Set(entryFiles);
   // main.tsx 在渲染工作台前 await 此动态入口，它也属于真实启动成本。
   collect(workspaceKey, startupFiles);
-  // Native 平台注入必须在 React 挂载前完成，也属于启动成本。
-  if (!entry.dynamicImports?.includes(platformKey))
-    throw new Error("未找到启动时等待的原生平台入口");
+  collect(queryClientEntry, startupFiles);
   collect(platformKey, startupFiles);
   // 欢迎完成前会预热的渲染代码同样属于启动成本，不能因动态导入漏记。
   for (const key of welcomeKeys) collect(key, startupFiles);
+  // 正文和复制功能在首屏可用，公式排版与语法引擎需保留独立加载边界。
+  for (const name of ["katex.tsx", "highlight.ts"]) {
+    const key = `../packages/frontend/src/shared/markdown/${name}`;
+    const chunk = manifest[key];
+    if (!chunk?.isDynamicEntry || startupFiles.has(chunk.file))
+      throw new Error(`工作台启动提前加载 Markdown 模块：${name}`);
+  }
   const sizes = await Promise.all(
     Array.from(startupFiles, async (file) => ({
       file,
-      size: (await stat(path.join(desktopDist, file))).size,
+      size: (await stat(path.join(dist, file))).size,
     })),
   );
   return {
@@ -66,14 +84,15 @@ async function checkBudget() {
     path.dirname(fileURLToPath(import.meta.url)),
     "..",
   );
+  const host = process.argv.includes("--web") ? "web" : "native";
+  const name = host === "web" ? "Web" : "桌面端";
   const assets = await readStartupAssets(
-    path.join(repositoryRoot, "desktop/dist"),
+    path.join(repositoryRoot, host === "web" ? "web/dist" : "desktop/dist"),
+    host,
   );
+  console.log(`${name}入口静态 JS：${assets.entryBytes} bytes`);
   console.log(
-    `桌面端启动画面静态 JS：${assets.entryBytes} / ${entryBudgetBytes} bytes`,
-  );
-  console.log(
-    `桌面端工作台启动 JS：${assets.startupBytes} / ${startupBudgetBytes} bytes（${assets.startupFiles.length} 个文件）`,
+    `${name}工作台启动 JS：${assets.startupBytes} bytes（${assets.startupFiles.length} 个文件）`,
   );
   for (const asset of assets.startupFiles
     .sort((left, right) => right.size - left.size)
@@ -81,10 +100,11 @@ async function checkBudget() {
     console.log(`  ${asset.size} bytes  ${asset.file}`);
   }
   if (
-    assets.entryBytes > entryBudgetBytes ||
-    assets.startupBytes > startupBudgetBytes
+    host === "native" &&
+    (assets.entryBytes > entryBudgetBytes ||
+      assets.startupBytes > startupBudgetBytes)
   ) {
-    throw new Error("桌面端启动 JS 超出预算");
+    throw new Error(`${name}启动 JS 超出预算`);
   }
 }
 

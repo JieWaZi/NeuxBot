@@ -44,8 +44,7 @@ import type { ChatEvent } from "@/shared/api/events";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import type * as SceneWorkspace from "@/shared/workspace/app-scene-workspace";
 import { ChatQueueProvider, WorkbenchProvider } from "@/modules/chat";
-import { WorkflowDetailPage } from "./workflow-detail-page";
-import { WorkflowListPage } from "./workflow-list-page";
+import { WorkflowDetailPage, WorkflowListPage } from "../workflow-route-entry";
 import { ResourcesPage } from "@/app/pages/resources-page";
 import { PartnerNavigationLayout } from "@/app/layout/partner-navigation-layout";
 import type { PartnerNavigationPreferences } from "@/app/layout/partner-navigation-preferences";
@@ -214,6 +213,9 @@ beforeEach(() => {
     http.get(`${origin}/api/v1/ai-accounts`, () =>
       HttpResponse.json({ resources: [] }),
     ),
+    http.get(`${origin}/api/v1/resource-categories`, () =>
+      HttpResponse.json([]),
+    ),
     http.get(`${origin}/api/v1/workflows`, () =>
       HttpResponse.json({
         items: [
@@ -274,6 +276,9 @@ beforeEach(() => {
       }),
     ),
     http.get(`${origin}/api/v1/workflows/flow/revisions`, () =>
+      HttpResponse.json({ items: [] }),
+    ),
+    http.get(`${origin}/api/v1/workflows/flow/chat-history`, () =>
       HttpResponse.json({ items: [] }),
     ),
     http.get(`${origin}/api/v1/workflows/flow/runs`, () =>
@@ -351,7 +356,7 @@ function WorkflowShell({ collapsed }: { collapsed: boolean }) {
     contextSidebarWidth: 240,
     currentPartnerId: "ordinary-waker",
     currentRailKey: "waker:ordinary-waker",
-      globalSidebarCollapsed: collapsed,
+    globalSidebarCollapsed: collapsed,
     lastTeamThreads: {},
     railExpanded: false,
     railOrder: ["waker:ordinary-waker"],
@@ -443,7 +448,9 @@ it("工作流画布切换节点后返回资源库仍保留原搜索", async () =
     "/resources?category=workflows&search=%E5%AE%A1%E6%89%B9";
   const user = userEvent.setup();
   renderScene({ pathname: "/workflows/flow", state: { resourceBack } });
-  const breadcrumb = screen.getByRole("navigation", { name: "工作流路径" });
+  const breadcrumb = await screen.findByRole("navigation", {
+    name: "工作流路径",
+  });
   expect(
     within(breadcrumb).getByRole("link", { name: "工作流" }),
   ).toHaveAttribute("href", resourceBack);
@@ -459,14 +466,16 @@ it("工作流画布切换节点后返回资源库仍保留原搜索", async () =
   ).toHaveValue("审批");
 });
 
-it("工作流详情拒绝外部返回地址并回到资源库", () => {
+it("工作流详情拒绝外部返回地址并回到资源库", async () => {
   renderScene({
     pathname: "/workflows/flow",
     state: {
       resourceBack: "https://external.test/resources?category=workflows",
     },
   });
-  const breadcrumb = screen.getByRole("navigation", { name: "工作流路径" });
+  const breadcrumb = await screen.findByRole("navigation", {
+    name: "工作流路径",
+  });
   expect(
     within(breadcrumb).getByRole("link", { name: "工作流" }),
   ).toHaveAttribute("href", "/resources?category=workflows");
@@ -510,7 +519,7 @@ it("工作流冷加载保留输入框，消息区显示骨架，画布独立加�
     }),
   );
   renderScene("/workflows/flow");
-  fireEvent.click(screen.getByRole("button", { name: "展开对话" }));
+  fireEvent.click(await screen.findByRole("button", { name: "展开对话" }));
   expect(screen.getByRole("textbox", { name: /输入消息/ })).toBeInTheDocument();
   const messagesLoading = screen.getByRole("status", {
     name: "正在加载对话消息",
@@ -563,7 +572,7 @@ it.each(["未保存版本", "空 Manifest"])(
       screen.queryByRole("heading", { name: "欢迎使用工作流" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("separator", { name: "调整对话与画布宽度" }),
+      await screen.findByRole("separator", { name: "调整对话与画布宽度" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("textbox", { name: "输入消息" }),
@@ -1428,6 +1437,26 @@ it("输入节点与 Dock 共用运行表单，关闭后保留草稿并在运行�
   );
 });
 
+it("工作流画布读取运行摘要但不预先挂载执行记录行", async () => {
+  server.use(
+    http.get(`${origin}/api/v1/workflows/flow/runs`, () =>
+      HttpResponse.json({
+        items: Array.from({ length: 50 }, (_, index) => ({
+          id: `run-${index}`,
+          status: "running",
+        })),
+      }),
+    ),
+  );
+  renderScene("/workflows/flow");
+  const runsTab = await screen.findByRole("radio", { name: "执行过程" });
+  await waitFor(() => expect(runsTab).toBeEnabled());
+  const rows = document.querySelectorAll(
+    'aside a[href^="/workflows/flow/runs/"]',
+  );
+  expect(rows).toHaveLength(0);
+});
+
 it("切换执行记录保留画布实例，等待时显示加载轮廓并隔离旧运行操作", async () => {
   let releaseNext = () => {};
   const ready = new Promise<void>((resolve) => {
@@ -2072,6 +2101,29 @@ it.each([false, true])(
       "other-chat": "其他工作流会话",
     };
     server.use(
+      http.get(`${origin}/api/v1/projects`, () =>
+        HttpResponse.json({ resources: [], totalSize: 0 }),
+      ),
+      http.get(`${origin}/api/v1/wakers/groups`, () =>
+        HttpResponse.json({
+          groups: [],
+          ungroupedWakerIds: ["ordinary-waker"],
+        }),
+      ),
+      http.post(`${origin}/api/v1/wakers/groups/import`, () =>
+        HttpResponse.json({}),
+      ),
+      http.get(`${origin}/api/v1/workflows/flow/chat-history`, () =>
+        HttpResponse.json({
+          items: ["a", "b"].map((suffix) => ({
+            sessionId: `creation-${suffix}`,
+            chatId: `chat-${suffix}`,
+            title: titles[`chat-${suffix}`],
+            runtimeId: "claude",
+            modelId: "claude-sonnet",
+          })),
+        }),
+      ),
       http.get(`${origin}/api/v1/workflows/flow`, () =>
         HttpResponse.json({
           definition: {
@@ -2169,7 +2221,7 @@ it.each([false, true])(
       screen.queryByRole("button", { name: /打开身份切换器/ }),
     ).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "查看历史会话" }));
-    const workbench = screen.getByRole("region", { name: "工作台" });
+    const workbench = await screen.findByRole("region", { name: "工作台" });
     const historyTab = screen.getByRole("tab", { name: "会话列表" });
     expect(historyTab).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByRole("dialog", { name: "历史会话" })).toBeNull();
@@ -2196,10 +2248,12 @@ it.each([false, true])(
     await user.click(savedChat);
     await user.click(screen.getByRole("button", { name: "查看历史会话" }));
     const nextHistory = within(
-      screen.getByRole("region", { name: "工作台" }),
+      await screen.findByRole("region", { name: "工作台" }),
     ).getByRole("tabpanel");
     expect(
-      within(nextHistory).getByRole("button", { name: titles["chat-b"] }),
+      await within(nextHistory).findByRole("button", {
+        name: titles["chat-b"],
+      }),
     ).toHaveAttribute("aria-current", "page");
     expect(
       within(nextHistory).queryByRole("button", { name: "新建会话" }),
@@ -2252,6 +2306,17 @@ it("工作流收起对话后保留唯一历史入口和输入草稿", async () =
 
 it("会话列表标签显示默认目录，关闭时保留对话输入", async () => {
   server.use(
+    http.get(`${origin}/api/v1/workflows/flow/chat-history`, () =>
+      HttpResponse.json({
+        items: [
+          {
+            sessionId: "conversation-1",
+            chatId: "chat-1",
+            title: "准备会议材料",
+          },
+        ],
+      }),
+    ),
     http.get(`${origin}/api/v1/workflows/flow`, () =>
       HttpResponse.json({
         definition: { id: "flow", title: "审批验收" },
@@ -2341,6 +2406,14 @@ it("工作流主容器与工具 Tab 独立，历史切换保留各自输入并�
     }),
   );
   server.use(
+    http.get(`${origin}/api/v1/workflows/flow/chat-history`, () =>
+      HttpResponse.json({
+        items: [
+          { sessionId: "creation-a", chatId: "chat-a", title: "会话甲" },
+          { sessionId: "creation-b", chatId: "chat-b", title: "会话乙" },
+        ],
+      }),
+    ),
     http.get(`${origin}/api/v1/workflows/flow`, () =>
       HttpResponse.json({
         definition: {
@@ -2501,6 +2574,23 @@ vi.mock("@/shared/api/global-events", () => ({
 
 it("创作待办通知打开指定历史会话并展开聊天", async () => {
   server.use(
+    http.get(`${origin}/api/v1/workflows/flow/chat-history`, () =>
+      HttpResponse.json({
+        items: [
+          {
+            sessionId: "latest-session",
+            chatId: "latest-chat",
+            title: "最新会话",
+          },
+          {
+            sessionId: "waiting-session",
+            chatId: "waiting-chat",
+            title: "等待会话",
+            waiting: true,
+          },
+        ],
+      }),
+    ),
     http.get(`${origin}/api/v1/workflows/flow`, () =>
       HttpResponse.json({
         definition: { id: "flow", title: "创作待办" },
@@ -2569,7 +2659,7 @@ it("创作待办通知打开指定历史会话并展开聊天", async () => {
   );
   await user.click(screen.getByRole("button", { name: "查看历史会话" }));
   const history = within(
-    screen.getByRole("region", { name: "工作台" }),
+    await screen.findByRole("region", { name: "工作台" }),
   ).getByRole("tabpanel");
   await user.click(
     await within(history).findByRole("button", { name: "最新会话" }),

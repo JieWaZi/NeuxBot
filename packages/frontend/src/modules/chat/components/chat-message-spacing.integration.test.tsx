@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { useMemo } from "react";
@@ -303,6 +303,47 @@ it("从执行中切换为完成时自动收起过程", async () => {
   expect(screen.getByText("最终结果：配置正确。")).toBeVisible();
 });
 
+it.each(["running", undefined] as const)(
+  "正文出现后收起独立思考，执行状态为 %s 时也可以展开",
+  (status) => {
+    const thought = {
+      id: "thought",
+      type: "reasoning",
+      text: "确认用户意图。",
+    } as const;
+    const message: BotChatMessage = {
+      id: "reasoning-before-reply",
+      role: "assistant",
+      status,
+      displayParts: [thought],
+    };
+    const { rerender } = render(<MessageHarness message={message} />);
+    expect(screen.getByText("确认用户意图。")).toBeVisible();
+
+    rerender(
+      <MessageHarness
+        message={{
+          ...message,
+          displayParts: [
+            thought,
+            { type: "text", text: "你好，有什么可以帮你？" },
+          ],
+        }}
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "查看过程" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("确认用户意图。")).not.toBeInTheDocument();
+    expect(screen.getByText("你好，有什么可以帮你？")).toBeVisible();
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("确认用户意图。")).toBeVisible();
+    fireEvent.click(trigger);
+    expect(screen.queryByText("确认用户意图。")).not.toBeInTheDocument();
+  },
+);
+
 it("失败时保留过程，纯正文完成消息不增加空的过程入口", async () => {
   const { rerender } = render(
     <MessageHarness message={resultMessage("failed")} />,
@@ -465,12 +506,14 @@ it("公开助手回复与普通回复都从正文起排，用户主动引用的�
       id: "ordinary",
       role: "assistant",
       status: "completed",
+      createdSequence: 1,
       displayParts: [{ type: "text", text }],
     },
   ]);
   if (!ordinary) throw new Error("未找到普通聊天回复");
   const select = vi.fn();
   const locate = vi.fn();
+  const deleteMessage = vi.fn();
   function publicRow(row: PublicMessage, quoted?: PublicMessage) {
     return (
       <PublicConversationMessage
@@ -480,6 +523,7 @@ it("公开助手回复与普通回复都从正文起排，用户主动引用的�
         active={false}
         select={select}
         navigateToSource={() => {}}
+        onDelete={deleteMessage}
         openFile={() => {}}
       />
     );
@@ -488,8 +532,8 @@ it("公开助手回复与普通回复都从正文起排，用户主动引用的�
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
         <TooltipProvider>
-          <AssistantMessage view={ordinary} name="助手" latest last />
-          <ChatMessageReplyActions.Provider value={{ locate }}>
+          <ChatMessageReplyActions.Provider value={{ locate, select }}>
+            <AssistantMessage view={ordinary} name="助手" latest last />
             {publicRow(reply, greeting)}
             {publicRow({
               ...reply,
@@ -500,6 +544,7 @@ it("公开助手回复与普通回复都从正文起排，用户主动引用的�
               {
                 id: "follow-up",
                 role: "user",
+                sequence: 3,
                 content: "请继续",
                 replyToMessageId: reply.id,
               },
@@ -552,6 +597,9 @@ it("公开助手回复与普通回复都从正文起排，用户主动引用的�
   const inputActions = inputBubble?.parentElement?.nextElementSibling;
   expect(inputActions).toHaveClass("order-first");
   expect(inputActions).toContainElement(
+    within(publicInput).getByRole("button", { name: "复制消息" }),
+  );
+  expect(inputActions).toContainElement(
     within(publicInput).getByRole("button", { name: "更多操作" }),
   );
   expect(replyButton.tabIndex).toBe(0);
@@ -563,4 +611,25 @@ it("公开助手回复与普通回复都从正文起排，用户主动引用的�
   const quote = screen.getByRole("button", { name: /定位原消息/ });
   fireEvent.click(quote);
   expect(locate).toHaveBeenCalledWith(reply.id, quote, "follow-up");
+  const ordinaryMessage = container.querySelector<HTMLElement>(
+    '[data-message-id="ordinary"]',
+  );
+  if (!ordinaryMessage) throw new Error("未找到普通回复");
+  const ordinaryReply = within(ordinaryMessage).getByRole("button", {
+    name: "回复",
+  });
+  const language = i18n.language;
+  try {
+    await act(async () => i18n.changeLanguage("en-US"));
+    expect(replyButton).toHaveAccessibleName("Reply");
+    expect(ordinaryReply).toHaveAccessibleName("Reply");
+    act(() => ordinaryReply.focus());
+    expect(await screen.findByRole("tooltip", { name: "Reply" })).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    expect(select).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "ordinary", role: "assistant" }),
+    );
+  } finally {
+    await act(async () => i18n.changeLanguage(language));
+  }
 });

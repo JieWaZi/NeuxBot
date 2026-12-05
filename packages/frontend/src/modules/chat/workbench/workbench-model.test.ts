@@ -367,7 +367,7 @@ describe("right workbench tab domain", () => {
     });
   });
 
-  it("关闭选中标签后聚焦邻项，全视图与宽度独立于标签", () => {
+  it("关闭选中标签后聚焦邻项并保留全视图", () => {
     const mint = mintSequence();
     const files = reduceWorkbench(
       emptyWorkbenchState(),
@@ -384,20 +384,14 @@ describe("right workbench tab domain", () => {
       { type: "set-fullscreen", fullscreen: true },
       mint,
     );
-    const resized = reduceWorkbench(
-      full,
-      { type: "set-width", width: 999 },
-      mint,
-    );
     const closed = reduceWorkbench(
-      resized,
+      full,
       { type: "close", tabId: focusedTabId(changes) ?? "" },
       mint,
     );
     expect(focusedTabId(closed)).toBe(focusedTabId(files));
     expect(closed.tabs).toHaveLength(1);
     expect(closed.fullscreen).toBe(true);
-    expect(closed.width).toBe(999);
   });
 
   it("交换左右窗格时保留标签身份和各自宽度", () => {
@@ -440,7 +434,7 @@ describe("right workbench tab domain", () => {
     expect(focusedTabId(swapped)).toBe(focusedTabId(split));
   });
 
-  it("交换聊天与工作台所在侧时保留工作台内容和宽度", () => {
+  it("交换聊天与工作台所在侧时保留工作台内容", () => {
     const opened = reduceWorkbench(
       emptyWorkbenchState(),
       { type: "open-browser", title: "浏览器", newTab: true },
@@ -449,7 +443,6 @@ describe("right workbench tab domain", () => {
     const left = reduceWorkbench(opened, { type: "swap-side" });
     expect(left.side).toBe("left");
     expect(left.tabs).toBe(opened.tabs);
-    expect(left.width).toBe(opened.width);
     expect(reduceWorkbench(left, { type: "swap-side" }).side).toBe("right");
   });
 

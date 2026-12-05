@@ -53,6 +53,12 @@ func (s *Service) AuthorizesReportSource(ctx context.Context, publication models
 		return input.OriginKind == constants.WorkTicketOriginChat && input.OriginID == origin.ChatID &&
 			input.TicketID == origin.TicketID && report.DeliveryConversationID == publication.ConversationID, nil
 	}
+	if report.DeliveryConversationID == publication.ConversationID {
+		// 历史版本已公开的子单回件保留原来源的只读访问。
+		ticket, err := s.store.Ticket(ctx, report.TicketID)
+		return ticket.ID != "" && ticket.ParentTicketID != "" && ticket.DelegationPublicReplyID == publication.ReplyToMessageID &&
+			ticket.DelegationPublicReplyID != "" && input.OriginKind == constants.WorkTicketOriginMain, err
+	}
 	return input.OriginKind == constants.WorkTicketOriginMain && input.OriginID == publication.ConversationID &&
 		input.TicketID == publication.ReplyToMessageID, nil
 }

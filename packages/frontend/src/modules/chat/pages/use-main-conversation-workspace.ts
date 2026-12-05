@@ -52,10 +52,14 @@ export function useMainConversationWorkspace({
   const mainScopeKey = `main:${conversationKeyParts(subject).join(":")}`;
   const settingsAvailable = !source && !recordId && !defaultConversation;
   const [search, setSearch] = useSearchParams();
-  const settingsSection =
-    settingsAvailable && subject.subjectType === "waker"
-      ? partnerSettingsSection(search)
-      : undefined;
+  const [teamSettingsSection, setTeamSettingsSection] =
+    useState<PartnerSettingsSection>();
+  const isTeam = subject.subjectType === "team";
+  const settingsSection = settingsAvailable
+    ? isTeam
+      ? teamSettingsSection
+      : partnerSettingsSection(search)
+    : undefined;
   const rightPanel: ChatRightPanel | undefined = settingsSection
     ? { kind: "settings", scopeKey: mainScopeKey }
     : storedPanel;
@@ -63,22 +67,25 @@ export function useMainConversationWorkspace({
     setRightPanel({ kind: "settings", scopeKey: mainScopeKey });
   const selectSettingsSection = (section?: PartnerSettingsSection) => {
     openSettingsPanel();
-    setSearch((current) => withPartnerSettingsSection(current, section));
+    if (isTeam) setTeamSettingsSection(section);
+    else setSearch((current) => withPartnerSettingsSection(current, section));
   };
   const openWorkbench = useCallback(() => {
-    if (settingsSection)
+    if (isTeam) setTeamSettingsSection(undefined);
+    else if (settingsSection)
       setSearch((current) => withPartnerSettingsSection(current), {
         replace: true,
       });
     setRightPanel("workspace");
-  }, [settingsSection, setRightPanel, setSearch]);
+  }, [isTeam, settingsSection, setRightPanel, setSearch]);
   const dismissWorkbench = useCallback(() => {
-    if (settingsSection)
+    if (isTeam) setTeamSettingsSection(undefined);
+    else if (settingsSection)
       setSearch((current) => withPartnerSettingsSection(current), {
         replace: true,
       });
     setRightPanel(undefined);
-  }, [settingsSection, setRightPanel, setSearch]);
+  }, [isTeam, settingsSection, setRightPanel, setSearch]);
 
   // 来源视图负责请求，工作台消费同一份已通过主体核验的快照。
   const workHistory = useInfiniteQuery({

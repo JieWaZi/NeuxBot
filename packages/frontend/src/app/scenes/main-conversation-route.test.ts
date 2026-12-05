@@ -43,6 +43,20 @@ describe("主体主会话路由", () => {
       href: `${pathname}?source=member-work`,
       label: "新会话",
     });
+    expect(
+      mainConversationScene(
+        { pathname, search: "?source=member-work&default=1" },
+        "主会话",
+        "新会话",
+        "默认会话",
+      ),
+    ).toMatchObject({
+      id: `default:team-conversation:${pathname.split("/").at(-1)}`,
+      chatOwner: { kind: "team", id: "team-1" },
+      href: `${pathname}?source=member-work&default=1`,
+      label: "默认会话",
+      closeable: true,
+    });
   });
 
   it("普通聊天、已有团队线程和损坏的地址交回应用路由处理", () => {

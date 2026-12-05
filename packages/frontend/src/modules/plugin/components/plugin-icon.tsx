@@ -1,11 +1,32 @@
 import { Package } from "lucide-react";
+import type { ComponentPropsWithoutRef } from "react";
 import { cn } from "@/shared/lib/cn";
+import { useResolvedTheme } from "@/shared/theme/theme-provider";
 import { ResourceCategoryIcon } from "@/shared/ui/resource-category-icon";
 import type { PluginCatalogEntry } from "../model/plugin-view";
 
 type PluginIcons = NonNullable<
   NonNullable<PluginCatalogEntry["package"]>["presentation"]
 >["icons"];
+
+function ThemedPluginImage({
+  light,
+  dark,
+  ...props
+}: Pick<ComponentPropsWithoutRef<"img">, "className" | "loading"> & {
+  light: string;
+  dark: string;
+}) {
+  const theme = useResolvedTheme();
+  return (
+    <img
+      {...props}
+      src={theme === "dark" ? dark : light}
+      alt=""
+      decoding="async"
+    />
+  );
+}
 
 /** 只呈现包内已校验图标，缺失时使用统一包占位。 */
 export function PluginIcon({
@@ -42,6 +63,11 @@ export function PluginIcon({
       : size === "mention"
         ? "size-icon-inline"
         : "size-resource-brand-logo";
+  const imageClass = cn(
+    "col-start-1 row-start-1 object-contain object-center",
+    imageSize,
+  );
+  const loading = size === "list" && !hero ? "lazy" : "eager";
   // 用户气泡和应用表面的明暗相反，单套品牌图沿用其原本适配的底色。
   const mentionSurface =
     darkIcon !== defaultIcon
@@ -69,28 +95,22 @@ export function PluginIcon({
       )}
     >
       {defaultIcon ? (
-        <>
+        darkIcon && darkIcon !== defaultIcon ? (
+          <ThemedPluginImage
+            light={defaultIcon}
+            dark={darkIcon}
+            className={imageClass}
+            loading={loading}
+          />
+        ) : (
           <img
             src={defaultIcon}
             alt=""
-            className={cn(
-              darkIcon !== defaultIcon && "dark:hidden",
-              "col-start-1 row-start-1 object-contain object-center",
-              imageSize,
-            )}
+            className={imageClass}
+            loading={loading}
+            decoding="async"
           />
-          {darkIcon && darkIcon !== defaultIcon && (
-            <img
-              src={darkIcon}
-              alt=""
-              className={cn(
-                "hidden dark:block",
-                "col-start-1 row-start-1 object-contain object-center",
-                imageSize,
-              )}
-            />
-          )}
-        </>
+        )
       ) : (
         <Package strokeWidth={1.5} />
       )}

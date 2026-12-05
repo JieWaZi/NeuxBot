@@ -234,12 +234,12 @@ function LoadedOrganizeDialog({
         </Button>
         <Button
           disabled={
-            start.isPending ||
             (!maintenance && !draft.batch.length) ||
             (!execution.valid && !frozen) ||
             library.kind !== "general" ||
             library.storage !== "local"
           }
+          loading={start.isPending}
           onClick={() => start.mutate()}
         >
           {t("start")}

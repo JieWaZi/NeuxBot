@@ -10,6 +10,7 @@ export const workBoardZh = {
   needsAction: "需要处理",
   allTasks: "全部任务",
   markAllViewed: "全部标为已查看",
+  markAllRead: "全部已读",
   markAllViewedConfirm:
     "将 {{count}} 项待查看工作标为已查看。范围按来源、执行者、标题和状态筛选，覆盖所有日期。",
   markViewedProgress:
@@ -153,6 +154,7 @@ export const workBoardEn: Record<keyof typeof workBoardZh, string> = {
   needsAction: "Needs action",
   allTasks: "All tasks",
   markAllViewed: "Mark all as viewed",
+  markAllRead: "Mark all as read",
   markAllViewedConfirm:
     "Mark {{count}} items as viewed across all dates, using the source, executor, title, and state filters.",
   markViewedProgress:

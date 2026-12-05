@@ -26,6 +26,7 @@ type Props = Omit<
   listedTeam?: GetChannelResponse;
   loadingTeams: boolean;
   showingSource: boolean;
+  collapseMainTab: boolean;
   missingQueries: ReadonlySet<string>;
   onCloseOthers: (id: string, keepId?: string) => void;
   onOpenMain: (owner: ChatSceneOwner) => void;
@@ -51,6 +52,7 @@ export function PartnerConversationTabStrip({
   listedTeam,
   loadingTeams,
   showingSource,
+  collapseMainTab,
   missingQueries,
   onOpenMain,
   onCloseOthers,
@@ -82,6 +84,9 @@ export function PartnerConversationTabStrip({
   const partner = listed ?? detail.data;
   const team = listedTeam ?? teamDetail.data;
   const members = team?.members ?? [];
+  const emptyAvatar = (
+    <span aria-hidden="true" className="size-avatar-xs inline-flex shrink-0" />
+  );
   const label =
     (owner.kind === "waker" ? partner?.name : team?.channel?.name)?.trim() ||
     t("mainConversation");
@@ -119,20 +124,36 @@ export function PartnerConversationTabStrip({
         {
           ...main,
           fixed: true,
+          collapsed: collapseMainTab,
           closeable: false,
           iconOnly: true,
           description: t("mainConversation"),
           indicator:
             owner.kind === "waker" ? (
-              <StaticAvatar name={label} src={partner?.avatar} size="xs" />
-            ) : (
+              partner ? (
+                <StaticAvatar
+                  key={partnerId}
+                  name={label}
+                  src={partner.avatar}
+                  size="xs"
+                />
+              ) : (
+                emptyAvatar
+              )
+            ) : team ? (
               <span aria-hidden="true" className="inline-flex">
                 {members.some(({ waker }) => waker?.id) ? (
-                  <TeamAvatarStack animated={false} members={members} />
+                  <TeamAvatarStack
+                    key={teamId}
+                    animated={false}
+                    members={members}
+                  />
                 ) : (
                   <UsersRound className="size-icon-md" strokeWidth={1.5} />
                 )}
               </span>
+            ) : (
+              emptyAvatar
             ),
         },
         ...ordinary,

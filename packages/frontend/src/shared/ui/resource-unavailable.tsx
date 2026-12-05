@@ -1,9 +1,9 @@
 import { useId, type ReactNode } from "react";
-import illustration from "@/shared/assets/illustrations/resource-unavailable.png";
+import illustration from "@/shared/assets/illustrations/resource-unavailable.webp";
 
 type ResourceUnavailableProps = {
   title: string;
-  description: string;
+  description?: string;
   avatar?: ReactNode;
   action: ReactNode;
 };
@@ -36,9 +36,11 @@ export function ResourceUnavailable({
               {title}
             </h1>
           </div>
-          <p className="type-body text-content-secondary text-pretty">
-            {description}
-          </p>
+          {description && (
+            <p className="type-body text-content-secondary text-pretty">
+              {description}
+            </p>
+          )}
         </div>
         {action}
       </div>

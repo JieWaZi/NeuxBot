@@ -377,7 +377,8 @@ export function StoragePartnerDetails({
               <Button
                 size="settings"
                 variant="danger"
-                disabled={disabled || remove.isPending || remove.isError}
+                disabled={disabled || remove.isError}
+                loading={remove.isPending}
                 onClick={() => remove.mutate(selected)}
               >
                 {t("deleteFile")}

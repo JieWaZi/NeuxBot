@@ -31,16 +31,19 @@ export function mainConversationMessageGroups(
   messages: PublicMessage[],
   activeWork: GetMainConversationResponse["activeWork"] = [],
   pendingMainInputs?: ReadonlySet<string>,
+  personal?: { waitingInputIds?: readonly string[] },
 ) {
   const lastReplyByExecution = new Map<string, PublicMessage>();
   const firstInputByExecution = new Map<string, string>();
   const lastReplyByInput = new Map<string, PublicMessage>();
   const lastLegacyReplyByInput = new Map<string, PublicMessage>();
   const inputsById = new Map<string, PublicMessage>();
-  const answeredInputs = new Set<string>();
+  const visibleInputIds = new Set<string>();
+  const handledInputs = new Set<string>();
   for (const row of messages) {
-    if (row.role === "user" && row.id && row.sourceChatId) {
-      inputsById.set(row.id, row);
+    if ((row.role === "user" || row.role === "assignment") && row.id) {
+      visibleInputIds.add(row.id);
+      if (row.sourceChatId) inputsById.set(row.id, row);
     }
   }
   const turns = messages.map((row) => {
@@ -70,15 +73,27 @@ export function mainConversationMessageGroups(
       lastReplyByInput.set(turn.input, row);
       if (!turn.execution) lastLegacyReplyByInput.set(turn.input, row);
     }
-    if (row.role === "assistant" && replyTo) {
-      answeredInputs.add(replyTo);
+    if (
+      (row.role === "assistant" || (!personal && row.role === "assignment")) &&
+      replyTo
+    ) {
+      handledInputs.add(replyTo);
     }
-    return turn;
+    return { turn, replyTo };
   });
   const inlineWork = new Map<PublicMessage, MainConversationWork>();
   const waitingWork = new Map<PublicMessage, MainConversationWork>();
+  const workByLatestReply = new Map<PublicMessage, MainConversationWork>();
   const inputsWithWork = new Set<PublicMessage>();
   const trailingWork: MainConversationWork[] = [];
+  const trailingWaits: MainConversationWork[] = [];
+  const replyInput = (row?: PublicMessage) =>
+    personal && row?.role === "assignment"
+      ? inputsById.get(row.replyToMessageId ?? "")
+      : row;
+  const waitingForWork = new Set(
+    personal?.waitingInputIds?.map((id) => replyInput(inputsById.get(id))),
+  );
   for (const work of activeWork) {
     const { workChatId, sourceWakerId, executionId, inputMessageId } = work;
     if (!workChatId) continue;
@@ -87,11 +102,6 @@ export function mainConversationMessageGroups(
       : undefined;
     const input =
       candidate?.sourceChatId === workChatId ? candidate : undefined;
-    if (!mainConversationWorkRequest(work)) {
-      if (input && executionId && !work.hasPublicReply)
-        waitingWork.set(input, work);
-      continue;
-    }
     const turn = turnKeys(
       workChatId,
       sourceWakerId,
@@ -101,6 +111,23 @@ export function mainConversationMessageGroups(
     const exactReply = turn?.execution
       ? lastReplyByExecution.get(turn.execution)
       : undefined;
+    if (exactReply) workByLatestReply.set(exactReply, work);
+    if (!mainConversationWorkRequest(work)) {
+      const waiting = replyInput(input);
+      if (executionId && !work.hasPublicReply) {
+        if (waiting) {
+          waitingWork.set(waiting, work);
+          if (waiting !== input) waitingForWork.add(waiting);
+        } else if (
+          !personal &&
+          inputMessageId &&
+          !visibleInputIds.has(inputMessageId)
+        ) {
+          trailingWaits.push(work);
+        }
+      }
+      continue;
+    }
     const fallbackReply = turn?.input
       ? (turn.execution ? lastLegacyReplyByInput : lastReplyByInput).get(
           turn.input,
@@ -110,31 +137,47 @@ export function mainConversationMessageGroups(
     const anchor = exactReply ?? fallbackReply ?? input;
     if (anchor) inlineWork.set(anchor, work);
     else trailingWork.push(work);
-    if (input) inputsWithWork.add(input);
+    const waiting = replyInput(input);
+    if (waiting) inputsWithWork.add(waiting);
   }
 
   const canAwaitReply = (row: PublicMessage) =>
     row.role === "user" &&
     row.id &&
     !row.failureCode &&
-    !answeredInputs.has(row.id) &&
+    !handledInputs.has(row.id) &&
     !inputsWithWork.has(row);
-  // 待派发的气泡共用一条临时提示，已有工作等待时优先保留可定位的提示。
-  const pendingWait = [...waitingWork.keys()].some(canAwaitReply)
-    ? undefined
-    : messages.findLast(
-        (row) => row.id && canAwaitReply(row) && pendingMainInputs?.has(row.id),
-      );
+  const waitingForReply = (row: PublicMessage) =>
+    row.role === "user" &&
+    !row.failureCode &&
+    !inputsWithWork.has(row) &&
+    waitingForWork.has(row);
+  const pendingWaits = messages.filter(
+    (row) => row.id && canAwaitReply(row) && pendingMainInputs?.has(row.id),
+  );
+  // 个人会话共用一条临时提示，团队按各自的交办显示待派发与运行中的成员。
+  const queuedWaits = new Set(
+    personal
+      ? [...waitingWork.keys()].some(canAwaitReply) ||
+        messages.some(waitingForReply)
+        ? []
+        : pendingWaits.slice(-1)
+      : pendingWaits,
+  );
 
   let previousTime: Date | undefined;
-  const groupInput = (turn: (typeof turns)[number]) =>
+  let previousTurn: ReturnType<typeof turnKeys>;
+  let avatarRow: PublicMessage | undefined;
+  const workByAvatar = new Map<PublicMessage, MainConversationWork>();
+  const groupInput = (turn: ReturnType<typeof turnKeys>) =>
     (turn?.execution && firstInputByExecution.get(turn.execution)) ||
     turn?.input;
   return {
     rows: messages.map((row, index) => {
       const time = new Date(row.createdAt ?? 0);
       const timestamp = time.getTime();
-      const validTime = Boolean(row.id) && timestamp > 0;
+      const validTime =
+        Boolean(row.id) && row.role !== "assignment" && timestamp > 0;
       const startsTimeGroup =
         validTime &&
         (!previousTime ||
@@ -142,8 +185,9 @@ export function mainConversationMessageGroups(
           (timestamp > previousTime.getTime() &&
             time.toDateString() !== previousTime.toDateString()));
       if (validTime) previousTime = time;
-      const turn = turns[index];
-      const previous = turns[index - 1];
+      const { turn, replyTo } = turns[index] ?? {};
+      const previous = previousTurn;
+      if (row.role !== "assignment") previousTurn = turn;
       const input = groupInput(turn);
       const sameExecution =
         turn?.execution && turn.execution === previous?.execution;
@@ -151,6 +195,11 @@ export function mainConversationMessageGroups(
       const continued = Boolean(
         sameExecution || (input && input === groupInput(previous)),
       );
+      // 只在当前执行的最新发言所属消息组更新头像。
+      if (row.role !== "assignment" && (!continued || startsTimeGroup))
+        avatarRow = row;
+      const avatarWork = workByLatestReply.get(row);
+      if (avatarRow && avatarWork) workByAvatar.set(avatarRow, avatarWork);
       const workRecordFromMenu = Boolean(
         continued &&
         !startsTimeGroup &&
@@ -161,25 +210,21 @@ export function mainConversationMessageGroups(
       const waiting = waitingWork.get(row);
       return {
         row,
+        replyTo,
         timeDivider: startsTimeGroup ? time : undefined,
         continued,
-        showWorkRecord:
-          workRecordFromMenu ||
-          (row.role === "user" &&
-            Boolean(
-              row.id &&
-              row.sequence &&
-              row.sourceChatId &&
-              !answeredInputs.has(row.id) &&
-              !inputsWithWork.has(row),
-            )),
+        showWorkRecord: workRecordFromMenu,
         work: inlineWork.get(row),
         waitingWork: waiting,
         awaitingReply: Boolean(
-          (waiting && canAwaitReply(row)) || row === pendingWait,
+          waitingForReply(row) ||
+          (waiting && canAwaitReply(row)) ||
+          queuedWaits.has(row),
         ),
       };
     }),
     trailingWork,
+    trailingWaits,
+    workByAvatar,
   };
 }

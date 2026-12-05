@@ -15,5 +15,6 @@ func init() {
 	Router.Register(&GetProject{})
 	Router.Register(&UpdateProject{})
 	Router.Register(&DeleteProject{})
+	Router.Register(&SetTeamProjectSelection{})
 	PartnerSelectionRouter.Register(&SetPartnerProjectSelection{})
 }

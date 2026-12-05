@@ -7,6 +7,7 @@ func init() {
 	dbhelper.RegisterTable(&Project{})
 	dbhelper.RegisterTable(&ProjectSourceBinding{})
 	dbhelper.RegisterTable(&PartnerProjectSelection{})
+	dbhelper.RegisterTable(&TeamProjectSelection{})
 }
 
 // Project 保存当前工作区的项目配置。
@@ -42,6 +43,17 @@ type PartnerProjectSelection struct {
 func (PartnerProjectSelection) TableName() string {
 	return "partner_project_selections"
 }
+
+// TeamProjectSelection 保存团队显式选用的工作区项目。
+type TeamProjectSelection struct {
+	// ChannelID 是选用项目的团队标识。
+	ChannelID string `gorm:"column:channel_id;type:varchar(32);primaryKey"`
+	// ProjectID 是被选用的工作区项目标识。
+	ProjectID string `gorm:"column:project_id;type:varchar(32);primaryKey;index"`
+}
+
+// TableName 返回团队选用项目关联表的名称。
+func (TeamProjectSelection) TableName() string { return "team_project_selections" }
 
 // ProjectSourceBinding 保存项目与可复用本地目录索引的有序关联。
 type ProjectSourceBinding struct {

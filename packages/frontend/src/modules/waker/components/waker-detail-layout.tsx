@@ -7,6 +7,10 @@ import {
   type SceneBreadcrumbItem,
 } from "@/shared/ui/scene-breadcrumbs";
 import { getWakerOptions } from "../api/waker-queries";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
+import type { Waker } from "../model/types";
+
+const wakerName = (waker: Waker) => waker.name;
 
 type Section =
   | "resources"
@@ -32,12 +36,15 @@ export function WakerDetailLayout({
 }: Props) {
   const { t } = useTranslation();
   const { wakerId = "" } = useParams();
+  const sceneActive = useRouteSceneActive();
   // 只观察页面与侧栏已经取得的父实体；深链缺数据时保留类型占位。
   const parent = useQuery({
     ...getWakerOptions({ path: { wakerId } }),
     enabled: false,
+    subscribed: sceneActive && showBreadcrumbs,
+    select: wakerName,
   });
-  const name = parent.data?.name || t("common:partnerNavigation.partner");
+  const name = parent.data || t("common:partnerNavigation.partner");
   const sectionLabels: Record<Section, string> = {
     overview: t("common:partnerNavigation.partner"),
     projects: t("project:title"),

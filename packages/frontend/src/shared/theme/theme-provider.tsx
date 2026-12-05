@@ -170,3 +170,13 @@ export function useTheme() {
   }
   return value;
 }
+
+/** 媒体按应用实际主题选源；独立展示沿用已应用到文档的主题。 */
+export function useResolvedTheme(): ResolvedTheme {
+  const theme = useContext(ThemeContext)?.resolvedTheme;
+  if (theme) return theme;
+  return typeof document !== "undefined" &&
+    document.documentElement.dataset.theme === "dark"
+    ? "dark"
+    : "light";
+}

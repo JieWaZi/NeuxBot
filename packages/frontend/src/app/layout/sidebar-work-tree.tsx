@@ -1,5 +1,13 @@
 import { ChevronDown } from "lucide-react";
-import { useId, useState, type ReactElement } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactElement,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 import { ChatHistoryNavigationRow } from "@/modules/chat";
@@ -18,6 +26,12 @@ const visibleWorkStates = new Set([
   "waiting_approval",
   "waiting_input",
 ]);
+const emptyActivity: WorkTicketActivity[] = [];
+
+export const SidebarWorkScope = createContext<{
+  active: boolean;
+  captureLayout: () => (() => void) | undefined;
+} | null>(null);
 
 export function sidebarOwnsWork(
   row: WorkTicketActivity,
@@ -60,10 +74,23 @@ export function sidebarWorkHref(row: WorkTicketActivity) {
   }
 }
 
+/** 地址变化只更新工单行的选中态。 */
+function SidebarWorkNavigationRow(
+  props: Omit<ComponentProps<typeof ChatHistoryNavigationRow>, "active">,
+) {
+  const { pathname, search } = useLocation();
+  return (
+    <ChatHistoryNavigationRow
+      {...props}
+      active={props.href === pathname + search}
+    />
+  );
+}
+
 export function SidebarWorkTree({
   kind,
   id,
-  active = true,
+  active: ownerActive = true,
   captureLayout,
   renderOwner,
   search = "",
@@ -78,8 +105,9 @@ export function SidebarWorkTree({
   sourceName?: (key: string) => string | undefined;
 }) {
   const { t } = useTranslation("common");
-  const { pathname, search: routeSearch } = useLocation();
-  const { data = [] } = useWorkTicketActivity(kind, id, active, {
+  const scope = useContext(SidebarWorkScope);
+  const active = ownerActive && (scope?.active ?? true);
+  const { data = emptyActivity } = useWorkTicketActivity(kind, id, active, {
     sidebar: true,
   });
   const [collapsedTickets, setCollapsedTickets] =
@@ -115,7 +143,6 @@ export function SidebarWorkTree({
   const opened =
     !collapsedTickets || ticketIds.some((id) => !collapsedTickets.has(id));
   if (collapsedTickets && opened) setCollapsedTickets(undefined);
-  if (!rows.length && !renderOwner) return null;
   const showRows = !renderOwner || (opened && rows.length > 0);
   const animateEntry = renderOwner && active && showRows;
   const disclosureLabel = t(
@@ -123,8 +150,14 @@ export function SidebarWorkTree({
       ? "partnerNavigation.collapseSidebarWork"
       : "partnerNavigation.expandSidebarWork",
   );
+  const hasRows = rows.length > 0;
+  const idleOwner = useMemo(
+    () => (!hasRows ? renderOwner?.(null) : undefined),
+    [hasRows, renderOwner],
+  );
+  if (!hasRows && !renderOwner) return null;
   const disclosure =
-    renderOwner && rows.length ? (
+    renderOwner && hasRows ? (
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
@@ -153,12 +186,14 @@ export function SidebarWorkTree({
     ) : null;
   return (
     <SidebarWorkLayout
-      capture={captureLayout}
+      capture={captureLayout ?? scope?.captureLayout}
       visible={active && opened}
       ticketIds={ticketIds}
     >
       {renderOwner && (
-        <div data-sidebar-work-motion-row>{renderOwner(disclosure)}</div>
+        <div data-sidebar-work-motion-row>
+          {disclosure ? renderOwner(disclosure) : idleOwner}
+        </div>
       )}
       <div
         id={treeId}
@@ -173,7 +208,10 @@ export function SidebarWorkTree({
         )}
       >
         {/* 展开后允许已有行从列表当前边界外的旧位置滑入。 */}
-        <div className="min-h-0 overflow-hidden group-data-[state=open]/work-list:overflow-visible motion-safe:transition-[overflow] motion-safe:transition-discrete motion-safe:duration-0 motion-safe:group-data-[state=open]/work-list:delay-(--duration-standard)">
+        <div
+          data-sidebar-work-motion-list
+          className="min-h-0 overflow-hidden group-data-[state=open]/work-list:overflow-visible motion-safe:transition-[overflow] motion-safe:transition-discrete motion-safe:duration-0 motion-safe:group-data-[state=open]/work-list:delay-(--duration-standard)"
+        >
           <ul className={cn("space-y-0.5", renderOwner && "pt-1 pr-1 pl-4")}>
             {rows.map((row) => {
               const href = sidebarWorkHref(row);
@@ -198,8 +236,7 @@ export function SidebarWorkTree({
                         "duration-standard ease-ui origin-bottom-left motion-safe:transition-[opacity,translate,scale] motion-safe:starting:-translate-x-1 motion-safe:starting:translate-y-1 motion-safe:starting:scale-95 motion-safe:starting:opacity-0",
                     )}
                   >
-                    <ChatHistoryNavigationRow
-                      active={href === pathname + routeSearch}
+                    <SidebarWorkNavigationRow
                       title={label}
                       href={href}
                       runtimeId={row.runtimeId}

@@ -14,18 +14,30 @@ import { useIMBindings } from "../queries";
 import { ConnectionChatPicker } from "./connection-chat-picker";
 import { useDialogFocusRestore } from "./use-dialog-focus-restore";
 
+type DialogActions = { onClose: () => void; onSaved: () => void };
+
 export function ConnectionNewConversationDialog({
   connectionId,
+  ...actions
+}: DialogActions & { connectionId: string }) {
+  const bindingsQuery = useIMBindings(connectionId);
+  return (
+    <ConnectionNewConversationDialogContent
+      {...actions}
+      bindingsQuery={bindingsQuery}
+    />
+  );
+}
+
+export function ConnectionNewConversationDialogContent({
+  bindingsQuery: query,
   onClose,
   onSaved,
-}: {
-  connectionId: string;
-  onClose: () => void;
-  onSaved: () => void;
+}: DialogActions & {
+  bindingsQuery: ReturnType<typeof useIMBindings>;
 }) {
   const { t } = useTranslation("im");
   const dialogFocus = useDialogFocusRestore();
-  const query = useIMBindings(connectionId);
   const [bindingId, setBindingId] = useState<string>();
   const bindings = (query.data || []).filter(
     (item) => item.id && item.state === "approved",
@@ -100,9 +112,8 @@ export function ConnectionNewConversationDialog({
             {t("cancel")}
           </Button>
           <Button
-            disabled={
-              !binding || query.isPending || query.isError || create.isPending
-            }
+            disabled={!binding || query.isPending || query.isError}
+            loading={create.isPending}
             onClick={() => create.mutate()}
           >
             {t("newConversation")}

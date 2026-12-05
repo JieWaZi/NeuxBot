@@ -1,6 +1,8 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Avatar } from "@/shared/ui/avatar";
 import { CompanionAvatar } from "./companion-avatar";
+import { prewarmNavigationAvatar } from "./prepared-appearance";
 const mocks = vi.hoisted(() => ({
   tinted: vi.fn(),
   bakeBalloonMaterial: vi.fn(),
@@ -648,14 +650,14 @@ it("快速变更颜色后迟到的纹理不会覆盖最新选择", async () => {
   const ready = vi.fn();
   const view = render(
     <CompanionAvatar
-      avatar="bloub:plush:cercle:neutre:8b5cf6"
+      avatar="bloub:plush:cercle:neutre:7a5cf6"
       animated={false}
       onReady={ready}
     />,
   );
   view.rerender(
     <CompanionAvatar
-      avatar="bloub:particles:hexagone:curieux:38bdf8"
+      avatar="bloub:particles:hexagone:curieux:37bdf8"
       animated={false}
       onReady={ready}
     />,
@@ -677,7 +679,7 @@ it("纹理失败保留完整形状与眼睛，并提供失败交接", async () =
   const error = vi.fn();
   const view = render(
     <CompanionAvatar
-      avatar="bloub:particles:cercle:neutre:8b5cf6"
+      avatar="bloub:particles:cercle:neutre:8a5cf6"
       animated={false}
       onError={error}
     />,
@@ -686,6 +688,156 @@ it("纹理失败保留完整形状与眼睛，并提供失败交接", async () =
   expect(view.container.querySelector("[data-body]")).toBeInTheDocument();
   expect(view.container.querySelectorAll("[data-eye]")).toHaveLength(2);
 });
+
+it("小头像共用已预热的预制纹理，大头像继续使用高清纹理", async () => {
+  holdDecode = true;
+  const src = "bloub:plush:cercle:neutre:f472b6";
+  prewarmNavigationAvatar(src);
+  await waitFor(() => expect(decoding).toHaveLength(1));
+  const thumbnail = decoding[0]?.url;
+  expect(thumbnail).toContain("/thumbnails/plush-f472b6.png");
+  const view = render(
+    <>
+      <Avatar name="伙伴" src={src} size="navigation" animated={false} />
+      <Avatar name="伙伴" src={src} size="xs" animated={false} />
+      <Avatar name="伙伴" src={src} size="sm" animated={false} />
+      <Avatar name="伙伴" src={src} size="md" animated={false} />
+      <Avatar name="伙伴" src={src} size="hero" animated={false} />
+    </>,
+  );
+  await waitFor(() => expect(decoding).toHaveLength(2));
+  const full = decoding[1]?.url;
+  expect(full).toContain("/palette/plush-f472b6.png");
+  await act(async () => {
+    for (const entry of decoding) entry.resolve();
+  });
+  const textures = Array.from(
+    view.container.querySelectorAll("[data-texture]"),
+    (texture) => texture.getAttribute("href"),
+  );
+  expect(textures).toEqual([thumbnail, thumbnail, thumbnail, thumbnail, full]);
+  expect(decoding).toHaveLength(2);
+  expect(mocks.tinted).not.toHaveBeenCalled();
+});
+
+it("导航材质失败时保留透明槽位，小头像保留形状与眼睛", async () => {
+  mocks.tinted.mockRejectedValue(new Error("image unavailable"));
+  const error = vi.fn();
+  const src = "bloub:particles:cercle:neutre:3789ab";
+  const view = render(
+    <>
+      <CompanionAvatar
+        avatar={src}
+        textureResolution="thumbnail"
+        animated={false}
+        onError={error}
+      />
+      <Avatar name="伙伴" src={src} size="sm" animated={false} />
+    </>,
+  );
+  const [navigation, small] = view.container.querySelectorAll(
+    "svg[data-companion-avatar]",
+  );
+  expect(navigation).toHaveAttribute("data-texture-state", "pending");
+  expect(navigation).toHaveAttribute("visibility", "hidden");
+  expect(small).toHaveAttribute("visibility", "hidden");
+  await waitFor(() => expect(error).toHaveBeenCalledOnce());
+  expect(navigation).toHaveAttribute("data-texture-state", "error");
+  expect(navigation).toHaveAttribute("visibility", "hidden");
+  expect(small).toHaveAttribute("data-texture-state", "error");
+  expect(small).not.toHaveAttribute("visibility");
+  expect(small?.querySelector("[data-body]")).toBeInTheDocument();
+  expect(small?.querySelectorAll("[data-eye]")).toHaveLength(2);
+});
+
+it("高清入口先显示同一外观的缩略图，换色后只交接当前高清纹理", async () => {
+  holdDecode = true;
+  const ready = vi.fn();
+  const error = vi.fn();
+  const figure = (avatar: string) => (
+    <CompanionAvatar
+      avatar={avatar}
+      animated={false}
+      previewTextureWhileLoading
+      onReady={ready}
+      onError={error}
+    />
+  );
+  const view = render(figure("bloub:particles:cercle:neutre:22c55e"));
+  const svg = view.container.querySelector("svg[data-companion-avatar]");
+  const body = () => svg?.querySelector("[data-texture]");
+  await waitFor(() => expect(decoding).toHaveLength(2));
+  const [thumbnail, full] = decoding;
+  expect(thumbnail?.url).toContain("/thumbnails/particles-22c55e.png");
+  expect(full?.url).toContain("/palette/particles-22c55e.png");
+  await act(async () => thumbnail?.resolve());
+  expect(svg).toHaveAttribute("data-texture-state", "preview");
+  expect(svg).not.toHaveAttribute("visibility");
+  expect(body()).toHaveAttribute("href", thumbnail?.url);
+  expect(ready).not.toHaveBeenCalled();
+  const next = "bloub:particles:carre:heureux:f97316";
+  view.rerender(figure(next));
+  expect(body()).toHaveAttribute("href", thumbnail?.url);
+  await waitFor(() => expect(decoding).toHaveLength(4));
+  const [, , nextThumbnail, nextFull] = decoding;
+  expect(nextThumbnail?.url).toContain("/thumbnails/particles-f97316.png");
+  expect(nextFull?.url).toContain("/palette/particles-f97316.png");
+  await act(async () => nextThumbnail?.resolve());
+  expect(svg).toHaveAttribute("data-texture-state", "preview");
+  expect(svg).toHaveAttribute("data-shape", "carre");
+  expect(svg).toHaveAttribute("data-expression", "heureux");
+  await act(async () => full?.resolve());
+  expect(ready).not.toHaveBeenCalled();
+  expect(body()).toHaveAttribute("href", nextThumbnail?.url);
+
+  expect(svg).toHaveAttribute("data-texture-state", "preview");
+  await act(async () => nextFull?.resolve());
+  expect(svg).toHaveAttribute("data-texture-state", "ready");
+  expect(view.container.querySelector("svg[data-companion-avatar]")).toBe(svg);
+  expect(body()).toHaveAttribute("href", nextFull?.url);
+  view.rerender(figure(next));
+  expect(ready).toHaveBeenCalledOnce();
+  expect(error).not.toHaveBeenCalled();
+  expect(mocks.tinted).not.toHaveBeenCalled();
+});
+
+it("高清换色失败时保留当前配色的缩略图并只通知一次", async () => {
+  holdDecode = true;
+  mocks.tinted.mockRejectedValueOnce(new Error("full texture unavailable"));
+  const ready = vi.fn();
+  const error = vi.fn();
+  const figure = () => (
+    <CompanionAvatar
+      avatar="bloub:particles:losange:heureux:ef4444"
+      animated={false}
+      previewTextureWhileLoading
+      onReady={ready}
+      onError={error}
+    />
+  );
+  const view = render(figure());
+  const svg = view.container.querySelector("svg[data-companion-avatar]");
+  await waitFor(() => expect(decoding).toHaveLength(2));
+  const [thumbnail, full] = decoding;
+  expect(thumbnail?.url).toContain("/thumbnails/particles-ef4444.png");
+  expect(full?.url).toContain("/palette/particles-ef4444.png");
+  await act(async () => thumbnail?.resolve());
+  expect(svg).toHaveAttribute("data-texture-state", "preview");
+  await act(async () => full?.reject(new Error("full PNG unavailable")));
+  await waitFor(() => expect(error).toHaveBeenCalledOnce());
+  expect(svg).toHaveAttribute("data-texture-state", "error");
+  expect(svg).toHaveAttribute("data-shape", "losange");
+  expect(svg).not.toHaveAttribute("visibility");
+  expect(svg?.querySelector("[data-texture]")).toHaveAttribute(
+    "href",
+    expect.stringContaining("particles-ef4444.png"),
+  );
+  view.rerender(figure());
+  expect(svg).toHaveAttribute("data-texture-state", "error");
+  expect(ready).not.toHaveBeenCalled();
+  expect(error).toHaveBeenCalledOnce();
+});
+
 it("卸载后纹理完成不再通知调用方", async () => {
   let finish!: (value: string) => void;
   mocks.tinted.mockImplementation(

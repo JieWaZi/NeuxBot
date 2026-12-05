@@ -148,6 +148,7 @@ type ChatRuntimeResult = {
   runtime: AssistantRuntime;
   streamState: StreamState;
   isRunning: boolean;
+  hasLocalSubmission: boolean;
   activeExecutionId?: string;
   hasVisibleMessages: boolean;
   sendFailure: ChatSendFailure;
@@ -2222,6 +2223,11 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     messages,
     streamState: isRunning ? streamState : "closed",
     isRunning,
+    hasLocalSubmission: Boolean(
+      pendingSubmission ||
+      queuedEntries.length ||
+      recoveryForCurrentConversation,
+    ),
     activeExecutionId,
     hasVisibleMessages: messages.length > 0,
     sendFailure: currentSendFailure,

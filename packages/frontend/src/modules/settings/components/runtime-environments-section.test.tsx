@@ -59,6 +59,7 @@ vi.mock("@/shared/api/generated/sdk.gen", () => ({
 vi.mock("@/shared/api/generated/@tanstack/react-query.gen", () => ({
   listRuntimesOptions: () => ({ queryKey: ["runtimes"], queryFn: list }),
   listRuntimesQueryKey: () => ["runtimes"],
+  listAiAccountsQueryKey: () => ["accounts"],
   listAiAccountsOptions: () => ({
     queryKey: ["accounts"],
     queryFn: async () => ({ resources: [] }),

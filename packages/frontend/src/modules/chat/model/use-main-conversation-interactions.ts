@@ -1,7 +1,15 @@
 import { conversationKeyParts } from "@/shared/lib/main-conversation-navigation";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import type { GetMainConversationSourceResponse } from "@/shared/api/generated/types.gen";
-import type { ConversationSubject } from "../api/main-conversation";
+import {
+  conversationAccessError,
+  sourceScopeOptions,
+  type ConversationSubject,
+} from "../api/main-conversation";
+import {
+  mainConversationWorkRequest,
+  type MainConversationWork,
+} from "./main-conversation-message-group";
 import {
   conversationKeyOf,
   useChatInvocationGuard,
@@ -19,6 +27,58 @@ const emptyRequests: ChatRequestSource = {
   resolveApproval: async () => {},
   resolveElicitation: async () => {},
 };
+
+export type MainConversationRequestSnapshot = {
+  chat?: GetMainConversationSourceResponse["chat"];
+  error: unknown;
+  fetching: boolean;
+  retry: () => void;
+};
+
+/** 同一工作快照服务审批和问答，操作始终核对当前执行。 */
+export function useMainConversationRequestSnapshots(
+  subject: ConversationSubject,
+  work: readonly MainConversationWork[] | undefined,
+  active: boolean,
+) {
+  const sources = (work ?? []).filter(
+    (entry) =>
+      entry.workChatId &&
+      entry.executionId &&
+      mainConversationWorkRequest(entry),
+  );
+  const snapshots = useQueries({
+    queries: sources.map(({ workChatId }) => ({
+      ...sourceScopeOptions(subject, workChatId ?? ""),
+      enabled: active,
+      staleTime: 0,
+      retry: false,
+    })),
+  });
+  const bySource = new Map<string, MainConversationRequestSnapshot>();
+  for (const [index, snapshot] of snapshots.entries()) {
+    const source = sources[index];
+    if (!source?.workChatId) continue;
+    const error =
+      conversationAccessError(snapshot.data, snapshot.error) ?? snapshot.error;
+    const chat =
+      active &&
+      !error &&
+      snapshot.isSuccess &&
+      snapshot.isFetchedAfterMount &&
+      snapshot.data?.id === source.workChatId &&
+      snapshot.data?.activeExecutionId === source.executionId
+        ? snapshot.data
+        : undefined;
+    bySource.set(source.workChatId, {
+      chat,
+      error,
+      fetching: snapshot.isFetching,
+      retry: () => void snapshot.refetch(),
+    });
+  }
+  return bySource;
+}
 
 /** 两个主会话入口都向同一经核验的工作提交请求。 */
 export function useMainConversationInteractions(

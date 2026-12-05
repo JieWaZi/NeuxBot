@@ -14,7 +14,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -1142,10 +1142,14 @@ export function AIAccountsSection({
   runtime,
   onSelectAccount,
   disabled = false,
+  authentication,
 }: {
   runtime: RuntimeOption;
   onSelectAccount: (accountId: string) => Promise<void>;
   disabled?: boolean;
+  authentication?: ComponentProps<
+    typeof RuntimeSystemAccountActions
+  >["authentication"];
 }) {
   const { t } = useTranslation(["aiAccounts", "common"]);
   const queryClient = useQueryClient();
@@ -1398,6 +1402,7 @@ export function AIAccountsSection({
               </Button>
             )}
             <RuntimeSystemAccountActions
+              authentication={authentication}
               runtime={runtime}
               disabled={disabled}
             />
@@ -1525,7 +1530,7 @@ export function AIAccountsSection({
               <Button
                 size="settings"
                 variant="danger"
-                disabled={confirmMutation.isPending}
+                loading={confirmMutation.isPending}
                 onClick={() => {
                   void confirmMutation
                     .mutateAsync({

@@ -10,6 +10,7 @@ const frames = {
   xs: { className: "size-avatar-xs", size: "var(--spacing-avatar-xs)" },
   sm: { className: "size-avatar-sm", size: "var(--spacing-avatar-sm)" },
   md: { className: "size-avatar-md", size: "var(--spacing-avatar-md)" },
+  hero: { className: "size-avatar-hero", size: "var(--spacing-avatar-hero)" },
   navigation: {
     className: "size-avatar-navigation",
     size: "var(--spacing-avatar-navigation)",
@@ -31,12 +32,14 @@ export function TeamAvatarStack({
   members,
   size = "sm",
   animated = true,
+  deferTextureUntilVisible = false,
 }: {
   className?: string;
   maxVisible?: number;
   members: ChannelMember[];
   size?: keyof typeof frames;
   animated?: boolean;
+  deferTextureUntilVisible?: boolean;
 }) {
   const { t } = useTranslation("team");
   const people = members.flatMap((member) =>
@@ -56,8 +59,9 @@ export function TeamAvatarStack({
   const cells = visible.length + (hidden > 0 ? 1 : 0);
   const frame = frames[size];
   // 导航头像槽与行高一致，在槽内给重叠的身体和轮廓留出绘图余量。
-  const drawingSize =
-    "calc(" + frame.size + (size === "navigation" ? " - 1rem)" : " - 0.5rem)");
+  const inset =
+    size === "hero" ? "1.5rem" : size === "navigation" ? "1rem" : "0.5rem";
+  const drawingSize = `calc(${frame.size} - ${inset})`;
   const cellClass = (index: number) =>
     cn(
       "relative inline-flex size-(--team-avatar-face) shrink-0",
@@ -100,6 +104,9 @@ export function TeamAvatarStack({
           <CompanionAvatar
             interactive={animated}
             animated={animated}
+            textureResolution={size === "hero" ? "full" : "thumbnail"}
+            deferTextureUntilVisible={deferTextureUntilVisible}
+            showTextureFallback={size !== "navigation"}
             avatar={companionAvatar(person.avatar, person.name || t("member"))}
           />
         </span>

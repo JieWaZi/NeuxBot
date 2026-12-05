@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/shared/ui/tooltip";
-import { useSidebarWorkMotion } from "./sidebar-work-motion";
-import { SidebarWorkTree } from "./sidebar-work-tree";
+import { SidebarWorkLayout, useSidebarWorkMotion } from "./sidebar-work-motion";
+import { SidebarWorkScope, SidebarWorkTree } from "./sidebar-work-tree";
 
 const { arriving, child, parent, ticketActivity } = vi.hoisted(() => ({
   arriving: { visible: false, createdAt: 2 },
@@ -97,6 +97,27 @@ function WorkMotionFixture({ active = true }: { active?: boolean }) {
   );
 }
 
+function LongWorkMotionFixture({
+  ids,
+  clipped,
+}: {
+  ids: readonly string[];
+  clipped: boolean;
+}) {
+  const { viewport, capture } = useSidebarWorkMotion(true);
+  return (
+    <div ref={viewport} data-testid="long-work-viewport">
+      <SidebarWorkLayout capture={capture} visible ticketIds={ids}>
+        <div data-sidebar-work-motion-list={clipped || undefined}>
+          {ids.map((id) => (
+            <div key={id} data-sidebar-work-motion-row={id} />
+          ))}
+        </div>
+      </SidebarWorkLayout>
+    </div>
+  );
+}
+
 const tree = (search = "") => (
   <MemoryRouter>
     <TooltipProvider>
@@ -107,6 +128,71 @@ const tree = (search = "") => (
 );
 
 describe("sidebar delegated work", () => {
+  it("主会话和来源往返只更新工单高亮，不重新计算各主体的工作列表", () => {
+    const home = "/chat/main/waker/recipient";
+    render(
+      <MemoryRouter initialEntries={[home]}>
+        <TooltipProvider>
+          {workList("team", "team")}
+          {workList("waker", "recipient")}
+          {workList("waker", "requester")}
+          <Link to={home}>返回主会话</Link>
+        </TooltipProvider>
+      </MemoryRouter>,
+    );
+    const work = screen.getByRole("link", { name: /^Review/ });
+    expect(work).not.toHaveAttribute("aria-current");
+    ticketActivity.mockClear();
+
+    fireEvent.click(work);
+    expect(work).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("link", { name: "返回主会话" }));
+    expect(work).not.toHaveAttribute("aria-current");
+    expect(ticketActivity).not.toHaveBeenCalled();
+  });
+
+  it("暂停及恢复工作查询时复用没有工单的身份行", () => {
+    const renderOwner = vi.fn(() => <button type="button">伙伴</button>);
+    const captureLayout = () => undefined;
+    function Owner({ active }: { active: boolean }) {
+      return (
+        <MemoryRouter>
+          <SidebarWorkScope value={{ active, captureLayout }}>
+            <SidebarWorkTree
+              kind="waker"
+              id="recipient"
+              renderOwner={renderOwner}
+            />
+          </SidebarWorkScope>
+        </MemoryRouter>
+      );
+    }
+    child.state = "completed";
+    try {
+      const { rerender } = render(<Owner active />);
+      const button = screen.getByRole("button", { name: "伙伴" });
+      expect(renderOwner).toHaveBeenCalledTimes(1);
+      rerender(<Owner active={false} />);
+      expect(ticketActivity).toHaveBeenLastCalledWith(
+        "waker",
+        "recipient",
+        false,
+        { sidebar: true },
+      );
+      rerender(<Owner active />);
+      expect(ticketActivity).toHaveBeenLastCalledWith(
+        "waker",
+        "recipient",
+        true,
+        { sidebar: true },
+      );
+      expect(screen.getByRole("button", { name: "伙伴" })).toBe(button);
+      expect(renderOwner).toHaveBeenCalledTimes(1);
+    } finally {
+      child.state = "running";
+    }
+  });
+
   it("shows the delegated row only under the recipient until it settles", () => {
     const { rerender } = render(tree());
     expect(ticketActivity).toHaveBeenCalledWith("team", "team", true, {
@@ -116,7 +202,7 @@ describe("sidebar delegated work", () => {
     const receiver = within(screen.getByRole("region", { name: "recipient" }));
     for (const scope of [sender, receiver]) {
       const disclosure = scope.getByRole("button", {
-        name: /收起委派工作|Collapse delegated work/,
+        name: /收起工作记录|Collapse work records/,
       });
       expect(disclosure).toHaveTextContent("");
       const panel = document.getElementById(
@@ -152,7 +238,7 @@ describe("sidebar delegated work", () => {
       receiver.getByRole("img", { name: /待回答|Needs reply/ }),
     ).toBeVisible();
     const fold = receiver.getByRole("button", {
-      name: /收起委派工作|Collapse delegated work/,
+      name: /收起工作记录|Collapse work records/,
     });
     const panel = document.getElementById(
       fold.getAttribute("aria-controls") ?? "",
@@ -162,7 +248,7 @@ describe("sidebar delegated work", () => {
     expect(panel).toHaveAttribute("inert");
     expect(assigned).toBeInTheDocument();
     const expand = receiver.getByRole("button", {
-      name: /展开委派工作|Expand delegated work/,
+      name: /展开工作记录|Expand work records/,
     });
     fireEvent.click(expand);
     child.state = "completed";
@@ -204,6 +290,11 @@ describe("sidebar delegated work", () => {
       if (!viewport) return new DOMRect();
       if (viewport === this) return new DOMRect(0, 0, 220, 400);
       const rows = [...viewport.querySelectorAll(rowSelector)];
+      if (this.hasAttribute("data-sidebar-work-motion-list")) {
+        const tasks = [...this.querySelectorAll(rowSelector)];
+        const first = tasks[0] ? rows.indexOf(tasks[0]) : 0;
+        return new DOMRect(0, first * 32 * zoom, 220, tasks.length * 32 * zoom);
+      }
       const shift =
         Number.parseFloat(this.style.translate.split(" ")[1] ?? "") || 0;
       return new DOMRect(
@@ -328,6 +419,81 @@ describe("sidebar delegated work", () => {
       style.setProperty("--duration-standard", previousDuration);
     }
   });
+
+  it.each([
+    {
+      name: "滚动后的列表",
+      clipped: false,
+      removed: "240",
+      slides: 4,
+      reads: 60,
+    },
+    {
+      name: "正在展开的分组",
+      clipped: true,
+      removed: "0",
+      slides: 1,
+      reads: 30,
+    },
+  ])(
+    "$name 只读取视区附近布局，移除工单后可见行继续滑动",
+    ({ clipped, removed, slides, reads }) => {
+      const ids = Array.from({ length: 500 }, (_, index) => String(index));
+      const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+      let measuredRows = 0;
+      bounds.mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "long-work-viewport")
+          return new DOMRect(0, 0, 220, 160);
+        if (this.hasAttribute("data-sidebar-work-motion-list"))
+          return new DOMRect(0, 0, 220, 64);
+        if (this.dataset.sidebarWorkMotionRow === undefined)
+          return new DOMRect();
+        measuredRows++;
+        const siblings = [...(this.parentElement?.children ?? [])];
+        const first = clipped ? 0 : 239;
+        return new DOMRect(0, (siblings.indexOf(this) - first) * 32, 220, 32);
+      });
+      const animate = vi.fn(() => ({ cancel: vi.fn() }));
+      const originalAnimate = Object.getOwnPropertyDescriptor(
+        HTMLElement.prototype,
+        "animate",
+      );
+      Object.defineProperty(HTMLElement.prototype, "animate", {
+        configurable: true,
+        value: animate,
+      });
+      const style = document.documentElement.style;
+      const previousDuration = style.getPropertyValue("--duration-standard");
+      style.setProperty("--duration-standard", "220ms");
+      try {
+        const { rerender } = render(
+          <LongWorkMotionFixture ids={ids} clipped={clipped} />,
+        );
+        rerender(
+          <LongWorkMotionFixture
+            ids={ids.filter((id) => id !== removed)}
+            clipped={clipped}
+          />,
+        );
+        expect(measuredRows).toBeLessThanOrEqual(reads);
+        expect(animate).toHaveBeenCalledTimes(slides);
+        expect(animate).toHaveBeenCalledWith(
+          [{ translate: "0px 32px" }, { translate: "0px 0px" }],
+          expect.objectContaining({ duration: 220 }),
+        );
+      } finally {
+        bounds.mockRestore();
+        if (originalAnimate)
+          Object.defineProperty(
+            HTMLElement.prototype,
+            "animate",
+            originalAnimate,
+          );
+        else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+        style.setProperty("--duration-standard", previousDuration);
+      }
+    },
+  );
 
   it.each(["active", "pending", "queued", "waiting", "waiting_delegation"])(
     "hides %s work and its disclosure when no visible work remains",

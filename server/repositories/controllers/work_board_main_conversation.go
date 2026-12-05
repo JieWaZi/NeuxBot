@@ -17,13 +17,13 @@ CASE WHEN main.subject_type='team' THEN main.subject_id ELSE '' END AS channel_i
 main.scope_id AS conversation_id,
 CASE WHEN main.subject_type='waker' THEN main.subject_id ELSE '' END AS waker_id,
 'idle' AS activity, '' AS last_status,
-COALESCE((SELECT created_at FROM main_conversation_messages WHERE conversation_id=main.id AND role='assistant' AND removed_at=0 ORDER BY sequence DESC LIMIT 1),0) AS updated_at
+COALESCE((SELECT created_at FROM main_conversation_messages WHERE conversation_id=main.id AND ` + mainReadablePublication + ` ORDER BY sequence DESC LIMIT 1),0) AS updated_at
 FROM main_conversations main
 WHERE main.removed_at=0 AND (
   (main.subject_type='waker' AND EXISTS (SELECT 1 FROM wakers WHERE id=main.subject_id))
    OR (main.subject_type='team' AND EXISTS (SELECT 1 FROM channels WHERE id=main.subject_id)))`
 
-const boardMainUnreadRange = ` FROM main_conversation_messages WHERE role='assistant' AND removed_at=0 AND conversation_id=reading.owner_id AND sequence>reading.through_sequence`
+const boardMainUnreadRange = ` FROM main_conversation_messages WHERE ` + mainReadablePublication + ` AND conversation_id=reading.owner_id AND sequence>reading.through_sequence`
 const boardMainUnreadCount = "(SELECT COUNT(*)" + boardMainUnreadRange + ")"
 
 func boardMainReadingScope(db *gorm.DB, reader string, q WorkBoardQuery) *gorm.DB {
@@ -41,7 +41,7 @@ func boardMainUnreadScope(db *gorm.DB, reader string, q WorkBoardQuery) *gorm.DB
 func mainBoardMissingReading(db *gorm.DB, reader string, q WorkBoardQuery) (bool, error) {
 	var missing bool
 	scope := boardMainReadingScope(db, reader, q).Select("1").Where(`through_sequence IS NULL AND EXISTS
- (SELECT 1 FROM main_conversation_messages WHERE role='assistant' AND removed_at=0 AND conversation_id=reading.owner_id)`)
+ (SELECT 1 FROM main_conversation_messages WHERE ` + mainReadablePublication + ` AND conversation_id=reading.owner_id)`)
 	if err := db.Raw("SELECT EXISTS(?)", scope).Scan(&missing).Error; err != nil {
 		return false, databaseError("check_main_board_reading_baseline", "", err)
 	}

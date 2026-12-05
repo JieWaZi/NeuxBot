@@ -13,7 +13,13 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 import {
   MemoryRouter,
   Outlet,
@@ -23,6 +29,7 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useParams,
   useOutletContext,
 } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +61,7 @@ import type * as WakerModule from "@/modules/waker";
 import type { ExecutorAttention } from "@/modules/workspaceattention";
 import { ApiError } from "@/shared/api/errors";
 import type { AppModuleId } from "./app-navigation-model";
+import type { PartnerNavigationPreferences } from "./partner-navigation-preferences";
 import { TeamThreadPage } from "../pages/team-thread-page";
 import {
   AppRouteScene as ProductionRouteScene,
@@ -86,6 +94,7 @@ function deferred<T>() {
 
 const teamHistoryRender = vi.hoisted(() => vi.fn());
 const shellChromeRender = vi.hoisted(() => vi.fn());
+const routeSceneRender = vi.hoisted(() => vi.fn());
 const executorAttentionFixture = vi.hoisted(
   () => new Map<string, ExecutorAttention>(),
 );
@@ -124,18 +133,26 @@ vi.mock("@/shared/api/global-events", () => ({
 vi.mock("@/modules/workspaceattention", () => ({
   useWorkspaceAttention: () => ({
     hasAction: false,
-    hasUnread: false,
+    hasUnread: useQuery({
+      queryKey: ["test-bell-unread"],
+      queryFn: () => false,
+      initialData: false,
+      staleTime: Infinity,
+    }).data,
     synced: true,
   }),
   useExecutorAttention: () => executorAttentionFixture,
   AttentionBell: ({
     active,
+    hasUnread,
     onOpen,
   }: {
     active?: boolean;
+    hasUnread: boolean;
     onOpen: () => void;
   }) => (
     <button
+      data-unread={hasUnread}
       aria-label="通知，打开任务看板"
       aria-current={active ? "page" : undefined}
       onClick={() => onOpen()}
@@ -184,6 +201,31 @@ vi.mock("@/modules/im", () => ({
   },
 }));
 
+// Shell 集成保留真实路由与项目面板，主会话的消息流由聊天集成测试覆盖。
+vi.mock("@/modules/chat/pages/main-conversation-page", () => ({
+  MainConversationPage: () => {
+    const { subjectId } = useParams();
+    const { renderPartnerSettings: Settings } =
+      useOutletContext<AppRouteSceneProps["outletContext"]>();
+    const location = useLocation();
+    return (
+      <>
+        <output data-testid="project-scene-search">{location.search}</output>
+        {Settings &&
+          subjectId &&
+          new URLSearchParams(location.search).get("partnerSettings") ===
+            "projects" && (
+            <Settings
+              wakerId={subjectId}
+              title="项目"
+              section="projects"
+              onBack={() => {}}
+            />
+          )}
+      </>
+    );
+  },
+}));
 vi.mock("@/modules/project/api/project-queries", () => ({
   getProjectOptions: () => ({
     queryKey: ["project", "desk"],
@@ -201,6 +243,18 @@ vi.mock("@/modules/project/api/project-queries", () => ({
       total: 1,
     }),
   }),
+  projectCatalogOptions: (search: string) => ({
+    queryKey: ["project-catalog", search],
+    initialPageParam: 1,
+    getNextPageParam: () => undefined,
+    queryFn: async () => ({
+      resources: [
+        { id: "desk", name: "Research Desk", available: true, selected: true },
+      ],
+      totalSize: 1,
+    }),
+  }),
+  setPartnerProjectSelectionMutation: () => ({ mutationFn: async () => ({}) }),
   listProjectsQueryKey: () => ["project-list"],
   deleteProjectMutation: () => ({ mutationFn: async () => ({}) }),
 }));
@@ -474,6 +528,7 @@ vi.mock("./partner-navigation-layout", async () => {
       onManageEntities,
       onOpenPartnerDetail,
       onNavigateModule,
+      onPreferencesChange,
       moduleSidebar,
       onSelectPartner,
       onSelectTeam,
@@ -490,7 +545,10 @@ vi.mock("./partner-navigation-layout", async () => {
       notificationBell?: ReactNode;
       renderTitlebar?: (navigationToggle: ReactNode) => ReactNode;
       sidebarToolbar?: ReactNode;
-      preferences: { globalSidebarCollapsed: boolean };
+      preferences: PartnerNavigationPreferences;
+      onPreferencesChange: Dispatch<
+        SetStateAction<PartnerNavigationPreferences>
+      >;
       settingsOpen: boolean;
       settingsSidebar?: ReactNode;
       onManageEntities: (mode: "team" | "waker") => void;
@@ -560,6 +618,25 @@ vi.mock("./partner-navigation-layout", async () => {
           {latestChatFixture.showPanelEntries && (
             <ChatPanelContext.Provider value={chatPanelOwner}>
               <ChatEntries />
+              {(
+                [
+                  ["conversations", "切到任务视图"],
+                  ["partners", "切到伙伴视图"],
+                ] as const
+              ).map(([view, label]) => (
+                <button
+                  key={view}
+                  type="button"
+                  onClick={() =>
+                    onPreferencesChange((current) => ({
+                      ...current,
+                      conversationSidebarView: view,
+                    }))
+                  }
+                >
+                  {label}
+                </button>
+              ))}
             </ChatPanelContext.Provider>
           )}
           {settingsSidebar}
@@ -728,6 +805,7 @@ function activeRouteScene() {
 }
 
 function TestRouteScene({ location, outletContext }: AppRouteSceneProps) {
+  routeSceneRender(location);
   if (location === "/wakers/new")
     return (
       <ProductionRouteScene location={location} outletContext={outletContext} />
@@ -936,6 +1014,23 @@ describe("AppShell 伙伴导航", () => {
     }
   });
 
+  it("铃铛的未读变化只更新铃铛，不重新渲染工作台", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderShell("/chats/chat-a?wakerId=waker-1", false, client);
+    await findContent({ name: "会话 chat-a" });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const bell = screen.getByRole("button", { name: "通知，打开任务看板" });
+    expect(bell).toHaveAttribute("data-unread", "false");
+    shellChromeRender.mockClear();
+    act(() => {
+      client.setQueryData(["test-bell-unread"], true);
+    });
+    await waitFor(() => expect(bell).toHaveAttribute("data-unread", "true"));
+    expect(shellChromeRender).not.toHaveBeenCalled();
+  });
+
   it("聊天执行字段更新不唤醒只消费导航元数据的 Shell，标题更新仍即时生效", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -959,6 +1054,7 @@ describe("AppShell 伙伴导航", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(shellChromeRender).not.toHaveBeenCalled();
+    routeSceneRender.mockClear();
     await act(async () => {
       client.setQueryData<GetChatResponse>(
         getChatOptions({ path: { chatId: "chat-a" } }).queryKey,
@@ -969,6 +1065,7 @@ describe("AppShell 伙伴导航", () => {
       );
     });
     expect(await findContent({ name: "更新的真实标题" })).toBeVisible();
+    expect(routeSceneRender).not.toHaveBeenCalled();
   });
 
   it("团队 Thread 成员变化不唤醒 Shell，标题变化仍更新标签", async () => {
@@ -1029,6 +1126,43 @@ describe("AppShell 伙伴导航", () => {
     await user.click(screen.getByRole("button", { name: "新建会话" }));
     expect(allContents({ name: "新会话" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "新建团队对话" })).toBeNull();
+  });
+
+  it("切到任务时收起固定主会话，切回伙伴时恢复同一页签", async () => {
+    latestChatFixture.showPanelEntries = true;
+    const user = userEvent.setup();
+    renderShell("/chats/waker-2-chat?wakerId=waker-2");
+    const main = await findContent({ name: "伙伴二" });
+    const fixed = main.closest("[data-fixed]");
+    const ordinary = screen.getByRole("tab", { selected: true });
+    const route = activeRouteScene().textContent;
+
+    await user.click(screen.getByRole("button", { name: "切到任务视图" }));
+    expect(fixed).toHaveAttribute("data-collapsed");
+    expect(fixed).toHaveAttribute("inert");
+    expect(queryContent({ name: "伙伴二" })).toBeNull();
+    expect(screen.getByRole("tab", { selected: true })).toBe(ordinary);
+    await user.click(ordinary);
+    await user.keyboard("{Home}");
+    expect(ordinary).toHaveFocus();
+    expect(activeRouteScene().textContent).toBe(route);
+
+    await user.click(screen.getByRole("button", { name: "切到伙伴视图" }));
+    expect(getContent({ name: "伙伴二" })).toBe(main);
+    expect(fixed).not.toHaveAttribute("data-collapsed");
+    expect(fixed).not.toHaveAttribute("inert");
+    expect(screen.getByRole("tab", { selected: true })).toBe(ordinary);
+
+    await user.click(main);
+    await user.click(screen.getByRole("button", { name: "切到任务视图" }));
+    expect(queryContent({ name: "伙伴二" })).toBeNull();
+    expect(activeRouteScene()).toHaveTextContent("/chat/main/waker/waker-2");
+    expect(ordinary).toHaveAttribute("tabindex", "0");
+    await user.click(screen.getByRole("button", { name: "切到伙伴视图" }));
+    expect(getContent({ name: "伙伴二" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 
   it("任务和搜索会话加入当前页签栏，主动选择伙伴才切换分组", async () => {
@@ -1140,6 +1274,61 @@ describe("AppShell 伙伴导航", () => {
     expect(
       document.querySelector('[data-route-scene-id="main:waker:waker-1"]'),
     ).toBeNull();
+  });
+
+  it("当前主会话确认缺失后显示资源插画并可关闭该页", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderShell("/chat/main/waker/waker-1", false, client);
+    await findContent({ name: "伙伴一" });
+    const { queryKey } = mainConversationOptions({
+      subjectType: "waker",
+      subjectId: "waker-1",
+    });
+    await act(async () => {
+      await expect(
+        client.fetchQuery({
+          queryKey,
+          queryFn: async () => {
+            throw new ApiError("会话已删除", "READ_FAILED", 404);
+          },
+        }),
+      ).rejects.toMatchObject({ status: 404 });
+    });
+    const missing = await screen.findByRole("region", { name: "资源已不可用" });
+    expect(missing.querySelector("img")).toHaveAttribute(
+      "src",
+      expect.stringContaining("resource-unavailable.webp"),
+    );
+    expect(
+      screen.queryByRole("button", { name: "工作区" }),
+    ).not.toBeInTheDocument();
+    await userEvent
+      .setup()
+      .click(within(missing).getByRole("button", { name: "关闭此页" }));
+    expect(screen.getByRole("region", { name: "欢迎页" })).toBeVisible();
+  });
+
+  it("聊天入口确认没有伙伴时显示插画和新建伙伴入口", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["wakers"], { resources: [] });
+    const { router } = renderDataShell(
+      "/",
+      (props) => <ProductionRouteScene {...props} />,
+      client,
+    );
+    const empty = await screen.findByRole("region", { name: "还没有伙伴" });
+    expect(empty.querySelector("img")).toHaveAttribute(
+      "src",
+      expect.stringContaining("resource-unavailable.webp"),
+    );
+    await userEvent
+      .setup()
+      .click(within(empty).getByRole("link", { name: "新建伙伴" }));
+    expect(router.state.location.pathname).toBe("/wakers/new");
   });
 
   it.each([
@@ -1272,7 +1461,7 @@ describe("AppShell 伙伴导航", () => {
     expect(screen.getByText("/wakers/waker-1")).toBeInTheDocument();
     expect(activeRouteScene()).toHaveAttribute(
       "data-route-scene-id",
-      "waker:waker-1:resources",
+      "waker:waker-1:overview",
     );
   });
 
@@ -2469,6 +2658,31 @@ describe("AppShell 伙伴导航", () => {
     expect(forward).toBeDisabled();
   });
 
+  it("主会话和工作来源往返时导航历史只更新自己的控件", async () => {
+    const home = "/chat/main/waker/waker-1";
+    const search = "?source=work-a&publication=report-a";
+    const { router } = renderDataShell(
+      home,
+      TestRouteScene,
+      new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    );
+    await findContent({ name: "伙伴一" });
+    const attention = await import("@/modules/workspaceattention");
+    const shellRead = vi.spyOn(attention, "useExecutorAttention");
+    try {
+      await act(() => router.navigate(`${home}${search}`, { flushSync: true }));
+      expect(router.state.location.search).toBe(search);
+      expect(shellRead).toHaveBeenCalledTimes(1);
+      shellRead.mockClear();
+
+      await act(() => router.navigate(-1));
+      expect(router.state.location.search).toBe("");
+      expect(shellRead).toHaveBeenCalledTimes(1);
+    } finally {
+      shellRead.mockRestore();
+    }
+  });
+
   it("直达工作来源可返回主体主会话", async () => {
     const home = "/chat/main/waker/waker-1";
     const { router } = renderDataShell(
@@ -2531,30 +2745,34 @@ describe("AppShell 伙伴导航", () => {
     expect(await findContent({ name: "已落库的团队议题" })).toBeVisible();
   });
 
-  it("AppShell到真实Routes保留项目卡片导航state与原列表搜索", async () => {
+  it("项目旧链接进入伙伴项目面板，详情返回后保留原搜索", async () => {
     renderStatefulProductionShell();
     const user = userEvent.setup();
     await user.click(
-      await screen.findByRole("link", { name: "查看项目 Research Desk" }),
+      await screen.findByRole("button", { name: "查看项目 Research Desk" }),
     );
     expect(
       await screen.findByRole("heading", { name: "Research Desk" }),
     ).toBeVisible();
-    expect(screen.getByRole("link", { name: "项目" })).toHaveAttribute(
-      "href",
-      "/wakers/waker-1/projects?search=desk",
+    expect(screen.getByTestId("project-scene-search")).toHaveTextContent(
+      "projectId=desk",
     );
-    await user.click(screen.getByRole("link", { name: "项目" }));
+    await user.click(
+      within(activeRouteScene()).getByRole("button", { name: "后退" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "查看项目 Research Desk" }),
+    ).toBeVisible();
     expect(screen.getByTestId("state-route")).toHaveTextContent(
-      "/wakers/waker-1/projects?search=desk",
+      "/chat/main/waker/waker-1?search=desk&partnerSettings=projects",
     );
   });
 
-  it("真实Routes为前后台Scene保留各自返回state，浏览器回退恢复A", async () => {
+  it("真实路由分别保留后台项目的筛选和前台技能的返回地址", async () => {
     renderStatefulProductionShell();
     const user = userEvent.setup();
     await user.click(
-      await screen.findByRole("link", { name: "查看项目 Research Desk" }),
+      await screen.findByRole("button", { name: "查看项目 Research Desk" }),
     );
     await screen.findByRole("heading", { name: "Research Desk" });
     await user.click(screen.getByRole("button", { name: "打开资源技能详情" }));
@@ -2566,18 +2784,18 @@ describe("AppShell 伙伴导航", () => {
       "href",
       "/resources?category=skills&search=desk&source=plugin",
     );
-    expect(
-      screen.getByTestId("project-scene-navigation-state"),
-    ).toHaveTextContent(
-      '{"projectBack":"/wakers/waker-1/projects?search=desk"}',
+    const project = screen.getByTestId("project-scene-search");
+    expect(project).not.toBeVisible();
+    expect(project).toHaveTextContent(
+      "search=desk&partnerSettings=projects&projectId=desk",
     );
     await user.click(screen.getByRole("button", { name: "浏览器返回" }));
     expect(
       await screen.findByRole("heading", { name: "Research Desk" }),
     ).toBeVisible();
-    expect(screen.getByRole("link", { name: "项目" })).toHaveAttribute(
-      "href",
-      "/wakers/waker-1/projects?search=desk",
+    expect(project).toBeVisible();
+    expect(screen.getByTestId("state-route")).toHaveTextContent(
+      "search=desk&partnerSettings=projects&projectId=desk",
     );
   });
 

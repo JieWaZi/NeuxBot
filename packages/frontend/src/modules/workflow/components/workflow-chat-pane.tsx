@@ -111,9 +111,11 @@ export function WorkflowChatPane({
     chatId: string;
   }>();
   const active = useRouteSceneActive();
+  const hasRunReference = active && Boolean(optimizeRunId) && id !== "new";
   const reference = useQuery({
     ...getWorkflowRunOptions({ path: { id, runId: optimizeRunId ?? "" } }),
-    enabled: active && Boolean(optimizeRunId) && id !== "new",
+    enabled: hasRunReference,
+    subscribed: hasRunReference,
   });
   const sourceRun = reference.data?.run;
   const runReference =

@@ -4,7 +4,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { Folder, FolderInput, Plus } from "lucide-react";
-import { useDeferredValue, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   SettingsCard,
@@ -18,6 +18,8 @@ import {
 import { Button } from "@/shared/ui/button";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
+import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
   SettingsPaneBody,
   SettingsPaneHeader,
@@ -28,6 +30,8 @@ import {
   listProjectsQueryKey,
   projectCatalogOptions,
   setPartnerProjectSelectionMutation,
+  setTeamProjectSelectionMutation,
+  type ProjectSelectionOwner,
 } from "../api/project-queries";
 import { ProjectDetail } from "../pages/project-detail-page";
 import { ProjectFormPane } from "./project-form-dialog";
@@ -42,8 +46,7 @@ type Props = {
       selection?: never;
     }
   | {
-      selection: {
-        wakerId: string;
+      selection: ProjectSelectionOwner & {
         title: string;
         openPicker?: () => void;
         openProject?: (id: string) => void;
@@ -61,12 +64,13 @@ export function ProjectCatalogPane({
   searchControl,
 }: Props) {
   const { t } = useTranslation("project");
+  const sceneActive = useRouteSceneActive();
   const [localSearch, setLocalSearch] = useState("");
   const search = searchControl?.value ?? localSearch;
   const setSearch = searchControl?.onChange ?? setLocalSearch;
   const [creating, setCreating] = useState(false);
   const [detail, setDetail] = useState<string>();
-  const deferredSearch = useDeferredValue(search.trim());
+  const active = sceneActive && !creating && !detail;
   const queryClient = useQueryClient();
   const updateSelection = useMutation({
     ...withLocalErrorMutation(setPartnerProjectSelectionMutation()),
@@ -78,22 +82,37 @@ export function ProjectCatalogPane({
       });
     },
   });
+  const updateTeamSelection = useMutation({
+    ...withLocalErrorMutation(setTeamProjectSelectionMutation()),
+    onSuccess: async (_result, { path }) => {
+      await queryClient.invalidateQueries({
+        queryKey: listProjectsQueryKey({
+          query: { selectionTeamId: path.channelId },
+        }),
+      });
+    },
+  });
+  const selectionError = updateTeamSelection.error ?? updateSelection.error;
   const selectedOnly = Boolean(selection?.openPicker);
   const canCreate = Boolean(onAdd || selectedOnly);
   const query = useInfiniteQuery({
     ...projectCatalogOptions(
-      deferredSearch,
-      selection && { wakerId: selection.wakerId, selectedOnly },
+      search.trim(),
+      selection && { ...selection, selectedOnly },
     ),
-    enabled: !creating && !detail,
+    enabled: active,
+    subscribed: active,
   });
-  const projects =
-    query.data?.pages.flatMap((page) => page.resources ?? []) ?? [];
+  const projects = useMemo(
+    () => query.data?.pages.flatMap((page) => page.resources ?? []) ?? [],
+    [query.data?.pages],
+  );
   if (creating && canCreate) {
     return (
       <ProjectFormPane
         onClose={() => setCreating(false)}
         selectionWakerId={selection?.wakerId}
+        selectionTeamId={selection?.channelId}
         submitLabel={t(
           selection ? "selection.createAndUse" : "catalog.createAndAdd",
         )}
@@ -148,19 +167,29 @@ export function ProjectCatalogPane({
       />
       <SettingsPaneBody>
         <div className="grid min-w-0 gap-4">
-          <SettingsPaneSearch
-            autoFocus={!selectedOnly}
-            aria-label={t("search")}
-            placeholder={t("search")}
+          <RouteSearchDraft
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          {updateSelection.isError ? (
+            routeKey={JSON.stringify([
+              selection?.wakerId,
+              selection?.channelId,
+              selectedOnly,
+              search,
+            ])}
+            active={active}
+            onCommit={setSearch}
+          >
+            {(input) => (
+              <SettingsPaneSearch
+                autoFocus={!selectedOnly}
+                aria-label={t("search")}
+                placeholder={t("search")}
+                {...input}
+              />
+            )}
+          </RouteSearchDraft>
+          {selectionError ? (
             <p role="alert" className="text-destructive type-resource-body">
-              {localApiErrorMessage(
-                updateSelection.error,
-                t("selection.failed"),
-              )}
+              {localApiErrorMessage(selectionError, t("selection.failed"))}
             </p>
           ) : null}
           {query.isError && projects.length ? (
@@ -176,11 +205,13 @@ export function ProjectCatalogPane({
               pending={query.isPending}
               error={query.error}
               emptyLabel={
-                deferredSearch
+                search.trim()
                   ? t("noResults")
                   : t(
                       selectedOnly
-                        ? "selection.empty"
+                        ? selection?.channelId
+                          ? "selection.teamEmpty"
+                          : "selection.empty"
                         : selection
                           ? "emptyProjects"
                           : "emptyHint",
@@ -249,11 +280,20 @@ export function ProjectCatalogPane({
                           className="shrink-0"
                           disabled={
                             (!selectedOnly && added) ||
-                            updateSelection.isPending
+                            updateSelection.isPending ||
+                            updateTeamSelection.isPending
                           }
                           aria-label={t(`${label}Named`, { name })}
                           onClick={() => {
-                            if (selection) {
+                            if (selection?.channelId) {
+                              updateTeamSelection.mutate({
+                                path: {
+                                  channelId: selection.channelId,
+                                  projectId: id,
+                                },
+                                body: { selected: !selectedOnly },
+                              });
+                            } else if (selection?.wakerId) {
                               updateSelection.mutate({
                                 path: {
                                   wakerId: selection.wakerId,
@@ -276,7 +316,7 @@ export function ProjectCatalogPane({
             );
           })}
           <ResourceInfiniteScroll
-            hasMore={query.hasNextPage}
+            hasMore={active && query.hasNextPage}
             pending={query.isFetching}
             error={query.isFetchNextPageError ? query.error : undefined}
             onLoadMore={() => void query.fetchNextPage()}

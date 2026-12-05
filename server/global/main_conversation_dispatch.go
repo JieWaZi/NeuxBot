@@ -122,7 +122,7 @@ func MainConversationDefaultTools(work models.MainConversationWork, executionID,
 			err = TransactionControllerManager.Transaction(ctx, func(tx context.Context) error {
 				target := source
 				if ticketID == "" {
-					if err := mainconversation.ValidateRoutedProjectSelection(tx, ProjectControllerManager, work.WakerID, plan.ProjectID); err != nil {
+					if err := mainconversation.ValidateRoutedProjectSelection(tx, ProjectControllerManager, conv, work.WakerID, plan.ProjectID); err != nil {
 						return err
 					}
 					var err error
@@ -191,7 +191,11 @@ func mainConversationWorkerTarget(ctx context.Context, conv models.MainConversat
 	var projects []models.Project
 	var err error
 	if project != "" {
-		projects, err = ProjectControllerManager.ListSelected(ctx, actor, "", nil, -1, 0)
+		if conv.SubjectType == "team" {
+			projects, err = ProjectControllerManager.ListTeamSelected(ctx, conv.SubjectID, "", nil, -1, 0)
+		} else {
+			projects, err = ProjectControllerManager.ListSelected(ctx, actor, "", nil, -1, 0)
+		}
 		if err != nil {
 			return work, plan, frozen, err
 		}

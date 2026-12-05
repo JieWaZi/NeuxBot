@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -155,6 +157,62 @@ func TestChannelAPICreatesConfigurationWithoutChats(t *testing.T) {
 		t.Fatalf("create channel produced chats=%d threads=%d", chatCount, threadCount)
 	}
 
+	ctx.Request = httptest.NewRequest("PATCH", "/", nil).WithContext(t.Context())
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := UpdateChannelFolders{ChannelID: created.Channel.ID, Body: UpdateChannelFoldersRequest{Path: folder, Action: "add"}}
+	for i := 0; i < 2; i++ {
+		if _, err := change.Output(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update := UpdateChannel{ChannelID: created.Channel.ID, Body: create.Body}
+	update.Body.Name = "新的团队名称"
+	if _, err := update.Output(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := global.ChannelControllerManager.Get(ctx, created.Channel.ID)
+	if err != nil || len(saved.Folders) != 1 || saved.Folders[0] != folder || saved.Name != update.Body.Name {
+		t.Fatalf("editing the team lost or duplicated the folder: %+v, %v", saved, err)
+	}
+	beforeMembers, err := global.ChannelControllerManager.ListMembers(ctx, created.Channel.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := UpdateChannelSettings{ChannelID: created.Channel.ID, Body: UpdateChannelSettingsRequest{
+		Identity: &ChannelIdentityInput{Name: "  设置中更新  ", Description: ""},
+	}}
+	if err := identity.Validate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identity.Output(ctx); err != nil {
+		t.Fatal(err)
+	}
+	afterMembers, err := global.ChannelControllerManager.ListMembers(ctx, created.Channel.ID)
+	if err != nil || !reflect.DeepEqual(beforeMembers, afterMembers) {
+		t.Fatalf("identity save changed membership: %+v, %v", afterMembers, err)
+	}
+	membership := UpdateChannelSettings{ChannelID: created.Channel.ID, Body: UpdateChannelSettingsRequest{
+		Membership: &ChannelMembershipInput{LeadWakerID: create.Body.LeadWakerID, Members: create.Body.Members},
+	}}
+	if _, err := membership.Output(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = global.ChannelControllerManager.Get(ctx, created.Channel.ID)
+	if err != nil || saved.Name != "设置中更新" || saved.Description != "" {
+		t.Fatalf("membership save changed the updated identity: %+v, %v", saved, err)
+	}
+
+	change.Body.Action = "remove"
+	if _, err := change.Output(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = global.ChannelControllerManager.Get(ctx, created.Channel.ID)
+	if err != nil || len(saved.Folders) != 0 {
+		t.Fatalf("folder was not removed: %+v, %v", saved, err)
+	}
 }
 
 func TestChannelInputRequiresTwoDistinctMembersAndExplicitLead(t *testing.T) {

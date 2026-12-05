@@ -17,7 +17,7 @@ INSERT INTO main_conversation_read_cursors
   (reader_id, conversation_id, through_sequence, unread_generation, hold_unread, updated_at)
 SELECT ?, id, COALESCE((
   SELECT MAX(sequence) FROM main_conversation_messages INDEXED BY idx_main_conversation_readable
-  WHERE conversation_id = main_conversations.id AND role = 'assistant' AND removed_at = 0
+  WHERE conversation_id = main_conversations.id AND `+mainReadablePublication+`
 ), 0), 0, false, ?
 FROM main_conversations
 WHERE NOT EXISTS (
@@ -56,9 +56,11 @@ func (c *MainConversationController) ReadingCursor(ctx context.Context, reader, 
 	return cursor, nil
 }
 
+const mainReadablePublication = "role = 'assistant' AND removed_at = 0 AND NOT (" + models.MainConversationDispatchAssignmentPredicate + ")"
+
 func mainReadableMessages(db *gorm.DB, conversationID string) *gorm.DB {
 	// 冷库的查询计划可能偏向原顺序索引；阅读范围只需要已公开的发言。
-	return db.Table("main_conversation_messages INDEXED BY idx_main_conversation_readable").Where("conversation_id = ? AND role = 'assistant' AND removed_at = 0", conversationID)
+	return db.Table("main_conversation_messages INDEXED BY idx_main_conversation_readable").Where("conversation_id = ? AND "+mainReadablePublication, conversationID)
 }
 
 // Reading 读取同一快照中的持久游标、合格消息数和真实消息边界。
@@ -120,7 +122,7 @@ func (c *MainConversationController) moveReadingCursor(ctx context.Context, read
 		changed = false
 		db := controllerDB(tx, c.db)
 		var boundary models.MainConversationMessage
-		result := db.Select("sequence").Where("id = ? AND conversation_id = ? AND role = 'assistant' AND removed_at = 0", messageID, conversationID).Limit(1).Find(&boundary)
+		result := db.Select("sequence").Where("id = ? AND conversation_id = ? AND "+mainReadablePublication, messageID, conversationID).Limit(1).Find(&boundary)
 		if result.Error != nil {
 			return databaseError("resolve_main_read_boundary", conversationID, result.Error)
 		}

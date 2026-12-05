@@ -132,6 +132,8 @@ const (
 
 // Turn owns the reserved thread seat until this exact input settles.
 type Turn struct {
+	// compacting reserves native receipts for an explicit no-message control.
+	compacting bool
 	// requestedFast is the per-turn selection accepted by the native settings boundary.
 	requestedFast *bool
 	// resolvedDefaultModel records a model explicitly selected from the native session catalog.
@@ -862,46 +864,4 @@ func (t *Turn) persistObservation(ctx context.Context, scope AgentScope, event A
 	}
 	t.live.offer(scope, event)
 	return nil
-}
-
-// Compact runs a native control on the idle bound connection under the same thread seat.
-func (l *ThreadLifecycle) Compact(ctx context.Context, chatID string) (AgentCompactResult, error) {
-	l.mu.Lock()
-	state := l.threads[chatID]
-	if l.closing || state == nil || state.closing || (state.active != nil || state.fork != nil) || state.binding == nil || state.connection == nil {
-		l.mu.Unlock()
-		return AgentCompactResult{}, status_error.RuntimeUnavailable
-	}
-	binding, conn := *state.binding, state.connection
-	// Claude's current compact operation is an internal Prompt without an
-	// input admission gate. It cannot be reconciled as a host action here.
-	if binding.Session.Provider != constants.RuntimeIDCodex {
-		l.mu.Unlock()
-		return AgentCompactResult{}, status_error.RuntimePolicyUnsupported
-	}
-	control := newTurn(ctx, l, state, TurnRequest{}, TurnPorts{})
-	control.phase = turnRunning
-	state.active = control
-	l.mu.Unlock()
-	defer control.settle(false)
-
-	checked, err := l.reconcileHandoff(control.ctx, chatID, binding, l.sessionReader(state))
-	if err != nil {
-		return AgentCompactResult{}, err
-	}
-	if checked.Handoff != nil {
-		return AgentCompactResult{}, status_error.ChatLogNativeOutcomePending
-	}
-	client, err := conn.Client()
-	if err != nil {
-		return AgentCompactResult{}, err
-	}
-	result, operationErr := client.Compact(control.ctx, binding.Session.SessionID)
-	if result.Turn == nil {
-		return result, operationErr
-	}
-	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), turnSettlementTimeout)
-	defer cancel()
-	storeErr := l.commitAndAcknowledge(storeCtx, client, binding.Session, AgentNativeOutcome{Turn: *result.Turn}, nil, false)
-	return result, errors.Join(operationErr, storeErr)
 }

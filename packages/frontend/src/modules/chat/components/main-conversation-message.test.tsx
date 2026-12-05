@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -13,9 +14,11 @@ import type * as SDK from "@/shared/api/generated/sdk.gen";
 import type * as Platform from "@/shared/platform";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import type { PublicMessage } from "../api/main-conversation";
+import { usePublicConversationMessageData } from "../model/main-conversation-message-data";
 import { PublicConversationMessage } from "./main-conversation-message";
 
 const calls = vi.hoisted(() => ({
+  author: vi.fn(),
   source: vi.fn(),
   resolve: vi.fn<typeof Platform.resolveWorkspaceResourceReference>(),
   reveal: vi.fn<typeof Platform.revealLocalPath>(),
@@ -26,6 +29,7 @@ const calls = vi.hoisted(() => ({
 vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
   ...(await original<typeof SDK>()),
   getMainConversationSource: calls.source,
+  getWaker: calls.author,
 }));
 vi.mock("@/shared/platform", async (original) => ({
   ...(await original<typeof Platform>()),
@@ -40,6 +44,7 @@ const subject = { subjectType: "waker", subjectId: "partner" } as const;
 const row = { id: "public", sourceChatId: "work-a" };
 
 beforeEach(() => {
+  calls.author.mockResolvedValue({ data: { id: "partner", name: "Lumi" } });
   calls.source.mockResolvedValue({
     data: { chat: { id: "work-a", workspaceDirectory: "/work/a" } },
   });
@@ -49,29 +54,45 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function show(message: PublicMessage) {
+function show(message: PublicMessage, deferLayout = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const openFile = vi.fn();
   const openCodeReference = vi.fn();
   const openRecord = vi.fn();
+  const openSource = vi.fn();
   const select = vi.fn();
+  const rows = [{ row: message, continued: false }];
+  function Message({ active }: { active: boolean }) {
+    const { fileScopes, profiles } = usePublicConversationMessageData(
+      subject,
+      active ? rows : [],
+      true,
+    );
+    const fileScope = fileScopes.get(message.sourceChatId ?? "");
+    return (
+      <PublicConversationMessage
+        subject={subject}
+        row={message}
+        partner={profiles.get(subject.subjectId)}
+        sourceScope={fileScope?.hasError ? undefined : fileScope?.scope}
+        inTimeline
+        active={active}
+        deferLayout={deferLayout}
+        select={select}
+        navigateToSource={openSource}
+        openRecord={openRecord}
+        openFile={openFile}
+        openCodeReference={openCodeReference}
+      />
+    );
+  }
   const tree = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <TooltipProvider>
-          <PublicConversationMessage
-            subject={subject}
-            row={message}
-            inTimeline
-            active={active}
-            select={select}
-            navigateToSource={() => {}}
-            openRecord={openRecord}
-            openFile={openFile}
-            openCodeReference={openCodeReference}
-          />
+          <Message active={active} />
         </TooltipProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -81,10 +102,94 @@ function show(message: PublicMessage) {
     openFile,
     openCodeReference,
     openRecord,
+    openSource,
     select,
     hide: () => view.rerender(tree(false)),
   };
 }
+
+it("历史来源按钮和正文即刻可用，首次进入视区只补装头像图形", async () => {
+  const intersections = new Map<Element, () => void>();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        intersections.set(target, () =>
+          this.callback(
+            [{ target, isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          ),
+        );
+      }
+      unobserve(target: Element) {
+        intersections.delete(target);
+      }
+      disconnect() {
+        intersections.clear();
+      }
+    },
+  );
+  const { openSource } = show(
+    { ...row, role: "assistant", content: "过去的工作结果", sequence: 12 },
+    true,
+  );
+  const button = screen.getByRole("button", { name: "打开工作会话" });
+  const message = screen
+    .getByText("过去的工作结果")
+    .closest("[data-message-id]");
+  expect(message).toHaveAttribute("data-message-id", row.id);
+  expect(button.querySelector("svg[data-companion-avatar]")).toBeNull();
+  expect(button.firstElementChild).toHaveClass("size-avatar-sm");
+
+  const showAvatar = intersections.get(button);
+  if (!showAvatar) throw new Error("缺少历史头像的视区观察");
+  act(showAvatar);
+  await waitFor(() =>
+    expect(
+      button.querySelector("svg[data-companion-avatar]"),
+    ).toBeInTheDocument(),
+  );
+  expect(screen.getByRole("button", { name: "打开工作会话" })).toBe(button);
+  expect(screen.getByText("过去的工作结果").closest("[data-message-id]")).toBe(
+    message,
+  );
+  await userEvent.click(button);
+  expect(openSource).toHaveBeenCalledExactlyOnceWith(
+    "work-a",
+    row.id,
+    undefined,
+  );
+});
+
+it("伙伴资料返回前保持头像留白，资料返回后才装配真实头像", async () => {
+  let finish = () => {};
+  calls.author.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({
+            data: {
+              id: "partner",
+              name: "Lumi",
+              avatar: "bloub:plush:triangle:neutre:8b5cf6",
+            },
+          });
+      }),
+  );
+  show({ ...row, role: "assistant", content: "工作结果", sequence: 12 });
+  const button = screen.getByRole("button", { name: "打开工作会话" });
+  expect(button.querySelector("[data-companion-avatar]")).toBeNull();
+  expect(button.firstElementChild).toHaveClass("size-avatar-sm");
+
+  await act(async () => finish());
+  await waitFor(() =>
+    expect(button.querySelector("[data-companion-avatar]")).toHaveAttribute(
+      "data-shape",
+      "triangle",
+    ),
+  );
+});
 
 it("shows one persisted task card with the updated run time and detail link", () => {
   const taskReceipt = {
@@ -171,31 +276,31 @@ it("没有来源会话的直接答复仍可打开原问答记录", async () => {
   expect(openRecord).toHaveBeenCalledOnce();
 });
 
-it("主会话用户消息可用键盘直接回复，复制收在更多菜单", async () => {
-  const user = userEvent.setup();
-  const message = { ...row, role: "user", content: "收到", sequence: 3 };
-  const { select } = show(message);
-  const menu = screen.getByRole("button", { name: "更多操作" });
-  const reply = screen.getByRole("button", { name: "回复" });
-  await user.tab();
-  expect(reply).toHaveFocus();
-  await user.keyboard("{Enter}");
-  expect(select).toHaveBeenCalledExactlyOnceWith({
-    messageId: message.id,
-    role: "user",
-    preview: message.content,
-  });
-  await user.tab();
-  expect(menu).toHaveFocus();
-  await user.keyboard("{Enter}");
-  expect(screen.queryByRole("menuitem", { name: "打开工作会话" })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: "回复" })).toBeNull();
-  await user.keyboard("{End}");
-  expect(screen.getByRole("menuitem", { name: "复制消息" })).toHaveFocus();
-  await user.keyboard("{Enter}");
-  expect(await navigator.clipboard.readText()).toBe(message.content);
-  await waitFor(() => expect(menu).toHaveFocus());
-});
+it.each(["user", "assistant"])(
+  "主会话 %s 消息可用键盘依次操作回复和复制图标",
+  async (role) => {
+    const user = userEvent.setup();
+    const message = { ...row, role, content: "收到", sequence: 3 };
+    const { select } = show(message);
+    const reply = screen.getByRole("button", { name: "回复" });
+    reply.focus();
+    await user.keyboard("{Enter}");
+    expect(select).toHaveBeenCalledExactlyOnceWith({
+      messageId: message.id,
+      role,
+      preview: message.content,
+    });
+    await user.tab();
+    const copy = screen.getByRole("button", { name: "复制消息" });
+    expect(copy).toHaveFocus();
+    expect(copy).toHaveTextContent(/^$/);
+    expect(copy.querySelector("svg")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(await navigator.clipboard.readText()).toBe(message.content);
+    expect(copy).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
+  },
+);
 
 it("公开答复用一张带小左上角的气泡呈现完整正文和独立回复操作", async () => {
   const text = "第一段正文\n\n第二段正文";

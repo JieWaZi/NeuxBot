@@ -6,7 +6,10 @@ import {
 } from "@tanstack/react-query";
 import {
   Activity,
+  Fragment,
+  memo,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,6 +19,7 @@ import {
 import { Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
+  Link,
   Navigate,
   useLocation,
   useNavigate,
@@ -42,7 +46,12 @@ import { ApiError } from "@/shared/api/errors";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { Button } from "@/shared/ui/button";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
+import { ResourceUnavailable } from "@/shared/ui/resource-unavailable";
 import { toast } from "@/shared/ui/sonner";
+import {
+  chatPanelOwnerFromState,
+  withChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
 import {
   conversationAccessError,
   conversationRevokedAt,
@@ -53,68 +62,112 @@ import {
   type ConversationSubject,
   type PublicMessage,
 } from "../api/main-conversation";
-import {
-  useMainConversationDelegations,
-  useWorkTicketActivity,
-} from "../api/work-ticket-activity";
+import { useMainConversationDelegations } from "../api/work-ticket-activity";
 import {
   MainConversationDelegations,
+  partnerRepliesByMessage,
   useDelegationPartners,
 } from "../components/main-conversation-delegations";
 import { useWorkTickets, type WorkTicketOrigin } from "../api/work-tickets";
-import { ChatHistoryLoadingState } from "../components/chat-history-loading-state";
+import {
+  ChatEarlierMessagesButton,
+  ChatHistoryLoadingState,
+} from "../components/chat-history-loading-state";
+import { ChatTimelineMarker } from "../components/chat-timeline-marker";
 import { useChatMessageLocator } from "../components/chat-message-locator";
 import { ChatMessageReplyActions } from "../components/chat-message-reply";
+import type { ChatTimelineEvent } from "../components/chat-thread";
 import { SettledChatQuestion } from "../components/chat-timeline-interactions";
 import { ChatWorkspaceSurface } from "../components/chat-workspace-surface";
 import {
+  MainConversationRestartMarker,
   MainConversationTimeDivider,
   PublicConversationMessage,
 } from "../components/main-conversation-message";
+import {
+  createMainConversationAnswerPreviews,
+  MainConversationAnswerTail,
+  type MainAnswerPreview,
+} from "../components/main-conversation-answer-tail";
 import { MainConversationDeleteMessage } from "../components/main-conversation-delete-message";
 import { MainConversationDefault } from "../components/main-conversation-default";
 import { MainConversationSource } from "../components/main-conversation-source";
 import { MainConversationSettingsContent } from "../components/main-conversation-settings";
 import { MainConversationRequests } from "../components/main-conversation-requests";
+import { MainConversationQuestion } from "../components/main-conversation-question";
 import { MainConversationWait } from "../components/main-conversation-wait";
 import { WorkTicketLoadError } from "../components/work-ticket-load-error";
 import { chatContentColumnClassName } from "../components/chat-layout";
 import { MainConversationComposer } from "../components/main-conversation-composer";
 import { useChatViewportScroll } from "../components/use-chat-viewport-scroll";
 import { useChatHistoryScroll } from "../components/use-chat-history-scroll";
+import { useChatHistoryWindow } from "../components/use-chat-history-window";
 import { useMainConversationMotion } from "../components/use-main-conversation-motion";
-import { mainConversationMessageGroups } from "../model/main-conversation-message-group";
+import {
+  mainConversationMessageGroups,
+  mainConversationWorkRequest,
+} from "../model/main-conversation-message-group";
+import {
+  isDefaultConversationReply,
+  partnerReplyAuthorId,
+  publicMessageProfileId,
+  usePublicConversationMessageData,
+} from "../model/main-conversation-message-data";
+import { mainConversationQuestionEvents } from "../model/main-conversation-questions";
+import { useMainConversationRequestSnapshots } from "../model/use-main-conversation-interactions";
 import {
   pendingMainConversationMessage,
   useMainConversationSubmissions,
 } from "../model/main-conversation-submission";
 import type { ChatReplyReference } from "../runtime/chat-projection";
+import { useMainConversationLocation } from "./use-main-conversation-location";
 import { useMainConversationWorkspace } from "./use-main-conversation-workspace";
 
-type MainAnswerPreview = {
-  id: string;
-  conversationId: string;
-  workChatId: string;
-  executionId: string;
-  inputMessageId: string;
-  content: string;
-};
+const emptyPublicRows: ReturnType<
+  typeof mainConversationMessageGroups
+>["rows"] = [];
+const emptyTicketPages: string[][] = [];
 
-export function MainConversationPage() {
-  const address = mainConversationAddress(useLocation().pathname);
+export function MainConversationPage({
+  historyEntryKey,
+}: { historyEntryKey?: string } = {}) {
+  const location = useLocation();
+  const address = mainConversationAddress(location.pathname);
   if (!address) return <Navigate to="/chat" replace />;
   const subject = conversationSubject(address);
   return (
-    <Conversation key={conversationKeyParts(subject).join(":")} {...subject} />
+    <Conversation
+      key={conversationKeyParts(subject).join(":")}
+      {...subject}
+      historyEntryKey={historyEntryKey ?? location.key}
+    />
   );
+}
+
+function ConversationTabTitle({
+  tabId,
+  title,
+}: {
+  tabId: string;
+  title: string;
+}) {
+  const scenes = useOptionalAppSceneWorkspace();
+  const label = scenes?.snapshot.tabs.find((tab) => tab.id === tabId)?.label;
+  const dispatch = scenes?.dispatch;
+  useLayoutEffect(() => {
+    if (label !== undefined && label !== title)
+      dispatch?.({ type: "rename", tabId, label: title });
+  }, [dispatch, label, tabId, title]);
+  return null;
 }
 
 function Conversation({
   subjectType,
   subjectId,
   conversationId: selectedId,
-}: ConversationSubject) {
-  const { t } = useTranslation("chat");
+  historyEntryKey,
+}: ConversationSubject & { historyEntryKey: string }) {
+  const { t } = useTranslation(["chat", "workBoard", "common"]);
   const client = useQueryClient();
   const active = useVisibleScene();
   const subject = useMemo(
@@ -128,6 +181,7 @@ function Conversation({
   const [params] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const panelOwner = chatPanelOwnerFromState(location.state);
   const source = mainConversationSourceId(params);
   const sourcePublicationId = source
     ? params.get("publication") || undefined
@@ -138,7 +192,11 @@ function Conversation({
     !recordId &&
     mainConversationDefaultView(subject.subjectType, params);
   const [reply, setReply] = useState<ChatReplyReference>();
+  const [openedPublic, setOpenedPublic] = useState(
+    !source && !recordId && !directDefault,
+  );
   const [openedDefault, setOpenedDefault] = useState(false);
+  const [legacySourceId, setLegacySourceId] = useState<string>();
   const [defaultRequestKey, setDefaultRequestKey] = useState<string>();
   const [deletion, setDeletion] = useState<{
     messageId: string;
@@ -156,11 +214,32 @@ function Conversation({
   const recordViewport = useRef<HTMLDivElement>(null);
   const activeViewport = recordId ? recordViewport : viewport;
   const options = useMemo(() => mainConversationOptions(subject), [subject]);
+  // 来源接口独立校验主体。独立团队页签的标题和旧来源的排队记录仍取自主会话。
+  const needsPublicHistory =
+    !source || Boolean(selectedId) || legacySourceId === source;
   const history = useInfiniteQuery({
     ...options,
-    enabled: active,
+    enabled: (query) =>
+      active &&
+      (needsPublicHistory ||
+        Boolean(
+          conversationAccessError(
+            query.state.data?.pages[0],
+            query.state.error,
+          ),
+        )),
+    subscribed: active,
     retry: false,
   });
+  useEffect(() => {
+    if (needsPublicHistory) return;
+    // 返回公开时间线时重新核对停留在来源期间可能发生的变更。
+    void client.invalidateQueries({
+      queryKey: options.queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+  }, [client, needsPublicHistory, options.queryKey]);
   const conversationAccessDenied = conversationAccessError(
     history.data?.pages[0],
     history.error,
@@ -168,22 +247,8 @@ function Conversation({
   const historyError = conversationAccessDenied ?? history.error;
   if (conversationAccessDenied && reply) setReply(undefined);
   if (conversationAccessDenied && deletion) setDeletion(undefined);
-  const appScenes = useOptionalAppSceneWorkspace();
   const tabId = selectedId ? teamConversationTabId(selectedId) : undefined;
-  const tabLabel = appScenes?.snapshot.tabs.find(
-    (tab) => tab.id === tabId,
-  )?.label;
   const conversationTitle = history.data?.pages[0]?.title?.trim();
-  useLayoutEffect(() => {
-    if (
-      appScenes &&
-      tabId &&
-      tabLabel !== undefined &&
-      conversationTitle &&
-      tabLabel !== conversationTitle
-    )
-      appScenes.dispatch({ type: "rename", tabId, label: conversationTitle });
-  }, [appScenes, tabId, tabLabel, conversationTitle]);
   const latestHistory = history.data?.pages[0];
   const activeWork = latestHistory?.activeWork;
   const onboardingStartError =
@@ -205,6 +270,7 @@ function Conversation({
   const defaultHistory = useInfiniteQuery({
     ...mainConversationOptions(subject, true),
     enabled: findDefaultWork,
+    subscribed: active,
     retry: false,
   });
   const matchedDefaultWork =
@@ -233,21 +299,41 @@ function Conversation({
   const viewingRecord =
     !conversationAccessDenied && (hasRecordRoute || defaultRequest);
   const visible = active && !viewingRecord;
-  const [answerPreviews, setAnswerPreviews] = useState<
-    ReadonlyMap<string, MainAnswerPreview>
-  >(() => new Map());
+  if (visible && !openedPublic) setOpenedPublic(true);
+  const [answerPreviews] = useState(createMainConversationAnswerPreviews);
   const canPreview = visible && !conversationAccessDenied;
+  const previewExecutions = useMemo(
+    () =>
+      new Set(
+        activeWork?.flatMap(({ executionId }) =>
+          executionId ? [executionId] : [],
+        ),
+      ),
+    [activeWork],
+  );
   if (!visible && replyLocation) setReplyLocation(undefined);
   const activeWorkSources = new Set(activeWork?.map((work) => work.workChatId));
-  const { messages: committed, byId: committedById } = useMemo(() => {
-    const byId = new Map<PublicMessage["id"], PublicMessage>();
-    for (const page of history.data?.pages.toReversed() ?? []) {
-      for (const row of page.messages ?? []) byId.set(row.id, row);
-    }
-    return { messages: [...byId.values()], byId };
-  }, [history.data]);
+  const resultMessageId = !viewingRecord
+    ? params.get("message") || undefined
+    : undefined;
+  const located = useMainConversationLocation({
+    subject,
+    requestedId: replyLocation?.targetId ?? resultMessageId,
+    recordId,
+    resolveAssignment: subjectType === "waker" && !replyLocation,
+    latestPages: history.data?.pages,
+    active,
+    canRead: Boolean(latestHistory && !conversationAccessDenied),
+    revokedAt: conversationRevokedAt(latestHistory),
+  });
+  const { messages: committed, byId: committedById, timelinePages } = located;
   const conversationId = history.data?.pages[0]?.id;
+  useLayoutEffect(() => {
+    if (conversationAccessDenied) answerPreviews.clear();
+    if (canPreview) return answerPreviews.cancelPending;
+  }, [answerPreviews, canPreview, conversationAccessDenied, conversationId]);
   const pendingInputs = history.data?.pages[0]?.pendingInputs;
+  const waitingReplyInputIds = history.data?.pages[0]?.waitingReplyInputIds;
   const knownInputs = useMemo(() => {
     if (!pendingInputs?.length) return committed;
     const failures = new Map(
@@ -276,7 +362,7 @@ function Conversation({
     : undefined;
   const sourceExecutionId =
     !sourcePublicationId &&
-    sourceRow?.role === "assistant" &&
+    (sourceRow?.role === "assistant" || sourceRow?.role === "assignment") &&
     sourceRow.sourceChatId === source
       ? sourceRow.forkExecutionId
       : undefined;
@@ -286,28 +372,35 @@ function Conversation({
       ? recordRow
       : undefined;
   const invalidRecord = Boolean(recordRow && !recordReply);
-  const isDefaultRecord = Boolean(
-    recordReply?.replyToMessageId &&
-    !recordReply.originalWork &&
-    !recordReply.workflowRun &&
-    !conversationAccessDenied,
-  );
+  const isDefaultRecord =
+    !conversationAccessDenied && isDefaultConversationReply(recordReply);
   const defaultActive =
     (active && directDefault) ||
     (recordVisible && isDefaultRecord) ||
     (active && defaultRequest && !defaultRequestSource);
   if (defaultActive && !openedDefault) setOpenedDefault(true);
   const publicRecordVisible = recordVisible && !defaultActive;
+  const requestSnapshots = useMainConversationRequestSnapshots(
+    subject,
+    activeWork,
+    (visible || publicRecordVisible) && !conversationAccessDenied,
+  );
   const ticketOrigin: WorkTicketOrigin | undefined = conversationId
     ? { originKind: "main", originId: conversationId }
     : undefined;
+  const ticketPages = useMemo(() => {
+    const seen = new Set<string>();
+    return timelinePages.map((page) =>
+      (page.messages ?? []).flatMap(({ id }) => {
+        if (!id || seen.has(id)) return [];
+        seen.add(id);
+        return [id];
+      }),
+    );
+  }, [timelinePages]);
   const tickets = useWorkTickets(
     ticketOrigin,
-    visible
-      ? (history.data?.pages.map((page) =>
-          (page.messages ?? []).flatMap(({ id }) => (id ? [id] : [])),
-        ) ?? [])
-      : [],
+    visible ? ticketPages : emptyTicketPages,
     visible,
   );
   const reading = useMainConversationReading({
@@ -364,7 +457,7 @@ function Conversation({
         ? []
         : activeWork,
   });
-  const { rows, trailingWork } = useMemo(() => {
+  const { rows, trailingWork, trailingWaits, workByAvatar } = useMemo(() => {
     const awaitingReply = new Set(pendingMainInputs);
     for (const input of pendingInputs ?? []) {
       if (
@@ -374,26 +467,49 @@ function Conversation({
       )
         awaitingReply.add(input.id);
     }
-    return mainConversationMessageGroups(messages, activeWork, awaitingReply);
-  }, [messages, activeWork, pendingMainInputs, pendingInputs]);
-  const recordRows = rows.filter(
-    ({ row }) => row.id && row.id === recordReply?.id,
+    return mainConversationMessageGroups(
+      messages,
+      activeWork,
+      awaitingReply,
+      subjectType === "waker"
+        ? { waitingInputIds: waitingReplyInputIds }
+        : undefined,
+    );
+  }, [
+    messages,
+    activeWork,
+    pendingMainInputs,
+    pendingInputs,
+    waitingReplyInputIds,
+    subjectType,
+  ]);
+  const recordRows = recordReply?.id
+    ? rows.filter(({ row }) => row.id === recordReply.id)
+    : emptyPublicRows;
+  const { profiles, fileScopes } = usePublicConversationMessageData(
+    subject,
+    canPreview
+      ? rows
+      : publicRecordVisible && !conversationAccessDenied
+        ? recordRows
+        : emptyPublicRows,
+    visible,
+    canPreview ? activeWork : undefined,
   );
-  const latestAcceptedInput = rows.reduce<PublicMessage | undefined>(
-    (latest, { row }) => {
-      if (row.role !== "user" || !row.id || pendingMainInputs?.has(row.id))
-        return latest;
-      // 未进入时间线的队列回执也可能比已提交的消息更早。
-      if (
-        latest?.createdAt &&
-        row.createdAt &&
-        latest.createdAt > row.createdAt
-      )
-        return latest;
-      return row;
-    },
-    undefined,
-  );
+  const latestAcceptedInput = visible
+    ? rows.reduce<PublicMessage | undefined>((latest, { row }) => {
+        if (row.role !== "user" || !row.id || pendingMainInputs?.has(row.id))
+          return latest;
+        // 未进入时间线的队列回执也可能比已提交的消息更早。
+        if (
+          latest?.createdAt &&
+          row.createdAt &&
+          latest.createdAt > row.createdAt
+        )
+          return latest;
+        return row;
+      }, undefined)
+    : undefined;
   const workQueryKeys = source
     ? [sourceHistoryOptions(subject, source, sourcePublicationId).queryKey]
     : (visible ? (activeWork ?? []) : []).flatMap((work) =>
@@ -402,18 +518,24 @@ function Conversation({
           : [],
       );
   const scope = conversationKeyParts(subject).join(":");
-  const resultMessageId = visible
-    ? params.get("message") || undefined
-    : undefined;
   const requestTarget =
     visible && (!findDefaultWork || !defaultHistory.isPending)
       ? requestedWork
       : undefined;
+  const earlier = located.locationFirst ? located.query : history;
+  const recordUnavailable =
+    invalidRecord ||
+    (!recordReply &&
+      !history.isPending &&
+      !history.isError &&
+      !located.lookupPending &&
+      !located.lookupError &&
+      (located.supported || !earlier.hasNextPage));
   const locationTargetId = recordId
-    ? invalidRecord || defaultActive
+    ? recordUnavailable || defaultActive
       ? undefined
       : recordId
-    : (replyLocation?.targetId ?? resultMessageId);
+    : located.targetId;
   const locationKey = recordId
     ? JSON.stringify([scope, location.key, locationTargetId])
     : replyLocation
@@ -424,9 +546,19 @@ function Conversation({
   const scrolling = useChatHistoryScroll({
     scope: locationKey ?? scope,
     viewport: activeViewport,
-    hasMore: history.hasNextPage,
+    revision: publicRecordVisible ? recordRows : messages,
+    hasMore: earlier.hasNextPage,
+    loading: located.locationFirst && located.query.isFetching,
     enabled: visible || publicRecordVisible,
     load: async (signal) => {
+      if (located.locationFirst) {
+        signal.throwIfAborted();
+        await located.query.fetchNextPage({
+          cancelRefetch: false,
+          throwOnError: true,
+        });
+        return;
+      }
       const query = client.getQueryCache().find({
         queryKey: options.queryKey,
         exact: true,
@@ -452,11 +584,13 @@ function Conversation({
     },
     onError: () => {},
   });
-  const { feedback, positioning } = useChatMessageLocator({
+  const { feedback: locatorFeedback, positioning } = useChatMessageLocator({
     viewport: activeViewport,
     active:
       (visible || (publicRecordVisible && !conversationAccessDenied)) &&
-      !history.isPending,
+      !history.isPending &&
+      !located.lookupPending &&
+      !located.lookupError,
     routeKey: locationKey,
     messageId: locationTargetId,
     requestedInteractionId: requestTarget?.requestId,
@@ -465,7 +599,9 @@ function Conversation({
       ? () => setReplyLocation(undefined)
       : undefined,
     keyboardReplyTrigger: replyLocation?.keyboardTrigger,
-    hasEarlierMessages: history.hasNextPage,
+    hasEarlierMessages: located.supported
+      ? located.targetId !== located.lookupId && earlier.hasNextPage
+      : history.hasNextPage,
     inlineReplyFeedback: replyLocation
       ? byId.get(replyLocation.replyId)?.role === "assistant"
         ? "assistant"
@@ -486,16 +622,58 @@ function Conversation({
     },
     onProgrammaticScroll: scrolling.ignoreProgrammaticScroll,
   });
+  const feedback =
+    !conversationAccessDenied &&
+    (located.lookupPending || located.lookupError) ? (
+      <div role="status" className="type-ui flex items-center gap-2 px-2 py-1">
+        {located.lookupPending
+          ? t(
+              replyLocation || recordId
+                ? "locatingReply"
+                : "workBoard:locatingResult",
+            )
+          : t(
+              replyLocation || recordId
+                ? "replyLocateFailed"
+                : "workBoard:locateFailed",
+            )}
+        {located.lookupError ? (
+          <Button
+            size="sm"
+            variant="plain"
+            onClick={() => void located.query.refetch()}
+          >
+            {t("common:retry")}
+          </Button>
+        ) : replyLocation ? (
+          <Button
+            size="sm"
+            variant="plain"
+            onClick={() => setReplyLocation(undefined)}
+          >
+            {t("common:cancel")}
+          </Button>
+        ) : null}
+      </div>
+    ) : (
+      locatorFeedback
+    );
   const focusedReply = useRef<{ targetId: string; positioning: boolean }>(null);
   useLayoutEffect(() => {
     focusedReply.current =
-      (visible || publicRecordVisible) && locationTargetId
+      (visible || publicRecordVisible) && locationTargetId && !located.supported
         ? { targetId: locationTargetId, positioning }
         : null;
     return () => {
       focusedReply.current = null;
     };
-  }, [positioning, locationTargetId, visible, publicRecordVisible]);
+  }, [
+    positioning,
+    locationTargetId,
+    visible,
+    publicRecordVisible,
+    located.supported,
+  ]);
   const visibleTarget = useCallback(() => {
     const container = activeViewport.current;
     const selected = focusedReply.current;
@@ -514,15 +692,31 @@ function Conversation({
     )
       return selected.targetId;
   }, [activeViewport]);
+  const canReleaseOlderPages = useChatHistoryWindow(() =>
+    visible &&
+    !reply &&
+    !deletion &&
+    !locationTargetId &&
+    !requestTarget &&
+    !positioning &&
+    !scrolling.isAnchoring()
+      ? viewport.current
+      : null,
+  );
   const read = useCallback(
     (queryKey: QueryKey) =>
       queryKey[0] === options.queryKey[0]
-        ? refreshMainConversationHistory(client, options, visibleTarget)
+        ? refreshMainConversationHistory(
+            client,
+            options,
+            visibleTarget,
+            canReleaseOlderPages,
+          )
         : client.refetchQueries(
             { queryKey, exact: true, type: "active" },
             { cancelRefetch: false },
           ),
-    [client, options, visibleTarget],
+    [client, options, visibleTarget, canReleaseOlderPages],
   );
   const motion = useMainConversationMotion({
     viewport,
@@ -538,7 +732,10 @@ function Conversation({
     resource: { kind: subjectType, id: subjectId },
     eventTypes: ["main-conversations.changed"],
     queryKeys: [
-      options.queryKey,
+      ...(needsPublicHistory || conversationAccessDenied
+        ? [options.queryKey]
+        : []),
+      ...(located.supported ? [located.options.queryKey] : []),
       ...workQueryKeys,
       ...(visible && replySourceId
         ? [sourceScopeOptions(subject, replySourceId).queryKey]
@@ -562,47 +759,35 @@ function Conversation({
         typeof answer.inputMessageId === "string" &&
         typeof answer.content === "string"
       ) {
-        const preview = answer as MainAnswerPreview;
-        setAnswerPreviews((current) => {
-          const activeExecutions = new Set(
-            activeWork?.map((work) => work.executionId),
-          );
-          const next = new Map(
-            [...current].filter(([id]) => activeExecutions.has(id)),
-          );
-          next.set(preview.executionId, preview);
-          return next;
-        });
+        answerPreviews.push(answer as MainAnswerPreview, previewExecutions);
       }
     },
     read,
   });
-  const activity = useWorkTicketActivity(
-    subject.subjectType,
-    subject.subjectId,
-    active && Boolean(source && !sourcePublicationId),
-    { conversationId: subject.conversationId },
-  );
   const sentDelegations = useMainConversationDelegations(
     subject,
-    (visible ? history.data?.pages : undefined) ?? [],
+    visible ? timelinePages : [],
     visible,
   );
-  const sourceDelegation =
-    source && !sourcePublicationId
-      ? activity.data?.find(
-          (row) => row.parentTicketId && row.workChatId === source,
-        )
-      : undefined;
   const delegationPartners = useDelegationPartners(
     visible && sentDelegations.size > 0,
   );
+  const partnerReplies = visible
+    ? partnerRepliesByMessage({
+        entries: sentDelegations,
+        subject,
+        partners: delegationPartners,
+        profiles,
+        rows,
+      })
+    : undefined;
   useChatViewportScroll({
     scope,
     viewport,
     revision: messages,
     enabled: visible && !positioning,
     followInitially: !locationTargetId && !requestTarget,
+    sourceLinkHistoryKey: historyEntryKey,
     isHistoryAnchoring: scrolling.isAnchoring,
     onProgrammaticScroll: scrolling.ignoreProgrammaticScroll,
     onFollowRevision: motion.onFollowRevision,
@@ -622,21 +807,29 @@ function Conversation({
           workChatId,
           messageId,
           publicationId,
+          defaultConversation: workChatId === defaultSource,
         }),
-        { preventScrollReset: true },
+        {
+          preventScrollReset: true,
+          state: withChatPanelOwner(undefined, panelOwner),
+        },
       ),
-    [navigate, subject],
+    [defaultSource, navigate, panelOwner, subject],
   );
   const openPublicRecord = useCallback(
-    (replyId: string) =>
+    (replyId: string, defaultConversation: boolean) =>
       navigate(
         mainConversationHref({
           ...conversationAddress(subject),
           recordMessageId: replyId,
+          defaultConversation,
         }),
-        { preventScrollReset: true },
+        {
+          preventScrollReset: true,
+          state: withChatPanelOwner(undefined, panelOwner),
+        },
       ),
-    [navigate, subject],
+    [navigate, panelOwner, subject],
   );
   const { markUnread } = reading;
   const markMessageUnread = useCallback(
@@ -679,13 +872,13 @@ function Conversation({
     );
   const removeFromHistory = async (messageId: string) => {
     const { queryKey } = options;
-    // 移除已确认，丢弃可能早于此次提交的历史快照，再按原游标对账。
-    await client.cancelQueries({ queryKey, exact: true });
-    client.setQueryData(queryKey, (history) =>
-      history && !history.pages[0]?.accessDenied
+    const locationScope = located.options.queryKey.slice(0, -2);
+    type History = NonNullable<typeof history.data>;
+    const removeMessage = (data: History | undefined) =>
+      data && !data.pages[0]?.accessDenied
         ? {
-            ...history,
-            pages: history.pages.map((page) => ({
+            ...data,
+            pages: data.pages.map((page) => ({
               ...page,
               messages: page.messages?.filter(
                 (message) => message.id !== messageId,
@@ -695,12 +888,19 @@ function Conversation({
               ),
             })),
           }
-        : undefined,
-    );
+        : undefined;
+    // 移除已确认，丢弃可能早于此次提交的历史快照，再按原游标对账。
+    await Promise.all([
+      client.cancelQueries({ queryKey, exact: true }),
+      client.cancelQueries({ queryKey: locationScope }),
+    ]);
+    client.setQueryData(queryKey, removeMessage);
+    client.setQueriesData<History>({ queryKey: locationScope }, removeMessage);
     setReply((current) =>
       current?.messageId === messageId ? undefined : current,
     );
     void client.invalidateQueries({ queryKey, exact: true });
+    void client.invalidateQueries({ queryKey: locationScope });
   };
   const renderWork = (
     work: (typeof trailingWork)[number],
@@ -713,6 +913,7 @@ function Conversation({
       subject={subject}
       active={isActive}
       work={work}
+      snapshot={requestSnapshots.get(work.workChatId ?? "")}
       continued={continued}
       requestedInteractionId={
         requestTarget?.workChatId === work.workChatId
@@ -745,24 +946,105 @@ function Conversation({
     const rowVisible = inTimeline ? visible : publicRecordVisible;
     const rowId = row.id;
     const showTime = inTimeline && rowId && timeDivider;
-    const ticket =
-      inTimeline && rowId ? tickets.byMessage.get(rowId) : undefined;
+    const avatarWork = inTimeline ? workByAvatar.get(row) : undefined;
     const delegations =
       inTimeline && rowId ? (sentDelegations.get(rowId) ?? []) : [];
+    const receipts =
+      inTimeline && rowId ? (partnerReplies?.get(rowId) ?? []) : [];
+    if (row.role === "assignment" && rowId) {
+      const workChatId = row.sourceChatId;
+      if (
+        subjectType === "waker" &&
+        !work &&
+        !row.failureCode &&
+        !row.questions?.length
+      )
+        return [];
+      const teamSource =
+        subjectType === "team" &&
+        (row.failureCode ||
+          !row.replyToMessageId ||
+          !sentDelegations.has(row.replyToMessageId))
+          ? workChatId
+          : undefined;
+      return [
+        <div key={`assignment:${rowId}`} data-message-id={rowId}>
+          {teamSource ? (
+            <ChatTimelineMarker>
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                onClick={() => navigateToSource(teamSource, rowId)}
+              >
+                {t("openWorkRecord")}
+              </Button>
+            </ChatTimelineMarker>
+          ) : (
+            subjectType === "waker" &&
+            row.failureCode && (
+              <ChatTimelineMarker>
+                {workChatId ? (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="text-status-danger-content"
+                    onClick={() => navigateToSource(workChatId, rowId)}
+                  >
+                    {t("failed")}
+                  </Button>
+                ) : (
+                  <span role="status" className="text-status-danger-content">
+                    {t("failed")}
+                  </span>
+                )}
+              </ChatTimelineMarker>
+            )
+          )}
+          {(row.questions ?? []).map((question) => (
+            <SettledChatQuestion
+              key={question.elicitationId}
+              question={question}
+            />
+          ))}
+          {work && renderWork(work, false, rowVisible, row.questions)}
+        </div>,
+      ];
+    }
+    const divider = showTime && (
+      <MainConversationTimeDivider
+        key={`time:${rowId}`}
+        date={showTime}
+        messageId={rowId}
+      />
+    );
+    if (row.role === "contextReset") {
+      return [
+        divider,
+        <MainConversationRestartMarker key={row.id} row={row} />,
+      ];
+    }
     // Activity 管理公开消息行的可见生命周期，保留切换时未变更的行属性。
     const messageActive = inTimeline || publicRecordVisible;
+    const partnerId = publicMessageProfileId(
+      subject,
+      row,
+      continued && !showTime,
+    );
+    const replyAuthorId = partnerReplyAuthorId(subject, row);
+    const fileScope = row.sourceChatId
+      ? fileScopes.get(row.sourceChatId)
+      : undefined;
     return [
-      showTime && (
-        <MainConversationTimeDivider
-          key={`time:${rowId}`}
-          date={showTime}
-          messageId={rowId}
-        />
-      ),
+      divider,
       <PublicConversationMessage
         key={`message:${row.id}`}
         subject={subject}
         row={row}
+        partner={partnerId ? profiles.get(partnerId) : undefined}
+        replyAuthor={replyAuthorId ? profiles.get(replyAuthorId) : undefined}
+        sourceScope={fileScope?.hasError ? undefined : fileScope?.scope}
         inTimeline={inTimeline}
         continued={continued && !showTime}
         quoted={
@@ -776,9 +1058,10 @@ function Conversation({
         select={inTimeline ? setReply : undefined}
         navigateToSource={navigateToSource}
         openRecord={inTimeline && rowId ? openPublicRecord : undefined}
-        showWorkRecord={
-          showWorkRecord || Boolean(ticket && ticket.id === row.id)
+        avatarActivity={
+          avatarWork && (mainConversationWorkRequest(avatarWork) ?? "working")
         }
+        showWorkRecord={showWorkRecord}
         sourceBusy={activeWorkSources.has(row.sourceChatId)}
         defaultSource={Boolean(
           defaultSource && row.sourceChatId === defaultSource,
@@ -800,6 +1083,9 @@ function Conversation({
           active={visible}
         />
       ),
+      ...receipts.map(({ id, content }) => (
+        <Fragment key={id}>{content}</Fragment>
+      )),
       ...(row.questions ?? []).map((question) => (
         <SettledChatQuestion
           key={`question:${row.id}:${question.elicitationId}`}
@@ -810,73 +1096,69 @@ function Conversation({
         renderWork(work, row.role === "assistant", rowVisible, row.questions),
     ];
   };
-  const wait = visible
-    ? rows.findLast(({ awaitingReply }) => awaitingReply)
-    : undefined;
-  const previews =
-    (canPreview &&
-      activeWork?.flatMap((work) => {
-        const answer = work.executionId
-          ? answerPreviews.get(work.executionId)
-          : undefined;
-        const input = answer && committedById.get(answer.inputMessageId);
-        if (
-          !answer ||
-          answer.conversationId !== conversationId ||
-          committedById.has(answer.id) ||
-          input?.role !== "user" ||
-          input.sourceChatId !== work.workChatId ||
-          answer.workChatId !== work.workChatId ||
-          work.inputMessageId !== answer.inputMessageId ||
-          work.defaultConversation
-        ) {
-          return [];
-        }
-        return [{ answer, work }];
-      })) ||
-    [];
+  const waits = visible
+    ? rows.filter(({ awaitingReply }) => awaitingReply)
+    : [];
+  const timelineEvents: ChatTimelineEvent[] =
+    visible && subjectType === "team"
+      ? mainConversationQuestionEvents(timelinePages, messages).map(
+          ({ question, ...event }) => ({
+            ...event,
+            content: (
+              <MainConversationQuestion
+                key={event.id}
+                subject={subject}
+                question={question}
+                snapshot={requestSnapshots.get(question.workChatId ?? "")}
+                active={visible}
+                openSource={(workChatId) =>
+                  navigateToSource(workChatId, question.inputMessageId)
+                }
+              />
+            ),
+          }),
+        )
+      : [];
   const timelineTail = [
     ...trailingWork.map((work) => renderWork(work, false)),
-    ...previews.map(({ answer, work }) => (
-      <PublicConversationMessage
-        key={answer.id}
+    <MainConversationAnswerTail
+      key="answer-previews"
+      previews={answerPreviews}
+      subject={subject}
+      conversationId={conversationId}
+      active={visible}
+      activeWork={activeWork}
+      committed={committedById}
+      waits={waits}
+      profiles={profiles}
+      openFile={workspaceBindings.openAttachmentFile}
+      openSource={navigateToSource}
+    />,
+    ...(visible ? trailingWaits : []).map((work) => (
+      <MainConversationWait
+        key={`reply-wait:${work.inputMessageId}`}
         subject={subject}
-        row={{
-          id: answer.id,
-          role: "assistant",
-          content: answer.content,
-          sourceChatId: answer.workChatId,
-          sourceWakerId: work.sourceWakerId,
-        }}
-        active={visible}
-        preview
-        openFile={workspaceBindings.openAttachmentFile}
+        work={work}
+        openSource={(workChatId) =>
+          navigateToSource(workChatId, work.inputMessageId)
+        }
       />
     )),
-    wait &&
-      !previews.some(({ answer }) => answer.inputMessageId === wait.row.id) && (
-        <MainConversationWait
-          key="reply-wait"
-          subject={subject}
-          work={wait.waitingWork}
-          memberWakerId={wait.row.memberWakerId}
-          openSource={(workChatId) => navigateToSource(workChatId, wait.row.id)}
-        />
-      ),
   ];
   // 消息区单独暂停，保留定位和阅读所需的节点，工作台原生内容沿用其挂载周期。
-  const publicTimeline = (
+  const publicTimeline = openedPublic && (
     <Activity mode={visible ? "visible" : "hidden"}>
       <div className="flex min-h-0 flex-1 flex-col">
         <div
           ref={viewport}
           onScroll={scrolling.onScroll}
+          onWheel={positioning ? undefined : scrolling.onWheel}
           data-chat-scroll-viewport
           className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
         >
           <div
             data-chat-message-column
-            className={`mx-auto grid w-full gap-2 overflow-y-clip py-4 ${chatContentColumnClassName}`}
+            className={`mx-auto grid w-full grid-cols-1 gap-2 overflow-y-clip py-4 ${chatContentColumnClassName}`}
           >
             {history.isPending && <ChatHistoryLoadingState />}
             {!replyLocation && feedback}
@@ -899,16 +1181,15 @@ function Conversation({
                   onRetry={() => void history.refetch()}
                 />
               ))}
-            {history.hasNextPage && (
+            {earlier.hasNextPage && (
               <div className="flex justify-center">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={history.isFetchingNextPage || positioning}
-                  onClick={() => void scrolling.loadEarlier()}
-                >
-                  {t("chat:loadEarlierMessages")}
-                </Button>
+                <ChatEarlierMessagesButton
+                  loading={
+                    scrolling.loadingEarlier || earlier.isFetchingNextPage
+                  }
+                  disabled={positioning}
+                  onLoad={() => void scrolling.loadEarlier()}
+                />
               </div>
             )}
             {visible && tickets.loadError && (
@@ -919,14 +1200,49 @@ function Conversation({
             {scrolling.error && !positioning && !feedback ? (
               <QueryRefreshError
                 error={scrolling.error}
-                pending={history.isFetchingNextPage}
+                pending={earlier.isFetchingNextPage}
                 onRetry={() => void scrolling.loadEarlier()}
               />
             ) : null}
             {!conversationAccessDenied && (
               <ChatMessageReplyActions value={replyActions}>
                 <MainConversationTimeline
+                  visible={visible}
                   rows={rows}
+                  events={timelineEvents}
+                  gapBeforeId={located.gapBeforeId}
+                  gap={
+                    located.gapBeforeId && (
+                      <div
+                        key="main-conversation-gap"
+                        className="flex flex-col items-center"
+                      >
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={located.query.isFetching}
+                          onClick={() =>
+                            void located.query.fetchPreviousPage({
+                              cancelRefetch: false,
+                            })
+                          }
+                        >
+                          {t("loadBetweenMessages")}
+                        </Button>
+                        {located.query.isFetchPreviousPageError && (
+                          <QueryRefreshError
+                            error={located.query.error}
+                            pending={located.query.isFetchingPreviousPage}
+                            onRetry={() =>
+                              void located.query.fetchPreviousPage({
+                                cancelRefetch: false,
+                              })
+                            }
+                          />
+                        )}
+                      </div>
+                    )
+                  }
                   renderRow={(row, deferLayout) =>
                     renderTimelineRow(row, true, deferLayout)
                   }
@@ -963,73 +1279,87 @@ function Conversation({
           onOpenCodeReference={workspaceBindings.openCodeReference}
         />
       )}
-      {recordId && !defaultActive && !conversationAccessDenied && (
-        <section
-          aria-label={t("workRecordTitle")}
-          className="flex min-h-0 flex-1 flex-col"
-        >
-          <div
-            ref={recordViewport}
-            onScroll={scrolling.onScroll}
-            data-chat-scroll-viewport
-            className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
+      {recordId &&
+        !defaultActive &&
+        !conversationAccessDenied &&
+        (recordUnavailable ? (
+          <ResourceUnavailable
+            title={t("sourceUnavailableTitle")}
+            description={t("sourceUnavailableDescription")}
+            action={
+              <Button asChild variant="secondary">
+                <Link
+                  replace
+                  preventScrollReset
+                  to={mainConversationHref(conversationAddress(subject))}
+                >
+                  {t("returnToMain")}
+                </Link>
+              </Button>
+            }
+          />
+        ) : (
+          <section
+            aria-label={t("workRecordTitle")}
+            className="flex min-h-0 flex-1 flex-col"
           >
             <div
-              data-chat-message-column
-              className={`mx-auto grid w-full gap-2 py-4 ${chatContentColumnClassName}`}
+              ref={recordViewport}
+              onScroll={scrolling.onScroll}
+              onWheel={positioning ? undefined : scrolling.onWheel}
+              data-chat-scroll-viewport
+              className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
             >
-              {history.isPending && <ChatHistoryLoadingState />}
-              {history.isError &&
-                !history.isFetchNextPageError &&
-                (history.data && !conversationAccessDenied ? (
-                  <QueryRefreshError
-                    error={history.error}
-                    pending={history.isFetching}
-                    onRetry={() => void history.refetch()}
-                  />
-                ) : (
-                  <QueryState
-                    error={history.error}
-                    onRetry={() => void history.refetch()}
-                  />
-                ))}
-              {!recordReply && history.hasNextPage && (
-                <div className="flex justify-center">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={history.isFetchingNextPage || positioning}
-                    onClick={() => void scrolling.loadEarlier()}
-                  >
-                    {t("chat:loadEarlierMessages")}
-                  </Button>
-                </div>
-              )}
-              {!conversationAccessDenied &&
-                (invalidRecord ? (
-                  <p
-                    role="status"
-                    className="type-ui text-content-muted px-6 py-2"
-                  >
-                    {t("replyUnavailable")}
-                  </p>
-                ) : (
-                  <ChatMessageReplyActions
-                    value={{ locate: locatePublicMessage }}
-                  >
-                    {recordRows.flatMap((row) => renderTimelineRow(row, false))}
-                    {feedback}
-                  </ChatMessageReplyActions>
-                ))}
+              <div
+                data-chat-message-column
+                className={`mx-auto grid w-full grid-cols-1 gap-2 py-4 ${chatContentColumnClassName}`}
+              >
+                {history.isPending && <ChatHistoryLoadingState />}
+                {history.isError &&
+                  !history.isFetchNextPageError &&
+                  (history.data && !conversationAccessDenied ? (
+                    <QueryRefreshError
+                      error={history.error}
+                      pending={history.isFetching}
+                      onRetry={() => void history.refetch()}
+                    />
+                  ) : (
+                    <QueryState
+                      error={history.error}
+                      onRetry={() => void history.refetch()}
+                    />
+                  ))}
+                {!recordReply && earlier.hasNextPage && (
+                  <div className="flex justify-center">
+                    <ChatEarlierMessagesButton
+                      loading={
+                        scrolling.loadingEarlier || earlier.isFetchingNextPage
+                      }
+                      disabled={positioning}
+                      onLoad={() => void scrolling.loadEarlier()}
+                    />
+                  </div>
+                )}
+                <ChatMessageReplyActions
+                  value={{ locate: locatePublicMessage }}
+                >
+                  {recordRows.flatMap((row) => renderTimelineRow(row, false))}
+                  {feedback}
+                </ChatMessageReplyActions>
+              </div>
             </div>
-          </div>
-        </section>
-      )}
-      {!conversationAccessDenied && (
-        <div hidden={viewingRecord}>
+          </section>
+        ))}
+      {openedPublic && !conversationAccessDenied && (
+        <Activity mode={visible ? "visible" : "hidden"}>
           <MainConversationComposer
             subject={subject}
             conversationId={conversationId}
+            onManageProjects={
+              subject.subjectType === "team"
+                ? () => selectSettingsSection("projects")
+                : undefined
+            }
             reply={reply}
             replyHasTicket={Boolean(replyTicket)}
             replySourceId={replySourceId}
@@ -1048,7 +1378,7 @@ function Conversation({
             active={visible}
             ready
           />
-        </div>
+        </Activity>
       )}
       {openSourceId && (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -1069,7 +1399,7 @@ function Conversation({
             requestedInteractionId={
               defaultRequestSource ? requestedWork?.requestId : undefined
             }
-            delegation={sourceDelegation}
+            onLegacySource={setLegacySourceId}
             active={active}
             onOpenLink={workspaceBindings.openBrowserLink}
             onOpenFile={workspaceBindings.openAttachmentFile}
@@ -1082,79 +1412,120 @@ function Conversation({
     </div>
   );
   return (
-    <ChatWorkspaceSurface
-      {...surface}
-      active={active}
-      activeRightPanel={
-        conversationAccessDenied ? undefined : surface.activeRightPanel
-      }
-      adapter={{ ...adapter, content }}
-      showSummary={viewingRecord}
-      requestedSettingsSection={settingsSection}
-      settingsTab={
-        !viewingRecord && !conversationAccessDenied
-          ? {
-              contentId: "main-conversation-settings",
-              title: t(
-                subject.subjectType === "team"
-                  ? "teamSettings"
-                  : "partnerSettings",
-              ),
-              icon: Settings,
-              content: (settingsActive) => (
-                <MainConversationSettingsContent
-                  active={settingsActive}
-                  subject={subject}
-                  section={settingsSection}
-                  onSectionChange={selectSettingsSection}
-                  renderPartnerSettings={renderPartnerSettings}
-                  historySnapshot={
-                    latestHistory?.historyVersion === undefined
-                      ? undefined
-                      : {
-                          version: latestHistory.historyVersion,
-                          defaultSourceId: latestHistory.historyDefaultSourceId,
-                          hasDefaultSource: Boolean(
-                            latestHistory.defaultSource,
-                          ),
-                          hasHistory: Boolean(
-                            latestHistory.defaultSource ||
-                            latestHistory.messages?.length ||
-                            latestHistory.pendingInputs?.length,
-                          ),
-                        }
-                  }
-                  historyBusy={Boolean(
-                    activeWork?.length ||
-                    latestHistory?.pendingInputs?.some(
-                      (input) => !input.failureCode,
-                    ),
-                  )}
-                />
-              ),
-            }
-          : undefined
-      }
-    />
+    <>
+      {tabId && conversationTitle ? (
+        <ConversationTabTitle tabId={tabId} title={conversationTitle} />
+      ) : null}
+      <ChatWorkspaceSurface
+        {...surface}
+        active={active}
+        activeRightPanel={
+          conversationAccessDenied ? undefined : surface.activeRightPanel
+        }
+        adapter={{ ...adapter, content }}
+        showSummary={viewingRecord}
+        requestedSettingsSection={settingsSection}
+        settingsTab={
+          !viewingRecord && !conversationAccessDenied
+            ? {
+                contentId: "main-conversation-settings",
+                title: t(
+                  subject.subjectType === "team"
+                    ? "teamSettings"
+                    : "partnerSettings",
+                ),
+                icon: Settings,
+                content: (settingsActive) => (
+                  <MainConversationSettingsContent
+                    active={settingsActive}
+                    subject={subject}
+                    section={settingsSection}
+                    onSectionChange={selectSettingsSection}
+                    renderPartnerSettings={renderPartnerSettings}
+                    historySnapshot={
+                      latestHistory?.historyVersion === undefined
+                        ? undefined
+                        : {
+                            version: latestHistory.historyVersion,
+                            canCompact: latestHistory.canCompactHistory,
+                            defaultSourceId:
+                              latestHistory.historyDefaultSourceId,
+                            hasHistory: Boolean(
+                              latestHistory.defaultSource ||
+                              latestHistory.messages?.length ||
+                              latestHistory.pendingInputs?.length,
+                            ),
+                          }
+                    }
+                    historyBusy={Boolean(
+                      activeWork?.length ||
+                      latestHistory?.pendingInputs?.some(
+                        (input) => !input.failureCode,
+                      ),
+                    )}
+                  />
+                ),
+              }
+            : undefined
+        }
+      />
+    </>
   );
 }
 
-function MainConversationTimeline({
-  rows,
-  renderRow,
-  tail,
-}: {
-  rows: ReturnType<typeof mainConversationMessageGroups>["rows"];
-  renderRow: (
-    row: ReturnType<typeof mainConversationMessageGroups>["rows"][number],
-    deferLayout: boolean,
-  ) => ReactNode[];
-  tail: ReactNode[];
-}) {
-  // 离屏历史保留定位所需的 DOM 和已测高度，最新窗口照常布局。
-  const deferredRows = rows.length > 100 ? rows.length - 50 : 0;
-  return [
-    ...rows.flatMap((row, index) => renderRow(row, index < deferredRows)),
-    ...tail,
-  ];
-}
+// 外层 Activity 保留公开时间线节点和滚动位置；隐藏期间不重新生成这些节点。
+const MainConversationTimeline = memo(
+  function MainConversationTimeline({
+    rows,
+    events,
+    gapBeforeId,
+    gap,
+    renderRow,
+    tail,
+  }: {
+    visible: boolean;
+    rows: ReturnType<typeof mainConversationMessageGroups>["rows"];
+    events: ChatTimelineEvent[];
+    gapBeforeId?: string;
+    gap?: ReactNode;
+    renderRow: (
+      row: ReturnType<typeof mainConversationMessageGroups>["rows"][number],
+      deferLayout: boolean,
+    ) => ReactNode[];
+    tail: ReactNode[];
+  }) {
+    // 首次只取 50 条。即使尚未翻页，也让浏览器跳过视口外的历史布局；
+    // 最新几条保持正常布局，保证贴底、续写和相邻操作立即定位。
+    const deferredRows = rows.length - 6;
+    const before = new Map<string | undefined, ReactNode[]>();
+    const after = new Map<string, ReactNode[]>();
+    for (const event of events) {
+      if (event.afterMessageId) {
+        const entries = after.get(event.afterMessageId) ?? [];
+        entries.push(event.content);
+        after.set(event.afterMessageId, entries);
+      } else {
+        const entries = before.get(event.beforeMessageId) ?? [];
+        entries.push(event.content);
+        before.set(event.beforeMessageId, entries);
+      }
+    }
+    return [
+      ...rows.flatMap((row, index) => {
+        const afterGap = gapBeforeId && row.row.id === gapBeforeId;
+        return [
+          ...(afterGap ? [gap] : []),
+          ...(row.row.id ? (before.get(row.row.id) ?? []) : []),
+          ...renderRow(
+            afterGap ? { ...row, continued: false } : row,
+            index < deferredRows,
+          ),
+          ...(row.row.id ? (after.get(row.row.id) ?? []) : []),
+        ];
+      }),
+      ...(before.get(undefined) ?? []),
+      ...tail,
+    ];
+  },
+  (_previous, next) => !next.visible,
+);

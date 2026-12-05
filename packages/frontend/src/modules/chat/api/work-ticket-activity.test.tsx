@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useWorkTicketActivity } from "./work-ticket-activity";
+import {
+  useMainConversationDelegations,
+  useWorkTicketActivity,
+} from "./work-ticket-activity";
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn(),
@@ -83,5 +86,41 @@ describe("work ticket activity", () => {
       subjectId: "team-1",
       ...selection,
     });
+  });
+
+  it("keeps delegation rows and history indexing stable during local public conversation changes", async () => {
+    const readRole = vi.fn(() => "user" as const);
+    const subject = { subjectType: "team", subjectId: "team-1" } as const;
+    const messages = Array.from({ length: 100 }, (_, index) => ({
+      id: `message-${index}`,
+      get role() {
+        return readRole();
+      },
+    }));
+    const pages = [{ messages }];
+    const ticket = {
+      ticketId: "child",
+      parentTicketId: "parent",
+      sourceMessageId: "message-0",
+    };
+    mocks.request.mockResolvedValue([ticket]);
+    const client = new QueryClient();
+    const { result, rerender } = renderHook(
+      () => useMainConversationDelegations(subject, pages, true),
+      {
+        wrapper: ({ children }: PropsWithChildren) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() =>
+      expect(result.current.get("message-0")).toEqual([ticket]),
+    );
+    readRole.mockClear();
+    const before = result.current;
+    for (let change = 0; change < 4; change += 1) rerender();
+    expect(readRole.mock.calls.length).toBe(0);
+    expect(result.current).toBe(before);
+    expect(mocks.request).toHaveBeenCalledTimes(1);
   });
 });

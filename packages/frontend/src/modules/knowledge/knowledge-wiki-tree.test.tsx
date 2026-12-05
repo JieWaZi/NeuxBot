@@ -44,3 +44,38 @@ it("系统未分类随内容出现和消失，保留普通空目录", () => {
   rerender(view([]));
   expect(screen.getAllByRole("treeitem", { name: "未分类" })).toHaveLength(1);
 });
+
+it("按父目录建立索引并保留孤立页面", () => {
+  let parentReads = 0;
+  const themes = Array.from({ length: 40 }, (_, index) => ({
+    id: `folder-${index}`,
+    name: `目录 ${index}`,
+  }));
+  const pages = Array.from({ length: 41 }, (_, index) => ({
+    id: `page-${index}`,
+    title: `文章 ${index}`,
+    get themeId() {
+      parentReads += 1;
+      return `folder-${index}`;
+    },
+  }));
+  render(
+    <TooltipProvider>
+      <KnowledgeWikiTree
+        pages={pages}
+        themes={themes}
+        selectedPage=""
+        onPage={vi.fn()}
+        onFolder={vi.fn()}
+        onCreate={vi.fn()}
+        onFolderAction={vi.fn()}
+        writable={false}
+      />
+    </TooltipProvider>,
+  );
+  const child = screen.getByRole("treeitem", { name: "文章 39" });
+  expect(child.closest('[role="group"]')).not.toBeNull();
+  const orphan = screen.getByRole("treeitem", { name: "文章 40" });
+  expect(orphan.closest('[role="group"]')).toBeNull();
+  expect(parentReads).toBeLessThanOrEqual(pages.length * 2);
+});

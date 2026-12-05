@@ -536,7 +536,8 @@ export function PluginAuthPanel({
               </Button>
               <Button
                 variant="danger"
-                disabled={logout.isPending || !context}
+                disabled={!context}
+                loading={logout.isPending}
                 onClick={() => {
                   if (context)
                     logout.mutate({

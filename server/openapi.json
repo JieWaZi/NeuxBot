@@ -2697,6 +2697,19 @@
         "operationId": "ListGlobalAutomaticTasks",
         "parameters": [
           {
+            "name": "channelId",
+            "in": "query",
+            "description": "团队标识",
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "ChannelID",
+              "x-tag-in": "query",
+              "x-tag-name": "channelId",
+              "x-tag-validate": "max=32"
+            }
+          },
+          {
             "name": "enabled",
             "in": "query",
             "description": "Enabled 是可选启停状态筛选。",
@@ -4669,6 +4682,20 @@
               }
             }
           },
+          "400": {
+            "description": ">\n* `[AgentInputInvalid][40000009001]`\n* `[BadRequest][40000000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentInputInvalid][40000009001]",
+              "[BadRequest][40000000001]"
+            ]
+          },
           "404": {
             "description": ">\n* `[ChannelNotFound][40400000012]`\n",
             "content": {
@@ -4697,7 +4724,7 @@
             ]
           },
           "500": {
-            "description": ">\n* `[ChatDirectoryOwnershipInvalid][50000000007]`\n* `[ChatLogError][50000000004]`\n",
+            "description": ">\n* `[ChatDirectoryOwnershipInvalid][50000000007]`\n* `[ChatLogError][50000000004]`\n* `[DatabaseError][50000000002]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -4707,7 +4734,8 @@
             },
             "x-status-errors": [
               "[ChatDirectoryOwnershipInvalid][50000000007]",
-              "[ChatLogError][50000000004]"
+              "[ChatLogError][50000000004]",
+              "[DatabaseError][50000000002]"
             ]
           }
         }
@@ -4850,6 +4878,237 @@
             "x-status-errors": [
               "[ChannelNameConflict][40900000015]",
               "[ChannelNameConflict][40900000016]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[ChatServiceNotStarted][50000000003]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChatServiceNotStarted][50000000003]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/channels/{channelId}/folders": {
+      "patch": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/channels"
+        ],
+        "summary": "更新团队文件夹",
+        "operationId": "UpdateChannelFolders",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "ChannelID",
+              "x-tag-in": "path",
+              "x-tag-name": "channelId",
+              "x-tag-validate": "required,max=32"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelFoldersRequest"
+                  },
+                  {
+                    "description": "请求体",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComShrewxGinxCommonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[BadRequest][40000000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[BadRequest][40000000001]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[ChannelNotFound][40400000012]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChannelNotFound][40400000012]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[OperationCanceled][40800000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[OperationCanceled][40800000001]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[ProjectSourceUnavailable][50000000005]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ProjectSourceUnavailable][50000000005]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/channels/{channelId}/settings": {
+      "patch": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/channels"
+        ],
+        "summary": "更新团队设置",
+        "operationId": "UpdateChannelSettings",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "ChannelID",
+              "x-tag-in": "path",
+              "x-tag-name": "channelId",
+              "x-tag-validate": "required,max=32"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelSettingsRequest"
+                  },
+                  {
+                    "description": "请求体",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComShrewxGinxCommonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[BadRequest][40000000001]`\n* `[ChannelLeadInvalid][40000000019]`\n* `[ChannelMemberCountInvalid][40000000018]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[BadRequest][40000000001]",
+              "[ChannelLeadInvalid][40000000019]",
+              "[ChannelMemberCountInvalid][40000000018]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[ChannelNotFound][40400000012]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChannelNotFound][40400000012]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[OperationCanceled][40800000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[OperationCanceled][40800000001]"
+            ]
+          },
+          "409": {
+            "description": ">\n* `[ChannelNameConflict][40900000015]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChannelNameConflict][40900000015]"
             ]
           },
           "500": {
@@ -29360,6 +29619,171 @@
         }
       }
     },
+    "/api/v1/main-conversations/teams/{teamId}/history": {
+      "post": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/main_conversations"
+        ],
+        "summary": "团队会话历史操作",
+        "operationId": "ChangeTeamConversationHistory",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "TeamID",
+              "x-tag-in": "path",
+              "x-tag-name": "teamId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "conversationId",
+            "in": "query",
+            "description": "独立会话标识",
+            "schema": {
+              "type": "string",
+              "description": "独立会话标识",
+              "x-go-field-name": "ConversationID",
+              "x-tag-in": "query",
+              "x-tag-name": "conversationId",
+              "x-tag-validate": "omitempty,len=32"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryRequest"
+                  },
+                  {
+                    "description": "请求体",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[BadRequest][40000000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[BadRequest][40000000001]"
+            ]
+          },
+          "403": {
+            "description": ">\n* `[AgentOperationForbidden][40300009001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentOperationForbidden][40300009001]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[ChatNotFound][40400000005]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChatNotFound][40400000005]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[DatabaseOperationCancelled][40800001001]`\n* `[OperationCanceled][40800000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseOperationCancelled][40800001001]",
+              "[OperationCanceled][40800000001]"
+            ]
+          },
+          "409": {
+            "description": ">\n* `[ChatHasActiveExecution][40900000006]`\n* `[CreateRequestConflict][40900000023]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChatHasActiveExecution][40900000006]",
+              "[CreateRequestConflict][40900000023]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[DatabaseError][50000000002]`\n* `[InternalServerError][50000000001]`\n* `[RuntimePolicyUnsupported][50000000011]`\n* `[RuntimeUnavailable][50000000006]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseError][50000000002]",
+              "[InternalServerError][50000000001]",
+              "[RuntimePolicyUnsupported][50000000011]",
+              "[RuntimeUnavailable][50000000006]"
+            ]
+          },
+          "503": {
+            "description": ">\n* `[DatabaseBusy][50300001001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseBusy][50300001001]"
+            ]
+          }
+        }
+      }
+    },
     "/api/v1/main-conversations/{subjectType}/{subjectId}": {
       "get": {
         "tags": [
@@ -29394,6 +29818,34 @@
               "x-tag-in": "path",
               "x-tag-name": "subjectType",
               "x-tag-validate": "required,oneof=waker team"
+            }
+          },
+          {
+            "name": "afterSequence",
+            "in": "query",
+            "description": "向新游标",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "description": "向新游标",
+              "x-go-field-name": "AfterSequence",
+              "x-go-star-level": 1,
+              "x-tag-in": "query",
+              "x-tag-name": "afterSequence",
+              "x-tag-validate": "omitempty,min=0"
+            }
+          },
+          {
+            "name": "aroundMessageId",
+            "in": "query",
+            "description": "定位消息",
+            "schema": {
+              "type": "string",
+              "description": "定位消息",
+              "x-go-field-name": "AroundMessageID",
+              "x-tag-in": "query",
+              "x-tag-name": "aroundMessageId",
+              "x-tag-validate": "omitempty,max=32"
             }
           },
           {
@@ -32431,6 +32883,638 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": ">\n* `[DatabaseError][50000000002]`\n* `[MemoryServiceUnavailable][50000000036]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseError][50000000002]",
+              "[MemoryServiceUnavailable][50000000036]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/memory/teams/{teamId}/memories": {
+      "get": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/memory"
+        ],
+        "summary": "团队记忆列表",
+        "operationId": "ListTeamMemories",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "TeamID",
+              "x-tag-in": "path",
+              "x-tag-name": "teamId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "core",
+            "in": "query",
+            "description": "核心记忆",
+            "schema": {
+              "type": "boolean",
+              "description": "核心记忆",
+              "x-go-field-name": "Core",
+              "x-go-star-level": 1,
+              "x-tag-in": "query",
+              "x-tag-name": "core"
+            }
+          },
+          {
+            "name": "pageNum",
+            "in": "query",
+            "description": "页码",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "description": "页码",
+              "x-go-field-name": "PageNum",
+              "x-tag-in": "query",
+              "x-tag-name": "pageNum"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "每页数量",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "description": "每页数量",
+              "x-go-field-name": "PageSize",
+              "x-tag-in": "query",
+              "x-tag-name": "pageSize"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "description": "搜索关键字",
+            "schema": {
+              "type": "string",
+              "description": "搜索关键字",
+              "x-go-field-name": "Query",
+              "x-tag-in": "query",
+              "x-tag-name": "query"
+            }
+          },
+          {
+            "name": "updatedAtEnd",
+            "in": "query",
+            "description": "时间终点",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "description": "时间终点",
+              "x-go-field-name": "UpdatedAtEnd",
+              "x-tag-in": "query",
+              "x-tag-name": "updatedAtEnd"
+            }
+          },
+          {
+            "name": "updatedAtStart",
+            "in": "query",
+            "description": "时间起点",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "description": "时间起点",
+              "x-go-field-name": "UpdatedAtStart",
+              "x-tag-in": "query",
+              "x-tag-name": "updatedAtStart"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMemoryListMemoriesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[BadRequest][40000000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[BadRequest][40000000001]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[DatabaseError][50000000002]`\n* `[MemoryServiceUnavailable][50000000036]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseError][50000000002]",
+              "[MemoryServiceUnavailable][50000000036]"
+            ]
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/memory"
+        ],
+        "summary": "创建团队记忆",
+        "operationId": "CreateTeamMemory",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "TeamID",
+              "x-tag-in": "path",
+              "x-tag-name": "teamId",
+              "x-tag-validate": "required,max=32"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMemoryMemoryMutationRequest"
+                  },
+                  {
+                    "description": "请求体",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComShrewxGinxCommonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[AgentInputInvalid][40000009001]`\n* `[BadRequest][40000000001]`\n* `[MemoryEmbeddingConflict][40000000009]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentInputInvalid][40000009001]",
+              "[BadRequest][40000000001]",
+              "[MemoryEmbeddingConflict][40000000009]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[OperationCanceled][40800000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[OperationCanceled][40800000001]"
+            ]
+          },
+          "409": {
+            "description": ">\n* `[AgentCommandRequestConflict][40900009002]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentCommandRequestConflict][40900009002]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[DatabaseError][50000000002]`\n* `[MemoryEmbeddingResponseInvalid][50000000018]`\n* `[MemoryServiceUnavailable][50000000036]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseError][50000000002]",
+              "[MemoryEmbeddingResponseInvalid][50000000018]",
+              "[MemoryServiceUnavailable][50000000036]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/memory/teams/{teamId}/memories/{memoryId}": {
+      "delete": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/memory"
+        ],
+        "summary": "删除团队记忆",
+        "operationId": "DeleteTeamMemory",
+        "parameters": [
+          {
+            "name": "memoryId",
+            "in": "path",
+            "description": "记忆标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "记忆标识",
+              "x-go-field-name": "MemoryID",
+              "x-tag-in": "path",
+              "x-tag-name": "memoryId",
+              "x-tag-validate": "required"
+            }
+          },
+          {
+            "name": "teamId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "TeamID",
+              "x-tag-in": "path",
+              "x-tag-name": "teamId",
+              "x-tag-validate": "required,max=32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComShrewxGinxCommonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[AgentInputInvalid][40000009001]`\n* `[MemoryCoreBudgetExceeded][40000000021]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentInputInvalid][40000009001]",
+              "[MemoryCoreBudgetExceeded][40000000021]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[MemoryNotFound][40400000010]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[MemoryNotFound][40400000010]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[OperationCanceled][40800000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[OperationCanceled][40800000001]"
+            ]
+          },
+          "409": {
+            "description": ">\n* `[AgentCommandRequestConflict][40900009002]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentCommandRequestConflict][40900009002]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[DatabaseError][50000000002]`\n* `[MemoryServiceUnavailable][50000000036]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseError][50000000002]",
+              "[MemoryServiceUnavailable][50000000036]"
+            ]
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/memory"
+        ],
+        "summary": "更新团队记忆",
+        "operationId": "UpdateTeamMemory",
+        "parameters": [
+          {
+            "name": "memoryId",
+            "in": "path",
+            "description": "记忆标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "记忆标识",
+              "x-go-field-name": "MemoryID",
+              "x-tag-in": "path",
+              "x-tag-name": "memoryId",
+              "x-tag-validate": "required"
+            }
+          },
+          {
+            "name": "teamId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "TeamID",
+              "x-tag-in": "path",
+              "x-tag-name": "teamId",
+              "x-tag-validate": "required,max=32"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMemoryMemoryMutationRequest"
+                  },
+                  {
+                    "description": "请求体",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComShrewxGinxCommonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[AgentInputInvalid][40000009001]`\n* `[BadRequest][40000000001]`\n* `[MemoryCoreBudgetExceeded][40000000021]`\n* `[MemoryEmbeddingConflict][40000000009]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentInputInvalid][40000009001]",
+              "[BadRequest][40000000001]",
+              "[MemoryCoreBudgetExceeded][40000000021]",
+              "[MemoryEmbeddingConflict][40000000009]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[MemoryNotFound][40400000010]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[MemoryNotFound][40400000010]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[OperationCanceled][40800000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[OperationCanceled][40800000001]"
+            ]
+          },
+          "409": {
+            "description": ">\n* `[AgentCommandRequestConflict][40900009002]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentCommandRequestConflict][40900009002]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[DatabaseError][50000000002]`\n* `[MemoryEmbeddingResponseInvalid][50000000018]`\n* `[MemoryServiceUnavailable][50000000036]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseError][50000000002]",
+              "[MemoryEmbeddingResponseInvalid][50000000018]",
+              "[MemoryServiceUnavailable][50000000036]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/memory/teams/{teamId}/memories/{memoryId}/core": {
+      "put": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/memory"
+        ],
+        "summary": "设置团队核心记忆",
+        "operationId": "SetTeamMemoryCore",
+        "parameters": [
+          {
+            "name": "memoryId",
+            "in": "path",
+            "description": "记忆标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "记忆标识",
+              "x-go-field-name": "MemoryID",
+              "x-tag-in": "path",
+              "x-tag-name": "memoryId",
+              "x-tag-validate": "required"
+            }
+          },
+          {
+            "name": "teamId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "TeamID",
+              "x-tag-in": "path",
+              "x-tag-name": "teamId",
+              "x-tag-validate": "required,max=32"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMemorySetMemoryCoreRequest"
+                  },
+                  {
+                    "description": "请求体",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComShrewxGinxCommonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[AgentInputInvalid][40000009001]`\n* `[BadRequest][40000000001]`\n* `[MemoryCoreBudgetExceeded][40000000021]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentInputInvalid][40000009001]",
+              "[BadRequest][40000000001]",
+              "[MemoryCoreBudgetExceeded][40000000021]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[MemoryNotFound][40400000010]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[MemoryNotFound][40400000010]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[OperationCanceled][40800000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[OperationCanceled][40800000001]"
+            ]
           },
           "500": {
             "description": ">\n* `[DatabaseError][50000000002]`\n* `[MemoryServiceUnavailable][50000000036]`\n",
@@ -42224,13 +43308,26 @@
           {
             "name": "selectedOnly",
             "in": "query",
-            "description": "仅返回该伙伴已选项目",
+            "description": "仅返回已选项目",
             "schema": {
               "type": "boolean",
-              "description": "仅返回该伙伴已选项目",
+              "description": "仅返回已选项目",
               "x-go-field-name": "SelectedOnly",
               "x-tag-in": "query",
               "x-tag-name": "selectedOnly"
+            }
+          },
+          {
+            "name": "selectionTeamId",
+            "in": "query",
+            "description": "查看选用状态的团队标识",
+            "schema": {
+              "type": "string",
+              "description": "查看选用状态的团队标识",
+              "x-go-field-name": "SelectionTeamID",
+              "x-tag-in": "query",
+              "x-tag-name": "selectionTeamId",
+              "x-tag-validate": "max=32"
             }
           },
           {
@@ -42258,6 +43355,19 @@
               }
             }
           },
+          "404": {
+            "description": ">\n* `[ChannelNotFound][40400000012]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChannelNotFound][40400000012]"
+            ]
+          },
           "500": {
             "description": ">\n* `[ProjectSourceUnavailable][50000000005]`\n",
             "content": {
@@ -42280,6 +43390,19 @@
         "summary": "创建项目",
         "operationId": "CreateProject",
         "parameters": [
+          {
+            "name": "selectionTeamId",
+            "in": "query",
+            "description": "同时选用项目的团队标识",
+            "schema": {
+              "type": "string",
+              "description": "同时选用项目的团队标识",
+              "x-go-field-name": "SelectionTeamID",
+              "x-tag-in": "query",
+              "x-tag-name": "selectionTeamId",
+              "x-tag-validate": "max=32"
+            }
+          },
           {
             "name": "selectionWakerId",
             "in": "query",
@@ -42335,6 +43458,19 @@
             },
             "x-status-errors": [
               "[BadRequest][40000000001]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[ChannelNotFound][40400000012]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChannelNotFound][40400000012]"
             ]
           },
           "500": {
@@ -42513,6 +43649,103 @@
             },
             "x-status-errors": [
               "[ProjectSourceUnavailable][50000000005]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{projectId}/team-selections/{channelId}": {
+      "put": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/projects"
+        ],
+        "summary": "设置团队是否选用某个项目",
+        "operationId": "SetTeamProjectSelection",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "ChannelID",
+              "x-tag-in": "path",
+              "x-tag-name": "channelId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "path",
+            "description": "项目标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "项目标识",
+              "x-go-field-name": "ProjectID",
+              "x-tag-in": "path",
+              "x-tag-name": "projectId",
+              "x-tag-validate": "required,max=32"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisProjectsPartnerProjectSelectionInput"
+                  },
+                  {
+                    "description": "选用状态",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComShrewxGinxCommonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[BadRequest][40000000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[BadRequest][40000000001]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[ChannelNotFound][40400000012]`\n* `[ProjectNotFound][40400000006]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChannelNotFound][40400000012]",
+              "[ProjectNotFound][40400000006]"
             ]
           }
         }
@@ -59758,6 +60991,56 @@
         }
       }
     },
+    "/api/v1/workflows/{id}/chat-history": {
+      "get": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/workflows"
+        ],
+        "summary": "列出创作聊天",
+        "operationId": "ListWorkflowChatHistory",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "工作流标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "工作流标识",
+              "x-go-field-name": "ID",
+              "x-tag-in": "path",
+              "x-tag-name": "id",
+              "x-tag-validate": "required,max=32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ">\n* `[WorkflowNotFound][40400003001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[WorkflowNotFound][40400003001]"
+            ]
+          }
+        }
+      }
+    },
     "/api/v1/workflows/{id}/configuration": {
       "put": {
         "tags": [
@@ -72348,15 +73631,15 @@
   },
   "components": {
     "schemas": {
-      "EncodingJSONJsontextValue": {
+      "EncodingJSONRawMessage": {
         "type": "array",
         "items": {
           "type": "integer",
           "format": "uint8"
         },
-        "description": "NOTE: Value is analogous to v1 json.RawMessage.\n\nValue represents a single raw JSON value, which may be one of the following:\n  - a JSON literal (i.e., null, true, or false)\n  - a JSON string (e.g., \"hello, world!\")\n  - a JSON number (e.g., 123.456)\n  - an entire JSON object (e.g., {\"fizz\":\"buzz\"} )\n  - an entire JSON array (e.g., [1,2,3] )\n\nValue can represent entire array or object values, while [Token] cannot.\nValue may contain leading and/or trailing whitespace.",
-        "x-go-struct-name": "EncodingJSONJsontextValue",
-        "x-go-vendor-type": "encoding/json/jsontext.Value"
+        "description": "RawMessage is a raw encoded JSON value.\nIt implements [Marshaler] and [Unmarshaler] and can\nbe used to delay JSON decoding or precompute a JSON encoding.",
+        "x-go-struct-name": "EncodingJSONRawMessage",
+        "x-go-vendor-type": "encoding/json.RawMessage"
       },
       "GithubComGinGonicGinH": {
         "type": "object",
@@ -73062,6 +74345,29 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisChannelsChannelDetail",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/channels.ChannelDetail"
       },
+      "GithubComJieWaZiNeuxBotServerApisChannelsChannelIdentityInput": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "团队简介",
+            "x-go-field-name": "Description",
+            "x-tag-validate": "max=1000"
+          },
+          "name": {
+            "type": "string",
+            "description": "团队名称",
+            "x-go-field-name": "Name",
+            "x-tag-validate": "required,max=80"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "description": "团队资料输入",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisChannelsChannelIdentityInput",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/channels.ChannelIdentityInput"
+      },
       "GithubComJieWaZiNeuxBotServerApisChannelsChannelInput": {
         "type": "object",
         "properties": {
@@ -73256,6 +74562,33 @@
         "description": "团队成员输入",
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisChannelsChannelMemberInput",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/channels.ChannelMemberInput"
+      },
+      "GithubComJieWaZiNeuxBotServerApisChannelsChannelMembershipInput": {
+        "type": "object",
+        "properties": {
+          "leadWakerId": {
+            "type": "string",
+            "description": "负责人标识",
+            "x-go-field-name": "LeadWakerID",
+            "x-tag-validate": "required,max=32"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisChannelsChannelMemberInput"
+            },
+            "description": "团队成员",
+            "x-go-field-name": "Members",
+            "x-tag-validate": "required,min=2,max=5,dive"
+          }
+        },
+        "required": [
+          "leadWakerId",
+          "members"
+        ],
+        "description": "团队成员配置",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisChannelsChannelMembershipInput",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/channels.ChannelMembershipInput"
       },
       "GithubComJieWaZiNeuxBotServerApisChannelsChannelThreadDetail": {
         "type": "object",
@@ -73696,6 +75029,64 @@
             "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/channels.SendChannelMessageRequest"
           }
         ]
+      },
+      "GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelFoldersRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "文件夹操作",
+            "x-go-field-name": "Action",
+            "x-tag-validate": "required,oneof=add remove"
+          },
+          "path": {
+            "type": "string",
+            "description": "文件夹路径",
+            "x-go-field-name": "Path",
+            "x-tag-validate": "required,max=4096"
+          }
+        },
+        "required": [
+          "path",
+          "action"
+        ],
+        "description": "团队文件夹更新请求",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelFoldersRequest",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/channels.UpdateChannelFoldersRequest"
+      },
+      "GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelSettingsRequest": {
+        "type": "object",
+        "properties": {
+          "identity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisChannelsChannelIdentityInput"
+              },
+              {
+                "description": "团队资料",
+                "x-go-field-name": "Identity",
+                "x-go-star-level": 1,
+                "x-tag-json": "identity,omitempty"
+              }
+            ]
+          },
+          "membership": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisChannelsChannelMembershipInput"
+              },
+              {
+                "description": "成员配置",
+                "x-go-field-name": "Membership",
+                "x-go-star-level": 1,
+                "x-tag-json": "membership,omitempty"
+              }
+            ]
+          }
+        },
+        "description": "团队设置请求",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelSettingsRequest",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/channels.UpdateChannelSettingsRequest"
       },
       "GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelThreadMemberConfigsRequest": {
         "type": "object",
@@ -76533,7 +77924,7 @@
           "details": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/EncodingJSONJsontextValue"
+                "$ref": "#/components/schemas/EncodingJSONRawMessage"
               },
               {
                 "description": "安全摘要",
@@ -77792,7 +79183,7 @@
           "coverage": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/EncodingJSONJsontextValue"
+                "$ref": "#/components/schemas/EncodingJSONRawMessage"
               },
               {
                 "description": "阅读覆盖",
@@ -78546,6 +79937,57 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisMainConversationsChangePartnerConversationHistoryRequest",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/main_conversations.ChangePartnerConversationHistoryRequest"
       },
+      "GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "会话操作",
+            "x-go-field-name": "Action",
+            "x-tag-validate": "required,oneof=restart compact clear"
+          },
+          "historyVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "已确认的历史版本",
+            "x-go-field-name": "HistoryVersion",
+            "x-tag-validate": "min=0"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "description": "团队会话历史请求",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryRequest",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/main_conversations.ChangeTeamConversationHistoryRequest"
+      },
+      "GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryResponse": {
+        "type": "object",
+        "properties": {
+          "compacted": {
+            "type": "integer",
+            "format": "int32",
+            "description": "已压缩来源数",
+            "x-go-field-name": "Compacted",
+            "x-tag-json": "compacted,omitempty"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "压缩失败来源数",
+            "x-go-field-name": "Failed",
+            "x-tag-json": "failed,omitempty"
+          },
+          "result": {
+            "type": "string",
+            "description": "操作结果",
+            "x-go-field-name": "Result"
+          }
+        },
+        "description": "团队会话历史结果",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryResponse",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/main_conversations.ChangeTeamConversationHistoryResponse"
+      },
       "GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationAcceptance": {
         "type": "object",
         "properties": {
@@ -78673,6 +80115,48 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationInput",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/main_conversations.MainConversationInput"
       },
+      "GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQuestion": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerInternalChatMessageviewMessageQuestion"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "executionId": {
+                "type": "string",
+                "description": "发起执行",
+                "x-go-field-name": "ExecutionID"
+              },
+              "inputMessageId": {
+                "type": "string",
+                "description": "原交办",
+                "x-go-field-name": "InputMessageID",
+                "x-tag-json": "inputMessageId,omitempty"
+              },
+              "requestedAt": {
+                "type": "integer",
+                "format": "int64",
+                "description": "发起时间",
+                "x-go-field-name": "RequestedAt"
+              },
+              "sourceWakerId": {
+                "type": "string",
+                "description": "发起伙伴",
+                "x-go-field-name": "SourceWakerID"
+              },
+              "workChatId": {
+                "type": "string",
+                "description": "来源会话",
+                "x-go-field-name": "WorkChatID"
+              }
+            },
+            "description": "MainConversationQuestion 保留团队会话内同一张问答卡的来源及创建位置。",
+            "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQuestion",
+            "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/main_conversations.MainConversationQuestion"
+          }
+        ]
+      },
       "GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQueuedInput": {
         "type": "object",
         "properties": {
@@ -78769,6 +80253,12 @@
                 "description": "活跃工作",
                 "x-go-field-name": "ActiveWork"
               },
+              "canCompactHistory": {
+                "type": "boolean",
+                "description": "可压缩上下文",
+                "x-go-field-name": "CanCompactHistory",
+                "x-tag-json": "canCompactHistory,omitempty"
+              },
               "defaultSource": {
                 "allOf": [
                   {
@@ -78786,6 +80276,13 @@
                 "type": "boolean",
                 "description": "更早记录",
                 "x-go-field-name": "HasMore"
+              },
+              "hasNewer": {
+                "type": "boolean",
+                "description": "更新记录",
+                "x-go-field-name": "HasNewer",
+                "x-go-star-level": 1,
+                "x-tag-json": "hasNewer,omitempty"
               },
               "historyDefaultSourceId": {
                 "type": "string",
@@ -78809,6 +80306,13 @@
                 "description": "消息列表",
                 "x-go-field-name": "Messages"
               },
+              "nextAfterSequence": {
+                "type": "integer",
+                "format": "int64",
+                "description": "下页游标",
+                "x-go-field-name": "NextAfterSequence",
+                "x-tag-json": "nextAfterSequence,omitempty"
+              },
               "nextBeforeSequence": {
                 "type": "integer",
                 "format": "int64",
@@ -78824,6 +80328,24 @@
                 "description": "已接纳但未进入工作记录的交办",
                 "x-go-field-name": "PendingInputs",
                 "x-tag-json": "pendingInputs,omitempty"
+              },
+              "teamQuestions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQuestion"
+                },
+                "description": "团队问答",
+                "x-go-field-name": "TeamQuestions",
+                "x-tag-json": "teamQuestions,omitempty"
+              },
+              "waitingReplyInputIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "等待工作启动或直属回件的交办",
+                "x-go-field-name": "WaitingReplyInputIDs",
+                "x-tag-json": "waitingReplyInputIds,omitempty"
               }
             },
             "description": "主会话消息",
@@ -78992,6 +80514,12 @@
                     "x-go-field-name": "Chat"
                   }
                 ]
+              },
+              "conversationId": {
+                "type": "string",
+                "description": "所属主会话标识",
+                "x-go-field-name": "ConversationID",
+                "x-tag-json": "conversationId,omitempty"
               },
               "inputTriggers": {
                 "type": "array",
@@ -84748,6 +86276,25 @@
             "description": "受托工作",
             "x-go-field-name": "Received"
           },
+          "replyAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "伙伴回信时间",
+            "x-go-field-name": "ReplyAt",
+            "x-tag-json": "replyAt,omitempty"
+          },
+          "replyContent": {
+            "type": "string",
+            "description": "伙伴回信正文",
+            "x-go-field-name": "ReplyContent",
+            "x-tag-json": "replyContent,omitempty"
+          },
+          "replyId": {
+            "type": "string",
+            "description": "伙伴回信标识",
+            "x-go-field-name": "ReplyID",
+            "x-tag-json": "replyId,omitempty"
+          },
           "runtimeId": {
             "type": "string",
             "description": "实际运行时",
@@ -85453,6 +87000,73 @@
         "description": "WorkflowAttemptResponse 保留历史尝试的身份、结果和可访问的伙伴对话。",
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowAttemptResponse",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/workflows.WorkflowAttemptResponse"
+      },
+      "GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryItem": {
+        "type": "object",
+        "properties": {
+          "chatId": {
+            "type": "string",
+            "description": "聊天标识",
+            "x-go-field-name": "ChatID"
+          },
+          "modelId": {
+            "type": "string",
+            "description": "模型标识",
+            "x-go-field-name": "ModelID",
+            "x-tag-json": "modelId,omitempty"
+          },
+          "running": {
+            "type": "boolean",
+            "description": "正在运行",
+            "x-go-field-name": "Running"
+          },
+          "runtimeId": {
+            "type": "string",
+            "description": "执行程序",
+            "x-go-field-name": "RuntimeID",
+            "x-tag-json": "runtimeId,omitempty"
+          },
+          "sessionId": {
+            "type": "string",
+            "description": "创作会话",
+            "x-go-field-name": "SessionID"
+          },
+          "title": {
+            "type": "string",
+            "description": "聊天标题",
+            "x-go-field-name": "Title"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "活动时间",
+            "x-go-field-name": "UpdatedAt"
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "等待处理",
+            "x-go-field-name": "Waiting"
+          }
+        },
+        "description": "创作聊天摘要",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryItem",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/workflows.WorkflowChatHistoryItem"
+      },
+      "GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryResponse": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryItem"
+            },
+            "description": "聊天列表",
+            "x-go-field-name": "Items"
+          }
+        },
+        "description": "创作聊天列表",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryResponse",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/workflows.WorkflowChatHistoryResponse"
       },
       "GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowConclusionReceipt": {
         "type": "object",
@@ -94708,6 +96322,15 @@
             "description": "Description 是帮助用户识别团队定位的简短说明。",
             "x-go-field-name": "Description"
           },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Folders 保存团队可在新会话中选择的本机工作目录。",
+            "x-go-field-name": "Folders",
+            "x-tag-json": "folders,omitempty"
+          },
           "id": {
             "type": "string",
             "description": "ID 是 32 位无连字符 UUID。",
@@ -97007,7 +98630,7 @@
           "requestedSchema": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/EncodingJSONJsontextValue"
+                "$ref": "#/components/schemas/EncodingJSONRawMessage"
               },
               {
                 "description": "RequestedSchema 是 form 模式下的 JSON Schema 对象。",
@@ -99604,7 +101227,7 @@
           "requestedSchema": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/EncodingJSONJsontextValue"
+                "$ref": "#/components/schemas/EncodingJSONRawMessage"
               },
               {
                 "description": "RequestedSchema 是 form 模式下的 JSON Schema 对象。",

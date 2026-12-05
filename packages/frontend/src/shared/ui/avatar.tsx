@@ -1,5 +1,6 @@
 import type { StateId } from "@neuxbot/bloub/states";
 import type { ExpressionId } from "@neuxbot/bloub/expressions";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/shared/lib/cn";
 import { companionAvatar } from "@/shared/companion/appearance";
@@ -23,6 +24,7 @@ type AvatarProps = {
   /** 静态头像保留形状、材质和默认表情，不启动帧循环。 */
   animated?: boolean;
   preview?: boolean;
+  deferTextureUntilVisible?: boolean;
   animation?: StateId;
   /** 仅覆盖装饰空闲场景的表情，保留已保存的外观资产和业务状态。 */
   expression?: ExpressionId;
@@ -50,15 +52,22 @@ export function Avatar({
   terminalHover = false,
   animated = true,
   preview = false,
+  deferTextureUntilVisible = size === "navigation",
   animation,
   expression,
   onDoubleInteract,
 }: AvatarProps) {
-  const { t } = useTranslation("common");
   const canInteract = animated && (interactive || Boolean(onDoubleInteract));
   const image = (
     <CompanionAvatar
       avatar={companionAvatar(src, name)}
+      textureResolution={
+        size === "xs" || size === "sm" || size === "md" || size === "navigation"
+          ? "thumbnail"
+          : "full"
+      }
+      deferTextureUntilVisible={deferTextureUntilVisible}
+      showTextureFallback={size !== "navigation"}
       activity={activity}
       attention={attention}
       animated={animated}
@@ -79,32 +88,45 @@ export function Avatar({
       aria-hidden={canInteract ? undefined : true}
     >
       {canInteract ? (
-        <button
-          type="button"
-          data-avatar-hover
-          aria-label={t(
-            onDoubleInteract ? "companion.showcase" : "companion.interact",
-            { name },
-          )}
-          className="focus-visible:ring-ring before:min-h-control-md before:min-w-control-md relative block size-full cursor-pointer rounded-sm outline-none before:absolute before:top-1/2 before:left-1/2 before:-translate-x-1/2 before:-translate-y-1/2 focus-visible:ring-2"
-          onPointerDown={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onDoubleInteract?.(event.currentTarget);
-          }}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (event.detail === 0) onDoubleInteract?.(event.currentTarget);
-          }}
-        >
+        <AvatarInteraction name={name} onDoubleInteract={onDoubleInteract}>
           {image}
-        </button>
+        </AvatarInteraction>
       ) : (
         image
       )}
     </span>
+  );
+}
+
+function AvatarInteraction({
+  name,
+  onDoubleInteract,
+  children,
+}: Pick<AvatarProps, "name" | "onDoubleInteract"> & { children: ReactNode }) {
+  const { t } = useTranslation("common");
+  return (
+    <button
+      type="button"
+      data-avatar-hover
+      aria-label={t(
+        onDoubleInteract ? "companion.showcase" : "companion.interact",
+        { name },
+      )}
+      className="focus-visible:ring-ring before:min-h-control-md before:min-w-control-md relative block size-full cursor-pointer rounded-sm outline-none before:absolute before:top-1/2 before:left-1/2 before:-translate-x-1/2 before:-translate-y-1/2 focus-visible:ring-2"
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onDoubleInteract?.(event.currentTarget);
+      }}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.detail === 0) onDoubleInteract?.(event.currentTarget);
+      }}
+    >
+      {children}
+    </button>
   );
 }
 

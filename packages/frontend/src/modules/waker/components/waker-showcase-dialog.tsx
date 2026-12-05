@@ -1,9 +1,14 @@
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import { wakerCompanionActivity } from "@/shared/companion/activity";
+import {
+  prefersReducedMotion,
+  subscribeReducedMotion,
+} from "@/shared/hooks/use-reduced-motion-preference";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 
 import {
   listWakerConnectorsOptions,
@@ -35,6 +40,8 @@ export function WakerShowcaseDialog({
   const { t } = useTranslation("waker");
   const { t: tCommon } = useTranslation("common");
   const wakerId = waker?.id ?? "";
+  const sceneActive = useRouteSceneActive();
+  const active = sceneActive && open && Boolean(wakerId);
   const name = waker?.name?.trim() || tCommon("partnerNavigation.partner");
   const [shown, setShown] = useState(waker);
   if (waker && shown !== waker) setShown(waker);
@@ -42,11 +49,13 @@ export function WakerShowcaseDialog({
   const [sessionId, setSessionId] = useState("");
   const skillsQuery = useQuery({
     ...listWakerSkillsOptions({ path: { wakerId } }),
-    enabled: open && Boolean(wakerId),
+    enabled: active,
+    subscribed: active,
   });
   const connectorsQuery = useQuery({
     ...listWakerConnectorsOptions({ path: { wakerId } }),
-    enabled: open && Boolean(wakerId),
+    enabled: active,
+    subscribed: active,
   });
 
   if (open && waker?.id && waker.id !== sessionId) {
@@ -56,6 +65,21 @@ export function WakerShowcaseDialog({
   if (!open && phase !== "closing" && sessionId) {
     setSessionId("");
   }
+  const finishFlight = () => {
+    if (phase === "opening") setPhase("open");
+    if (phase !== "closing") return;
+    // 保留退出终态直到卸载，避免 Presence 退出期间重播展开动画。
+    setPhase("closed");
+    onOpenChange(false);
+  };
+  const onPreferenceChange = useEffectEvent(() => {
+    if (prefersReducedMotion()) finishFlight();
+  });
+  const inFlight = (open && phase === "opening") || phase === "closing";
+  useEffect(() => {
+    if (!inFlight) return;
+    return subscribeReducedMotion(() => onPreferenceChange());
+  }, [inFlight]);
 
   const shownName = shown?.name?.trim() || name;
 
@@ -120,26 +144,11 @@ export function WakerShowcaseDialog({
             origin={originRect}
             phase={phase}
             skillCount={countSkills(skillsQuery.data)}
-            onMotionEnd={() => {
-              if (phase === "opening") {
-                setPhase("open");
-                return;
-              }
-              if (phase !== "closing") return;
-              // 保留退出终态直到卸载，避免 Presence 退出期间重播展开动画。
-              setPhase("closed");
-              onOpenChange(false);
-            }}
+            onMotionEnd={finishFlight}
           />
         </DialogContent>
       ) : null}
     </Dialog>
-  );
-}
-
-function prefersReducedMotion() {
-  return (
-    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false
   );
 }
 

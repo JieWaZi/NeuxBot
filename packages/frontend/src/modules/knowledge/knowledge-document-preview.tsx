@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
+import { localizedDateTimeFormat } from "@/shared/i18n/format";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { Button } from "@/shared/ui/button";
 import { StaticMarkdown } from "@/shared/ui/static-markdown";
@@ -16,6 +16,11 @@ import { useCopy } from "./use-copy";
 import { useDocumentCopy } from "./use-document-copy";
 import type { Source } from "./knowledge-model";
 import type { ResourceRef } from "./knowledge-transfer";
+
+const uploadDate = localizedDateTimeFormat({
+  dateStyle: "medium",
+  timeStyle: "short",
+});
 
 export function KnowledgeDocumentPreview({
   resource,
@@ -37,7 +42,6 @@ export function KnowledgeDocumentPreview({
 }) {
   const t = useDocumentCopy();
   const copy = useCopy();
-  const { i18n } = useTranslation("knowledgeDocuments");
   const [unresolvedLink, setUnresolvedLink] = useState(false);
   const active = useRouteSceneActive();
   const detail = useQuery({
@@ -83,10 +87,7 @@ export function KnowledgeDocumentPreview({
                 [
                   t("uploaded"),
                   detail.data.createdAt
-                    ? new Intl.DateTimeFormat(i18n.language, {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      }).format(new Date(detail.data.createdAt))
+                    ? uploadDate.format(detail.data.createdAt)
                     : documentSource.date,
                 ],
                 [

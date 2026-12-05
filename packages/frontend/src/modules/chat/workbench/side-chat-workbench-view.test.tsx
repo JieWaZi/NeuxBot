@@ -11,14 +11,20 @@ const childLifecycle = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
 vi.mock("../pages/chat-page", async () => {
   const { useEffect } = await import("react");
   return {
-    ChatPageContent: ({ chatId }: { chatId: string }) => {
+    ChatPageContent: ({
+      chatId,
+      active,
+    }: {
+      chatId: string;
+      active: boolean;
+    }) => {
       useEffect(() => {
         childLifecycle.mounts++;
         return () => {
           childLifecycle.unmounts++;
         };
       }, []);
-      return <section>{chatId}</section>;
+      return <section data-active={active}>{chatId}</section>;
     },
   };
 });
@@ -181,7 +187,7 @@ it("父Chat忙碌时不读消息也不从旧可分叉回合POST，空闲后按�
   queryClient.clear();
 });
 
-it("已经绑定的侧聊独立继续，父Chat再忙不会卸载子会话", async () => {
+it("已绑定侧聊隐藏时暂停前台消费，父 Chat 忙碌或再次显示仍保留子会话", async () => {
   childLifecycle.mounts = 0;
   childLifecycle.unmounts = 0;
   const queryClient = new QueryClient({
@@ -197,19 +203,24 @@ it("已经绑定的侧聊独立继续，父Chat再忙不会卸载子会话", asy
     chatId: "child",
     parentChatId: "parent",
   };
-  const content = (parentBusy: boolean) => (
+  const content = (parentBusy: boolean, active = true) => (
     <QueryClientProvider client={queryClient}>
       <SideChatWorkbenchView
         tab={tab}
         parentBusy={parentBusy}
+        active={active}
         onChatCreated={() => {}}
       />
     </QueryClientProvider>
   );
   const view = render(content(false));
-  await screen.findByText("child");
+  const child = await screen.findByText("child");
+  expect(child).toHaveAttribute("data-active", "true");
   expect(childLifecycle.mounts).toBe(1);
+  view.rerender(content(true, false));
+  expect(child).toHaveAttribute("data-active", "false");
   view.rerender(content(true));
+  expect(screen.getByText("child")).toBe(child);
   expect(childLifecycle.mounts).toBe(1);
   expect(childLifecycle.unmounts).toBe(0);
   view.unmount();

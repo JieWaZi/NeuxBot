@@ -8,6 +8,7 @@ import {
   useSensors,
   type DragEndEvent,
   type DragMoveEvent,
+  type KeyboardSensorOptions,
 } from "@dnd-kit/core";
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import {
@@ -21,18 +22,20 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   ArrowLeftRight,
   CircleAlert,
-  LoaderCircle,
   Plus,
   Search,
   UsersRound,
 } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -40,14 +43,17 @@ import { useTranslation } from "react-i18next";
 
 import { TeamAvatarStack } from "@/modules/team";
 import type { Waker } from "@/modules/waker";
+import type { WorkAttentionTarget } from "@/modules/work-board";
 import type { GithubComJieWaZiNeuxBotServerApisChannelsChannelDetail as ChannelDetail } from "@/shared/api/generated/types.gen";
 import { cn } from "@/shared/lib/cn";
 import { Avatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import { ConversationTimestamp } from "@/shared/ui/conversation-timestamp";
+import { CountBadge } from "@/shared/ui/count-badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { SearchField } from "@/shared/ui/search-field";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
+import { Skeleton } from "@/shared/ui/skeleton";
 import {
   Tooltip,
   TooltipContent,
@@ -100,6 +106,7 @@ type EntityNavigationProps = {
   showModeSwitcher?: boolean;
   onManageEntities: (mode: NavigationEntity["kind"]) => void;
   onModeChange?: (mode: NavigationEntity["kind"]) => void;
+  onOpenRequest?: (request: WorkAttentionTarget, partnerId: string) => void;
   onOpenSearch?: (origin: HTMLElement) => void;
   onReorder: (
     sourceId: string,
@@ -130,6 +137,25 @@ const partnerRailIndicatorHeight = {
   hover: 8,
   selected: 20,
 } as const;
+const pointerSensorOptions = { activationConstraint: { distance: 4 } };
+
+export function EntityRowSkeleton() {
+  return (
+    <div
+      aria-hidden="true"
+      data-entity-row-loading=""
+      className="min-h-row-entity grid w-full grid-cols-[auto_minmax(0,1fr)] items-center"
+    >
+      <span className="size-avatar-navigation ml-2 grid place-items-center">
+        <Skeleton className="size-avatar-md rounded-xl" />
+      </span>
+      <div className="min-w-0 space-y-1.5 px-2">
+        <Skeleton className="h-3 w-2/5" />
+        <Skeleton className="h-2.5 w-3/4" />
+      </div>
+    </div>
+  );
+}
 
 function EntityFeedback({
   collapsed,
@@ -140,14 +166,30 @@ function EntityFeedback({
   label: string;
   status: "empty" | "error" | "loading";
 }) {
+  if (status === "loading")
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label={label}
+        className="space-y-0.5"
+      >
+        {[0, 1, 2].map((index) =>
+          collapsed ? (
+            <div
+              key={index}
+              className="size-row-navigation grid place-items-center"
+            >
+              <Skeleton className="size-avatar-sm rounded-lg" />
+            </div>
+          ) : (
+            <EntityRowSkeleton key={index} />
+          ),
+        )}
+      </div>
+    );
   const content =
-    status === "loading" ? (
-      <LoaderCircle
-        className="size-icon-md animate-spin"
-        strokeWidth={1.5}
-        aria-hidden="true"
-      />
-    ) : status === "error" ? (
+    status === "error" ? (
       <CircleAlert
         className="text-destructive size-icon-md"
         strokeWidth={1.5}
@@ -199,7 +241,9 @@ function TeamEntityAvatar({
       </span>
     );
   }
-  return <TeamAvatarStack members={members} size={size} />;
+  return (
+    <TeamAvatarStack members={members} size={size} deferTextureUntilVisible />
+  );
 }
 
 // 单人与组合头像都在槽内保留绘图余量，角标以主体右上部为中心。
@@ -235,6 +279,7 @@ function EntityAvatar({
     <span className="relative inline-flex shrink-0">
       {item.kind === "waker" ? (
         <Avatar
+          deferTextureUntilVisible
           interactive={interactive}
           attention={attention}
           activity={
@@ -307,6 +352,13 @@ function entityLabel(item: NavigationEntity, fallback: string) {
     : item.team.channel?.name || fallback;
 }
 
+function entityRequestKinds({ attention }: NavigationEntity) {
+  return (
+    attention?.requestKinds ??
+    attention?.chats?.flatMap((chat) => chat.requestKinds ?? [])
+  );
+}
+
 function entityMark(item: NavigationEntity) {
   const state = entityActivityState(item);
   const attention = item.attention;
@@ -317,9 +369,7 @@ function entityMark(item: NavigationEntity) {
       0,
     ) ?? 0;
   return conversationAttentionMark({
-    requestKinds:
-      attention?.requestKinds ??
-      attention?.chats?.flatMap((chat) => chat.requestKinds ?? []),
+    requestKinds: entityRequestKinds(item),
     waiting: attention
       ? Boolean(attention.waitingWorkCount)
       : state === "waiting",
@@ -345,6 +395,7 @@ function EntityRow({
   item,
   onHoverEnd,
   onHoverStart,
+  onOpenRequest,
   onSelectPartner,
   onSelectTeam,
   onShowcaseWaker,
@@ -359,6 +410,7 @@ function EntityRow({
   item: NavigationEntity;
   onHoverEnd?: () => void;
   onHoverStart?: () => void;
+  onOpenRequest?: EntityNavigationProps["onOpenRequest"];
   onSelectPartner: (partnerId: string) => void;
   onSelectTeam: (channelId: string) => void;
   onShowcaseWaker?: (waker: Waker, origin: HTMLElement) => void;
@@ -377,7 +429,10 @@ function EntityRow({
     setNodeRef,
     transform,
     transition,
-  } = useSortable({ id: item.key, disabled: !canReorder });
+  } = useSortable({
+    id: item.key,
+    disabled: { draggable: !canReorder, droppable: !canReorder },
+  });
   const label = entityLabel(
     item,
     item.kind === "waker"
@@ -402,6 +457,10 @@ function EntityRow({
   const accessibleLabel = statusLabel ? `${label}，${statusLabel}` : label;
   const preview = item.attention?.mainConversationPreview;
   const previewText = preview?.text;
+  const request =
+    onOpenRequest && mark?.kind === "action"
+      ? item.attention?.requests?.find(({ kind }) => kind === mark.request)
+      : undefined;
 
   const handleRowClick = () => {
     if (item.kind === "waker") onSelectPartner(item.id);
@@ -441,7 +500,11 @@ function EntityRow({
             item={item}
             size="navigation"
             interactive={item.kind === "waker"}
-            onOpenAction={handleRowClick}
+            onOpenAction={
+              request && onOpenRequest
+                ? () => onOpenRequest(request, item.id)
+                : handleRowClick
+            }
             onDoubleInteract={
               item.kind === "waker"
                 ? (origin) => onShowcaseWaker?.(item.waker, origin)
@@ -536,7 +599,24 @@ function EntityRow({
   );
 }
 
-export function EntityNavigation({
+const ExpandedEntityRow = memo(function ExpandedEntityRow({
+  renderWakerRow,
+  renderTeamRow,
+  ...props
+}: Omit<ComponentProps<typeof EntityRow>, "collapsed" | "trailing"> &
+  Pick<EntityNavigationProps, "renderWakerRow" | "renderTeamRow">) {
+  const { item } = props;
+  const row = (trailing?: ReactNode) => (
+    <EntityRow {...props} collapsed={false} trailing={trailing} />
+  );
+  if (item.kind === "waker" && renderWakerRow) return renderWakerRow(item, row);
+  if (item.kind === "team" && renderTeamRow) return renderTeamRow(item, row);
+  return row();
+});
+
+const emptyWakerGroups: WakerNavigationGroup[] = [];
+
+export const EntityNavigation = memo(function EntityNavigation({
   canReorder = true,
   collapsed,
   embedded = false,
@@ -546,6 +626,7 @@ export function EntityNavigation({
   mode,
   onManageEntities,
   onModeChange,
+  onOpenRequest,
   onOpenSearch,
   onReorder,
   onRetryGroupImport,
@@ -555,7 +636,7 @@ export function EntityNavigation({
   selectedKey,
   showModeSwitcher = true,
   history,
-  wakerGroups = [],
+  wakerGroups = emptyWakerGroups,
   renderWakerRow,
   renderTeamRow,
 }: EntityNavigationProps) {
@@ -574,46 +655,86 @@ export function EntityNavigation({
   const indicatorRef = useRef<HTMLSpanElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase("zh-CN");
-  const visibleItems = normalizedSearchQuery
-    ? items.filter((item) => {
-        const searchable =
-          item.kind === "waker"
-            ? [item.waker.name, item.waker.roleName]
-            : [item.team.channel?.name];
-        return searchable.some((value) =>
-          value?.toLocaleLowerCase("zh-CN").includes(normalizedSearchQuery),
-        );
-      })
-    : items;
-  const groupNames = new Map(
-    wakerGroups.flatMap(({ name, wakerIds }) =>
-      wakerIds.map((id) => [id, name] as const),
-    ),
+  const visibleItems = useMemo(
+    () =>
+      normalizedSearchQuery
+        ? items.filter((item) => {
+            const searchable =
+              item.kind === "waker"
+                ? [item.waker.name, item.waker.roleName]
+                : [item.team.channel?.name];
+            return searchable.some((value) =>
+              value?.toLocaleLowerCase("zh-CN").includes(normalizedSearchQuery),
+            );
+          })
+        : items,
+    [items, normalizedSearchQuery],
+  );
+  const groupNames = useMemo(
+    () =>
+      new Map(
+        wakerGroups.flatMap(({ name, wakerIds }) =>
+          wakerIds.map((id) => [id, name] as const),
+        ),
+      ),
+    [wakerGroups],
   );
   const groupedNavigation =
     !collapsed && mode === "waker" && wakerGroups.length > 0;
-  const groups = (
-    mode === "waker" ? ["", ...wakerGroups.map(({ name }) => name)] : [""]
-  ).map((name) => ({
-    name,
-    items: visibleItems.filter(
-      (item) =>
-        (item.kind === "waker" ? (groupNames.get(item.id) ?? "") : "") === name,
-    ),
-  }));
-  const navigationItems = collapsed
-    ? items
-    : groups.flatMap((group) => group.items);
-  const activeItem = navigationItems.find((item) => item.key === activeKey);
-  const itemKeys = navigationItems.map((item) => item.key);
-  const groupAt = (index: number) => {
-    const item = navigationItems[index];
-    return item && (groupNames.get(item.id) ?? "");
-  };
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: (event, args) => {
+  const groupNeedsMe = embedded && !collapsed && mode === "waker";
+  const groups = useMemo(() => {
+    const names =
+      mode === "waker" ? ["", ...wakerGroups.map((group) => group.name)] : [""];
+    const needsMe: NavigationEntity[] = [];
+    const members = new Map<string, NavigationEntity[]>();
+    for (const item of visibleItems) {
+      const requestKinds = groupNeedsMe ? entityRequestKinds(item) : undefined;
+      if (
+        requestKinds?.includes("input") ||
+        requestKinds?.includes("approval")
+      ) {
+        needsMe.push(item);
+        continue;
+      }
+      const name = item.kind === "waker" ? (groupNames.get(item.id) ?? "") : "";
+      const list = members.get(name);
+      if (list) list.push(item);
+      else members.set(name, [item]);
+    }
+    return [
+      { name: "", items: needsMe, needsMe: true },
+      ...names.map((name) => ({
+        name,
+        items: members.get(name) ?? [],
+        needsMe: false,
+      })),
+    ];
+  }, [mode, wakerGroups, groupNames, visibleItems, groupNeedsMe]);
+  const navigationItems = useMemo(
+    () =>
+      collapsed
+        ? items
+        : groups.flatMap((group) => (group.needsMe ? [] : group.items)),
+    [collapsed, items, groups],
+  );
+  const activeItem = activeKey
+    ? navigationItems.find((item) => item.key === activeKey)
+    : undefined;
+  const itemKeys = useMemo(
+    () => navigationItems.map((item) => item.key),
+    [navigationItems],
+  );
+  const groupAt = useCallback(
+    (index: number) => {
+      const item = navigationItems[index];
+      return item && (groupNames.get(item.id) ?? "");
+    },
+    [groupNames, navigationItems],
+  );
+  // 保持 DndContext 的输入处理稳定，地址选中变化时不唤醒无关行。
+  const keyboardSensorOptions = useMemo<KeyboardSensorOptions>(
+    () => ({
+      coordinateGetter(event, args) {
         const side = event.code;
         const over = args.context.over;
         if (
@@ -636,6 +757,11 @@ export function EntityNavigation({
         return sortableKeyboardCoordinates(event, args);
       },
     }),
+    [groupAt, groupedNavigation, itemKeys],
+  );
+  const sensors = useSensors(
+    useSensor(PointerSensor, pointerSensorOptions),
+    useSensor(KeyboardSensor, keyboardSensorOptions),
   );
   const keyboardTargetItem = dropTarget?.keyboard
     ? navigationItems.find((item) => item.key === dropTarget.targetId)
@@ -643,22 +769,29 @@ export function EntityNavigation({
   const highlightedGroup = dropTarget
     ? groupAt(itemKeys.indexOf(dropTarget.targetId))
     : undefined;
-  const sortWithinGroups: SortingStrategy = (args) => {
-    const sourceGroup = groupAt(args.activeIndex);
-    if (
-      groupAt(args.overIndex) !== sourceGroup ||
-      groupAt(args.index) !== sourceGroup
-    ) {
-      return null;
-    }
-    return verticalListSortingStrategy(args);
-  };
+  const sortWithinGroups = useCallback<SortingStrategy>(
+    (args) => {
+      const sourceGroup = groupAt(args.activeIndex);
+      if (
+        groupAt(args.overIndex) !== sourceGroup ||
+        groupAt(args.index) !== sourceGroup
+      ) {
+        return null;
+      }
+      return verticalListSortingStrategy(args);
+    },
+    [groupAt],
+  );
   const entityName =
     mode === "waker"
-      ? t(embedded ? "partnerNavigation.bot" : "partnerNavigation.wakers")
+      ? t(
+          embedded
+            ? "partnerNavigation.partnerList"
+            : "partnerNavigation.wakers",
+        )
       : t(
           embedded
-            ? "partnerNavigation.filterChannels"
+            ? "partnerNavigation.filterTeams"
             : "partnerNavigation.teams",
         );
   const feedbackStatus =
@@ -999,7 +1132,7 @@ export function EntityNavigation({
               }
             >
               <nav
-                aria-label={t("partnerNavigation.bot")}
+                aria-label={t("partnerNavigation.partnerList")}
                 className={cn(
                   "group/partner-rail mt-1 flex w-full flex-col items-center",
                   "min-h-0 flex-1",
@@ -1138,8 +1271,8 @@ export function EntityNavigation({
                 <nav
                   aria-label={t(
                     embedded && mode === "team"
-                      ? "partnerNavigation.filterChannels"
-                      : "partnerNavigation.bot",
+                      ? "partnerNavigation.filterTeams"
+                      : "partnerNavigation.partnerList",
                   )}
                   className={cn(
                     "mt-1 min-h-0 min-w-0 flex-1 space-y-0.5",
@@ -1164,60 +1297,82 @@ export function EntityNavigation({
                   ) : null}
                   {groups.flatMap((group) => {
                     // Highlight across siblings so a moved row keeps its DOM identity.
-                    const showGroupHighlight = group.name === highlightedGroup;
-                    const rows = group.items.map((item, index) => {
-                      const row = (trailing?: ReactNode) => (
-                        <EntityRow
-                          key={item.key}
-                          canReorder={canReorder}
-                          collapsed={false}
-                          dropGroupEdge={
-                            showGroupHighlight
-                              ? index === group.items.length - 1
-                                ? "end"
-                                : "middle"
-                              : undefined
-                          }
-                          dropPlacement={
-                            dropTarget?.targetId === item.key
-                              ? dropTarget.placement
-                              : undefined
-                          }
-                          item={item}
-                          onSelectPartner={onSelectPartner}
-                          onSelectTeam={onSelectTeam}
-                          onShowcaseWaker={onShowcaseWaker}
-                          selected={item.key === selectedKey}
-                          trailing={trailing}
-                        />
-                      );
-                      if (item.kind === "waker" && renderWakerRow)
-                        return renderWakerRow(item, row);
-                      if (item.kind === "team" && renderTeamRow)
-                        return renderTeamRow(item, row);
-                      return row();
-                    });
-                    if (!rows.length || !groupedNavigation) return rows;
+                    const showGroupHighlight =
+                      !group.needsMe && group.name === highlightedGroup;
+                    const rows = group.items.map((item, index) => (
+                      <ExpandedEntityRow
+                        key={item.key}
+                        canReorder={canReorder && !group.needsMe}
+                        dropGroupEdge={
+                          showGroupHighlight
+                            ? index === group.items.length - 1
+                              ? "end"
+                              : "middle"
+                            : undefined
+                        }
+                        dropPlacement={
+                          dropTarget?.targetId === item.key
+                            ? dropTarget.placement
+                            : undefined
+                        }
+                        item={item}
+                        onOpenRequest={
+                          group.needsMe ? onOpenRequest : undefined
+                        }
+                        onSelectPartner={onSelectPartner}
+                        onSelectTeam={onSelectTeam}
+                        onShowcaseWaker={onShowcaseWaker}
+                        renderWakerRow={renderWakerRow}
+                        renderTeamRow={renderTeamRow}
+                        selected={item.key === selectedKey}
+                      />
+                    ));
+                    if (!rows.length || (!groupedNavigation && !group.needsMe))
+                      return rows;
                     return [
                       <h3
-                        key={`group:${group.name}`}
+                        key={group.needsMe ? "needs-me" : `group:${group.name}`}
+                        aria-label={
+                          group.needsMe
+                            ? t("partnerNavigation.needsMeHeading", {
+                                count: rows.length,
+                              })
+                            : undefined
+                        }
                         data-sidebar-work-motion-row={embedded || undefined}
                         data-drop-group={
                           showGroupHighlight ? "start" : undefined
                         }
                         className={cn(
                           "text-muted-foreground type-caption px-3 pt-2 pb-1",
+                          group.needsMe && "flex min-w-0 items-center gap-2",
                           showGroupHighlight &&
                             "relative before:-bottom-0.5 before:rounded-t-md before:border-t",
                           showGroupHighlight && dropGroupHighlight,
                         )}
                       >
                         <span className="block truncate">
-                          {group.name ||
-                            t("partnerNavigation.wakerActions.ungrouped")}
+                          {group.needsMe
+                            ? t("partnerNavigation.needsMe")
+                            : group.name ||
+                              t("partnerNavigation.wakerActions.ungrouped")}
                         </span>
+                        {group.needsMe ? (
+                          <CountBadge
+                            count={rows.length}
+                            max={rows.length}
+                            variant="warning"
+                            className="bg-warning text-warning-foreground"
+                          />
+                        ) : null}
                       </h3>,
                       ...rows,
+                      group.needsMe && navigationItems.length ? (
+                        <hr
+                          key="needs-me-divider"
+                          className="border-border mx-2 my-2"
+                        />
+                      ) : null,
                     ];
                   })}
                 </nav>
@@ -1240,7 +1395,7 @@ export function EntityNavigation({
       </aside>
     </TooltipProvider>
   );
-}
+});
 
 function EntityModeControl({
   mode,

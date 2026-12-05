@@ -192,6 +192,8 @@ type MainConversationInputReceipt struct {
 	Onboarding bool `json:"-"`
 	// HistoryRemoved 标记该请求已清理，仍用于阻止重复派发。
 	HistoryRemoved bool `json:"-"`
+	// AssistantDispatch 表示回执属于内部派工，正文由来源工作记录提供。
+	AssistantDispatch bool `json:"-"`
 }
 
 // Receipt 返回可公开的身份和当前交接结果。
@@ -209,5 +211,6 @@ func (q MainConversationInput) Receipt() MainConversationInputReceipt {
 		MemberWakerID:    q.MemberWakerID,
 		TransferredReply: q.EntryPoint == MainConversationTransferredReply, PrivateSource: q.PrivateSource, DefaultConversation: q.DefaultConversation, EntryPoint: q.EntryPoint,
 		Onboarding: q.Options.OnboardingLanguage != "", HistoryRemoved: q.HistoryRemoved,
+		AssistantDispatch: q.RoutedSource != nil && q.RoutedSource.DispatchOriginID != "",
 	}
 }

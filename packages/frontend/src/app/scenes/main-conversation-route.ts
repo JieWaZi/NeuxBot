@@ -1,5 +1,6 @@
 import {
   mainConversationAddress,
+  mainConversationDefaultView,
   mainConversationHref,
   teamConversationTabId,
 } from "@/shared/lib/main-conversation-navigation";
@@ -21,16 +22,26 @@ export function mainConversationOwner(
   return address && { kind: address.kind, id: address.id };
 }
 
-/** 主体维持同一页签与挂载身份，切到普通历史后仍保留主会话草稿。 */
+/** 默认会话按所属公开会话复用独立页签与挂载身份。 */
 export function mainConversationScene(
   location: RouteSceneLocation,
   label: string,
   independentLabel = label,
+  defaultLabel = label,
 ): Omit<AppSceneTab, "lastUsed"> | undefined {
   const address = mainConversationAddress(location.pathname);
   if (!address) return;
   const { conversationId, ...owner } = address;
   const tab = mainConversationTab(owner, label, location);
+  if (
+    mainConversationDefaultView(
+      owner.kind,
+      new URLSearchParams(location.search),
+    )
+  ) {
+    const id = `default:${conversationId ? teamConversationTabId(conversationId) : tab.id}`;
+    return { ...tab, id, mountKey: id, label: defaultLabel };
+  }
   if (!conversationId) return tab;
   const id = teamConversationTabId(conversationId);
   return { ...tab, id, mountKey: id, label: independentLabel };

@@ -5,7 +5,7 @@ import {
 } from "@/shared/api/knowledge/knowledge-adapter-types";
 import { KnowledgeLibrarySettings } from "./knowledge-library-settings";
 import { CreateLibrary } from "./knowledge-library-dialogs";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { KnowledgeWikiCommands } from "./knowledge-wiki-command";
@@ -90,6 +90,8 @@ const KnowledgeMaintenanceScheduleDialog = lazy(() =>
   })),
 );
 
+const noSources: Source[] = [];
+
 function reading(query: {
   isPending: boolean;
   isFetching: boolean;
@@ -169,15 +171,22 @@ export function KnowledgePage() {
       },
       location,
     });
-  const library = libraryQuery.data
-    ? {
-        ...toLibrary(libraryQuery.data),
-        sources: (sources.data?.items ?? []).map((source) =>
-          toSource(source, ref.backend),
-        ),
-        sourceTotal: sources.data?.total,
-      }
-    : undefined;
+  const libraryData = libraryQuery.data;
+  const sourceItems = sources.data?.items;
+  const sourceTotal = sources.data?.total;
+  const library = useMemo(
+    () =>
+      libraryData
+        ? {
+            ...toLibrary(libraryData),
+            sources:
+              sourceItems?.map((source) => toSource(source, ref.backend)) ??
+              noSources,
+            sourceTotal,
+          }
+        : undefined,
+    [libraryData, sourceItems, ref.backend, sourceTotal],
+  );
   const busy = Boolean(
     activeJob && isKnowledgeJobBusy(activeJob.state ?? "unknown"),
   );
@@ -187,10 +196,9 @@ export function KnowledgePage() {
   }>();
   const selectedSource =
     openedSource?.scope === identity ? openedSource.source : undefined;
-  const rows = library?.sources ?? [];
+  const rows = library?.sources ?? noSources;
   const currentSource =
     rows.find((entry) => entry.id === selectedSource?.id) ?? selectedSource;
-  const batch = rows.filter(isOrganizableSource).map((source) => source.id);
   const writes = useKnowledgeWrites(ref);
   const [modal, setModal] = useState<{
     kind:
@@ -365,7 +373,11 @@ export function KnowledgePage() {
   function openOrganize() {
     if (!organizeIntents.has(identity))
       organizeIntents.set(identity, createKnowledgeOrganizeIntent());
-    setModal({ kind: "organize", scope: identity, batch: [...batch] });
+    setModal({
+      kind: "organize",
+      scope: identity,
+      batch: rows.filter(isOrganizableSource).map((source) => source.id),
+    });
   }
   function changeView(view: "raw" | "wiki" | "graph", tab?: string) {
     const query = new URLSearchParams(params);

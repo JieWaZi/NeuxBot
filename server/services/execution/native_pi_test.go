@@ -133,6 +133,46 @@ func TestNativeProductPiContinueCancelAndRecover(t *testing.T) {
 	assertNativePiProductWire(t, fixture.trace, firstResult.Session.SessionID)
 }
 
+func TestNativeProductPiCompactsClosedTeamMemberSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	fixture := newNativeProductFixture(t, ctx, constants.RuntimeIDPi, "TestNativeExecutionPiChild", constants.PermissionLevelDefault)
+	core, _, store, closeRuntime := fixture.open()
+	defer func() { closeRuntime() }()
+	const teamID = "team-compaction-fixture"
+	work, err := core.Start(ctx, WorkIntent{
+		Chat:  ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker", TeamID: teamID, HiddenFromWakerHistory: true}},
+		Input: WorkInput{Actor: "user", Content: piFirstQuestion},
+		Options: WorkOptions{EntryPoint: MainConversationEntryPoint, RuntimeID: constants.RuntimeIDPi, Model: "test/fixture-model",
+			PermissionLevel: constants.PermissionLevelDefault, SessionPolicy: constants.RuntimeSessionPolicyContinue},
+		Admission: constants.ExecutionAdmissionCommitBeforeDispatch, ClientRequestID: "team-pi-compaction",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitNativeProductStatus(t, ctx, store, work, constants.ExecutionStatusCompleted)
+	if err := core.CancelExecutionAndWait(ctx, work.Chat.ID, work.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.ReadBinding(ctx, work.Chat.ID)
+	if err != nil || binding == nil {
+		t.Fatalf("missing binding before compaction: %v", err)
+	}
+	closeRuntime()
+	core, _, store, closeRuntime = fixture.open()
+	if err := core.(ContextCompactor).CompactChatContext(ctx, work.Chat.ID, teamID); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.ReadBinding(ctx, work.Chat.ID)
+	if err != nil || current == nil || current.Session != binding.Session || current.Handoff != nil {
+		t.Fatalf("native Pi compaction changed the team member binding: %+v, %v", current, err)
+	}
+	wire, err := os.ReadFile(fixture.trace)
+	if err != nil || !strings.Contains(string(wire), `"type":"compact"`) || strings.Count(string(wire), `"type":"prompt"`) != 1 {
+		t.Fatalf("native Pi compaction trace = %s, %v", wire, err)
+	}
+}
+
 func assertNativePiProductWire(t *testing.T, trace, sessionID string) {
 	t.Helper()
 	data, err := os.ReadFile(trace)
@@ -286,6 +326,8 @@ func TestNativeExecutionPiChild(t *testing.T) {
 			ack(model)
 		case "get_session_stats":
 			ack(map[string]any{"tokens": map[string]any{"input": 9999, "output": 9999}, "contextUsage": map[string]any{"tokens": 20, "contextWindow": 200}})
+		case "compact":
+			ack(nil)
 		case "prompt":
 			text, _ := request["message"].(string)
 			text = nativeFixtureBusinessText(text)

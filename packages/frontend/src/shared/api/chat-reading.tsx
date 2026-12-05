@@ -16,7 +16,6 @@ import {
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { observeContentPresentation } from "@/shared/lib/content-presentation";
-import { isElementVisible } from "@/shared/lib/element-visibility";
 import { ApiError } from "./errors";
 import {
   conversationReadingOptions,
@@ -512,7 +511,8 @@ export function usePresentedChatBoundary({
           );
           const messageId =
             element.dataset.chatReadingMessageId ?? row?.dataset.messageId;
-          if (!messageId || !isElementVisible(element)) continue;
+          // 本批节点刚经过呈现观察器的可见和裁剪检查。
+          if (!messageId) continue;
           const sequence = Number(row?.dataset.chatReadableSequence);
           if (
             Number.isSafeInteger(sequence) &&

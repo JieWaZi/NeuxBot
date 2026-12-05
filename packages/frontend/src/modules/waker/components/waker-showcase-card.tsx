@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type PointerEvent,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, type PointerEvent } from "react";
 import { AudioLines, FileText, Plus } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { CardFooter } from "@/shared/ui/card";
@@ -96,7 +90,6 @@ export function WakerShowcaseCard({
         ? "working"
         : "ready";
   const cardRef = useRef<HTMLElement>(null);
-  const [reveal] = useState(() => phase === "opening");
   const motion = useWakerShowcaseMotion(
     cardRef,
     phase === "closing" || phase === "closed",
@@ -115,14 +108,13 @@ export function WakerShowcaseCard({
   }, [origin]);
 
   const move = (event: PointerEvent<HTMLElement>) => {
-    const node = cardRef.current;
-    if (!node || phase !== "open") return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const updateMotion = motion.current;
+    if (!updateMotion || phase !== "open") return;
     if (
       event.target instanceof Element &&
       event.target.closest(".bot-holo-card__figure")
     ) {
-      motion.current?.();
+      updateMotion();
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();
@@ -131,7 +123,7 @@ export function WakerShowcaseCard({
       x: clamp(round((100 / rect.width) * (event.clientX - rect.left))),
       y: clamp(round((100 / rect.height) * (event.clientY - rect.top))),
     };
-    motion.current?.({
+    updateMotion({
       rotateX: round(-(percent.x - 50) / 3.5),
       rotateY: round((percent.y - 50) / 3.5),
     });
@@ -146,7 +138,6 @@ export function WakerShowcaseCard({
       ref={cardRef}
       className="bot-holo-card"
       data-phase={phase}
-      data-reveal={reveal}
       onAnimationEnd={(event) => {
         if (
           event.target instanceof HTMLElement &&
@@ -196,6 +187,7 @@ export function WakerShowcaseCard({
                       <CompanionAvatar
                         activity={activity}
                         avatar={resolvedAvatar}
+                        previewTextureWhileLoading
                       />
                     </button>
                   </div>

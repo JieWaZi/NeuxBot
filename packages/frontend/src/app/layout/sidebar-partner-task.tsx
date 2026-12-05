@@ -1,19 +1,26 @@
-import { useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { ChatHistoryNavigationRow, ChatForkMenuItem } from "@/modules/chat";
+import { TeamAvatarStack } from "@/modules/team";
+import type { Waker } from "@/modules/waker";
 import { waitingConversations, workAttentionHref } from "@/modules/work-board";
 import type { ChatAttention } from "@/modules/workspaceattention";
-import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsChat as Chat } from "@/shared/api/generated/types.gen";
+import type {
+  GithubComJieWaZiNeuxBotServerApisChannelsChannelDetail as ChannelDetail,
+  GithubComJieWaZiNeuxBotServerRepositoriesModelsChat as Chat,
+} from "@/shared/api/generated/types.gen";
 import {
   captureChatOpenIntent,
   captureMainConversationOpenIntent,
 } from "@/shared/api/chat-reading";
 import { chatHref } from "@/shared/lib/chat-navigation";
+import { StaticAvatar } from "@/shared/ui/avatar";
 import {
   conversationSubject,
   mainConversationHref,
 } from "@/shared/lib/main-conversation-navigation";
-import { useChatPanelNavigation } from "./use-chat-panel-navigation";
+import type { useChatPanelNavigation } from "./use-chat-panel-navigation";
 
 function waitingInteraction(value: unknown) {
   if (!value || typeof value !== "object") return false;
@@ -29,22 +36,30 @@ type SidebarPartnerTaskProps = {
   chat: Chat;
   activityAt?: number;
   ownerId: string;
-  onAction: (mode: "delete" | "rename") => void;
-  onPrefetch: (chatId: string) => void;
+  waker?: Waker;
+  team?: ChannelDetail;
+  anchorPrefix: string;
+  openChatLink: ReturnType<typeof useChatPanelNavigation>["openChatLink"];
+  queryClient: QueryClient;
+  onAction: (chat: Chat, ownerId: string, mode: "delete" | "rename") => void;
+  onPrefetch: (chat: Chat) => void;
 };
 
-export function SidebarPartnerTask({
+export const SidebarPartnerTask = memo(function SidebarPartnerTask({
   active,
   attention,
   chat,
   activityAt,
   ownerId,
+  waker,
+  team,
+  anchorPrefix,
+  openChatLink,
+  queryClient,
   onAction,
   onPrefetch,
 }: SidebarPartnerTaskProps) {
   const { t } = useTranslation("common");
-  const { openChatLink } = useChatPanelNavigation();
-  const queryClient = useQueryClient();
   const chatId = chat.id ?? "";
   const questions = attention?.requests?.filter(({ kind }) => kind === "input");
   const pending = waitingConversations(
@@ -72,12 +87,20 @@ export function SidebarPartnerTask({
       : attention?.lastStatus === "failed"
         ? "failed"
         : "idle";
+  const ownerName = waker?.name ?? team?.channel?.name;
+  const avatar = waker ? (
+    <StaticAvatar name={ownerName || ownerId} size="sm" src={waker.avatar} />
+  ) : team?.members?.some(({ waker }) => waker?.id) ? (
+    <TeamAvatarStack members={team.members} size="sm" animated={false} />
+  ) : undefined;
   return (
     <ChatHistoryNavigationRow
       variant="task"
       active={active}
       title={chat.title || t("partnerNavigation.untitledChat")}
       timestamp={activityAt}
+      avatar={avatar}
+      description={ownerName}
       runtimeId={chat.lastRuntimeId}
       modelId={chat.lastModel}
       protection={
@@ -92,7 +115,7 @@ export function SidebarPartnerTask({
       status={status}
       requestKinds={requestKinds}
       unreadCount={attention?.unreadMessageCount}
-      href={href}
+      resolvedHref={`${anchorPrefix}${href.slice(1)}`}
       onOpen={(event) => {
         openChatLink(event, href, () =>
           pending
@@ -105,8 +128,8 @@ export function SidebarPartnerTask({
               : captureChatOpenIntent(queryClient, chatId),
         );
       }}
-      onPrefetch={() => onPrefetch(chatId)}
-      onAction={onAction}
+      onPrefetch={() => onPrefetch(chat)}
+      onAction={(mode) => onAction(chat, ownerId, mode)}
       extraMenu={
         address
           ? undefined
@@ -121,4 +144,4 @@ export function SidebarPartnerTask({
       }
     />
   );
-}
+});

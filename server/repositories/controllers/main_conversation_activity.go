@@ -33,8 +33,8 @@ func (c *MainConversationController) ActiveWork(ctx context.Context, conversatio
 			"MAX(role = ? AND default_conversation = 1) AS default_conversation, "+
 			"COALESCE(MAX(CASE WHEN role = ? AND admission_pending = 0 AND removed_at = 0 AND id = source_execution_id THEN id END), "+
 			"MAX(CASE WHEN role = ? AND admission_pending = 0 AND removed_at = 0 THEN id ELSE '' END)) AS input_message_id, "+
-			"MAX(role = ? AND admission_pending = 0 AND removed_at = 0) AS has_public_reply",
-			constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleAssistant).
+			"MAX("+mainReadablePublication+" AND admission_pending = 0) AS has_public_reply",
+			constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleUser).
 		Where("conversation_id = ? AND source_execution_id IN (SELECT value FROM json_each(?))", conversationID, string(encoded)).
 		Group("source_chat_id, source_execution_id").Find(&public).Error; err != nil {
 		return nil, databaseError("active_main_work_publications", conversationID, err)
@@ -49,6 +49,28 @@ func (c *MainConversationController) ActiveWork(ctx context.Context, conversatio
 		return nil, err
 	}
 	return active, nil
+}
+
+// WaitingMainReplyInputs 读取正在等待直属回件的根工单输入，供时间线延续等待提示。
+func (c *MainConversationController) WaitingMainReplyInputs(ctx context.Context, conversationID string, defaultConversation bool) ([]string, error) {
+	db := controllerDB(ctx, c.db)
+	parents := db.Model(&models.WorkTicket{}).Select("current_execution_id").
+		Where("origin_kind = ? AND origin_id = ? AND parent_ticket_id = '' AND awaiting_delegation_returns = 1",
+			constants.WorkTicketOriginMain, conversationID).
+		Where("status IN ?", []constants.WorkTicketStatus{constants.WorkTicketStatusActive, constants.WorkTicketStatusWaiting})
+	var ids []string
+	anchors := db.Model(&models.MainConversationMessage{}).Select("id").
+		Where("id = "+activitySourceMessage).
+		Where("conversation_id = ? AND default_conversation = ? AND removed_at = 0 AND admission_pending = 0", conversationID, defaultConversation).
+		Where("role = ? OR ("+models.MainConversationDispatchAssignmentPredicate+")", constants.MessageRoleUser)
+	if err := db.Model(&models.WorkTicketInput{}).
+		Where("execution_id IN (?) AND origin_kind = ? AND origin_id = ? AND confirmed_at IS NOT NULL",
+			parents, constants.WorkTicketOriginMain, conversationID).
+		Where("EXISTS (?)", anchors).
+		Distinct().Pluck(activitySourceMessage, &ids).Error; err != nil {
+		return nil, databaseError("read_main_reply_wait_inputs", conversationID, err)
+	}
+	return ids, nil
 }
 
 func applyMainWorkInputAnchors(db *gorm.DB, conversationID string, active []models.MainConversationActivity) error {

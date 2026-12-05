@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -114,6 +118,40 @@ function changed(runtimeId = "codex") {
   };
   for (const observer of observers) observer.onEvent(frame);
 }
+
+it("版本行复用详情的安装快照，仍能通过安装事件更新", async () => {
+  const options = runtimeInstallationOptions("codex");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  clients.push(client);
+  function Runtime() {
+    const snapshot = useQuery(options);
+    return (
+      <RuntimeInstallationControls
+        runtimeId="codex"
+        installed={Boolean(snapshot.data?.installed)}
+        snapshot={snapshot}
+      />
+    );
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <Runtime />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole("button", { name: "安装" })).toBeVisible();
+  expect(client.getQueryCache().find(options)?.getObserversCount()).toBe(1);
+  current.snapshot = {
+    ...current.snapshot,
+    state: "installing",
+    phase: "downloading",
+    revision: 1,
+    cancelable: true,
+  };
+  act(() => changed());
+  expect(await screen.findByRole("button", { name: "取消安装" })).toBeVisible();
+});
 
 it("首次读取显示等待；点击安装发送真实生成mutation并读取后台进度", async () => {
   let resolveRead: ((value: { data: Snapshot }) => void) | undefined;

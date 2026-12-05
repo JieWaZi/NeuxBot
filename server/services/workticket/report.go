@@ -163,7 +163,7 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 			if errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
 				return nil
 			}
-			if err != nil || !canPublishNativeFinal(ticket.Status) {
+			if err != nil || !canPublishNativeFinal(ticket.Status) || ticket.AwaitingDelegationReturns && !input.ConsumesDelegationReturns {
 				// 声明等待或受阻的显式回件保留为本轮结论。
 				return err
 			}
@@ -259,7 +259,7 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 			}
 		}
 		if ticket.ParentTicketID != "" {
-			// 报告本身就是直接父单的持久收件凭据，不调用公开会话发布端口。
+			// 子单报告仅投递直属父单，公开答复由原会话的发言者交付。
 			publication := report
 			publication.MessageID = report.ID
 			receipt, err = s.applyReport(tx, ticket, binding, publication)
@@ -306,7 +306,6 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 	return receipt, err
 }
 
-// ordinaryConclusionTarget 只用于已经接纳并持久保存的普通会话结论。
 func (s *Service) ordinaryConclusionTarget(ctx context.Context, input models.WorkTicketInput) (models.WorkTicket, error) {
 	ticket, err := s.store.Ticket(ctx, input.TicketID)
 	if err != nil {

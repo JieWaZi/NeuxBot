@@ -168,6 +168,7 @@ export async function initializeApi(): Promise<CoreConnection> {
         (/^\/api\/v1\/(?:chats|automatic-tasks|wakers|channels)\/[^/]+(?:\/|$)/.test(
           path,
         ) ||
+          /^\/api\/v1\/projects\/[^/]+$/.test(path) ||
           /^\/api\/v1\/workflows\/(?!sdk(?:\/|$)|chat-results(?:\/|$))[^/]+(?:\/|$)/.test(
             path,
           ));

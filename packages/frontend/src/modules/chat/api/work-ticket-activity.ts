@@ -1,4 +1,9 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import {
+  useQueries,
+  useQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import { useMemo } from "react";
 import { listWorkTicketActivityOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import type {
   GetMainConversationResponse,
@@ -9,6 +14,12 @@ import { useQueryEvents } from "@/shared/api/use-query-events";
 import type { ConversationSubject } from "./main-conversation";
 
 export type WorkTicketActivity = ListWorkTicketActivityResponse[number];
+
+function collectActivity(
+  results: UseQueryResult<ListWorkTicketActivityResponse, unknown>[],
+) {
+  return results.map(({ data }) => data);
+}
 
 /** 发起方与收件方按各自获授权的主会话读取同一工单事实，不在视图层推断执行状态。 */
 export function useWorkTicketActivity(
@@ -41,48 +52,60 @@ export function useMainConversationDelegations(
   pages: readonly GetMainConversationResponse[],
   active: boolean,
 ) {
-  const queries = pages.flatMap(({ messages }) => {
-    const ids = (messages ?? []).flatMap((row) =>
-      row.role === "user" && row.id ? [row.id] : [],
-    );
-    if (!ids.length) return [];
-    return [
-      listWorkTicketActivityOptions(
-        withLocalErrorSurface({
-          query: { ...subject, rootMessageId: [...new Set(ids)].sort() },
-        }),
-      ),
-    ];
-  });
+  const { queries, queryKeys } = useMemo(() => {
+    const queries = pages.flatMap(({ messages }) => {
+      const ids = (messages ?? []).flatMap((row) =>
+        row.role === "user" && row.id ? [row.id] : [],
+      );
+      if (!ids.length) return [];
+      return [
+        {
+          ...listWorkTicketActivityOptions(
+            withLocalErrorSurface({
+              query: { ...subject, rootMessageId: [...new Set(ids)].sort() },
+            }),
+          ),
+          enabled: active,
+        },
+      ];
+    });
+    return { queries, queryKeys: queries.map(({ queryKey }) => queryKey) };
+  }, [active, pages, subject]);
   const results = useQueries({
-    queries: queries.map((options) => ({ ...options, enabled: active })),
+    queries,
+    combine: collectActivity,
   });
   useQueryEvents({
     topic: "main-conversations",
     resource: { kind: subject.subjectType, id: subject.subjectId },
     eventTypes: ["main-conversations.changed"],
-    queryKeys: queries.map(({ queryKey }) => queryKey),
+    queryKeys,
     active,
     enabled: queries.length > 0,
   });
 
-  const byMessage = new Map<string, WorkTicketActivity[]>();
-  const seen = new Set<string>();
-  for (const result of results) {
-    for (const row of result.data ?? []) {
-      if (
-        row.received ||
-        !row.parentTicketId ||
-        !row.sourceMessageId ||
-        !row.ticketId ||
-        seen.has(row.ticketId)
-      )
-        continue;
-      seen.add(row.ticketId);
-      const current = byMessage.get(row.sourceMessageId);
-      if (current) current.push(row);
-      else byMessage.set(row.sourceMessageId, [row]);
+  const sender =
+    subject.subjectType === "waker" ? subject.subjectId : undefined;
+  return useMemo(() => {
+    const byMessage = new Map<string, WorkTicketActivity[]>();
+    const seen = new Set<string>();
+    for (const result of results) {
+      for (const row of result ?? []) {
+        if (
+          row.received ||
+          !row.parentTicketId ||
+          !row.sourceMessageId ||
+          !row.ticketId ||
+          (sender && row.senderWakerId && row.senderWakerId !== sender) ||
+          seen.has(row.ticketId)
+        )
+          continue;
+        seen.add(row.ticketId);
+        const current = byMessage.get(row.sourceMessageId);
+        if (current) current.push(row);
+        else byMessage.set(row.sourceMessageId, [row]);
+      }
     }
-  }
-  return byMessage;
+    return byMessage;
+  }, [results, sender]);
 }

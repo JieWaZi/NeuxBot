@@ -203,6 +203,7 @@ export function KnowledgeRemoteOrganize(props: KnowledgeOrganizeDialogProps) {
                 (needsProfile && !selectedProfile) ||
                 !selected.length))
           }
+          loading={start.isPending}
           onClick={() => start.mutate()}
         >
           {t("start")}

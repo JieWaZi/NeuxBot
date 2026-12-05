@@ -140,6 +140,7 @@ export function KnowledgeWikiFolderDialog({
               type="submit"
               variant={deleting ? "danger" : "primary"}
               disabled={pending || (!deleting && !name.trim())}
+              loading={pending}
             >
               {t(deleting ? "deleteConfirm" : "save")}
             </Button>

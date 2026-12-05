@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { listWakersOptions } from "@/modules/waker";
 import { readChatLastWakerId } from "@/shared/lib/chat-navigation";
 import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 import { Button } from "@/shared/ui/button";
+import { ResourceUnavailable } from "@/shared/ui/resource-unavailable";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { readPartnerNavigationPreferences } from "../layout/partner-navigation-preferences";
-import { WelcomeScene } from "./welcome-scene";
 
 /** 伙伴工作台的默认入口只解析主体。带 draftId 或 Chat ID 的显式地址由普通聊天负责。 */
 export function MainConversationEntry({ current }: { current: boolean }) {
@@ -16,9 +16,11 @@ export function MainConversationEntry({ current }: { current: boolean }) {
   const [params] = useSearchParams();
   const requested = params.get("wakerId")?.trim();
   const { t } = useTranslation(["chat", "common"]);
+  const needsPartners = current && active && !requested;
   const partners = useQuery({
     ...listWakersOptions({ query: { pageNum: 1, pageSize: 100 } }),
-    enabled: current && active && !requested,
+    enabled: needsPartners,
+    subscribed: needsPartners,
   });
   if (!current || !active) return null;
   const list = partners.data?.resources ?? [];
@@ -63,5 +65,18 @@ export function MainConversationEntry({ current }: { current: boolean }) {
         <Skeleton className="h-6 w-32" />
       </div>
     );
-  return <WelcomeScene />;
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <ResourceUnavailable
+        title={t("common:partnerNavigation.noPartner")}
+        action={
+          <Button asChild variant="secondary">
+            <Link to="/wakers/new">
+              {t("common:partnerNavigation.createWaker")}
+            </Link>
+          </Button>
+        }
+      />
+    </div>
+  );
 }

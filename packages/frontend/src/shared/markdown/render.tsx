@@ -3,6 +3,8 @@
 /** 直接渲染 mdast；上层只注入链接、图片、表格和代码的现有产品入口。 */
 import {
   Fragment,
+  lazy,
+  Suspense,
   createElement,
   type ComponentType,
   type ComponentPropsWithoutRef,
@@ -12,9 +14,27 @@ import {
 import type * as Md from "mdast";
 import type {} from "mdast-util-math";
 import { normalizeUri } from "micromark-util-sanitize-uri";
+import { logger } from "@/shared/diagnostics/logger";
 import { CodeBlock } from "./CodeBlock";
-import { renderTexToReact } from "./katex";
 import type { PositionedBlock } from "./incremental";
+
+function MathSource({ value }: { value: string }) {
+  return <>{value}</>;
+}
+const TypesetMath = lazy(() =>
+  import("./katex").catch((error: unknown) => {
+    logger.warn("markdown math renderer unavailable", { error });
+    return { default: MathSource };
+  }),
+);
+
+function renderMath(key: Key, value: string, displayMode: boolean) {
+  return (
+    <Suspense key={key} fallback={value}>
+      <TypesetMath value={value} displayMode={displayMode} />
+    </Suspense>
+  );
+}
 
 export interface MarkdownCodeLabels {
   copyLabel: string;
@@ -257,13 +277,8 @@ function renderNode(
     case "code":
       return renderCode(node, key, context);
     case "math":
-      return (
-        <Fragment key={key}>{renderTexToReact(node.value, true)}</Fragment>
-      );
     case "inlineMath":
-      return (
-        <Fragment key={key}>{renderTexToReact(node.value, false)}</Fragment>
-      );
+      return renderMath(key, node.value, node.type === "math");
     case "list":
       return renderList(node, key, context);
     case "listItem":
@@ -307,9 +322,7 @@ function renderCode(
 ): ReactNode {
   const lang = node.lang?.match(/^[\w-]+/)?.[0];
   if (!context.streaming && lang === "math")
-    return (
-      <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>
-    );
+    return renderMath(key, `${node.value}\n`, true);
   const CustomCode = context.components.code;
   return CustomCode ? (
     <CustomCode

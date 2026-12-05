@@ -9,6 +9,7 @@ import "@/shared/i18n";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { client } from "@/shared/api/generated/client.gen";
+import { integrationServiceOptions } from "@/shared/api/integration-service";
 const origin = "http://integrations-navigation.test";
 const server = setupServer(
   http.get(`${origin}/api/v1/integrations/service`, () =>
@@ -48,12 +49,16 @@ function Harness() {
 }
 it("集成总览同时展示三块，服务二级、面包屑及浏览器后退同步", async () => {
   const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 10_000 } },
+  });
+  const serviceObservers = () =>
+    queryClient
+      .getQueryCache()
+      .find({ queryKey: integrationServiceOptions().queryKey })
+      ?.getObserversCount();
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/settings/integrations?keep=value"]}>
         <Harness />
       </MemoryRouter>
@@ -63,6 +68,7 @@ it("集成总览同时展示三块，服务二级、面包屑及浏览器后退�
     screen.getByRole("navigation", { name: "设置 Scene" }),
   ).toHaveTextContent("集成");
   expect(await screen.findByText("IM 平台内容")).toBeVisible();
+  expect(serviceObservers()).toBe(1);
   for (const title of ["IM", "API", "MCP"])
     expect(screen.getByRole("heading", { name: title })).toBeVisible();
   expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
@@ -79,6 +85,7 @@ it("集成总览同时展示三块，服务二级、面包屑及浏览器后退�
     { name: "编辑连接配置" },
     { timeout: 10000 },
   );
+  expect(serviceObservers()).toBe(1);
   expect(screen.getAllByText("已停用")).toHaveLength(1);
   expect(
     screen.getByRole("navigation", { name: "设置 Scene" }),
@@ -98,6 +105,8 @@ it("集成总览同时展示三块，服务二级、面包屑及浏览器后退�
   expect(
     await screen.findByRole("heading", { name: "MCP 服务" }),
   ).toBeVisible();
+  await screen.findByRole("switch", undefined, { timeout: 10000 });
+  expect(serviceObservers()).toBe(1);
   expect(
     screen.queryByRole("button", { name: "返回集成" }),
   ).toBeInTheDocument();

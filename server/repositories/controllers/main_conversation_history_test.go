@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -38,6 +39,55 @@ func TestIndependentTeamTaskKeepsItsInitialWorkspaceProject(t *testing.T) {
 	if err != nil || len(tasks) != 1 || tasks[0].ProjectID != "shared" ||
 		tasks[0].ProjectName != "Website" || tasks[0].UpdatedAt != 2 {
 		t.Fatalf("project or activity missing from team task projection: %+v %v", tasks, err)
+	}
+}
+
+func TestIndependentTeamTasksReuseTheFirstAcceptedLocalDirectory(t *testing.T) {
+	db := newTestDB(t)
+	for _, id := range []string{"local", "default", "project"} {
+		conversation := models.MainConversation{
+			ID: id, SubjectType: "team", SubjectID: "team", ScopeID: id, UpdatedAt: 1,
+		}
+		if id == "project" {
+			conversation.ProjectID = "registered-project"
+		}
+		if err := db.Create(&conversation).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, chat := range []models.Chat{
+		{ID: "first", WorkspaceDirectory: "/managed/space", ProjectName: "repo", AdditionalWorkingDirectories: []string{"/real/repo", "/extra"}},
+		{ID: "second", WorkspaceDirectory: "/managed/space", AdditionalWorkingDirectories: []string{"/real/other"}},
+		{ID: "managed", WorkspaceDirectory: "/managed/space", AdditionalWorkingDirectories: []string{"/managed/space"}},
+	} {
+		if err := db.Create(&chat).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, message := range []models.MainConversationMessage{
+		{ID: "pending", ConversationID: "local", Sequence: 1, Role: "user", RequestedDirectory: "/other", SourceChatID: "second", AdmissionPending: true},
+		{ID: "first-scope", ConversationID: "local", Sequence: 2, Role: "user", RequestedDirectory: "/alias/repo", SourceChatID: "first"},
+		{ID: "second-scope", ConversationID: "local", Sequence: 3, Role: "user", RequestedDirectory: "/other", SourceChatID: "second"},
+		{ID: "default-scope", ConversationID: "default", Sequence: 1, Role: "user", SourceChatID: "managed"},
+		{ID: "project-scope", ConversationID: "project", Sequence: 1, Role: "user", RequestedDirectory: "/alias/repo", SourceChatID: "first"},
+	} {
+		if err := db.Create(&message).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks, err := listTeamConversations(db, "team", 0, "", 10, nil)
+	if err != nil || len(tasks) != 3 {
+		t.Fatalf("team task listing = %+v, %v", tasks, err)
+	}
+	byID := make(map[string]models.Chat, len(tasks))
+	for _, task := range tasks {
+		byID[task.ID] = task
+	}
+	if local := byID["local"]; local.ProjectID != "" || local.ProjectName != "repo" || !slices.Equal(local.AdditionalWorkingDirectories, []string{"/real/repo"}) {
+		t.Fatalf("local grouping scope = %+v", local)
+	}
+	if len(byID["default"].AdditionalWorkingDirectories) != 0 || len(byID["project"].AdditionalWorkingDirectories) != 0 {
+		t.Fatalf("directory grouping overrode a default or registered workspace: %+v", tasks)
 	}
 }
 

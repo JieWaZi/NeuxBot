@@ -96,7 +96,7 @@ export function KnowledgeWikiDelete({
           </Button>
           <Button
             variant="danger"
-            disabled={pending}
+            loading={pending}
             onClick={() => {
               void remove();
             }}

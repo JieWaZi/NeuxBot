@@ -13,8 +13,11 @@ function measureHighlight(track: HTMLDivElement) {
   if (!highlight) return;
   const width = selected?.offsetWidth ?? 0;
   if (selected && width) {
-    highlight.style.translate = `${selected.offsetLeft}px`;
-    highlight.style.width = `${width}px`;
+    const translate = `${selected.offsetLeft}px`;
+    const size = `${width}px`;
+    if (highlight.style.translate !== translate)
+      highlight.style.translate = translate;
+    if (highlight.style.width !== size) highlight.style.width = size;
   }
   track.toggleAttribute("data-tab-highlight-ready", width > 0);
 }
@@ -34,13 +37,18 @@ function measureTabs(track: HTMLDivElement) {
 export function useSceneTabMotion(enabled = true) {
   const visible = useContext(ContentVisibility) && enabled;
   const trackRef = useRef<HTMLDivElement>(null);
-  const previous = useRef(new Map<HTMLElement, number>());
-  const running = useRef(new Map<HTMLElement, Animation>());
-
   useLayoutEffect(() => {
     const track = trackRef.current;
     if (!track || !visible) return;
-    const animations = running.current;
+    const list = track.querySelector("[role=tablist]");
+    if (!list) return;
+    let previous = new Map<HTMLElement, number>();
+    const animations = new Map<HTMLElement, Animation>();
+    let frame: number | undefined;
+    const cancelFrame = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
     const preference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     const updateMotion = () => {
       const paused = document.hidden || Boolean(preference?.matches);
@@ -50,72 +58,108 @@ export function useSceneTabMotion(enabled = true) {
         animations.clear();
       }
     };
+    const measure = () => {
+      cancelFrame();
+      if (document.hidden || track.closest("[hidden], [inert]")) return;
+      const before = previous;
+      const after = measureTabs(track);
+      previous = after;
+      measureHighlight(track);
+      if (track.hasAttribute("data-tab-motion-paused")) return;
+      if (![...before.keys()].some((item) => !after.has(item))) return;
+      const { duration, ease } = readLayoutMotionTokens("--duration-standard");
+      if (duration === 0) return;
+      const easing = ease ? `cubic-bezier(${ease.join(", ")})` : undefined;
+      for (const [item, from] of before) {
+        const to = after.get(item);
+        const animation = animations.get(item);
+        if (to === from) continue;
+        const displacement = animation
+          ? Number.parseFloat(getComputedStyle(item).translate) || 0
+          : 0;
+        animation?.cancel();
+        animations.delete(item);
+        if (to === undefined || !item.animate) continue;
+        const slide = item.animate(
+          [
+            { translate: `${from - to + displacement}px` },
+            { translate: "0px" },
+          ],
+          { duration: duration * 1000, easing },
+        );
+        animations.set(item, slide);
+        slide.onfinish = () => {
+          if (animations.get(item) === slide) animations.delete(item);
+        };
+      }
+    };
+    const schedule = () => {
+      if (frame === undefined && !document.hidden)
+        frame = requestAnimationFrame(measure);
+    };
+    // 页签以外的更新不会改变选中底色，不在 React 提交时读取布局。
+    const mutations = new MutationObserver((changes) => {
+      if (
+        changes.some(({ target, type }) => {
+          if (target === list || target === track) return true;
+          const element =
+            target instanceof Element ? target : target.parentElement;
+          return type === "attributes"
+            ? element?.matches(
+                "[data-scene-tab-item], [data-scene-tab-trailing]",
+              )
+            : Boolean(element?.closest("[data-scene-tab-item][data-fixed]"));
+        })
+      )
+        schedule();
+    });
+    mutations.observe(track, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: [
+        "data-selected",
+        "data-invalid",
+        "data-fixed",
+        "data-icon-only",
+        "data-collapsed",
+        "class",
+        "hidden",
+      ],
+    });
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(measure);
+    observer?.observe(track);
+    observer?.observe(list);
     const onScroll = () => {
       track.toggleAttribute("data-tab-track-scrolled", track.scrollLeft !== 0);
       if (
         track.querySelector("[data-scene-tab-item][data-fixed][data-selected]")
       )
-        measureHighlight(track);
+        schedule();
     };
-    const resize = () => {
-      measureHighlight(track);
-      previous.current = measureTabs(track);
+    const onVisibility = () => {
+      updateMotion();
+      if (document.hidden) cancelFrame();
+      else schedule();
     };
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(resize);
-    observer?.observe(track);
-    const list = track.querySelector("[role=tablist]");
-    if (list) observer?.observe(list);
     track.addEventListener("scroll", onScroll, { passive: true });
-    document.addEventListener("visibilitychange", updateMotion);
+    document.addEventListener("visibilitychange", onVisibility);
     preference?.addEventListener?.("change", updateMotion);
     updateMotion();
-    onScroll();
+    if (!observer) schedule();
     return () => {
+      cancelFrame();
+      mutations.disconnect();
       observer?.disconnect();
       track.removeEventListener("scroll", onScroll);
-      document.removeEventListener("visibilitychange", updateMotion);
+      document.removeEventListener("visibilitychange", onVisibility);
       preference?.removeEventListener?.("change", updateMotion);
-      previous.current.clear();
       for (const animation of animations.values()) animation.cancel();
-      animations.clear();
     };
   }, [visible]);
-
-  useLayoutEffect(() => {
-    const track = trackRef.current;
-    if (!track || !visible) return;
-    measureHighlight(track);
-    const before = previous.current;
-    const after = measureTabs(track);
-    previous.current = after;
-    if (track.hasAttribute("data-tab-motion-paused")) return;
-    if (![...before.keys()].some((item) => !after.has(item))) return;
-
-    const { duration, ease } = readLayoutMotionTokens("--duration-standard");
-    if (duration === 0) return;
-    const easing = ease ? `cubic-bezier(${ease.join(", ")})` : undefined;
-    for (const [item, from] of before) {
-      const to = after.get(item);
-      const animation = running.current.get(item);
-      if (to === from) continue;
-      const displacement = animation
-        ? Number.parseFloat(getComputedStyle(item).translate) || 0
-        : 0;
-      animation?.cancel();
-      running.current.delete(item);
-      if (to === undefined || !item.animate) continue;
-      const slide = item.animate(
-        [{ translate: `${from - to + displacement}px` }, { translate: "0px" }],
-        { duration: duration * 1000, easing },
-      );
-      running.current.set(item, slide);
-      slide.onfinish = () => {
-        if (running.current.get(item) === slide) running.current.delete(item);
-      };
-    }
-  });
   return trackRef;
 }

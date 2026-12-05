@@ -1,42 +1,31 @@
-import { CircleDashed, Folder } from "lucide-react";
+import { CircleDashed, Folder, FolderOpen } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { ChatGroupHeader } from "@/modules/chat";
 import type { Project } from "@/modules/project";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { fileName } from "@/shared/workspace/file-reference";
 
 type SidebarTask = {
   id?: string;
   rowKey?: string;
   projectId?: string;
   projectName?: string;
+  additionalWorkingDirectories?: readonly string[];
+  workspaceDirectory?: string;
   activityAt?: number;
 };
 
 type SidebarTaskGroupData<T> = {
   key: string;
   label: string;
-  project: boolean;
+  kind: "project" | "directory" | "ungrouped";
+  directory?: string;
   projects: Project[];
   tasks: T[];
 };
 
 export function sidebarProjectGroupKey(name: string) {
   return `project:${name.trim().toLowerCase()}`;
-}
-
-export function sidebarTaskGroupKey(
-  task: SidebarTask,
-  projects: ReadonlyMap<string, Project>,
-  unnamedProject: string,
-) {
-  const projectId = task.projectId?.trim();
-  return projectId
-    ? sidebarProjectGroupKey(
-        projects.get(projectId)?.name?.trim() ||
-          task.projectName?.trim() ||
-          unnamedProject,
-      )
-    : "folder:temporary";
 }
 
 export function SidebarTaskListSkeleton({ label }: { label: string }) {
@@ -83,7 +72,7 @@ export function groupSidebarTasks<T extends SidebarTask>(
     const group = groups.get(key) ?? {
       key,
       label,
-      project: true,
+      kind: "project" as const,
       projects: [],
       tasks: [],
     };
@@ -92,18 +81,34 @@ export function groupSidebarTasks<T extends SidebarTask>(
   }
   for (const task of tasks) {
     if (!task.id) continue;
-    const key = sidebarTaskGroupKey(task, byId, labels.unnamedProject);
+    const projectId = task.projectId?.trim();
+    const primaryDirectory = task.additionalWorkingDirectories?.[0];
+    // 默认会话会把受管空间保存在同一个字段中。
+    const directory =
+      !projectId && primaryDirectory !== task.workspaceDirectory
+        ? primaryDirectory
+        : undefined;
+    const label = projectId
+      ? byId.get(projectId)?.name?.trim() ||
+        task.projectName?.trim() ||
+        labels.unnamedProject
+      : directory
+        ? task.projectName?.trim() || fileName(directory)
+        : labels.noProject;
+    const key = projectId
+      ? sidebarProjectGroupKey(label)
+      : directory
+        ? `directory:${directory}`
+        : "folder:temporary";
     const group = groups.get(key);
     if (group) {
       group.tasks.push(task);
     } else {
-      const project = Boolean(task.projectId?.trim());
       groups.set(key, {
         key,
-        label: project
-          ? task.projectName?.trim() || labels.unnamedProject
-          : labels.noProject,
-        project,
+        label,
+        kind: projectId ? "project" : directory ? "directory" : "ungrouped",
+        directory,
         projects: [],
         tasks: [task],
       });
@@ -120,7 +125,7 @@ export function groupSidebarTasks<T extends SidebarTask>(
   }
   return [...groups.values()].sort(
     (left, right) =>
-      Number(right.project) - Number(left.project) ||
+      Number(left.kind === "ungrouped") - Number(right.kind === "ungrouped") ||
       left.label.localeCompare(right.label, locale, { numeric: true }) ||
       left.key.localeCompare(right.key),
   );
@@ -156,8 +161,15 @@ export function SidebarTaskGroup<T extends SidebarTask>({
               variant="task"
               collapsed={collapsed}
               controls={childrenId}
-              icon={group.project ? Folder : CircleDashed}
+              icon={
+                group.kind === "project"
+                  ? Folder
+                  : group.kind === "directory"
+                    ? FolderOpen
+                    : CircleDashed
+              }
               label={group.label}
+              title={group.directory}
               onToggle={onToggle}
             />
           </div>

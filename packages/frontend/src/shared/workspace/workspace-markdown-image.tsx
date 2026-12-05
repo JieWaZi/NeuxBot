@@ -31,6 +31,7 @@ import {
   workspaceDataImageOptions,
   workspaceImageOptions,
 } from "./workspace-image-query";
+import { bindWorkspaceImageSource } from "./workspace-image-source";
 
 export type WorkspaceImagePresentationProps = {
   children: ReactNode;
@@ -142,13 +143,7 @@ function BrowserImage({
   useEffect(() => {
     const element = image.current;
     if (failed || !element) return;
-    const objectURL =
-      typeof src === "string" ? undefined : URL.createObjectURL(src);
-    element.src = objectURL ?? (typeof src === "string" ? src : "");
-    return () => {
-      element.removeAttribute("src");
-      if (objectURL) URL.revokeObjectURL(objectURL);
-    };
+    return bindWorkspaceImageSource(element, src);
   }, [src, failed, decorated]);
   if (failed)
     return (
@@ -165,6 +160,7 @@ function BrowserImage({
       ref={image}
       alt={alt ?? ""}
       loading={loading}
+      decoding={props.decoding ?? "async"}
       onError={(event) => {
         setFailedSource(src);
         props.onError?.(event);

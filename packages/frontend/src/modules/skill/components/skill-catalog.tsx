@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/shared/ui/button";
 import { ResourceCardGrid } from "@/shared/ui/resource-page";
@@ -40,23 +40,33 @@ export function SkillCatalog({
     setPage({ paginationKey, shown: PAGE_SIZE });
   const shown = page.paginationKey === paginationKey ? page.shown : PAGE_SIZE;
   const loadMore = () => setPage({ paginationKey, shown: shown + PAGE_SIZE });
-  const installed: SkillSummary[] = [];
-  const groups = new Map<string, SkillSummary[]>();
-  for (const skill of skills) {
-    if (!wakerId && category === null && skill.affectedWakerCount > 0) {
-      installed.push(skill);
-      continue;
+  const separateInstalled = !wakerId && category === null;
+  const { installed, groups, orderedGroups } = useMemo(() => {
+    const installed: SkillSummary[] = [];
+    const groups = new Map<string, SkillSummary[]>();
+    for (const skill of skills) {
+      if (separateInstalled && skill.affectedWakerCount > 0) {
+        installed.push(skill);
+        continue;
+      }
+      for (const key of new Set(
+        skill.categories?.length ? skill.categories : [""],
+      )) {
+        const list = groups.get(key) ?? [];
+        list.push(skill);
+        groups.set(key, list);
+      }
     }
-    for (const key of new Set(
-      skill.categories?.length ? skill.categories : [""],
-    )) {
-      const list = groups.get(key) ?? [];
-      list.push(skill);
-      groups.set(key, list);
-    }
-  }
-  for (const items of groups.values())
-    items.sort((a, b) => a.name.localeCompare(b.name));
+    const byName = (a: SkillSummary, b: SkillSummary) =>
+      a.name.localeCompare(b.name);
+    installed.sort(byName);
+    for (const items of groups.values()) items.sort(byName);
+    return {
+      installed,
+      groups,
+      orderedGroups: [...groups].sort(([a], [b]) => a.localeCompare(b)),
+    };
+  }, [skills, separateInstalled]);
   const rows = (items: SkillSummary[], group?: string) => (
     <ResourceCardGrid appearance="catalog">
       {items.map((skill) => (
@@ -100,11 +110,7 @@ export function SkillCatalog({
           count={installed.length}
           aria-label={installedTitle}
         >
-          {rows(
-            installed
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .slice(0, shown),
-          )}
+          {rows(installed.slice(0, shown))}
           <ResourceInfiniteScroll
             hasMore={active && installed.length > shown}
             showLoadMoreButton={false}
@@ -112,34 +118,32 @@ export function SkillCatalog({
           />
         </ResourceCatalogGroup>
       )}
-      {[...groups]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, items]) => {
-          const title = key || t("category.uncategorized");
-          return (
-            <ResourceCatalogGroup
-              key={key}
-              title={title}
-              count={items.length}
-              aria-label={title}
-              actions={
-                items.length > GROUP_LIMIT && onCategoryChange ? (
-                  <Button
-                    variant="catalog-ghost"
-                    size="catalog"
-                    aria-label={t("category.seeAllName", { name: title })}
-                    onClick={() => onCategoryChange(key)}
-                  >
-                    {t("category.seeAll")}
-                    <ChevronRight />
-                  </Button>
-                ) : undefined
-              }
-            >
-              {rows(items.slice(0, GROUP_LIMIT), key)}
-            </ResourceCatalogGroup>
-          );
-        })}
+      {orderedGroups.map(([key, items]) => {
+        const title = key || t("category.uncategorized");
+        return (
+          <ResourceCatalogGroup
+            key={key}
+            title={title}
+            count={items.length}
+            aria-label={title}
+            actions={
+              items.length > GROUP_LIMIT && onCategoryChange ? (
+                <Button
+                  variant="catalog-ghost"
+                  size="catalog"
+                  aria-label={t("category.seeAllName", { name: title })}
+                  onClick={() => onCategoryChange(key)}
+                >
+                  {t("category.seeAll")}
+                  <ChevronRight />
+                </Button>
+              ) : undefined
+            }
+          >
+            {rows(items.slice(0, GROUP_LIMIT), key)}
+          </ResourceCatalogGroup>
+        );
+      })}
     </div>
   );
 }

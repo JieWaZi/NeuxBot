@@ -30,6 +30,8 @@ type Channel struct {
 	Name string `gorm:"column:name;type:varchar(80);not null;uniqueIndex" json:"name"`
 	// Description 是帮助用户识别团队定位的简短说明。
 	Description string `gorm:"column:description;type:text;not null;default:''" json:"description"`
+	// Folders 保存团队可在新会话中选择的本机工作目录。
+	Folders []string `gorm:"serializer:json;type:text" json:"folders,omitempty"`
 	// LeadWakerID 是当前团队唯一负责人的伙伴标识。
 	LeadWakerID string `gorm:"column:lead_waker_id;type:varchar(32);not null;index" json:"leadWakerId"`
 	// CreatedAt 是团队建立时的 Unix 毫秒时间。

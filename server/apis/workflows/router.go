@@ -33,6 +33,7 @@ func init() {
 	Router.Register(&ListWorkflows{})
 	Router.Register(&CreateWorkflow{})
 	Router.Register(&GetWorkflow{})
+	Router.Register(&ListWorkflowChatHistory{})
 	Router.Register(&GetWorkflowSource{})
 	Router.Register(&ValidateWorkflowSource{})
 	Router.Register(&SaveWorkflowSource{})

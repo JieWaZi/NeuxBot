@@ -4,6 +4,14 @@ import { dropWorkBoardAvatars } from "./work-board-avatar-physics";
 
 afterEach(() => vi.restoreAllMocks());
 
+function livePosition(avatar: HTMLElement) {
+  const coordinates = avatar.style.transform.matchAll(
+    /calc\(([-\d.e+]+)px - 50%\)/g,
+  );
+  const [x, y] = [...coordinates].map((coordinate) => Number(coordinate[1]));
+  return { x: x ?? 210, y: y ?? 159.2 };
+}
+
 function animationClock() {
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
@@ -15,9 +23,9 @@ function animationClock() {
   vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
     frames.delete(id);
   });
-  function advance(count: number) {
+  function advance(count: number, interval = 1000 / 60) {
     for (let frame = 0; frame < count && frames.size; frame++) {
-      time += 1000 / 60;
+      time += interval;
       const callbacks = [...frames.values()];
       frames.clear();
       callbacks.forEach((callback) => callback(time));
@@ -43,17 +51,35 @@ function avatarStage() {
     () => new DOMRect(0, 0, 420, 200),
   );
   vi.spyOn(avatar, "getBoundingClientRect").mockImplementation(() => {
-    const x =
-      (Number.parseFloat(avatar.style.getPropertyValue("--pile-live-x")) ||
-        50) * 4.2;
-    const lift = avatar.style
-      .getPropertyValue("--pile-live-y")
-      .match(/\* ([\d.-]+)/)?.[1];
-    const y = 188 - (lift ? Number(lift) * 80 : 28.8);
+    const { x, y } = livePosition(avatar);
     return new DOMRect(x - 40, y - 40, 80, 80);
   });
   return { stage, avatar };
 }
+
+it("每个头像一帧只更新一次变换，高刷新率下到下一物理步前不重复写入", () => {
+  const { advance } = animationClock();
+  const { stage, avatar } = avatarStage();
+  for (let index = 1; index < 12; index++) {
+    const piece = avatar.cloneNode() as HTMLElement;
+    Object.defineProperty(piece, "offsetWidth", { value: 80 });
+    stage.append(piece);
+  }
+  const writes = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
+  const dispose = dropWorkBoardAvatars(stage);
+  try {
+    expect(writes).toHaveBeenCalledTimes(12);
+    writes.mockClear();
+    advance(1);
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(writes).toHaveBeenCalledWith("transform", expect.any(String));
+    writes.mockClear();
+    advance(1, 1000 / 120);
+    expect(writes).not.toHaveBeenCalled();
+  } finally {
+    dispose?.();
+  }
+});
 
 it("拨动后自然停在新的位置，不再拉回旧落点", () => {
   const { advance, frames } = animationClock();
@@ -61,11 +87,11 @@ it("拨动后自然停在新的位置，不再拉回旧落点", () => {
 
   const dispose = dropWorkBoardAvatars(stage);
   try {
+    expect(stage).toHaveAttribute("data-pile-moving");
     advance(240);
     expect(frames.size).toBe(0);
-    const restX = Number.parseFloat(
-      avatar.style.getPropertyValue("--pile-live-x"),
-    );
+    expect(stage).not.toHaveAttribute("data-pile-moving");
+    const restX = livePosition(avatar).x;
     fireEvent.pointerMove(stage, {
       pointerType: "mouse",
       clientX: 50,
@@ -82,15 +108,13 @@ it("拨动后自然停在新的位置，不再拉回旧落点", () => {
       clientX: 206,
       clientY: 159,
     });
+    expect(stage).toHaveAttribute("data-pile-moving");
     advance(8);
-    expect(
-      Number.parseFloat(avatar.style.getPropertyValue("--pile-live-x")),
-    ).toBeGreaterThan(restX + 1);
+    expect(livePosition(avatar).x).toBeGreaterThan(restX + 4.2);
     advance(180);
     expect(frames.size).toBe(0);
-    expect(
-      Number.parseFloat(avatar.style.getPropertyValue("--pile-live-x")),
-    ).toBeGreaterThan(restX + 1);
+    expect(stage).not.toHaveAttribute("data-pile-moving");
+    expect(livePosition(avatar).x).toBeGreaterThan(restX + 4.2);
     const settled = avatar.style.cssText;
     advance(120);
     expect(avatar.style.cssText).toBe(settled);
@@ -109,6 +133,7 @@ it("落下途中暂停保留当前位置，恢复后继续落稳", () => {
   pause?.();
   expect(avatar.style.cssText).toBe(paused);
   expect(avatar).toHaveAttribute("data-falling");
+  expect(stage).not.toHaveAttribute("data-pile-moving");
   expect(frames.size).toBe(0);
 
   const resume = dropWorkBoardAvatars(stage, false);

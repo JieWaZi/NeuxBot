@@ -7,7 +7,6 @@ import { listRuntimesOptions } from "@/shared/api/runtime-queries";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Play, Trash2 } from "lucide-react";
 import { lazy, Suspense, useState, useRef } from "react";
-import { evictDeletedChatsFromCache } from "@/modules/chat";
 import { useTranslation } from "react-i18next";
 import {
   Link,
@@ -55,7 +54,6 @@ import {
 } from "@/shared/ui/table";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
-  deleteAutomaticTaskMutation,
   getGlobalAutomaticTaskOptions,
   listAutomaticRunsOptions,
   refreshAutomaticTasks,
@@ -71,6 +69,7 @@ import { schemaRecord } from "../model/workflow-inputs";
 import { WorkflowInputSummary } from "../components/workflow-input-summary";
 import { EventRuleDetails } from "../components/event-rule-details";
 import { TaskFormDialog } from "../components/task-dialogs";
+import { TaskDeleteDialog } from "../components/task-delete-dialog";
 import { CopyValue, apiExamples } from "../components/task-api-examples";
 import {
   formatTime,
@@ -82,7 +81,6 @@ import { SchedulePreview } from "../components/schedule-fields";
 import { TeamExecutionSummary } from "../components/team-execution-summary";
 import { automaticRunHref } from "../model/task-navigation";
 import type { TaskView } from "../model/types";
-import type { ListAutomaticRunsResponse } from "@/shared/api/generated/types.gen";
 
 const WorkflowAPIContract = lazy(() =>
   import("../components/workflow-api-contract").then((module) => ({
@@ -118,14 +116,19 @@ export function AutomaticTaskDetailPage() {
     ...getGlobalAutomaticTaskOptions(
       withLocalErrorSurface({ path: { taskId } }),
     ),
+    enabled: active && Boolean(taskId),
+    subscribed: active,
   });
-  const wakerId = query.data?.wakerId || "";
+  const task = query.data;
+  const isPartnerTask = Boolean(task && !task.workflowId && !task.channelId);
+  const wakerId = task?.wakerId || "";
   const path = { wakerId, taskId };
   const history = useQuery({
     ...listAutomaticRunsOptions(
       withLocalErrorSurface({ path, query: { pageNum: page, pageSize: 20 } }),
     ),
-    enabled: Boolean(wakerId),
+    enabled: active && Boolean(wakerId),
+    subscribed: active,
   });
   useQueryEvents({
     topic: "automatic-tasks",
@@ -138,26 +141,49 @@ export function AutomaticTaskDetailPage() {
     enabled: Boolean(taskId),
   });
   const team = useQuery({
-    ...getChannelOptions({ path: { channelId: query.data?.channelId || "" } }),
-    enabled: Boolean(query.data?.channelId),
+    ...getChannelOptions({ path: { channelId: task?.channelId || "" } }),
+    enabled: active && Boolean(task?.channelId),
+    subscribed: active && Boolean(task?.channelId),
   });
-  const runtimes = useQuery(listRuntimesOptions());
+  const runtimeNeeded = active && isPartnerTask && Boolean(task?.runtimeId);
+  const runtimes = useQuery({
+    ...listRuntimesOptions(),
+    enabled: runtimeNeeded,
+    subscribed: runtimeNeeded,
+  });
   const workflow = useQuery({
-    ...getWorkflowOptions({ path: { id: query.data?.workflowId ?? "" } }),
-    enabled: Boolean(query.data?.workflowId),
+    ...getWorkflowOptions({ path: { id: task?.workflowId ?? "" } }),
+    enabled: active && Boolean(task?.workflowId),
+    subscribed: active && Boolean(task?.workflowId),
   });
-  const accounts = useQuery(listAiAccountsOptions());
+  const accountNeeded =
+    active &&
+    isPartnerTask &&
+    Boolean(task?.accountId && task.accountId !== "system");
+  const accounts = useQuery({
+    ...listAiAccountsOptions(),
+    enabled: accountNeeded,
+    subscribed: accountNeeded,
+  });
   const project = useQuery({
     ...getProjectOptions(
       withLocalErrorSurface({
-        path: { projectId: query.data?.projectId || "" },
+        path: { projectId: task?.projectId || "" },
       }),
     ),
-    enabled: Boolean(query.data?.projectId),
+    enabled: active && Boolean(task?.projectId && !task.workingDirectory),
+    subscribed: active && Boolean(task?.projectId && !task.workingDirectory),
   });
-  const api = useQuery(integrationServiceOptions());
+  const apiNeeded =
+    active &&
+    Boolean(task && task.trigger !== "schedule" && task.trigger !== "event");
+  const api = useQuery({
+    ...integrationServiceOptions(),
+    enabled: apiNeeded,
+    subscribed: apiNeeded,
+  });
   const [editing, setEditing] = useState<TaskView>();
-  const [confirm, setConfirm] = useState<"delete">();
+  const [deleting, setDeleting] = useState(false);
   const request = useRef<{ signature: string; id: string } | undefined>(
     undefined,
   );
@@ -165,9 +191,6 @@ export function AutomaticTaskDetailPage() {
   const [eventTestOpen, setEventTestOpen] = useState(false);
   const [manualArgs, setManualArgs] = useState<unknown>({});
   const manualValidity = useSchemaFormValidity();
-  const remove = useMutation(
-    withLocalErrorMutation(deleteAutomaticTaskMutation()),
-  );
   const toggle = useMutation({
     ...withLocalErrorMutation(setAutomaticTaskEnabledMutation()),
     onSuccess: () => refreshAutomaticTasks(client, wakerId, taskId),
@@ -179,44 +202,6 @@ export function AutomaticTaskDetailPage() {
     ...withLocalErrorMutation(checkAutomaticEventRuleMutation()),
     onSuccess: () => refreshAutomaticTasks(client, wakerId, taskId),
   });
-  const task = query.data;
-  const confirmAction = async () => {
-    if (!task) return;
-    try {
-      if (confirm === "delete") {
-        await remove.mutateAsync({ path });
-        const deletedChatIds = new Set(
-          [
-            task.lastRun?.chatId,
-            task.activeRun?.chatId,
-            ...client
-              .getQueriesData<ListAutomaticRunsResponse>({
-                queryKey: listAutomaticRunsOptions({ path }).queryKey,
-              })
-              .flatMap(
-                ([, data]) =>
-                  data?.resources?.map((entry) => entry.chatId) || [],
-              ),
-          ].filter((id): id is string => Boolean(id)),
-        );
-        evictDeletedChatsFromCache(client, [...deletedChatIds]);
-        await refreshAutomaticTasks(client, wakerId);
-        client.removeQueries({
-          queryKey: getGlobalAutomaticTaskOptions({ path: { taskId } })
-            .queryKey,
-        });
-        client.removeQueries({
-          queryKey: listAutomaticRunsOptions({ path }).queryKey,
-        });
-        navigate("/automatic-tasks");
-        // 聚合删除同时改变伙伴统计及已打开的历史；刷新其余仍挂载的服务器事实。
-        await client.invalidateQueries();
-      }
-      setConfirm(undefined);
-    } catch {
-      /* 确认弹窗保留错误和重试入口。 */
-    }
-  };
   const start = async (args?: Record<string, unknown>) => {
     const signature = JSON.stringify({
       taskId,
@@ -240,11 +225,6 @@ export function AutomaticTaskDetailPage() {
     } catch {
       /* 同一次点击的网络重试复用原身份。 */
     }
-  };
-  const closeConfirm = () => {
-    if (remove.isPending) return;
-    setConfirm(undefined);
-    remove.reset();
   };
   const backAction = {
     label: t("common:backToList"),
@@ -315,7 +295,6 @@ export function AutomaticTaskDetailPage() {
         )
       : undefined;
   const timezone = task.schedule?.timezone;
-  const isPartnerTask = !task.workflowId && !task.channelId;
   const identityFieldClassName = isPartnerTask
     ? undefined
     : "@[54rem]/task-execution:col-span-2";
@@ -422,7 +401,7 @@ export function AutomaticTaskDetailPage() {
             <PageAction
               intent="delete"
               label={t("remove")}
-              onClick={() => setConfirm("delete")}
+              onClick={() => setDeleting(true)}
             >
               <Trash2 />
             </PageAction>
@@ -480,7 +459,7 @@ export function AutomaticTaskDetailPage() {
             >
               {t("cancel")}
             </Button>
-            <Button disabled={run.isPending} onClick={() => void start()}>
+            <Button loading={run.isPending} onClick={() => void start()}>
               {t("eventTest")}
             </Button>
           </DialogFooter>
@@ -587,17 +566,29 @@ export function AutomaticTaskDetailPage() {
                   <EventRuleDetails task={task} />
                 ) : (
                   <div className="grid gap-4">
-                    <p
-                      className={
-                        api.data?.available
-                          ? "text-success type-body"
-                          : "text-warning type-body"
-                      }
-                    >
-                      {t(
-                        api.data?.available ? "apiAvailable" : "apiUnavailable",
-                      )}
-                    </p>
+                    {api.isPending ? (
+                      <div
+                        role="status"
+                        aria-busy="true"
+                        aria-label={t("common:detailState.loading")}
+                      >
+                        <Skeleton className="h-4 w-36" />
+                      </div>
+                    ) : api.data ? (
+                      <p
+                        className={
+                          api.data.available
+                            ? "text-success type-body"
+                            : "text-warning type-body"
+                        }
+                      >
+                        {t(
+                          api.data.available
+                            ? "apiAvailable"
+                            : "apiUnavailable",
+                        )}
+                      </p>
+                    ) : null}
                     <p className="type-body text-content-secondary">
                       {t("apiIntegrationHint")}
                     </p>
@@ -1007,7 +998,8 @@ export function AutomaticTaskDetailPage() {
               {t("cancel")}
             </Button>
             <Button
-              disabled={run.isPending || !manualValidity.valid}
+              disabled={!manualValidity.valid}
+              loading={run.isPending}
               onClick={() => void start(schemaRecord(manualArgs))}
             >
               {t("run")}
@@ -1015,46 +1007,17 @@ export function AutomaticTaskDetailPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <Dialog
-        open={Boolean(confirm)}
-        onOpenChange={(open) => {
-          if (!open) closeConfirm();
-        }}
-      >
-        <DialogContent
-          size="sm"
-          title={t("deleteTitle")}
-          description={t("deleteWarning", {
-            name: task.name,
-            runCount: task.deletionRunCount ?? 0,
-            chatCount: task.deletionChatCount ?? 0,
-          })}
-        >
-          <div className="px-6 pb-4">
-            {remove.error ? (
-              <p role="alert" className="text-destructive type-body">
-                {localApiErrorMessage(remove.error, t("actionFailed"))}
-              </p>
-            ) : null}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="secondary"
-              disabled={remove.isPending}
-              onClick={closeConfirm}
-            >
-              {t("cancel")}
-            </Button>
-            <Button
-              variant="danger"
-              disabled={remove.isPending}
-              onClick={() => void confirmAction()}
-            >
-              {t("remove")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {deleting ? (
+        <TaskDeleteDialog
+          task={task}
+          path={path}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => {
+            setDeleting(false);
+            navigate("/automatic-tasks");
+          }}
+        />
+      ) : null}
     </ResourcePageSurface>
   );
 }

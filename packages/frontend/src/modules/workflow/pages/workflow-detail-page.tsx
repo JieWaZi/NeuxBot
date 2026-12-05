@@ -72,7 +72,6 @@ import {
 } from "../api/workflow-queries";
 import { WorkflowChatPane } from "../components/workflow-chat-pane";
 import { WorkflowChatHistory } from "../components/workflow-chat-history";
-import { NodeInspector } from "../components/node-inspector";
 import { PhaseAdjustmentComposer } from "../components/phase-adjustment-composer";
 import { RetryRunDialog } from "../components/retry-run-dialog";
 import { RunForm } from "../components/run-form";
@@ -88,6 +87,12 @@ import {
 const VersionDiffDialog = lazy(() =>
   import("../components/version-diff-dialog").then((module) => ({
     default: module.VersionDiffDialog,
+  })),
+);
+
+const NodeInspector = lazy(() =>
+  import("../components/node-inspector").then((module) => ({
+    default: module.NodeInspector,
   })),
 );
 
@@ -115,6 +120,7 @@ export function WorkflowDetailPage() {
   const client = useQueryClient();
   const navigate = useNavigate();
   const active = useRouteSceneActive();
+  const [historyOpen, setHistoryOpen] = useState(false);
   const historyPaneId = useId();
   const runsPaneId = useId();
   const [runActionsContainer, setRunActionsContainer] =
@@ -136,24 +142,11 @@ export function WorkflowDetailPage() {
     );
   const detail = useQuery({
     ...getWorkflowOptions({ path: { id }, query: { revisionId } }),
-    enabled: !isNew,
+    enabled: active && !isNew,
+    subscribed: active,
     placeholderData: (previous) =>
       previous?.definition?.id === id ? previous : undefined,
   });
-  const versions = useInfiniteQuery({
-    ...listWorkflowRevisionsInfiniteOptions({
-      path: { id },
-      query: { limit: 50 },
-    }),
-    initialPageParam: { path: { id }, query: { limit: 50 } },
-    getNextPageParam: (page) =>
-      page.nextBefore
-        ? { path: { id }, query: { before: page.nextBefore, limit: 50 } }
-        : undefined,
-    enabled: !isNew,
-  });
-  const versionItems =
-    versions.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const runs = useInfiniteQuery({
     ...listWorkflowRunsInfiniteOptions({ path: { id }, query: { limit: 50 } }),
     initialPageParam: { path: { id }, query: { limit: 50 } },
@@ -168,12 +161,29 @@ export function WorkflowDetailPage() {
             },
           }
         : undefined,
-    enabled: !isNew,
+    enabled: active && !isNew,
+    subscribed: active,
   });
   const runItems = runs.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const hasRuns = Boolean(routeRunId) || runItems.length > 0;
   const tab =
     routeRunId || (params.get("tab") === "runs" && hasRuns) ? "runs" : "canvas";
+  const historyVisible = historyOpen && tab === "canvas";
+  const versions = useInfiniteQuery({
+    ...listWorkflowRevisionsInfiniteOptions({
+      path: { id },
+      query: { limit: 50 },
+    }),
+    initialPageParam: { path: { id }, query: { limit: 50 } },
+    getNextPageParam: (page) =>
+      page.nextBefore
+        ? { path: { id }, query: { before: page.nextBefore, limit: 50 } }
+        : undefined,
+    enabled: active && historyVisible && !isNew,
+    subscribed: active && historyVisible,
+  });
+  const versionItems =
+    versions.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const selectedRunId = routeRunId || params.get("run") || runItems[0]?.id;
   const [, setStream] = useState<StreamState>("connecting");
   const [running, setRunning] = useState(false);
@@ -181,7 +191,10 @@ export function WorkflowDetailPage() {
   const [diffOpen, setDiffOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [runsOpen, setRunsOpen] = useState(true);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [openedRunHistory, setOpenedRunHistory] = useState<string>();
+  if (active && tab === "runs" && openedRunHistory !== id)
+    setOpenedRunHistory(id);
+  const renderedRunItems = openedRunHistory === id ? runItems : [];
   const [deleteRevision, setDeleteRevision] = useState<WorkflowRevision>();
   const [deleteRun, setDeleteRun] = useState<{
     run: WorkflowRun;
@@ -327,7 +340,6 @@ export function WorkflowDetailPage() {
       });
     }
   }, [workspace, routeTabLabel, title]);
-  const historyVisible = historyOpen && tab === "canvas";
   const runsVisible = tab === "runs" && runsOpen;
   const canvasWidth = Math.max(
     0,
@@ -527,15 +539,17 @@ export function WorkflowDetailPage() {
               }
               nodeScrollable={false}
               nodeContent={(node) => (
-                <NodeInspector
-                  key={node.id}
-                  id={id}
-                  revisionId={revision.id ?? ""}
-                  node={node}
-                  manifest={revision.manifest}
-                  defaults={phaseDefaults}
-                  readOnly={Boolean(revisionId)}
-                />
+                <Suspense fallback={<WorkflowLoadingState />}>
+                  <NodeInspector
+                    key={node.id}
+                    id={id}
+                    revisionId={revision.id ?? ""}
+                    node={node}
+                    manifest={revision.manifest}
+                    defaults={phaseDefaults}
+                    readOnly={Boolean(revisionId)}
+                  />
+                </Suspense>
               )}
               onDismiss={() => change("node", "")}
               onSelect={(item) => change("node", item.id ?? "")}
@@ -605,7 +619,7 @@ export function WorkflowDetailPage() {
           </p>
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
             <div className="grid content-start gap-1">
-              {runItems.map((run, index) => (
+              {renderedRunItems.map((run, index) => (
                 <div
                   key={run.id}
                   className={cn(
@@ -1023,16 +1037,31 @@ export function WorkflowDetailPage() {
       }}
       history={
         <WorkflowChatHistory
-          sessions={detail.data?.creationSessions ?? []}
+          workflowId={isNew ? undefined : id}
+          knownChatIds={detail.data?.creationSessions?.map(
+            (item) => item.chatId,
+          )}
           selectedId={session?.id}
-          onRefresh={() => detail.refetch().then(() => {})}
-          onSelect={(sessionId) => {
-            setChatExpanded(true);
-            const chatId = detail.data?.creationSessions?.find(
-              (item) => item.id === sessionId,
-            )?.chatId;
-            setSessionSelection(sessionId, "revision", chatId);
-            setCreationDraft("");
+          onDeletedRefresh={() => detail.refetch().then(() => {})}
+          onSelect={(sessionId, chatId) => {
+            const select = () => {
+              setChatExpanded(true);
+              setSessionSelection(sessionId, "revision", chatId);
+              setCreationDraft("");
+            };
+            if (
+              detail.data?.creationSessions?.some(
+                (item) => item.id === sessionId,
+              )
+            )
+              select();
+            else
+              void detail.refetch().then(({ data }) => {
+                if (
+                  data?.creationSessions?.some((item) => item.id === sessionId)
+                )
+                  select();
+              });
           }}
           onDeleted={(sessionId, chatId) => {
             setClosedChatIds((ids) => [...ids, chatId]);
@@ -1122,7 +1151,7 @@ export function WorkflowDetailPage() {
               {t("cancel")}
             </Button>
             <Button
-              disabled={restore.isPending}
+              loading={restore.isPending}
               onClick={() => void confirmRestore()}
             >
               {t("restoreConfirm")}
@@ -1160,7 +1189,7 @@ export function WorkflowDetailPage() {
             </Button>
             <Button
               variant="danger"
-              disabled={removeRevision.isPending}
+              loading={removeRevision.isPending}
               onClick={async () => {
                 if (!deleteRevision?.id) return;
                 try {

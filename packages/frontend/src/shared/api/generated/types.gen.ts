@@ -5,19 +5,11 @@ export type ClientOptions = {
 };
 
 /**
- * NOTE: Value is analogous to v1 json.RawMessage.
- *
- * Value represents a single raw JSON value, which may be one of the following:
- * - a JSON literal (i.e., null, true, or false)
- * - a JSON string (e.g., "hello, world!")
- * - a JSON number (e.g., 123.456)
- * - an entire JSON object (e.g., {"fizz":"buzz"} )
- * - an entire JSON array (e.g., [1,2,3] )
- *
- * Value can represent entire array or object values, while [Token] cannot.
- * Value may contain leading and/or trailing whitespace.
+ * RawMessage is a raw encoded JSON value.
+ * It implements [Marshaler] and [Unmarshaler] and can
+ * be used to delay JSON decoding or precompute a JSON encoding.
  */
-export type EncodingJsonJsontextValue = Array<number>;
+export type EncodingJsonRawMessage = Array<number>;
 
 /**
  * H is a shortcut for map[string]any
@@ -398,6 +390,20 @@ export type GithubComJieWaZiNeuxBotServerApisChannelsChannelDetail = {
 };
 
 /**
+ * 团队资料输入
+ */
+export type GithubComJieWaZiNeuxBotServerApisChannelsChannelIdentityInput = {
+    /**
+     * 团队简介
+     */
+    description?: string;
+    /**
+     * 团队名称
+     */
+    name: string;
+};
+
+/**
  * 团队输入
  */
 export type GithubComJieWaZiNeuxBotServerApisChannelsChannelInput = {
@@ -495,6 +501,20 @@ export type GithubComJieWaZiNeuxBotServerApisChannelsChannelMemberInput = {
      * 伙伴标识
      */
     wakerId: string;
+};
+
+/**
+ * 团队成员配置
+ */
+export type GithubComJieWaZiNeuxBotServerApisChannelsChannelMembershipInput = {
+    /**
+     * 负责人标识
+     */
+    leadWakerId: string;
+    /**
+     * 团队成员
+     */
+    members: Array<GithubComJieWaZiNeuxBotServerApisChannelsChannelMemberInput>;
 };
 
 /**
@@ -738,6 +758,28 @@ export type GithubComJieWaZiNeuxBotServerApisChannelsSendChannelMessageRequest =
      * 输入提交标识
      */
     submissionId?: string;
+};
+
+/**
+ * 团队文件夹更新请求
+ */
+export type GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelFoldersRequest = {
+    /**
+     * 文件夹操作
+     */
+    action: string;
+    /**
+     * 文件夹路径
+     */
+    path: string;
+};
+
+/**
+ * 团队设置请求
+ */
+export type GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelSettingsRequest = {
+    identity?: GithubComJieWaZiNeuxBotServerApisChannelsChannelIdentityInput & unknown;
+    membership?: GithubComJieWaZiNeuxBotServerApisChannelsChannelMembershipInput & unknown;
 };
 
 /**
@@ -2303,7 +2345,7 @@ export type GithubComJieWaZiNeuxBotServerApisKnowledgeLibraryActivity = {
      */
     actorUserId?: string;
     createdAt?: TimeTime & unknown;
-    details?: EncodingJsonJsontextValue & unknown;
+    details?: EncodingJsonRawMessage & unknown;
     /**
      * 事件标识
      */
@@ -3062,7 +3104,7 @@ export type GithubComJieWaZiNeuxBotServerApisKnowledgeSource = {
      * 已归档
      */
     archived?: boolean;
-    coverage?: EncodingJsonJsontextValue & unknown;
+    coverage?: EncodingJsonRawMessage & unknown;
     /**
      * 创建时间
      */
@@ -3490,6 +3532,38 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsChangePartnerConve
 };
 
 /**
+ * 团队会话历史请求
+ */
+export type GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryRequest = {
+    /**
+     * 会话操作
+     */
+    action: string;
+    /**
+     * 已确认的历史版本
+     */
+    historyVersion?: number;
+};
+
+/**
+ * 团队会话历史结果
+ */
+export type GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryResponse = {
+    /**
+     * 已压缩来源数
+     */
+    compacted?: number;
+    /**
+     * 压缩失败来源数
+     */
+    failed?: number;
+    /**
+     * 操作结果
+     */
+    result?: string;
+};
+
+/**
  * 主会话接纳回执
  */
 export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationAcceptance = {
@@ -3548,6 +3622,29 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationIn
     workingDirectory?: string;
 };
 
+export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQuestion = GithubComJieWaZiNeuxBotServerInternalChatMessageviewMessageQuestion & {
+    /**
+     * 发起执行
+     */
+    executionId?: string;
+    /**
+     * 原交办
+     */
+    inputMessageId?: string;
+    /**
+     * 发起时间
+     */
+    requestedAt?: number;
+    /**
+     * 发起伙伴
+     */
+    sourceWakerId?: string;
+    /**
+     * 来源会话
+     */
+    workChatId?: string;
+};
+
 /**
  * 主会话已接纳输入
  */
@@ -3603,11 +3700,19 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationRe
      * 活跃工作
      */
     activeWork?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationActivity>;
+    /**
+     * 可压缩上下文
+     */
+    canCompactHistory?: boolean;
     defaultSource?: GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationSessionSource & unknown;
     /**
      * 更早记录
      */
     hasMore?: boolean;
+    /**
+     * 更新记录
+     */
+    hasNewer?: boolean;
     /**
      * 历史操作核对的默认来源
      */
@@ -3621,6 +3726,10 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationRe
      */
     messages?: Array<GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationTimelineMessage>;
     /**
+     * 下页游标
+     */
+    nextAfterSequence?: number;
+    /**
      * 上页游标
      */
     nextBeforeSequence?: number;
@@ -3628,6 +3737,14 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationRe
      * 已接纳但未进入工作记录的交办
      */
     pendingInputs?: Array<GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQueuedInput>;
+    /**
+     * 团队问答
+     */
+    teamQuestions?: Array<GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQuestion>;
+    /**
+     * 等待工作启动或直属回件的交办
+     */
+    waitingReplyInputIds?: Array<string>;
 };
 
 /**
@@ -3702,6 +3819,10 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationSo
 
 export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationSourceResponse = GithubComJieWaZiNeuxBotServerServicesChatMessageHistoryPage & {
     chat?: GithubComJieWaZiNeuxBotServerRepositoriesModelsChat & unknown;
+    /**
+     * 所属主会话标识
+     */
+    conversationId?: string;
     /**
      * 主会话原输入
      */
@@ -7099,6 +7220,18 @@ export type GithubComJieWaZiNeuxBotServerApisWorkTicketsworkTicketActivity = {
      */
     received?: boolean;
     /**
+     * 伙伴回信时间
+     */
+    replyAt?: number;
+    /**
+     * 伙伴回信正文
+     */
+    replyContent?: string;
+    /**
+     * 伙伴回信标识
+     */
+    replyId?: string;
+    /**
      * 实际运行时
      */
     runtimeId?: string;
@@ -7488,6 +7621,54 @@ export type GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowAttemptResponse = 
      */
     id?: string;
     status?: GithubComJieWaZiNeuxBotServerConstantsWorkflowStepStatus & unknown;
+};
+
+/**
+ * 创作聊天摘要
+ */
+export type GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryItem = {
+    /**
+     * 聊天标识
+     */
+    chatId?: string;
+    /**
+     * 模型标识
+     */
+    modelId?: string;
+    /**
+     * 正在运行
+     */
+    running?: boolean;
+    /**
+     * 执行程序
+     */
+    runtimeId?: string;
+    /**
+     * 创作会话
+     */
+    sessionId?: string;
+    /**
+     * 聊天标题
+     */
+    title?: string;
+    /**
+     * 活动时间
+     */
+    updatedAt?: number;
+    /**
+     * 等待处理
+     */
+    waiting?: boolean;
+};
+
+/**
+ * 创作聊天列表
+ */
+export type GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryResponse = {
+    /**
+     * 聊天列表
+     */
+    items?: Array<GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryItem>;
 };
 
 /**
@@ -12564,6 +12745,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsChannel = {
      */
     description?: string;
     /**
+     * Folders 保存团队可在新会话中选择的本机工作目录。
+     */
+    folders?: Array<string>;
+    /**
      * ID 是 32 位无连字符 UUID。
      */
     id?: string;
@@ -13971,7 +14156,7 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingElicitation = 
      * RequestedAt 是请求进入权威日志的 Unix 毫秒时间。
      */
     requestedAt?: number;
-    requestedSchema?: EncodingJsonJsontextValue & unknown;
+    requestedSchema?: EncodingJsonRawMessage & unknown;
     /**
      * RequestedSequence 是请求在 Chat 权威日志中的创建序号。
      */
@@ -15489,7 +15674,7 @@ export type GithubComJieWaZiNeuxBotServerServicesChatPublicElicitationRequest = 
      * Mode 是 form 或 url。
      */
     mode?: string;
-    requestedSchema?: EncodingJsonJsontextValue & unknown;
+    requestedSchema?: EncodingJsonRawMessage & unknown;
     /**
      * ToolCallID 是 Runtime Session 内对应工具调用的标识。
      */
@@ -19530,6 +19715,10 @@ export type ListGlobalAutomaticTasksData = {
     path?: never;
     query?: {
         /**
+         * 团队标识
+         */
+        channelId?: string;
+        /**
          * Enabled 是可选启停状态筛选。
          */
         enabled?: boolean;
@@ -20936,6 +21125,13 @@ export type DeleteChannelData = {
 export type DeleteChannelErrors = {
     /**
      * >
+     * * `[AgentInputInvalid][40000009001]`
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
      * * `[ChannelNotFound][40400000012]`
      *
      */
@@ -20951,6 +21147,7 @@ export type DeleteChannelErrors = {
      * >
      * * `[ChatDirectoryOwnershipInvalid][50000000007]`
      * * `[ChatLogError][50000000004]`
+     * * `[DatabaseError][50000000002]`
      *
      */
     500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
@@ -21040,6 +21237,108 @@ export type UpdateChannelResponses = {
 };
 
 export type UpdateChannelResponse = UpdateChannelResponses[keyof UpdateChannelResponses];
+
+export type UpdateChannelFoldersData = {
+    body: GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelFoldersRequest & unknown;
+    path: {
+        /**
+         * 团队标识
+         */
+        channelId: string;
+    };
+    query?: never;
+    url: '/api/v1/channels/{channelId}/folders';
+};
+
+export type UpdateChannelFoldersErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChannelNotFound][40400000012]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ProjectSourceUnavailable][50000000005]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type UpdateChannelFoldersError = UpdateChannelFoldersErrors[keyof UpdateChannelFoldersErrors];
+
+export type UpdateChannelFoldersResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type UpdateChannelFoldersResponse = UpdateChannelFoldersResponses[keyof UpdateChannelFoldersResponses];
+
+export type UpdateChannelSettingsData = {
+    body: GithubComJieWaZiNeuxBotServerApisChannelsUpdateChannelSettingsRequest & unknown;
+    path: {
+        /**
+         * 团队标识
+         */
+        channelId: string;
+    };
+    query?: never;
+    url: '/api/v1/channels/{channelId}/settings';
+};
+
+export type UpdateChannelSettingsErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     * * `[ChannelLeadInvalid][40000000019]`
+     * * `[ChannelMemberCountInvalid][40000000018]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChannelNotFound][40400000012]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChannelNameConflict][40900000015]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatServiceNotStarted][50000000003]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type UpdateChannelSettingsError = UpdateChannelSettingsErrors[keyof UpdateChannelSettingsErrors];
+
+export type UpdateChannelSettingsResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type UpdateChannelSettingsResponse = UpdateChannelSettingsResponses[keyof UpdateChannelSettingsResponses];
 
 export type ListChannelThreadsData = {
     body?: never;
@@ -33216,6 +33515,81 @@ export type RenameTeamConversationResponses = {
 
 export type RenameTeamConversationResponse = RenameTeamConversationResponses[keyof RenameTeamConversationResponses];
 
+export type ChangeTeamConversationHistoryData = {
+    body: GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryRequest & unknown;
+    path: {
+        /**
+         * 团队标识
+         */
+        teamId: string;
+    };
+    query?: {
+        /**
+         * 独立会话标识
+         */
+        conversationId?: string;
+    };
+    url: '/api/v1/main-conversations/teams/{teamId}/history';
+};
+
+export type ChangeTeamConversationHistoryErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AgentOperationForbidden][40300009001]`
+     *
+     */
+    403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatNotFound][40400000005]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseOperationCancelled][40800001001]`
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatHasActiveExecution][40900000006]`
+     * * `[CreateRequestConflict][40900000023]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[InternalServerError][50000000001]`
+     * * `[RuntimePolicyUnsupported][50000000011]`
+     * * `[RuntimeUnavailable][50000000006]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseBusy][50300001001]`
+     *
+     */
+    503: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type ChangeTeamConversationHistoryError = ChangeTeamConversationHistoryErrors[keyof ChangeTeamConversationHistoryErrors];
+
+export type ChangeTeamConversationHistoryResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisMainConversationsChangeTeamConversationHistoryResponse;
+};
+
+export type ChangeTeamConversationHistoryResponse = ChangeTeamConversationHistoryResponses[keyof ChangeTeamConversationHistoryResponses];
+
 export type GetMainConversationData = {
     body?: never;
     path: {
@@ -33229,6 +33603,14 @@ export type GetMainConversationData = {
         subjectType: string;
     };
     query?: {
+        /**
+         * 向新游标
+         */
+        afterSequence?: number;
+        /**
+         * 定位消息
+         */
+        aroundMessageId?: string;
         /**
          * 消息游标
          */
@@ -34959,6 +35341,293 @@ export type GetMemoryStatusResponses = {
 };
 
 export type GetMemoryStatusResponse = GetMemoryStatusResponses[keyof GetMemoryStatusResponses];
+
+export type ListTeamMemoriesData = {
+    body?: never;
+    path: {
+        /**
+         * 团队标识
+         */
+        teamId: string;
+    };
+    query?: {
+        /**
+         * 核心记忆
+         */
+        core?: boolean;
+        /**
+         * 页码
+         */
+        pageNum?: number;
+        /**
+         * 每页数量
+         */
+        pageSize?: number;
+        /**
+         * 搜索关键字
+         */
+        query?: string;
+        /**
+         * 时间终点
+         */
+        updatedAtEnd?: number;
+        /**
+         * 时间起点
+         */
+        updatedAtStart?: number;
+    };
+    url: '/api/v1/memory/teams/{teamId}/memories';
+};
+
+export type ListTeamMemoriesErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[MemoryServiceUnavailable][50000000036]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type ListTeamMemoriesError = ListTeamMemoriesErrors[keyof ListTeamMemoriesErrors];
+
+export type ListTeamMemoriesResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisMemoryListMemoriesResponse;
+};
+
+export type ListTeamMemoriesResponse = ListTeamMemoriesResponses[keyof ListTeamMemoriesResponses];
+
+export type CreateTeamMemoryData = {
+    body: GithubComJieWaZiNeuxBotServerApisMemoryMemoryMutationRequest & unknown;
+    path: {
+        /**
+         * 团队标识
+         */
+        teamId: string;
+    };
+    query?: never;
+    url: '/api/v1/memory/teams/{teamId}/memories';
+};
+
+export type CreateTeamMemoryErrors = {
+    /**
+     * >
+     * * `[AgentInputInvalid][40000009001]`
+     * * `[BadRequest][40000000001]`
+     * * `[MemoryEmbeddingConflict][40000000009]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AgentCommandRequestConflict][40900009002]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[MemoryEmbeddingResponseInvalid][50000000018]`
+     * * `[MemoryServiceUnavailable][50000000036]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type CreateTeamMemoryError = CreateTeamMemoryErrors[keyof CreateTeamMemoryErrors];
+
+export type CreateTeamMemoryResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type CreateTeamMemoryResponse = CreateTeamMemoryResponses[keyof CreateTeamMemoryResponses];
+
+export type DeleteTeamMemoryData = {
+    body?: never;
+    path: {
+        /**
+         * 记忆标识
+         */
+        memoryId: string;
+        /**
+         * 团队标识
+         */
+        teamId: string;
+    };
+    query?: never;
+    url: '/api/v1/memory/teams/{teamId}/memories/{memoryId}';
+};
+
+export type DeleteTeamMemoryErrors = {
+    /**
+     * >
+     * * `[AgentInputInvalid][40000009001]`
+     * * `[MemoryCoreBudgetExceeded][40000000021]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[MemoryNotFound][40400000010]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AgentCommandRequestConflict][40900009002]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[MemoryServiceUnavailable][50000000036]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type DeleteTeamMemoryError = DeleteTeamMemoryErrors[keyof DeleteTeamMemoryErrors];
+
+export type DeleteTeamMemoryResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type DeleteTeamMemoryResponse = DeleteTeamMemoryResponses[keyof DeleteTeamMemoryResponses];
+
+export type UpdateTeamMemoryData = {
+    body: GithubComJieWaZiNeuxBotServerApisMemoryMemoryMutationRequest & unknown;
+    path: {
+        /**
+         * 记忆标识
+         */
+        memoryId: string;
+        /**
+         * 团队标识
+         */
+        teamId: string;
+    };
+    query?: never;
+    url: '/api/v1/memory/teams/{teamId}/memories/{memoryId}';
+};
+
+export type UpdateTeamMemoryErrors = {
+    /**
+     * >
+     * * `[AgentInputInvalid][40000009001]`
+     * * `[BadRequest][40000000001]`
+     * * `[MemoryCoreBudgetExceeded][40000000021]`
+     * * `[MemoryEmbeddingConflict][40000000009]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[MemoryNotFound][40400000010]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AgentCommandRequestConflict][40900009002]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[MemoryEmbeddingResponseInvalid][50000000018]`
+     * * `[MemoryServiceUnavailable][50000000036]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type UpdateTeamMemoryError = UpdateTeamMemoryErrors[keyof UpdateTeamMemoryErrors];
+
+export type UpdateTeamMemoryResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type UpdateTeamMemoryResponse = UpdateTeamMemoryResponses[keyof UpdateTeamMemoryResponses];
+
+export type SetTeamMemoryCoreData = {
+    body: GithubComJieWaZiNeuxBotServerApisMemorySetMemoryCoreRequest & unknown;
+    path: {
+        /**
+         * 记忆标识
+         */
+        memoryId: string;
+        /**
+         * 团队标识
+         */
+        teamId: string;
+    };
+    query?: never;
+    url: '/api/v1/memory/teams/{teamId}/memories/{memoryId}/core';
+};
+
+export type SetTeamMemoryCoreErrors = {
+    /**
+     * >
+     * * `[AgentInputInvalid][40000009001]`
+     * * `[BadRequest][40000000001]`
+     * * `[MemoryCoreBudgetExceeded][40000000021]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[MemoryNotFound][40400000010]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     * * `[MemoryServiceUnavailable][50000000036]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type SetTeamMemoryCoreError = SetTeamMemoryCoreErrors[keyof SetTeamMemoryCoreErrors];
+
+export type SetTeamMemoryCoreResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type SetTeamMemoryCoreResponse = SetTeamMemoryCoreResponses[keyof SetTeamMemoryCoreResponses];
 
 export type ListMemoriesData = {
     body?: never;
@@ -41624,9 +42293,13 @@ export type ListProjectsData = {
          */
         search?: string;
         /**
-         * 仅返回该伙伴已选项目
+         * 仅返回已选项目
          */
         selectedOnly?: boolean;
+        /**
+         * 查看选用状态的团队标识
+         */
+        selectionTeamId?: string;
         /**
          * 查看选用状态的伙伴标识
          */
@@ -41636,6 +42309,12 @@ export type ListProjectsData = {
 };
 
 export type ListProjectsErrors = {
+    /**
+     * >
+     * * `[ChannelNotFound][40400000012]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
      * * `[ProjectSourceUnavailable][50000000005]`
@@ -41657,6 +42336,10 @@ export type CreateProjectData = {
     path?: never;
     query?: {
         /**
+         * 同时选用项目的团队标识
+         */
+        selectionTeamId?: string;
+        /**
          * 同时选用项目的伙伴标识
          */
         selectionWakerId?: string;
@@ -41671,6 +42354,12 @@ export type CreateProjectErrors = {
      *
      */
     400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChannelNotFound][40400000012]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
      * * `[ProjectSourceUnavailable][50000000005]`
@@ -41768,6 +42457,46 @@ export type UpdateProjectResponses = {
 };
 
 export type UpdateProjectResponse = UpdateProjectResponses[keyof UpdateProjectResponses];
+
+export type SetTeamProjectSelectionData = {
+    body: GithubComJieWaZiNeuxBotServerApisProjectsPartnerProjectSelectionInput & unknown;
+    path: {
+        /**
+         * 团队标识
+         */
+        channelId: string;
+        /**
+         * 项目标识
+         */
+        projectId: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{projectId}/team-selections/{channelId}';
+};
+
+export type SetTeamProjectSelectionErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChannelNotFound][40400000012]`
+     * * `[ProjectNotFound][40400000006]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type SetTeamProjectSelectionError = SetTeamProjectSelectionErrors[keyof SetTeamProjectSelectionErrors];
+
+export type SetTeamProjectSelectionResponses = {
+    200: GithubComShrewxGinxCommonResponse;
+};
+
+export type SetTeamProjectSelectionResponse = SetTeamProjectSelectionResponses[keyof SetTeamProjectSelectionResponses];
 
 export type ListResourceCategoriesData = {
     body?: never;
@@ -51730,6 +52459,35 @@ export type UpdateWorkflowCategoriesResponses = {
 };
 
 export type UpdateWorkflowCategoriesResponse = UpdateWorkflowCategoriesResponses[keyof UpdateWorkflowCategoriesResponses];
+
+export type ListWorkflowChatHistoryData = {
+    body?: never;
+    path: {
+        /**
+         * 工作流标识
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/workflows/{id}/chat-history';
+};
+
+export type ListWorkflowChatHistoryErrors = {
+    /**
+     * >
+     * * `[WorkflowNotFound][40400003001]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type ListWorkflowChatHistoryError = ListWorkflowChatHistoryErrors[keyof ListWorkflowChatHistoryErrors];
+
+export type ListWorkflowChatHistoryResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisWorkflowsWorkflowChatHistoryResponse;
+};
+
+export type ListWorkflowChatHistoryResponse = ListWorkflowChatHistoryResponses[keyof ListWorkflowChatHistoryResponses];
 
 export type EditWorkflowConfigurationData = {
     body: GithubComJieWaZiNeuxBotServerApisWorkflowsEditConfigurationCommand & unknown;

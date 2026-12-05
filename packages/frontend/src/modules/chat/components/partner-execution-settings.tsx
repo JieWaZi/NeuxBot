@@ -1,8 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Copy, FolderOpen } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
 import {
   SettingsCard,
   SettingsDangerZone,
@@ -19,13 +18,13 @@ import {
   localApiErrorMessage,
   withLocalErrorMutation,
 } from "@/shared/api/local-error-surface";
-import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 import {
   permissionLevelOf,
   permissionLevels,
   permissionLevelTranslationKeys,
 } from "@/shared/lib/runtime-permissions";
 import { isDesktopRuntime, revealLocalPath } from "@/shared/platform";
+import { Avatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import {
@@ -41,8 +40,8 @@ import { mainConversationOptions } from "../api/main-conversation";
 export type PartnerHistorySnapshot = {
   version: number;
   defaultSourceId?: string;
-  hasDefaultSource: boolean;
   hasHistory: boolean;
+  canCompact?: boolean;
 };
 
 export function PartnerExecutionSettings({
@@ -58,10 +57,13 @@ export function PartnerExecutionSettings({
 }) {
   const { t } = useTranslation(["chat", "common", "waker"]);
   const client = useQueryClient();
-  const navigate = useNavigate();
   const wakerId = waker.id ?? "";
   const [directoryError, setDirectoryError] = useState(false);
-  const [confirmation, setConfirmation] = useState<PartnerHistorySnapshot>();
+  const [confirmation, setConfirmation] = useState<{
+    action: "restart" | "clear";
+    snapshot: PartnerHistorySnapshot;
+  }>();
+  const trigger = useRef<HTMLButtonElement>(null);
   const update = useMutation({
     ...withLocalErrorMutation(updateWakerExecutionPreferencesMutation()),
     onSuccess: () =>
@@ -74,7 +76,6 @@ export function PartnerExecutionSettings({
   });
   const changeHistory = useMutation({
     ...withLocalErrorMutation(changePartnerConversationHistoryMutation()),
-    onSuccess: () => setConfirmation(undefined),
     onSettled: () => {
       const subject = { subjectType: "waker" as const, subjectId: wakerId };
       return Promise.all([
@@ -90,26 +91,16 @@ export function PartnerExecutionSettings({
   const disabled = !wakerId || update.isPending;
   const change = (body: NonNullable<typeof update.variables>["body"]) =>
     update.mutate({ path: { wakerId }, body });
-  const openDefaultConversation = () =>
-    navigate(
-      mainConversationHref({
-        kind: "waker",
-        id: wakerId,
-        defaultConversation: true,
-      }),
-    );
-  const run = (action: "restart" | "clear", snapshot: PartnerHistorySnapshot) =>
-    changeHistory.mutate(
-      {
-        path: { subjectType: "waker", subjectId: wakerId },
-        body: {
-          action,
-          historyVersion: snapshot.version,
-          defaultSourceId: snapshot.defaultSourceId,
-        },
-      },
-      { onSuccess: action === "restart" ? openDefaultConversation : undefined },
-    );
+  const confirmHistory = (
+    action: "restart" | "clear",
+    button: HTMLButtonElement,
+  ) => {
+    if (!history) return;
+    trigger.current = button;
+    changeHistory.reset();
+    setConfirmation({ action, snapshot: history });
+  };
+  const restarting = confirmation?.action === "restart";
   const onboardingPending = waker.onboardingStatus === "pending";
   const changeDisabled =
     !wakerId ||
@@ -262,11 +253,7 @@ export function PartnerExecutionSettings({
               changeHistory.isPending &&
               changeHistory.variables?.body.action === "restart"
             }
-            onClick={() => {
-              if (!history) return;
-              if (history.hasDefaultSource) run("restart", history);
-              else void openDefaultConversation();
-            }}
+            onClick={(event) => confirmHistory("restart", event.currentTarget)}
           >
             {t("settingsStartConversation")}
           </Button>
@@ -319,7 +306,6 @@ export function PartnerExecutionSettings({
         </SettingsRow>
       </SettingsCard>
       {preferencesError}
-      {!confirmation && commandError}
       <SettingsDangerZone
         title={t("settingsDangerZone")}
         actionTitle={t("settingsClearHistory")}
@@ -330,10 +316,7 @@ export function PartnerExecutionSettings({
             size="settings"
             variant="catalog-danger"
             disabled={changeDisabled || !history?.hasHistory}
-            onClick={() => {
-              changeHistory.reset();
-              setConfirmation(history);
-            }}
+            onClick={(event) => confirmHistory("clear", event.currentTarget)}
           >
             {t("common:delete")}
           </Button>
@@ -346,12 +329,46 @@ export function PartnerExecutionSettings({
         }}
       >
         <DialogContent
-          title={t("settingsClearHistory")}
-          description={t("settingsClearHistoryHint")}
+          title={
+            restarting ? (
+              <span className="flex items-center gap-3">
+                <Avatar
+                  name={waker.name || t("wakerFallback")}
+                  src={waker.avatar}
+                  size="md"
+                  animated={false}
+                />
+                {t("settingsRestartConfirmTitle", {
+                  name: waker.name || t("wakerFallback"),
+                })}
+              </span>
+            ) : (
+              t("settingsClearHistory")
+            )
+          }
+          description={t(
+            restarting
+              ? "settingsRestartConfirmHint"
+              : "settingsClearHistoryHint",
+          )}
+          onOpenAutoFocus={(event) => {
+            const target = event.currentTarget;
+            if (target instanceof HTMLElement) {
+              event.preventDefault();
+              target
+                .querySelector<HTMLButtonElement>("[data-dialog-cancel]")
+                ?.focus();
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            trigger.current?.focus();
+          }}
         >
           {commandError}
           <DialogFooter>
             <Button
+              data-dialog-cancel
               variant="ghost"
               disabled={changeHistory.isPending}
               onClick={() => setConfirmation(undefined)}
@@ -359,13 +376,25 @@ export function PartnerExecutionSettings({
               {t("common:cancel")}
             </Button>
             <Button
-              variant="danger"
-              disabled={changeHistory.isPending}
+              variant={restarting ? "primary" : "danger"}
+              disabled={changeDisabled}
+              loading={changeHistory.isPending}
               onClick={() => {
-                if (confirmation) run("clear", confirmation);
+                if (!confirmation) return;
+                changeHistory.mutate(
+                  {
+                    path: { subjectType: "waker", subjectId: wakerId },
+                    body: {
+                      action: confirmation.action,
+                      historyVersion: confirmation.snapshot.version,
+                      defaultSourceId: confirmation.snapshot.defaultSourceId,
+                    },
+                  },
+                  { onSuccess: () => setConfirmation(undefined) },
+                );
               }}
             >
-              {t("common:delete")}
+              {t(restarting ? "settingsRestartConfirm" : "common:delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

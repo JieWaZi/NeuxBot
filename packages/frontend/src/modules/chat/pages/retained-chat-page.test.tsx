@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatWorkspaceEntry } from "./chat-page";
 import { RetainedChatPageContent } from "./retained-chat-page";
@@ -15,6 +15,10 @@ vi.mock("./chat-page", () => ({
     entry: ChatWorkspaceEntry;
   }) {
     const [input, setInput] = useState("");
+    const [pinned, setPinned] = useState(false);
+    useLayoutEffect(() => {
+      entry.onRetentionChange?.(Boolean(input || pinned));
+    }, [entry.onRetentionChange, input, pinned]);
     useEffect(() => {
       lifecycle.open(entry.scopeKey);
       return () => {
@@ -29,6 +33,9 @@ vi.mock("./chat-page", () => ({
           onChange={(event) => setInput(event.target.value)}
         />
         <output>{entry.active ? "活跃" : "暂停"}</output>
+        <button type="button" onClick={() => setPinned(!pinned)}>
+          保留工作台
+        </button>
         {typeof entry.mainContent?.content === "function"
           ? entry.mainContent?.content(Boolean(entry.active), {
               scopeKey: entry.scopeKey,
@@ -136,6 +143,37 @@ it("会话切换保留输入与工具实例，隐藏会话暂停，删除和关�
   expect(lifecycle.close).toHaveBeenCalledWith("chat:a");
   view.unmount();
   expect(lifecycle.close).toHaveBeenCalledTimes(2);
+});
+
+it("依次打开三十条历史会话后仅保留当前、最近空闲和持有资源的实例", async () => {
+  const props = (chatId: string) => ({
+    chatId,
+    entry: {
+      scopeKey: `chat:${chatId}`,
+      wakerId: "bot",
+      prepareSubmission: vi.fn(),
+      onAccepted: vi.fn(),
+    },
+  });
+  const user = userEvent.setup();
+  const view = render(<RetainedChatPageContent {...props("1")} />);
+  await user.click(screen.getByRole("button", { name: "保留工作台" }));
+  view.rerender(<RetainedChatPageContent {...props("2")} />);
+  const draft = screen.getByRole("textbox");
+  await user.type(draft, "稍后发送");
+  for (let id = 3; id <= 30; id++)
+    view.rerender(<RetainedChatPageContent {...props(String(id))} />);
+  expect(screen.getAllByRole("textbox", { hidden: true })).toHaveLength(4);
+  expect(lifecycle.open).toHaveBeenCalledTimes(30);
+  expect(lifecycle.close).toHaveBeenCalledTimes(26);
+  expect(lifecycle.close).not.toHaveBeenCalledWith("chat:1");
+  expect(lifecycle.close).not.toHaveBeenCalledWith("chat:2");
+  view.rerender(
+    <RetainedChatPageContent {...props("2")} closedChatIds={["1"]} />,
+  );
+  expect(screen.getByRole("textbox")).toBe(draft);
+  expect(draft).toHaveValue("稍后发送");
+  expect(lifecycle.close).toHaveBeenCalledWith("chat:1");
 });
 
 vi.mock("@/shared/api/global-events", () => ({

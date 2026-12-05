@@ -14,6 +14,50 @@ vi.mock("@/shared/hooks/use-execution-selection", () => ({
   }),
 }));
 
+it("reads the model directory groups and row metadata only when the picker opens", async () => {
+  const user = userEvent.setup();
+  const readGroup = vi.fn(() => "Browse");
+  const readContext = vi.fn(() => 200_000);
+  const models = Array.from({ length: 100 }, (_, index) => ({
+    id: `model-${index}`,
+    name: `Model ${index}`,
+    get group() {
+      return readGroup();
+    },
+    get maxContextWindowTokens() {
+      return readContext();
+    },
+  }));
+  const runtime = { id: "codex", installed: true, enabled: true };
+  const props = {
+    runtimes: [runtime],
+    accounts: [],
+    runtime,
+    models,
+    modelId: "model-0",
+    modelName: "Model 0",
+    reasoning: "",
+    allowDefaultReasoning: true,
+    onModel: vi.fn(),
+    onReasoning: vi.fn(),
+  };
+  const view = render(<ExecutionPicker {...props} />);
+  view.rerender(<ExecutionPicker {...props} modelName="Current model" />);
+  expect(screen.getByTestId("composer-model-control")).toHaveTextContent(
+    "Current model",
+  );
+  expect({
+    groups: readGroup.mock.calls.length,
+    contexts: readContext.mock.calls.length,
+  }).toEqual({ groups: 0, contexts: 0 });
+  await user.click(screen.getByTestId("composer-model-control"));
+  expect(screen.getByRole("radio", { name: "Model 99" })).toHaveTextContent(
+    "200K",
+  );
+  expect(readGroup).toHaveBeenCalled();
+  expect(readContext).toHaveBeenCalled();
+});
+
 it("only lists confirmed installations regardless of authentication and diagnostic state", async () => {
   const user = userEvent.setup();
   const installed = {

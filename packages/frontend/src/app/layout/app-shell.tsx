@@ -3,11 +3,12 @@ import {
   useQuery,
   useQueries,
   useQueryClient,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import { PanelRight, Plus } from "lucide-react";
 import {
   type ComponentType,
-  lazy,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -31,6 +32,7 @@ import {
   useSettingsNavigationGuard,
   SettingsContextSidebar,
   SettingsScene,
+  IntegrationBreadcrumbs,
   type SettingsSection,
 } from "@/modules/settings";
 import { listWakersOptions } from "@/modules/waker";
@@ -49,11 +51,15 @@ import {
   workspaceAttentionOpenHref,
 } from "../notifications/workspace-attention-navigation";
 import { RuntimeUpdateNotifications } from "../notifications/runtime-update-notifications";
+import { useNavigationAvatarPrewarm } from "../prewarm-navigation-avatars";
 import { platform } from "@/shared/platform/provider";
+import { createPanelLoader } from "@/shared/hooks/create-panel-loader";
+import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 import { useMissingQueries } from "@/shared/api/use-missing-queries";
 import type {
   GetChatResponse,
   GetChannelThreadResponse,
+  ListWakersResponse,
 } from "@/shared/api/generated/types.gen";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import {
@@ -86,17 +92,12 @@ import {
   mainConversationSourceId,
 } from "@/shared/lib/main-conversation-navigation";
 import { Button } from "@/shared/ui/button";
-import {
-  ConversationAttentionMark,
-  conversationAttentionMark,
-} from "@/shared/ui/conversation-attention";
-import { prepareWorkBoardAvatarPhysics } from "@/modules/work-board";
+import { ResourceUnavailable } from "@/shared/ui/resource-unavailable";
 import { SceneChromeActionsProvider } from "@/shared/ui/scene-chrome-actions";
 import {
   AppTitlebar,
   pageOwnsSceneHeader,
   AppNavigationHistoryControls,
-  useAppNavigationHistory,
 } from "./app-titlebar";
 import { PartnerConversationTabStrip } from "./partner-conversation-tab-strip";
 import {
@@ -140,6 +141,7 @@ import {
 } from "../scenes/app-route-scene-model";
 import { AppSceneWorkspaceProvider } from "../scenes/app-scene-workspace-provider";
 import { AppSceneActivity } from "../scenes/app-scene-activity";
+import type { AppSceneBackground } from "@/shared/workspace/app-scene-model";
 import {
   legacyIMSettingsHref,
   integrationSettingsHref,
@@ -152,23 +154,54 @@ import {
   writePartnerNavigationPreferences,
 } from "./partner-navigation-preferences";
 
-const IMIntegrationBreadcrumbs = lazy(() =>
-  import("../scenes/im-integration-settings-content").then((module) => ({
-    default: module.IMIntegrationBreadcrumbs,
-  })),
+const useIMIntegrationModule = createPanelLoader(
+  () => import("../scenes/im-integration-settings-content"),
 );
-const IMIntegrationSettingsContent = lazy(() =>
-  import("../scenes/im-integration-settings-content").then((module) => ({
-    default: module.IMIntegrationSettingsContent,
-  })),
-);
+
+function IMSettingsBreadcrumbs() {
+  const module = useIMIntegrationModule();
+  return module ? (
+    <module.IMIntegrationBreadcrumbs />
+  ) : (
+    <IntegrationBreadcrumbs />
+  );
+}
+
+function IMSettingsContent() {
+  const module = useIMIntegrationModule();
+  const { t } = useTranslation("common");
+  return module ? (
+    <module.IMIntegrationSettingsContent />
+  ) : (
+    <ContentLoadingState label={t("pageLoading")} />
+  );
+}
 
 const titlebarActionClass =
   "border-transparent bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground";
 
-const showConversationTabAttention = false;
+function WorkspaceAttentionBell({
+  active,
+  onOpen,
+}: {
+  active: boolean;
+  onOpen: () => void;
+}) {
+  const attention = useWorkspaceAttention();
+  return <AttentionBell active={active} onOpen={onOpen} {...attention} />;
+}
 
 // 导航只跟随身份和标题；执行序号、配置及成员详情仍由所属页面消费。
+function combineWakerNavigationPages(
+  pages: UseQueryResult<ListWakersResponse, unknown>[],
+) {
+  return {
+    wakers: pages.flatMap((page) => page.data?.resources ?? []),
+    pending: pages.some((page) => page.isPending),
+    failed: pages.filter((page) => page.isLoadingError),
+  };
+}
+
 function selectChatNavigation(data: GetChatResponse) {
   const chat = data.chat;
   return {
@@ -290,6 +323,7 @@ function AppShellContent({
   const wakersQuery = useQuery({
     ...listWakersOptions({ query: { pageNum: 1, pageSize: 100 } }),
   });
+  useNavigationAvatarPrewarm(queryClient, wakersQuery.data);
   const [requestedWakerPages, setRequestedWakerPages] = useState(1);
   const wakerPageCount = Math.max(
     1,
@@ -301,21 +335,26 @@ function AppShellContent({
       (_, index) =>
         listWakersOptions({ query: { pageNum: index + 2, pageSize: 100 } }),
     ),
+    combine: combineWakerNavigationPages,
   });
-  const wakers = [wakersQuery, ...otherWakerPages].flatMap(
-    (page) => page.data?.resources ?? [],
+  const firstWakers = wakersQuery.data?.resources;
+  const wakers = useMemo(
+    () => [...(firstWakers ?? []), ...otherWakerPages.wakers],
+    [firstWakers, otherWakerPages.wakers],
   );
   const channelsQuery = useInfiniteQuery({
     ...teamChannelsInfiniteOptions(),
   });
-  const channels =
-    channelsQuery.data?.pages.flatMap((page) => page.resources ?? []) ?? [];
-  const failedWakerPages = [wakersQuery, ...otherWakerPages].filter(
-    (page) => page.isLoadingError,
+  const channelPages = channelsQuery.data?.pages;
+  const channels = useMemo(
+    () => channelPages?.flatMap((page) => page.resources ?? []) ?? [],
+    [channelPages],
   );
+  const failedWakerPages = wakersQuery.isLoadingError
+    ? [wakersQuery, ...otherWakerPages.failed]
+    : otherWakerPages.failed;
   const taskOwnerPagePending =
-    otherWakerPages.some((page) => page.isPending) ||
-    channelsQuery.isFetchingNextPage;
+    otherWakerPages.pending || channelsQuery.isFetchingNextPage;
   const taskOwnerPagination = {
     hasMore:
       taskOwnerPagePending ||
@@ -351,13 +390,16 @@ function AppShellContent({
         ? "error"
         : "ready",
   } as const;
-  const workspaceAttention = useWorkspaceAttention();
-  const executorAttention = useExecutorAttention([
-    ...wakers.flatMap((waker) => (waker.id ? [waker.id] : [])),
-    ...channels.flatMap((entry) =>
-      entry.channel?.id ? [entry.channel.id] : [],
-    ),
-  ]);
+  const executorIds = useMemo(
+    () => [
+      ...wakers.flatMap((waker) => (waker.id ? [waker.id] : [])),
+      ...channels.flatMap((entry) =>
+        entry.channel?.id ? [entry.channel.id] : [],
+      ),
+    ],
+    [wakers, channels],
+  );
+  const executorAttention = useExecutorAttention(executorIds);
   useEffect(
     () => discardUnmatchedChatOpenIntent(queryClient, location.state),
     [queryClient, location.key, location.state],
@@ -607,6 +649,7 @@ function AppShellContent({
       workflow: t("workflow:title"),
       chat: t("common:sceneTabs.chat"),
       mainConversation: t("chat:mainConversation"),
+      defaultConversation: t("chat:defaultConversationTitle"),
       detail: t("common:sceneTabs.detail"),
       newChat: t("common:sceneTabs.newChat"),
       newWaker: t("common:partnerNavigation.createWaker"),
@@ -619,14 +662,6 @@ function AppShellContent({
     }),
     [t],
   );
-  useEffect(() => {
-    const idle = window.requestIdleCallback?.(() => {
-      if (!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
-        void prepareWorkBoardAvatarPhysics();
-      }
-    });
-    if (idle !== undefined) return () => window.cancelIdleCallback(idle);
-  }, []);
   const openWorkBoard = useCallback(
     () =>
       guardSettingsNavigation(() => {
@@ -711,11 +746,6 @@ function AppShellContent({
       select: selectChatNavigation,
     })),
   });
-  const publicTeamTabs = appScenes.snapshot.tabs.flatMap((tab) => {
-    if (tab.kind !== "route") return [];
-    const address = mainConversationAddress(tab.href?.split("?")[0] ?? "");
-    return address?.conversationId ? [{ tab, address }] : [];
-  });
   const teamThreadTabs = appScenes.snapshot.tabs.flatMap((tab) => {
     const match =
       tab.kind === "route"
@@ -732,22 +762,20 @@ function AppShellContent({
       select: selectThreadNavigation,
     })),
   });
-  const visibleChatAttention = new Map(
-    [...executorAttention.values()].flatMap(
-      (executor) =>
-        executor.chats?.map(
-          (chat) => [`${chat.work?.kind}:${chat.work?.id}`, chat] as const,
-        ) ?? [],
+  const chatByTab = new Map(
+    chatRouteTabs.map(
+      ({ tab, chatId }, index) =>
+        [tab.id, { chatId, chat: cachedChats[index]?.data?.chat }] as const,
+    ),
+  );
+  const threadByTab = new Map(
+    teamThreadTabs.map(
+      ({ tab }, index) => [tab.id, cachedThreads[index]?.data?.thread] as const,
     ),
   );
   const presentedTabs = appScenes.snapshot.tabs.map((tab) => {
-    const index = chatRouteTabs.findIndex((item) => item.tab.id === tab.id);
-    const chat = index >= 0 ? cachedChats[index]?.data?.chat : undefined;
-    const threadIndex = teamThreadTabs.findIndex(
-      (item) => item.tab.id === tab.id,
-    );
-    const thread =
-      threadIndex >= 0 ? cachedThreads[threadIndex]?.data?.thread : undefined;
+    const chat = chatByTab.get(tab.id)?.chat;
+    const thread = threadByTab.get(tab.id);
     return chat
       ? {
           ...tab,
@@ -826,7 +854,6 @@ function AppShellContent({
       observedGeneration: executorAttention.get(owner.id)
         ?.mainConversationUnreadGeneration,
     });
-  const navigationHistory = useAppNavigationHistory(pageBack);
   const moduleChatOwner =
     (isChatSurface ? (chatPanelOwner ?? activeChatOwner) : undefined) ??
     (rememberedTeamId && rememberedTeamExists
@@ -860,24 +887,42 @@ function AppShellContent({
       });
     });
   };
-  const sceneActions =
+  const missingChatScene =
+    isChatSurface && !settingsOpen && activeRouteTab?.notFound
+      ? activeRouteTab
+      : undefined;
+  const showWorkspaceAction =
     hasActiveScene &&
     !settingsOpen &&
+    !missingChatScene &&
     showChatChromeActions &&
     (!mainOwner || showingMainRecord) &&
-    activeRightPanel !== "workspace" ? (
-      <Button
-        aria-label={t("workspace")}
-        onClick={() => setChatRightPanel("workspace")}
-        className={titlebarActionClass}
-        size="icon"
-        title={t("workspace")}
-        type="button"
-        variant="ghost"
-      >
-        <PanelRight aria-hidden="true" strokeWidth={1.5} />
-      </Button>
-    ) : null;
+    activeRightPanel !== "workspace";
+  const sceneActions = useMemo(
+    () =>
+      showWorkspaceAction ? (
+        <Button
+          aria-label={t("workspace")}
+          onClick={() => setChatRightPanel("workspace")}
+          className={titlebarActionClass}
+          size="icon"
+          title={t("workspace")}
+          type="button"
+          variant="ghost"
+        >
+          <PanelRight aria-hidden="true" strokeWidth={1.5} />
+        </Button>
+      ) : null,
+    [showWorkspaceAction, t, setChatRightPanel],
+  );
+  const onTeamThreadDeleted = useCallback(
+    (channelId: string, threadId: string) => {
+      setPreferences((current) =>
+        forgetTeamThread(current, channelId, threadId),
+      );
+    },
+    [setPreferences],
+  );
 
   return (
     <SceneChromeActionsProvider actions={sceneActions}>
@@ -887,12 +932,15 @@ function AppShellContent({
       >
         <PartnerNavigationLayout
           sidebarToolbar={
-            <AppNavigationHistoryControls {...navigationHistory} />
+            <AppNavigationHistoryControls onPageBack={pageBack} />
           }
           renderTitlebar={() =>
             isChatSurface && hasActiveScene ? (
               <PartnerConversationTabStrip
                 showingSource={Boolean(mainInPanel && showingMainRecord)}
+                collapseMainTab={
+                  preferences.conversationSidebarView === "conversations"
+                }
                 owner={chatPanelOwner ?? undefined}
                 partners={wakers}
                 loadingPartners={wakersQuery.isPending}
@@ -924,66 +972,18 @@ function AppShellContent({
                         channels.find(
                           ({ channel }) => channel?.id === otherMainOwner.id,
                         )?.channel?.name;
-                  const presentedTab = {
+                  return {
                     ...tab,
                     separatorBefore: tab.id === memberTabs[0]?.id,
                     label: tab.customLabel ?? (mainName?.trim() || tab.label),
-                  };
-                  if (!showConversationTabAttention) return presentedTab;
-
-                  const direct = chatRouteTabs.find(
-                    (entry) => entry.tab.id === tab.id,
-                  );
-                  const team = teamThreadTabs.find(
-                    (entry) => entry.tab.id === tab.id,
-                  );
-                  const publicTeam = publicTeamTabs.find(
-                    (entry) => entry.tab.id === tab.id,
-                  );
-                  const reading = publicTeam
-                    ? visibleChatAttention.get(
-                        `main_conversation:${publicTeam.address.conversationId}`,
-                      )
-                    : direct
-                      ? visibleChatAttention.get(`chat:${direct.chatId}`)
-                      : team
-                        ? visibleChatAttention.get(
-                            `team_thread:${team.threadId}`,
-                          )
-                        : undefined;
-                  const mark = conversationAttentionMark({
-                    requestKinds: reading?.requestKinds,
-                    running: reading?.activity === "running",
-                    failed: reading?.lastStatus === "failed",
-                    unread: reading?.unreadMessageCount,
-                  });
-                  return {
-                    ...presentedTab,
-                    indicator: mark ? (
-                      <ConversationAttentionMark mark={mark} variant="tab" />
-                    ) : undefined,
-                    description:
-                      mark?.kind !== "unread" && reading?.unreadMessageCount
-                        ? t("common:partnerNavigation.unreadMessages", {
-                            count: reading.unreadMessageCount,
-                          })
-                        : undefined,
                   };
                 })}
                 onSelect={(tabId) => {
                   if (tabId === appScenes.snapshot.activeTabId) return;
                   guardSettingsNavigation(() => {
-                    const direct = chatRouteTabs.find(
-                      ({ tab }) => tab.id === tabId,
-                    );
-                    const team = teamThreadTabs.findIndex(
-                      ({ tab }) => tab.id === tabId,
-                    );
-                    const teamChatId =
-                      team >= 0
-                        ? cachedThreads[team]?.data?.thread?.leadChatId
-                        : undefined;
-                    const chatId = direct?.chatId ?? teamChatId;
+                    const chatId =
+                      chatByTab.get(tabId)?.chatId ??
+                      threadByTab.get(tabId)?.leadChatId;
                     const target = presentedTabs.find(
                       (tab) => tab.id === tabId,
                     );
@@ -1075,10 +1075,9 @@ function AppShellContent({
             )
           }
           notificationBell={
-            <AttentionBell
+            <WorkspaceAttentionBell
               active={workBoardActive}
               onOpen={openWorkBoard}
-              {...workspaceAttention}
             />
           }
           activeChatId={mainAddress?.conversationId ?? currentChat?.chatId}
@@ -1178,56 +1177,54 @@ function AppShellContent({
             {appScenes.snapshot.tabs
               .filter((tab) => tab.kind === "route" && tab.href)
               .map((tab) => {
-                const active = tab.id === activeRouteSceneId && !settingsOpen;
+                const active =
+                  tab.id === activeRouteSceneId &&
+                  !settingsOpen &&
+                  !missingChatScene;
                 return (
-                  <div
+                  <RouteScenePanel
                     key={tab.mountKey ?? tab.id}
-                    aria-hidden={!active}
-                    data-route-scene-active={active || undefined}
-                    data-route-scene-id={tab.id}
-                    hidden={!active}
-                    className={cn(
-                      "absolute inset-0 h-full min-h-0",
-                      !active && "hidden",
-                    )}
-                    inert={!active}
-                  >
-                    <AppSceneActivity
-                      background={tab.background}
-                      active={active}
-                    >
-                      <AppSceneRouteScope routeSceneId={tab.id}>
-                        <RouteScene
-                          location={tab.href ?? "/"}
-                          locationState={tab.navigationState}
-                          outletContext={{
-                            chatRightPanel: active
-                              ? activeRightPanel
-                              : undefined,
-                            onTeamThreadDeleted: (
-                              channelId: string,
-                              threadId: string,
-                            ) =>
-                              setPreferences((current) =>
-                                forgetTeamThread(current, channelId, threadId),
-                              ),
-                            setChatRightPanel,
-                            renderTeamMembers: isTeamChat
-                              ? (onMemberOpened: () => void) => (
-                                  <TeamMemberMenu
-                                    channelId={teamChannelId}
-                                    onMemberOpened={onMemberOpened}
-                                    threadId={teamThreadId}
-                                  />
-                                )
-                              : undefined,
-                          }}
-                        />
-                      </AppSceneRouteScope>
-                    </AppSceneActivity>
-                  </div>
+                    sceneId={tab.id}
+                    mountKey={tab.mountKey}
+                    location={tab.href ?? "/"}
+                    locationState={tab.navigationState}
+                    background={tab.background}
+                    active={active}
+                    RouteScene={RouteScene}
+                    chatRightPanel={active ? activeRightPanel : undefined}
+                    setChatRightPanel={setChatRightPanel}
+                    onTeamThreadDeleted={onTeamThreadDeleted}
+                    teamChannelId={isTeamChat ? teamChannelId : undefined}
+                    teamThreadId={isTeamChat ? teamThreadId : undefined}
+                  />
                 );
               })}
+            {missingChatScene ? (
+              <div className="absolute inset-0 flex min-h-0 flex-col">
+                <ResourceUnavailable
+                  title={t("common:detailState.unavailable")}
+                  description={t("common:detailState.unavailableDescription")}
+                  action={
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() =>
+                        appScenes.dispatch({
+                          type: "close",
+                          tabId: missingChatScene.id,
+                          fallbackTabIds: panelTabs
+                            .filter((tab) => !tab.notFound)
+                            .map((tab) => tab.id),
+                          chatPanelOwner,
+                        })
+                      }
+                    >
+                      {t("common:detailState.closeUnavailable")}
+                    </Button>
+                  }
+                />
+              </div>
+            ) : null}
             {!hasActiveScene ? <WelcomeScene /> : null}
             {settingsOpen ? (
               <div className="absolute inset-0 z-10">
@@ -1249,8 +1246,12 @@ function AppShellContent({
                   onRuntimeBack={() =>
                     navigate("/settings/agents", { flushSync: true })
                   }
-                  imIntegrationContent={<IMIntegrationSettingsContent />}
-                  integrationBreadcrumbs={<IMIntegrationBreadcrumbs />}
+                  imIntegrationContent={<IMSettingsContent />}
+                  integrationBreadcrumbs={
+                    searchParams.has("connection") ? (
+                      <IMSettingsBreadcrumbs />
+                    ) : undefined
+                  }
                   onClose={closeSettings}
                   onSelectSection={selectSettingsSection}
                   showSceneChrome
@@ -1268,3 +1269,79 @@ function AppShellContent({
     </SceneChromeActionsProvider>
   );
 }
+
+const RouteScenePanel = memo(function RouteScenePanel({
+  sceneId,
+  mountKey,
+  location,
+  locationState,
+  background,
+  active,
+  RouteScene,
+  chatRightPanel,
+  setChatRightPanel,
+  onTeamThreadDeleted,
+  teamChannelId,
+  teamThreadId,
+}: Pick<
+  AppRouteSceneProps["outletContext"],
+  "chatRightPanel" | "setChatRightPanel" | "onTeamThreadDeleted"
+> & {
+  sceneId: string;
+  mountKey?: string;
+  location: string;
+  locationState?: unknown;
+  background?: AppSceneBackground;
+  active: boolean;
+  RouteScene: ComponentType<AppRouteSceneProps>;
+  teamChannelId?: string;
+  teamThreadId?: string;
+}) {
+  const outletContext = useMemo<AppRouteSceneProps["outletContext"]>(
+    () => ({
+      chatRightPanel,
+      setChatRightPanel,
+      onTeamThreadDeleted,
+      renderTeamMembers: teamChannelId
+        ? (onMemberOpened) => (
+            <TeamMemberMenu
+              channelId={teamChannelId}
+              onMemberOpened={onMemberOpened}
+              threadId={teamThreadId}
+            />
+          )
+        : undefined,
+    }),
+    [
+      chatRightPanel,
+      setChatRightPanel,
+      onTeamThreadDeleted,
+      teamChannelId,
+      teamThreadId,
+    ],
+  );
+  return (
+    <div
+      aria-hidden={!active}
+      data-route-scene-active={active || undefined}
+      data-route-scene-id={sceneId}
+      hidden={!active}
+      className={cn("absolute inset-0 h-full min-h-0", !active && "hidden")}
+      inert={!active}
+    >
+      <AppSceneActivity background={background} active={active}>
+        <AppSceneRouteScope
+          routeSceneId={sceneId}
+          active={active}
+          mountKey={mountKey}
+        >
+          <RouteScene
+            location={location}
+            locationState={locationState}
+            outletContext={outletContext}
+          />
+        </AppSceneRouteScope>
+      </AppSceneActivity>
+    </div>
+  );
+});
