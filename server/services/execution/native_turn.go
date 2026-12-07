@@ -750,7 +750,7 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 		}
 		preview := work.mainAnswerPreview(m.events)
 		ports.Observe = func(ctx context.Context, _ agent.AgentScope, event agent.AgentEvent) error {
-			m.executions.observeWatchdog(chatID, executionID, event)
+			m.executions.observeWatchdog(chatID, executionID)
 			if preview != nil {
 				preview(ctx, event)
 			}

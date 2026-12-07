@@ -36,6 +36,7 @@ type MainConversationStore interface {
 	PublicExecutionInputs(ctx context.Context, conversationID, chatID, executionID string) ([]models.MainConversationMessage, error)
 	HasCommittedPrivateInput(ctx context.Context, work models.MainConversationWork, executionID string) (bool, error)
 	FindPublishedBody(ctx context.Context, convID, chatID, executionID, content string) (models.MainConversationMessage, error)
+	ConfirmWorkReportPublication(ctx context.Context, message models.MainConversationMessage, kind, id string) (models.MainConversationMessage, error)
 	FindAppendReceipt(ctx context.Context, msg models.MainConversationMessage) (models.MainConversationMessage, bool, error)
 	HasVisibleMessageAfter(ctx context.Context, conversationID string, sequence int64) (bool, error)
 	Append(ctx context.Context, msg models.MainConversationMessage, kind, id string) (models.MainConversationMessage, bool, error)

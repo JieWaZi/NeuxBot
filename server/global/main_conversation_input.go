@@ -98,12 +98,16 @@ func MainConversationContinuationOptions(ctx context.Context, ticket models.Work
 	if previous.ID != ticket.CurrentExecutionID || previous.ChatID != ticket.WorkChatID || previous.PermissionLevel != ticket.PermissionLevel {
 		return execution.WorkOptions{}, status_error.WorkTicketAttemptUnavailable
 	}
+	return mainConversationExecutionOptions(previous), nil
+}
+
+func mainConversationExecutionOptions(previous models.Execution) execution.WorkOptions {
 	return execution.WorkOptions{
 		RuntimeID: previous.RuntimeID, AccountID: previous.AccountID, Model: previous.Model,
 		Reasoning: previous.Reasoning, Fast: previous.Fast, ContextWindow: previous.ContextWindow,
 		PermissionLevel: previous.PermissionLevel, WorkspaceReadOnly: previous.WorkspaceReadOnly,
 		ConfigurationResolved: true, SessionPolicy: constants.RuntimeSessionPolicyContinue,
-	}, nil
+	}
 }
 
 func savedMainConversationOptions(options execution.WorkOptions) models.MainConversationInputOptions {
@@ -193,6 +197,9 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 	}
 	if work.ConversationID != item.ConversationID {
 		return models.Execution{}, status_error.ChatNotFound
+	}
+	if item.EntryPoint == models.MainConversationDispatchFailure {
+		return dispatchMainFailureReply(ctx, conv, work, item, mark)
 	}
 	switch item.EntryPoint {
 	case execution.MainConversationEntryPoint, execution.MainConversationSourceEntryPoint:
@@ -369,6 +376,48 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 		}
 	}
 	result, err := ExecutionService.Start(ctx, intent)
+	return result.Execution, err
+}
+
+func dispatchMainFailureReply(ctx context.Context, conv models.MainConversation, work models.MainConversationWork, item models.MainConversationInput, mark func(context.Context) error) (models.Execution, error) {
+	if !item.PrivateSource || item.Input.Actor != constants.WorkTicketHostActor || item.PublicReplyID == "" ||
+		item.StartWork || item.TicketReplyID != "" || work.ScopeKey != mainconversation.DefaultWorkScope {
+		return models.Execution{}, status_error.BadRequest
+	}
+	originMessage := func(ctx context.Context) (models.MainConversationMessage, error) {
+		origin, err := MainConversationService.Message(ctx, conv.ID, item.PublicReplyID)
+		if err == nil && (origin.RemovedAt != 0 || origin.AdmissionPending || origin.DefaultConversation ||
+			origin.Role != string(constants.MessageRoleUser) || origin.SourceChatID != work.WorkChatID) {
+			err = status_error.ChatReplyTargetUnavailable
+		}
+		return origin, err
+	}
+	origin, err := originMessage(ctx)
+	if err != nil {
+		return models.Execution{}, err
+	}
+	executionID := origin.SourceExecutionID
+	if executionID == "" {
+		executionID = origin.ID
+	}
+	previous, err := ChatService.ReadExecution(ctx, work.WorkChatID, executionID)
+	if err != nil {
+		return models.Execution{}, err
+	}
+	options := mainConversationExecutionOptions(previous)
+	options.EntryPoint = execution.MainConversationSourceEntryPoint
+	options.ToolCapabilities = MainConversationDefaultTools(work, item.ExecutionID, item.PublicReplyID, false, options)
+	result, err := ExecutionService.Start(ctx, execution.WorkIntent{
+		ExecutionID: item.ExecutionID, UserMessageID: item.SourceMessageID, Chat: execution.ChatTarget{ChatID: work.WorkChatID},
+		Input: item.Input, Options: options, Admission: constants.ExecutionAdmissionCommitAtQueuedNativeGate, BeforeQueuedNativeCommit: mark,
+		AdmissionBoundary: MainConversationService.WorkAdmission(conv.SubjectType, conv.SubjectID, work, false,
+			func(ctx context.Context, commit func(context.Context) error) error {
+				if _, err := originMessage(ctx); err != nil {
+					return err
+				}
+				return commit(ctx)
+			}),
+	})
 	return result.Execution, err
 }
 

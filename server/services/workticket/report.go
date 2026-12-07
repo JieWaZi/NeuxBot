@@ -7,6 +7,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
@@ -147,6 +148,8 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 	err = s.tx.Transaction(ctx, func(tx context.Context) error {
 		ticket, receipt = models.WorkTicket{}, ReportReceipt{}
 		publishOrdinary = false
+		resultMessageID := ""
+		report.Content = in.Content
 		report.Status = status
 		input, err := s.store.Input(tx, binding.ExecutionID)
 		if err != nil {
@@ -175,6 +178,17 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 			if failedRequired {
 				report.Status = constants.WorkTicketStatusBlocked
 			}
+			if ticket.OriginKind == constants.WorkTicketOriginMain && ticket.Status == constants.WorkTicketStatusActive &&
+				!ticket.Transferred && ticket.DeletedOrigin == nil {
+				published, err := s.store.PublishedMainResult(tx, ticket.OriginID, ticket.WorkChatID, binding.ExecutionID)
+				if err != nil {
+					return err
+				}
+				if published.ID != "" {
+					// 结算沿用用户已经收到的结果，原生终答只用于尚未交付的工单。
+					report.Content, resultMessageID = published.Content, published.ID
+				}
+			}
 			plain := strings.TrimSpace(report.Content)
 			if ticket.Status == constants.WorkTicketStatusCompleted {
 				if plain == "" {
@@ -182,14 +196,17 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 				}
 				report.Status = ticket.Status
 			}
-			published, err := s.store.HasPublishedReport(tx, ticket.ID, binding.ExecutionID, plain)
+			published, err := s.store.HasPublishedReport(tx, ticket, binding.ExecutionID, plain)
 			if err != nil || published {
 				return err
 			}
 			if plain == "" {
-				if ticket.OriginKind == constants.WorkTicketOriginMain {
-					published, err := s.store.HasPublishedMainMessage(tx, ticket.OriginID, ticket.WorkChatID, binding.ExecutionID)
-					if err != nil || published {
+				if resultMessageID != "" {
+					return nil
+				}
+				if ticket.OriginKind == constants.WorkTicketOriginMain && (ticket.Transferred || ticket.DeletedOrigin != nil) {
+					published, err := s.store.PublishedMainResult(tx, ticket.OriginID, ticket.WorkChatID, binding.ExecutionID)
+					if err != nil || published.ID != "" {
 						return err
 					}
 				}
@@ -281,12 +298,14 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 			publishOrdinary = true
 			return nil
 		}
-		messageID, err := deliver(tx, ticket, report)
-		if err != nil {
-			return err
+		if resultMessageID == "" {
+			resultMessageID, err = deliver(tx, ticket, report)
+			if err != nil {
+				return err
+			}
 		}
 		publication := report
-		publication.MessageID = messageID
+		publication.MessageID = resultMessageID
 		receipt, err = s.applyReport(tx, ticket, binding, publication)
 		return err
 	})
@@ -479,11 +498,12 @@ func terminalExecution(status constants.ExecutionStatus) bool {
 
 // FinishTurn 保存原生回合的结束，仅在该轮仍具有推进资格时更新开放工单。
 func (s *Service) FinishTurn(ctx context.Context, binding Binding, status constants.ExecutionStatus) error {
-	return s.FinishTurnWithFailure(ctx, binding, status, "")
+	return s.FinishTurnWithFailure(ctx, binding, eventlog.ExecutionFinishedData{Status: status}, "")
 }
 
 // FinishTurnWithFailure 同时保存执行端已分类的对外失败原因，不读取原生敏感错误。
-func (s *Service) FinishTurnWithFailure(ctx context.Context, binding Binding, status constants.ExecutionStatus, failure string) error {
+func (s *Service) FinishTurnWithFailure(ctx context.Context, binding Binding, finished eventlog.ExecutionFinishedData, failure string) error {
+	status := finished.Status
 	if !terminalExecution(status) {
 		return status_error.BadRequest
 	}
@@ -548,6 +568,12 @@ func (s *Service) FinishTurnWithFailure(ctx context.Context, binding Binding, st
 			}
 		} else if ticket.Status == constants.WorkTicketStatusActive {
 			next.Status = constants.WorkTicketStatusWaiting
+		}
+		if s.enqueueDispatchFailure != nil && status == constants.ExecutionStatusFailed && next.Status == constants.WorkTicketStatusBlocked &&
+			ticket.OriginKind == constants.WorkTicketOriginMain && ticket.ParentTicketID == "" && !ticket.Transferred && ticket.DeletedOrigin == nil {
+			if err := s.enqueueDispatchFailure(tx, input, finished); err != nil {
+				return err
+			}
 		}
 		if next.Status == ticket.Status && next.DelegationFailed == ticket.DelegationFailed {
 			return nil

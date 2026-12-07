@@ -237,6 +237,20 @@ func TestMainConversationFailureCandidatesUseIndexedPageLookups(t *testing.T) {
 			}
 		}
 	}
+
+	assignment := page[len(page)-1]
+	assignment.ID = "legacy-dispatch"
+	assignment.Sequence++
+	assignment.Role = "assistant"
+	assignment.ProgressOnly = true
+	assignment.AdmissionSubmissionID = "legacy-dispatch-submission"
+	if err := db.Create(&assignment).Error; err != nil {
+		t.Fatal(err)
+	}
+	failures, err := store.UnansweredFailures(t.Context(), "main", []models.MainConversationMessage{assignment})
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("historical dispatch should be handled by its work record: %+v, %v", failures, err)
+	}
 }
 
 func TestDispatchHistoryKeepsHandoffIdentityAndFindsOtherUnansweredInput(t *testing.T) {

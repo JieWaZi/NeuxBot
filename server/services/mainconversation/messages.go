@@ -349,9 +349,9 @@ func (s *Service) UndeliveredDispatchInput(ctx context.Context, chatID, executio
 	return
 }
 
-// PublishReportWithReceipt 向已有交付正文关联工单报告，或提交一条新的公开消息。
-func (s *Service) PublishReportWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (models.MainConversationMessage, bool, error) {
-	return s.publish(ctx, chatID, executionID, callKey, content, replyID, false, true, false)
+// PublishReportWithReceipt 以原回执发布工单进度或结果，同一正文确认交付时保留原消息。
+func (s *Service) PublishReportWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string, progressOnly bool) (models.MainConversationMessage, bool, error) {
+	return s.publish(ctx, chatID, executionID, callKey, content, replyID, false, true, progressOnly)
 }
 
 func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, content, replyID string, quoteReply, reuseBody, progressOnly bool) (msg models.MainConversationMessage, replay bool, err error) {
@@ -365,6 +365,9 @@ func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, con
 		}
 		if reuseBody {
 			msg, e = s.store.FindPublishedBody(tx, conv.ID, chatID, executionID, content)
+			if e == nil && msg.ProgressOnly && !progressOnly {
+				msg, e = s.store.ConfirmWorkReportPublication(tx, msg, conv.SubjectType, conv.SubjectID)
+			}
 			if e != nil || msg.ID != "" {
 				replay = msg.ID != ""
 				return e

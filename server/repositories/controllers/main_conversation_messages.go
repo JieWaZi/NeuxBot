@@ -106,14 +106,7 @@ func (c *MainConversationController) Append(ctx context.Context, msg models.Main
 			}
 		}
 		if msg.IsReadablePublication() {
-			ref := models.WorkRef{Kind: constants.WorkOwnerKindMainConversation, ID: msg.ConversationID}
-			publishCommittedChange(ctx, c.db, "reading", eventsResource(string(ref.Kind), ref.ID))
-			c.publishReadingAttention(ctx, ref.ID, kind, id)
-			publishWorkLive(ctx, c.db, models.WorkBoardLiveEvent{
-				Operation: constants.WorkLiveOperationPublished,
-				Work:      ref,
-				MessageID: msg.ID,
-			})
+			c.publishReadableMessage(ctx, msg, kind, id)
 		}
 		return msg, false, nil
 	}
@@ -125,6 +118,17 @@ func (c *MainConversationController) Append(ctx context.Context, msg models.Main
 		return models.MainConversationMessage{}, false, status_error.CreateRequestConflict
 	}
 	return prev, true, nil
+}
+
+func (c *MainConversationController) publishReadableMessage(ctx context.Context, msg models.MainConversationMessage, kind, id string) {
+	ref := models.WorkRef{Kind: constants.WorkOwnerKindMainConversation, ID: msg.ConversationID}
+	publishCommittedChange(ctx, c.db, "reading", eventsResource(string(ref.Kind), ref.ID))
+	c.publishReadingAttention(ctx, ref.ID, kind, id)
+	publishWorkLive(ctx, c.db, models.WorkBoardLiveEvent{
+		Operation: constants.WorkLiveOperationPublished,
+		Work:      ref,
+		MessageID: msg.ID,
+	})
 }
 
 // FindAppendReceipt 核对重投的原始请求，并返回首次提交的发言。
@@ -172,19 +176,40 @@ func (c *MainConversationController) DispatchAssignments(ctx context.Context, co
 	return rows, nil
 }
 
-// FindPublishedBody 查找当前执行已交付的同一正文，供工单报告沿用原发言。
+// FindPublishedBody 查找当前执行已交付的同一正文，优先使用可交付的结果，其次使用同一工单的进度报告。
 func (c *MainConversationController) FindPublishedBody(ctx context.Context, convID, chatID, executionID, content string) (models.MainConversationMessage, error) {
 	// 与报告的 strings.TrimSpace 采用同一组空白，同时保留原气泡的 Markdown。
 	const whitespace = " \t\n\v\f\r\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 	var row models.MainConversationMessage
 	err := mainPublicationQuery(controllerDB(ctx, c.db), convID, chatID, executionID).
 		Where("id <> ?", models.MainConversationDispatchAcknowledgmentID(convID, chatID, executionID)).
-		Where("removed_at = 0 AND progress_only = 0 AND trim(content, ?) = ?", whitespace, strings.TrimSpace(content)).
-		Order("sequence ASC").Limit(1).Find(&row).Error
+		Where("removed_at = 0 AND trim(content, ?) = ?", whitespace, strings.TrimSpace(content)).
+		Where(`progress_only = 0 OR EXISTS (SELECT 1 FROM work_ticket_reports AS report
+			WHERE report.execution_id = ? AND report.status = ? AND report.message_id = main_conversation_messages.id)`,
+			executionID, constants.WorkTicketStatusActive).
+		Order("progress_only ASC, sequence ASC").Limit(1).Find(&row).Error
 	if err != nil {
 		return row, databaseError("find_main_published_body", executionID, err)
 	}
 	return row, nil
+}
+
+// ConfirmWorkReportPublication 将新证实的同一份工单交付保留在原发言位置，并刷新关注状态。
+func (c *MainConversationController) ConfirmWorkReportPublication(ctx context.Context, message models.MainConversationMessage, kind, id string) (models.MainConversationMessage, error) {
+	result := controllerDB(ctx, c.db).Model(&models.MainConversationMessage{}).
+		Where("id = ? AND conversation_id = ? AND source_chat_id = ? AND source_execution_id = ? AND progress_only = 1 AND "+mainReadablePublication,
+			message.ID, message.ConversationID, message.SourceChatID, message.SourceExecutionID).
+		UpdateColumn("progress_only", false)
+	if result.Error != nil {
+		return message, databaseError("confirm_work_report_publication", message.ID, result.Error)
+	}
+	if result.RowsAffected != 1 {
+		return message, status_error.WorkTicketAttemptUnavailable
+	}
+	message.ProgressOnly = false
+	publishCommittedChange(ctx, c.db, constants.MainConversationEventTopic, eventsResource(kind, id))
+	c.publishReadableMessage(ctx, message, kind, id)
+	return message, nil
 }
 
 func mainPublicationQuery(db *gorm.DB, convID, chatID, executionID string) *gorm.DB {
@@ -621,7 +646,7 @@ func (c *MainConversationController) UnansweredFailures(ctx context.Context, con
 	var replyKeys [][]any
 	inputs := make(map[string]models.MainConversationMessage, len(page))
 	for _, row := range page {
-		if (row.Role != string(constants.MessageRoleUser) && !row.IsDispatchAssignment()) || row.SourceChatID == "" {
+		if row.Role != string(constants.MessageRoleUser) || row.SourceChatID == "" {
 			continue
 		}
 		if row.SourceExecutionID == "" {

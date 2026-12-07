@@ -99,10 +99,10 @@ type WorkTicketStore interface {
 	PendingReports(ctx context.Context, executionID, afterID string, limit int) ([]models.WorkTicketReport, error)
 	// HasPendingReport 判断原执行是否已有报告预留，仍缺少交付回执。
 	HasPendingReport(ctx context.Context, ticketID, executionID string) (bool, error)
-	// HasPublishedReport 核对本轮已交付的报告，正文为空时查询任意回件。
-	HasPublishedReport(ctx context.Context, ticketID, executionID, content string) (bool, error)
-	// HasPublishedMainMessage 判断该主会话是否已收到本轮独立发言。
-	HasPublishedMainMessage(ctx context.Context, conversationID, chatID, executionID string) (bool, error)
+	// HasPublishedReport 核对本轮已交付的正文，主会话的进度报告不代替交付。
+	HasPublishedReport(ctx context.Context, ticket models.WorkTicket, executionID, content string) (bool, error)
+	// PublishedMainResult 返回本轮在原主会话已交付的最新结果。
+	PublishedMainResult(ctx context.Context, conversationID, chatID, executionID string) (models.MainConversationMessage, error)
 	// Authorizes 核对原伙伴、会话绑定与项目仍有效。
 	Authorizes(ctx context.Context, ticket models.WorkTicket, allowMissingChat bool) (bool, error)
 	// PendingConclusionsForChats 查询将删除的普通会话中未确认收件的结案报告。
@@ -223,8 +223,11 @@ func (c *workTicketController) HasPendingReport(ctx context.Context, ticketID, e
 	return row.ID != "", err
 }
 
-func (c *workTicketController) HasPublishedReport(ctx context.Context, ticketID, executionID, content string) (bool, error) {
-	query := controllerDB(ctx, c.db).Select("id").Where("execution_id = ? AND ticket_id = ? AND message_id <> ''", executionID, ticketID)
+func (c *workTicketController) HasPublishedReport(ctx context.Context, ticket models.WorkTicket, executionID, content string) (bool, error) {
+	query := controllerDB(ctx, c.db).Select("id").Where("execution_id = ? AND ticket_id = ? AND message_id <> ''", executionID, ticket.ID)
+	if ticket.OriginKind == constants.WorkTicketOriginMain {
+		query = query.Where("status <> ?", constants.WorkTicketStatusActive)
+	}
 	if content != "" {
 		query = query.Where("content = ?", content)
 	}
@@ -232,11 +235,11 @@ func (c *workTicketController) HasPublishedReport(ctx context.Context, ticketID,
 	return row.ID != "", err
 }
 
-func (c *workTicketController) HasPublishedMainMessage(ctx context.Context, conversationID, chatID, executionID string) (bool, error) {
+func (c *workTicketController) PublishedMainResult(ctx context.Context, conversationID, chatID, executionID string) (models.MainConversationMessage, error) {
 	query := mainPublicationQuery(controllerDB(ctx, c.db), conversationID, chatID, executionID).
-		Where("id <> ?", models.MainConversationDispatchAcknowledgmentID(conversationID, chatID, executionID)).Select("id")
-	row, err := workTicketRow[models.MainConversationMessage](query, "read_work_ticket_main_delivery", executionID)
-	return row.ID != "", err
+		Where("id <> ? AND progress_only = 0", models.MainConversationDispatchAcknowledgmentID(conversationID, chatID, executionID)).
+		Select("id", "content").Order("sequence DESC")
+	return workTicketRow[models.MainConversationMessage](query, "read_work_ticket_main_delivery", executionID)
 }
 
 func workTicketRow[T any](query *gorm.DB, operation, resource string) (row T, err error) {

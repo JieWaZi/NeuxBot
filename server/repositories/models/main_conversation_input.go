@@ -13,6 +13,9 @@ func init() {
 // MainConversationTransferredReply 区分原址引用的续办与对接手来源的常规访问。
 const MainConversationTransferredReply = "main-transferred-reply"
 
+// MainConversationDispatchFailure 标记交给发起方模型处理的独立派工失败回件。
+const MainConversationDispatchFailure = "main-dispatch-failure"
+
 // MainConversationInput 是主会话已接纳、等待路由或交给来源 Chat 的完整输入。
 type MainConversationInput struct {
 	// Sequence 是数据库分配的接纳顺序，路由和来源各自按此顺序领取。

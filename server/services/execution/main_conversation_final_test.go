@@ -95,7 +95,7 @@ func (p *finalReplyPublisher) PublishProgressWithReceipt(ctx context.Context, ch
 	return row, replayed, err
 }
 
-func (p *finalReplyPublisher) PublishReportWithReceipt(ctx context.Context, chatID, executionID, key, content, replyID string) (models.MainConversationMessage, bool, error) {
+func (p *finalReplyPublisher) PublishReportWithReceipt(ctx context.Context, chatID, executionID, key, content, replyID string, _ bool) (models.MainConversationMessage, bool, error) {
 	return p.PublishWithReceipt(ctx, chatID, executionID, key, content, replyID)
 }
 

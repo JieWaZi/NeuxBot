@@ -152,6 +152,11 @@ func (q *InputQueue) Close() {
 	q.workers.Wait()
 }
 
+// DispatchFailureSubmissionID 固定同一次 Worker 失败给原主会话的回件身份。
+func DispatchFailureSubmissionID(executionID, originalInputID string) string {
+	return (requestidempotency.Identity{ID: executionID}).ResourceID(models.MainConversationDispatchFailure, originalInputID)
+}
+
 // Enqueue 持久接纳输入，在原生准备前返回稳定回执。
 func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationInput, claim func(*workinput.Input) (func(bool), error)) (models.MainConversationInputReceipt, error) {
 	submission := strings.TrimSpace(input.Input.SubmissionID)

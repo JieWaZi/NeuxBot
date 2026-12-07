@@ -27,5 +27,5 @@ func StartTransferredWork(ctx context.Context, core Service, launch workticket.T
 }
 
 type transferredWorkPublisher interface {
-	PublishTransferredWorkReport(context.Context, models.WorkTicket, string, string, string, string) (models.MainConversationMessage, bool, error)
+	PublishTransferredWorkReport(context.Context, models.WorkTicket, string, string, string, string, bool) (models.MainConversationMessage, bool, error)
 }

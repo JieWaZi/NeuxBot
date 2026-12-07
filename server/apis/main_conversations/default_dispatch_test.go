@@ -22,6 +22,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
+	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx/pkg/conf"
@@ -271,6 +272,76 @@ func TestDefaultMainAsksForMissingProjectAndContinuesFromPath(t *testing.T) {
 			}
 		}
 		return false
+	})
+}
+
+func TestDefaultMainModelReportsDispatchedWorkerFailure(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("NEUX_MAIN_DISPATCH_FAILURE_FIXTURE", root)
+	configureNativeMainConversationAt(t, root, "", true)
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	queue := newNativeMainQueueFixture(t, root)
+	if err := queue.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const partner = "native-main-partner"
+	const prompt = "fixture dispatch a failing analysis"
+	const answer = "The sandbox analysis was interrupted before I could return findings."
+	request, _ := gin.CreateTestContext(httptest.NewRecorder())
+	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+	raw, err := (&SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
+		Body: MainConversationInput{SubmissionID: "public-failed-dispatch", Content: prompt}}).Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := raw.(MainConversationAcceptance).QueuedInput
+	if input == nil || input.WorkChatID == "" {
+		t.Fatalf("expected default Chat input: %+v", raw)
+	}
+	waitMainQueueFixture(t, ctx, func() bool {
+		if actual, err := os.ReadFile(filepath.Join(root, "missing-failure-facts")); err == nil {
+			t.Fatalf("the original model could not see the failed assignment and CLI error: %q", actual)
+		}
+		raw, err := (&GetMainConversation{SubjectType: "waker", SubjectID: partner}).Output(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := raw.(MainConversationResponse)
+		var assignment, reply MainConversationTimelineMessage
+		for _, row := range page.Messages {
+			switch {
+			case row.Role == models.MainConversationAssignmentRole && row.ReplyToMessageID == input.ID:
+				assignment = row
+			case row.Content == answer:
+				if reply.ID != "" {
+					t.Fatal("the default model posted the failure twice")
+				}
+				reply = row
+			}
+		}
+		if reply.ID == "" {
+			if assignment.ID != "" {
+				submission := mainconversation.DispatchFailureSubmissionID(assignment.SourceExecutionID, input.ID)
+				receipt, err := queue.Receipt(ctx, page.ID, submission)
+				if err != nil && !util.HasStatusCode(err, status_error.ChatMessageNotFound) {
+					t.Fatal(err)
+				}
+				if receipt.Status == constants.MainConversationInputFailed {
+					t.Fatalf("the host could not start the default model reply: %s", receipt.ErrorCode)
+				}
+			}
+			return false
+		}
+		if assignment.ID == "" || assignment.FailureCode != "" || reply.SourceChatID != input.WorkChatID ||
+			reply.ReplyToMessageID != input.ID || reply.SourceExecutionID == input.ID || !reply.Readable {
+			t.Fatalf("expected a public reply from the original default Chat: assignment=%+v reply=%+v", assignment, reply)
+		}
+		worker, err := global.ChatService.ReadExecution(ctx, assignment.SourceChatID, assignment.SourceExecutionID)
+		if err != nil || worker.Status != constants.ExecutionStatusFailed {
+			t.Fatalf("the original Worker failure was lost: %+v %v", worker, err)
+		}
+		return !global.ExecutionService.IsExecutionActive(reply.SourceChatID, reply.SourceExecutionID)
 	})
 }
 

@@ -631,7 +631,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 	}
 	sourceRecovery := execution.SourceRecovery{
 		StorageRoot: configuration.ManagedFilesDirectory, Threads: threads, Tickets: WorkTicketService,
-		MainSources: MainConversationControllerManager, MainMessages: MainConversationService,
+		MainSources: MainConversationControllerManager, MainInputs: mainInputs, MainMessages: MainConversationService,
 		DefaultMainScope: mainconversation.DefaultWorkScope, ReconcileSteering: reconcileMainSteering,
 	}
 	usageProjection := controllers.NewUsageController(DB)

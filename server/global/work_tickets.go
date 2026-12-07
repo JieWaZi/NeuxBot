@@ -20,6 +20,7 @@ func loadWorkTickets() {
 		_ = events.Emit(hub, constants.WorkTicketEventTopic, constants.WorkTicketChangedEvent, resource, struct{}{})
 		WakeWorkTicketCollaboration()
 	}, MainConversationService.PublishDeletedOriginReport)
+	WorkTicketService.SetDispatchFailureEnqueuer(EnqueueMainDispatchFailure)
 }
 
 // WakeWorkTicketCollaboration 让协作工作者重读刚提交的工单与团队权限。

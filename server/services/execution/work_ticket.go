@@ -465,7 +465,7 @@ func ticketTurnCapabilities(existing []ToolCapability, turn *workTicketTurn, can
 					return err
 				}
 			}
-			return turn.finishWorkTicketTurn(ctx, finished.Status, workTicketFailureReason(finished))
+			return turn.finishWorkTicketTurn(ctx, finished)
 		},
 	}
 	if turn.initialEvent {
@@ -529,7 +529,7 @@ func (turn *workTicketTurn) reportBinding() capability.Binding {
 			report, err := turn.tickets.Report(ctx, turn.binding, workticket.ReportInput{RequestID: req.RequestID, Kind: kind, Content: content},
 				func(ctx context.Context, ticket models.WorkTicket, receiptID string) (string, error) {
 					if turn.main != nil {
-						return turn.publishMainReport(ctx, ticket, receiptID, content)
+						return turn.publishMainTicketReport(ctx, ticket, receiptID, content, kind == constants.WorkTicketReportKindProgress)
 					}
 					return turn.deliverOrdinary(ctx, ticket, receiptID, content)
 				})
@@ -559,12 +559,16 @@ func (turn *workTicketTurn) reportBinding() capability.Binding {
 }
 
 func (turn *workTicketTurn) publishMainReport(ctx context.Context, ticket models.WorkTicket, receiptID, content string) (string, error) {
+	return turn.publishMainTicketReport(ctx, ticket, receiptID, content, false)
+}
+
+func (turn *workTicketTurn) publishMainTicketReport(ctx context.Context, ticket models.WorkTicket, receiptID, content string, progressOnly bool) (string, error) {
 	if ticket.Transferred {
 		publisher, ok := turn.main.(transferredWorkPublisher)
 		if !ok {
 			return "", status_error.AgentOperationForbidden
 		}
-		message, _, err := publisher.PublishTransferredWorkReport(ctx, ticket, turn.binding.ExecutionID, receiptID, content, turn.binding.MainReplyMessageID)
+		message, _, err := publisher.PublishTransferredWorkReport(ctx, ticket, turn.binding.ExecutionID, receiptID, content, turn.binding.MainReplyMessageID, progressOnly)
 		return message.ID, err
 	}
 	if turn.event != nil {
@@ -577,9 +581,9 @@ func (turn *workTicketTurn) publishMainReport(ctx context.Context, ticket models
 	if replyID == "" {
 		replyID = ticket.ID
 	}
-	message, _, err := turn.main.PublishReportWithReceipt(ctx, ticket.WorkChatID, turn.binding.ExecutionID, receiptID, content, replyID)
+	message, _, err := turn.main.PublishReportWithReceipt(ctx, ticket.WorkChatID, turn.binding.ExecutionID, receiptID, content, replyID, progressOnly)
 	if turn.event != nil && (errors.Is(err, status_error.ChatMessageNotFound) || errors.Is(err, status_error.ChatReplyTargetUnavailable)) {
-		message, _, err = turn.main.PublishReportWithReceipt(ctx, ticket.WorkChatID, turn.binding.ExecutionID, receiptID, content, "")
+		message, _, err = turn.main.PublishReportWithReceipt(ctx, ticket.WorkChatID, turn.binding.ExecutionID, receiptID, content, "", progressOnly)
 	}
 	return message.ID, err
 }

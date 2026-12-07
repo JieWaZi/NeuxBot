@@ -502,7 +502,7 @@ func (c *MainConversationInputController) settle(ctx context.Context, row models
 		}
 		updates["input"], updates["options"] = string(compact), "{}"
 		updates["requested_directory"], updates["ticket_reply_id"] = "", ""
-		if row.EntryPoint != models.MainConversationTransferredReply {
+		if row.EntryPoint != models.MainConversationTransferredReply && row.EntryPoint != models.MainConversationDispatchFailure {
 			updates["entry_point"] = ""
 		}
 		updates["routed_source"], updates["input_digest"] = nil, ""

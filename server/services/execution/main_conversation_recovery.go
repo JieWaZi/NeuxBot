@@ -24,6 +24,8 @@ type SourceRecovery struct {
 	Tickets *workticket.Service
 	// MainSources 读取默认主会话来源绑定。
 	MainSources *controllers.MainConversationController
+	// MainInputs 核对宿主回件的原公开发言和耐久接纳身份。
+	MainInputs *controllers.MainConversationInputController
 	// MainMessages 发布主会话答复与工单报告。
 	MainMessages MainConversationMessages
 	// DefaultMainScope 标识可自动发布答复的默认来源。
@@ -71,8 +73,19 @@ func (r SourceRecovery) recoverDefaultMainSource(ctx context.Context, source mod
 	if err != nil && !util.HasStatusCode(err, status_error.ChatReplyTargetUnavailable) {
 		return nil, true, err
 	}
+	replyID := origin.ID
+	if replyID == "" && r.MainInputs != nil {
+		item, found, err := r.MainInputs.Get(ctx, work.ConversationID, executionID)
+		if err != nil {
+			return nil, true, err
+		}
+		if found && item.EntryPoint == models.MainConversationDispatchFailure && item.WorkChatID == source.ID &&
+			item.ExecutionID == executionID && !item.HistoryRemoved {
+			replyID = item.PublicReplyID
+		}
+	}
 	finished := eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCompleted}
-	if err := deliverDefaultMainAnswer(ctx, r.MainMessages, source.ID, executionID, origin.ID, func(context.Context) (string, error) { return answer, nil }); err != nil {
+	if err := deliverDefaultMainAnswer(ctx, r.MainMessages, source.ID, executionID, replyID, func(context.Context) (string, error) { return answer, nil }); err != nil {
 		if ctx.Err() != nil || isRetryableExecutionSettlement(err) {
 			return nil, true, err
 		}

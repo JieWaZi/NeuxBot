@@ -216,11 +216,11 @@ func TestMainReportReusesOnlyPublicationFromTheSameExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, _, err := service.PublishReportWithReceipt(ctx, work.WorkChatID, "first-execution", "report", posted.Content, "")
+	first, _, err := service.PublishReportWithReceipt(ctx, work.WorkChatID, "first-execution", "report", posted.Content, "", false)
 	if err != nil || first.ID != posted.ID {
 		t.Fatalf("did not retain the published message: was=%+v report=%+v err=%v", posted, first, err)
 	}
-	second, _, err := service.PublishReportWithReceipt(ctx, work.WorkChatID, "second-execution", "report", posted.Content, "")
+	second, _, err := service.PublishReportWithReceipt(ctx, work.WorkChatID, "second-execution", "report", posted.Content, "", false)
 	if err != nil || second.ID == posted.ID || second.SourceExecutionID != "second-execution" {
 		t.Fatalf("report reused another execution's message: %+v, %v", second, err)
 	}
@@ -260,7 +260,7 @@ func TestTransferredReportUsesCurrentDefaultInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for index := range 2 {
-		message, replay, err := service.PublishTransferredWorkReport(ctx, ticket, "continued", "report", "数据已补充", input.ID)
+		message, replay, err := service.PublishTransferredWorkReport(ctx, ticket, "continued", "report", "数据已补充", input.ID, false)
 		if err != nil || replay != (index == 1) || message.ReplyToMessageID != input.ID || !message.DefaultConversation {
 			t.Fatalf("expected one actual reply to the current input: %+v, replay=%t, error=%v", message, replay, err)
 		}

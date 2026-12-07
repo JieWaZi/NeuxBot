@@ -26,7 +26,7 @@ type MainConversationMessages interface {
 	PublishWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (models.MainConversationMessage, bool, error)
 	PublishQuotedWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (models.MainConversationMessage, bool, error)
 	PublishProgressWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string, quote bool) (models.MainConversationMessage, bool, error)
-	PublishReportWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string) (models.MainConversationMessage, bool, error)
+	PublishReportWithReceipt(ctx context.Context, chatID, executionID, callKey, content, replyID string, progressOnly bool) (models.MainConversationMessage, bool, error)
 	Published(ctx context.Context, chatID, executionID, callKey string) (models.MainConversationMessage, bool, error)
 	HasWorkReply(ctx context.Context, chatID, executionID string) (bool, error)
 	HasAutomaticTaskReceipt(ctx context.Context, chatID, executionID string) (bool, error)

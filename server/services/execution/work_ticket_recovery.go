@@ -84,7 +84,10 @@ func ReconcileInactiveWorkTicketTurns(ctx context.Context, storageRoot string, j
 		if err != nil {
 			if util.HasStatusCode(err, status_error.ChatNotFound) || util.HasStatusCode(err, status_error.ExecutionNotFound) ||
 				util.HasStatusCode(err, status_error.ChatLogCorrupted) || util.HasStatusCode(err, status_error.ChatLogIndexCorrupted) {
-				return turn.finishWorkTicketTurn(ctx, constants.ExecutionStatusFailed, "The work record is unavailable. The result could not be verified.")
+				return turn.finishWorkTicketTurn(ctx, eventlog.ExecutionFinishedData{
+					Status: constants.ExecutionStatusFailed, ErrorCode: util.ErrorCode(err, status_error.ReadingExecutionInterrupted.Key()),
+					ErrorMessage: "The work record is unavailable. The result could not be verified.", ErrorMessageSource: constants.ErrorMessageSourcePublic,
+				})
 			}
 			return err
 		}
@@ -92,7 +95,7 @@ func ReconcileInactiveWorkTicketTurns(ctx context.Context, storageRoot string, j
 			return status_error.ChatLogCorrupted
 		}
 		if workTicketTerminal(execution.Status) {
-			return turn.finishWorkTicketTurn(ctx, execution.Status, recoveredWorkTicketFailure(journal, execution))
+			return turn.finishWorkTicketTurn(ctx, recoveredWorkTicketFailure(journal, execution))
 		}
 		if threads != nil {
 			err := recoverTicketExecution(ctx, storageRoot, journal, threads, tickets, main, binding)
@@ -113,7 +116,7 @@ func ReconcileInactiveWorkTicketTurns(ctx context.Context, storageRoot string, j
 			return err
 		}
 		defer journal.PublishTerminal(terminal)
-		return turn.finishWorkTicketTurn(ctx, finished.Status, "The delegated execution was interrupted. The result could not be verified.")
+		return turn.finishWorkTicketTurn(ctx, finished)
 	})
 }
 
@@ -129,7 +132,7 @@ func recoverTicketExecution(ctx context.Context, storageRoot string, journal cha
 	}
 	if workTicketTerminal(execution.Status) {
 		turn := workTicketTurn{tickets: tickets, main: main, binding: binding, journal: journal, storageRoot: storageRoot}
-		return turn.finishWorkTicketTurn(ctx, execution.Status, recoveredWorkTicketFailure(journal, execution))
+		return turn.finishWorkTicketTurn(ctx, recoveredWorkTicketFailure(journal, execution))
 	}
 	ctx, publish := events.HoldCommitEvents(ctx)
 	defer publish()
@@ -147,7 +150,7 @@ func recoverTicketExecution(ctx context.Context, storageRoot string, journal cha
 		return err
 	}
 	turn := workTicketTurn{tickets: tickets, main: main, binding: binding, journal: journal, storageRoot: storageRoot}
-	err = turn.finishWorkTicketTurn(ctx, finished.Status, workTicketFailureReason(*finished))
+	err = turn.finishWorkTicketTurn(ctx, *finished)
 	journal.PublishTerminal(terminal)
 	return err
 }
@@ -200,14 +203,14 @@ func workTicketDeliveryTargetUnavailable(err error) bool {
 		util.HasStatusCode(err, status_error.ChatReplyTargetUnavailable)
 }
 
-func (turn *workTicketTurn) finishWorkTicketTurn(ctx context.Context, status constants.ExecutionStatus, reason string) error {
+func (turn *workTicketTurn) finishWorkTicketTurn(ctx context.Context, finished eventlog.ExecutionFinishedData) error {
 	ticket := turn.binding.Ticket
 	publish := turn.deliverOrdinary
 	canPublish := ticket.OriginKind == constants.WorkTicketOriginChat && (!ticket.Transferred || turn.storageRoot != "")
 	if ticket.OriginKind == constants.WorkTicketOriginMain && turn.main != nil {
 		publish, canPublish = turn.publishMainReport, true
 	}
-	if status != constants.ExecutionStatusCompleted && ticket.ParentTicketID == "" && canPublish {
+	if finished.Status != constants.ExecutionStatusCompleted && ticket.ParentTicketID == "" && canPublish {
 		content := turn.delegationFailureMessage(ctx)
 		if err := turn.tickets.ReportFailedDelegationWake(ctx, turn.binding, content,
 			func(ctx context.Context, ticket models.WorkTicket, report models.WorkTicketReport) (string, error) {
@@ -216,7 +219,7 @@ func (turn *workTicketTurn) finishWorkTicketTurn(ctx context.Context, status con
 			return err
 		}
 	}
-	return turn.tickets.FinishTurnWithFailure(ctx, turn.binding, status, reason)
+	return turn.tickets.FinishTurnWithFailure(ctx, turn.binding, finished, workTicketFailureReason(finished))
 }
 
 // SettleRejectedDelegationWake 把确认未启动的父续跑阻碍交回原会话。
@@ -251,12 +254,12 @@ func (turn *workTicketTurn) delegationFailureMessage(ctx context.Context) string
 	return fallback
 }
 
-func recoveredWorkTicketFailure(journal chatservice.Journal, execution models.Execution) string {
-	if execution.Status != constants.ExecutionStatusFailed {
-		return ""
-	}
+func recoveredWorkTicketFailure(journal chatservice.Journal, execution models.Execution) eventlog.ExecutionFinishedData {
 	finished := eventlog.ExecutionFinishedData{Status: execution.Status, ErrorCode: execution.ErrorCode,
 		ErrorMessage: execution.ErrorMessage, ErrorMessageSource: execution.ErrorMessageSource}
+	if finished.Status != constants.ExecutionStatusFailed {
+		return finished
+	}
 	if records, err := journal.ReadExecutionRecords(execution.ChatID, execution.ID); err == nil {
 		for index := len(records) - 1; index >= 0; index-- {
 			record := records[index]
@@ -269,7 +272,7 @@ func recoveredWorkTicketFailure(journal chatservice.Journal, execution models.Ex
 			}
 		}
 	}
-	return workTicketFailureReason(finished)
+	return finished
 }
 
 func workTicketFailureReason(finished eventlog.ExecutionFinishedData) string {

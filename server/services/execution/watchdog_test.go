@@ -2,7 +2,6 @@ package execution
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,9 +11,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
-	"github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
-	"github.com/JieWaZi/acp-go/pkg/acpmeta"
 )
 
 const acpWatchdogApprovalQuestion = "acp-watchdog-approval"
@@ -66,7 +63,7 @@ func TestExecutionWatchdogNativeStopPreservesApprovalAndWaitsForReceipt(t *testi
 			t.Fatal("accepted prompt was not registered for the watchdog")
 		}
 		attempt.mutex.Lock()
-		attempt.lastProgress = time.Now().Add(-registry.watchdogPolicy.maxQuiet - time.Minute)
+		attempt.lastActivity = time.Now().Add(-registry.watchdogPolicy.maxQuiet - time.Minute)
 		attempt.mutex.Unlock()
 	}
 	registry.checkWatchdogs()
@@ -173,8 +170,8 @@ func TestExecutionWatchdogChecksProgressAndWaitsForOriginalOwner(t *testing.T) {
 		t.Fatal("live execution rejected its original interaction")
 	}
 
-	*now = now.Add(11 * time.Minute)
-	registry.observeWatchdog("progressing", "c", agent.AgentEvent{Kind: "text", Text: "working"})
+	*now = now.Add(registry.watchdogPolicy.maxQuiet)
+	registry.observeWatchdog("progressing", "c")
 	registry.checkWatchdogs()
 	registry.checkWatchdogs()
 	if len(*stops) != 1 || (*stops)[0].ExecutionID != "a" || (*stops)[0].ReasonCode != status_error.RuntimeWatchdogStall.Key() {
@@ -194,55 +191,37 @@ func TestExecutionWatchdogChecksProgressAndWaitsForOriginalOwner(t *testing.T) {
 	registry.release("stalled", "next")
 	*now = now.Add(2 * time.Hour)
 	resume()
-	registry.observeWatchdog("progressing", "c", agent.AgentEvent{Kind: "text", Text: "still working"})
+	registry.observeWatchdog("progressing", "c")
 	registry.checkWatchdogs()
 	if waiting.Err() != nil {
 		t.Fatalf("approval wait counted as running time after resolution: %v", waiting.Err())
 	}
 }
 
-func TestExecutionWatchdogTriggersIndependentLimitsOnNativeEvidence(t *testing.T) {
-	usage, reasoning := int64(50), int64(45)
-	tool := func(id, args string, update bool) agent.AgentEvent {
-		title := "shell command"
-		return agent.AgentEvent{Kind: "tool", Tool: &agent.AgentTool{ID: id, Title: &title, Input: json.RawMessage(args), Update: update}}
+func TestExecutionWatchdogStopsOnlyAfterThirtyMinutesOfSilence(t *testing.T) {
+	registry, now, stops := newWatchdogTestRegistry(t)
+	ctx := reserveWatchdogAttempt(t, registry, "chat", "execution")
+	const beforeDeadline = 30*time.Minute - time.Second
+	for range 4 {
+		*now = now.Add(beforeDeadline)
+		registry.checkWatchdogs()
+		if ctx.Err() != nil || len(*stops) != 0 {
+			t.Fatalf("execution stopped before 30 minutes of silence: %+v, %v", *stops, ctx.Err())
+		}
+		registry.observeWatchdog("chat", "execution")
 	}
-	tests := []struct {
-		// name identifies the independent limit or evidence boundary.
-		name string
-		// events are scoped native observations for one execution.
-		events []agent.AgentEvent
-		// elapsed is the simulated running time before the scan.
-		elapsed time.Duration
-		// reason is the only expected stop code, or empty to continue.
-		reason string
-	}{
-		{name: "elapsed despite fresh text", events: []agent.AgentEvent{{Kind: "text", Text: "working"}}, elapsed: 2 * time.Hour, reason: status_error.RuntimeWatchdogElapsed.Key()},
-		{name: "same arguments", events: []agent.AgentEvent{tool("one", `{"a":1,"b":2}`, false), tool("two", `{ "b":2,"a":1 }`, false), tool("three", `{"a":1,"b":2}`, false)}, reason: status_error.RuntimeWatchdogToolLoop.Key()},
-		{name: "updates are not another tool call", events: []agent.AgentEvent{tool("one", `{"a":1}`, false), tool("one", `{"a":1}`, true), tool("one", `{"a":1}`, true)}},
-		{name: "different arguments", events: []agent.AgentEvent{tool("one", `{"a":1}`, false), tool("two", `{"a":2}`, false), tool("three", `{"a":1}`, false)}},
-		{name: "replaceable budget snapshots", events: []agent.AgentEvent{{Kind: "usage", Usage: &acpmeta.TurnUsage{InputTokens: &usage, OutputTokens: &usage}}, {Kind: "usage", Usage: &acpmeta.TurnUsage{InputTokens: &usage, OutputTokens: &usage}}}, reason: status_error.RuntimeWatchdogTokenBudget.Key()},
-		{name: "reasoning is a subset", events: []agent.AgentEvent{{Kind: "usage", Usage: &acpmeta.TurnUsage{OutputTokens: &usage, ReasoningTokens: &reasoning}}, {Kind: "usage", Usage: &acpmeta.TurnUsage{OutputTokens: &usage, ReasoningTokens: &reasoning}}}},
-		{name: "context size is not consumption", events: []agent.AgentEvent{{Kind: "usage", ContextUsedTokens: &usage, ContextWindowTokens: &usage}}},
-		{name: "mode is not progress", events: []agent.AgentEvent{{Kind: "mode", Mode: "default"}}, elapsed: 11 * time.Minute, reason: status_error.RuntimeWatchdogStall.Key()},
+
+	lastActivity := *now
+	*now = now.Add(beforeDeadline)
+	registry.checkWatchdogs()
+	if ctx.Err() != nil || len(*stops) != 0 {
+		t.Fatalf("last event did not restart the full window: %+v, %v", *stops, ctx.Err())
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			registry, now, stops := newWatchdogTestRegistry(t)
-			reserveWatchdogAttempt(t, registry, "chat", "execution")
-			*now = now.Add(test.elapsed)
-			for _, event := range test.events {
-				registry.observeWatchdog("chat", "execution", event)
-			}
-			registry.checkWatchdogs()
-			actual := ""
-			if len(*stops) == 1 {
-				actual = (*stops)[0].ReasonCode
-			}
-			if len(*stops) > 1 || actual != test.reason {
-				t.Fatalf("requests = %+v, expected %q", *stops, test.reason)
-			}
-		})
+	*now = now.Add(time.Second)
+	registry.checkWatchdogs()
+	if len(*stops) != 1 || (*stops)[0].ReasonCode != status_error.RuntimeWatchdogStall.Key() ||
+		(*stops)[0].LastProgressAt != lastActivity.UnixMilli() || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("expected a stop 30 minutes after the last event: %+v, %v", *stops, ctx.Err())
 	}
 }
 
@@ -251,14 +230,14 @@ func TestExecutionWatchdogRechecksCandidateAfterScan(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			registry, now, stops := newWatchdogTestRegistry(t)
 			original := reserveWatchdogAttempt(t, registry, "chat", "old")
-			*now = now.Add(11 * time.Minute)
+			*now = now.Add(registry.watchdogPolicy.maxQuiet)
 			candidates := registry.watchdogCandidates()
 			if len(candidates) != 1 {
 				t.Fatalf("candidates = %+v", candidates)
 			}
 			switch change {
 			case "progress":
-				registry.observeWatchdog("chat", "old", agent.AgentEvent{Kind: "text", Text: "fresh"})
+				registry.observeWatchdog("chat", "old")
 			case "approval":
 				resume, _ := registry.pauseWatchdog("chat", "old")
 				defer resume()
@@ -268,7 +247,7 @@ func TestExecutionWatchdogRechecksCandidateAfterScan(t *testing.T) {
 				registry.finishWatchdog("chat", "old")
 				registry.complete("chat", "old", nil)
 				replacement := reserveWatchdogAttempt(t, registry, "chat", "new")
-				*now = now.Add(11 * time.Minute)
+				*now = now.Add(registry.watchdogPolicy.maxQuiet)
 				defer func() {
 					if replacement.Err() != nil {
 						t.Fatalf("stale observation canceled replacement: %v", replacement.Err())
@@ -294,7 +273,7 @@ func newWatchdogTestRegistry(t *testing.T) (*executionRegistry, *time.Time, *[]e
 	now := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 	var stops []eventlog.WatchdogStopRequestedData
 	registry := newExecutionRegistry()
-	registry.watchdogPolicy = watchdogPolicy{interval: time.Hour, maxElapsed: time.Hour, maxQuiet: 10 * time.Minute, maxToolQuiet: 30 * time.Minute, maxRepeatedTools: 3, maxTokens: 100}
+	registry.watchdogPolicy.interval = time.Hour
 	registry.watchdogNow = func() time.Time { return now }
 	registry.recordWatchdogStop = func(_ string, stop eventlog.WatchdogStopRequestedData) error {
 		stops = append(stops, stop)

@@ -554,6 +554,7 @@ func TestMainConversationDispatchDeliversNativeResult(t *testing.T) {
 		{"fixture duplicate progress", []string{"Two harmless fixture results."}},
 		{"fixture separate progress", []string{"Initial evidence collected.", "Two harmless fixture results."}},
 		{"fixture post-only ticket", []string{"A directly delivered fixture result."}},
+		{"fixture post-only ticket with native final", []string{"A directly delivered fixture result."}},
 	} {
 		accepted := send(sample.input, sample.input, "")
 		page := finished(accepted)
@@ -561,6 +562,9 @@ func TestMainConversationDispatchDeliversNativeResult(t *testing.T) {
 		for _, message := range page.Messages {
 			if message.Role == "assistant" && message.SourceExecutionID == accepted.ExecutionID {
 				actual = append(actual, message.Content)
+				if sample.input == "fixture duplicate progress" && message.ProgressOnly {
+					t.Fatalf("native final did not confirm its matching progress as a result: %+v", message)
+				}
 			}
 		}
 		if strings.Join(actual, "\n") != strings.Join(sample.want, "\n") {
@@ -652,6 +656,7 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 	global.MainConversationService = mainconversation.New(global.MainConversationControllerManager, global.TransactionControllerManager,
 		global.WakerControllerManager, global.ChannelControllerManager, tickets)
 	global.WorkTicketService = workticket.New(tickets, global.TransactionControllerManager, nil, global.MainConversationService.PublishDeletedOriginReport)
+	global.WorkTicketService.SetDispatchFailureEnqueuer(global.EnqueueMainDispatchFailure)
 	if initialize {
 		if err := global.WakerControllerManager.Create(ctx, models.Waker{ID: "native-main-partner", Name: "Fixture partner"}); err != nil {
 			t.Fatal(err)
@@ -732,7 +737,7 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 	t.Cleanup(func() { global.EventHub = previousHub })
 	sourceRecovery := execution.SourceRecovery{
 		StorageRoot: global.Config.ManagedFilesDirectory, Threads: threads, Tickets: global.WorkTicketService,
-		MainSources: global.MainConversationControllerManager, MainMessages: global.MainConversationService,
+		MainSources: global.MainConversationControllerManager, MainInputs: mainInputs, MainMessages: global.MainConversationService,
 		DefaultMainScope: mainconversation.DefaultWorkScope, ReconcileSteering: reconcileMainSteering,
 	}
 	if release := os.Getenv("NEUX_MAIN_FIXTURE_RELEASE_RECOVERY_REPORT"); release != "" {
@@ -943,11 +948,11 @@ type blockedRecoveryReport struct {
 	release string
 }
 
-func (p *blockedRecoveryReport) PublishReportWithReceipt(ctx context.Context, chatID, executionID, receiptID, content, replyID string) (models.MainConversationMessage, bool, error) {
+func (p *blockedRecoveryReport) PublishReportWithReceipt(ctx context.Context, chatID, executionID, receiptID, content, replyID string, progressOnly bool) (models.MainConversationMessage, bool, error) {
 	if _, err := os.Stat(p.release); err != nil {
 		return models.MainConversationMessage{}, false, status_error.DatabaseError
 	}
-	return p.MainConversationMessages.PublishReportWithReceipt(ctx, chatID, executionID, receiptID, content, replyID)
+	return p.MainConversationMessages.PublishReportWithReceipt(ctx, chatID, executionID, receiptID, content, replyID, progressOnly)
 }
 
 func TestMainConversationSharedNativeTurnPublishesInputsBeforeRecoveredAnswer(t *testing.T) {
@@ -1699,6 +1704,26 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				post("rollback", "Rollback procedure verified.")
 				waitCombinedFixture(t, "finish-publication")
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Rollback procedure verified."})
+			case !router && strings.Contains(body, "Handle this independent work failure in the main conversation."):
+				if !strings.Contains(body, "fixture failed worker analysis") || !strings.Contains(body, status_error.RuntimeExecutionFailed.Key()) {
+					_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_DISPATCH_FAILURE_FIXTURE"), "missing-failure-facts"), []byte(body), 0600)
+					os.Exit(3)
+				}
+				item(map[string]any{"id": turnID + "-reply", "type": "agentMessage", "phase": "final_answer",
+					"text": "The sandbox analysis was interrupted before I could return findings."})
+			case !router && strings.Contains(body, "fixture dispatch a failing analysis"):
+				paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+				if err != nil || len(paths) != 1 {
+					t.Fatal("expected one default Chat capability connection")
+				}
+				t.Setenv(constants.AgentCLIContextEnvironment, paths[0])
+				if cli.Execute(t.Context(), []string{"conversations", "work", "dispatch", "--request-id", "dispatch-failure-test",
+					"--content", "fixture failed worker analysis"}, cli.IO{Out: os.Stderr, Err: os.Stderr}) != 0 {
+					t.Fatal("the default Chat could not dispatch the worker")
+				}
+			case !router && strings.Contains(body, "fixture failed worker analysis"):
+				emit("turn/completed", turn("failed"))
+				continue
 			case !router && strings.Contains(body, "fixture combined dispatch"):
 				paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
 				if err != nil || len(paths) != 1 {
@@ -1959,6 +1984,9 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				if code := cli.Execute(t.Context(), []string{"conversations", "messages", "post", "--request-id", "fixture-only", "--content", "A directly delivered fixture result."},
 					cli.IO{Out: os.Stderr, Err: os.Stderr}); code != 0 {
 					os.Exit(3)
+				}
+				if strings.Contains(body, "with native final") {
+					item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "The fixture result was delivered directly."})
 				}
 			default:
 				if os.Getenv("NEUX_DELEGATION_FIXTURE") == "1" {

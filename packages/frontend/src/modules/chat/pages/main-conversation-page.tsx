@@ -953,23 +953,15 @@ function Conversation({
       inTimeline && rowId ? (partnerReplies?.get(rowId) ?? []) : [];
     if (row.role === "assignment" && rowId) {
       const workChatId = row.sourceChatId;
-      if (
-        subjectType === "waker" &&
-        !work &&
-        !row.failureCode &&
-        !row.questions?.length
-      )
-        return [];
+      if (subjectType === "waker" && !work && !row.questions?.length) return [];
       const teamSource =
         subjectType === "team" &&
-        (row.failureCode ||
-          !row.replyToMessageId ||
-          !sentDelegations.has(row.replyToMessageId))
+        (!row.replyToMessageId || !sentDelegations.has(row.replyToMessageId))
           ? workChatId
           : undefined;
       return [
         <div key={`assignment:${rowId}`} data-message-id={rowId}>
-          {teamSource ? (
+          {teamSource && (
             <ChatTimelineMarker>
               <Button
                 type="button"
@@ -980,27 +972,6 @@ function Conversation({
                 {t("openWorkRecord")}
               </Button>
             </ChatTimelineMarker>
-          ) : (
-            subjectType === "waker" &&
-            row.failureCode && (
-              <ChatTimelineMarker>
-                {workChatId ? (
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="sm"
-                    className="text-status-danger-content"
-                    onClick={() => navigateToSource(workChatId, rowId)}
-                  >
-                    {t("failed")}
-                  </Button>
-                ) : (
-                  <span role="status" className="text-status-danger-content">
-                    {t("failed")}
-                  </span>
-                )}
-              </ChatTimelineMarker>
-            )
           )}
           {(row.questions ?? []).map((question) => (
             <SettledChatQuestion

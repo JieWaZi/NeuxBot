@@ -3321,6 +3321,35 @@ function earlierCursors() {
     .filter((cursor) => cursor !== undefined);
 }
 
+it("主会话上翻历史时保留伙伴答复，隐藏派工的独立失败行", async () => {
+  const input = turnInput("请分别整理两项资料", 1, "default-chat");
+  const assignment = {
+    ...turnReply("", 2, input.id, "worker-chat"),
+    id: "legacy-failed-dispatch",
+    role: "assignment",
+    failureCode: "RuntimeWatchdogToolLoop",
+  };
+  const reply = turnReply("资料整理未能完成。", 3, input.id, "default-chat");
+  serveMainHistory(({ query }) =>
+    query?.beforeSequence === reply.sequence
+      ? { messages: [input, assignment] }
+      : {
+          messages: [reply],
+          hasMore: true,
+          nextBeforeSequence: reply.sequence,
+        },
+  );
+  const { container } = show();
+  await screen.findByText(reply.content);
+  await userEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
+  await screen.findByText(input.content);
+  expect(screen.getByText(reply.content)).toBeVisible();
+  expect(screen.queryByText("执行失败")).toBeNull();
+  expect(
+    container.querySelector(`[data-message-id="${assignment.id}"]`),
+  ).toBeNull();
+});
+
 it("主会话深链接直接读取原消息窗口，双向翻页并在重叠时合并缺口", async () => {
   const original = turnInput("要直接定位的早期交办", 13);
   const earlier = turnReply("定位窗口之前的消息", 6);

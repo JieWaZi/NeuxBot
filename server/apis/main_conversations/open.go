@@ -342,6 +342,9 @@ func readPendingMainInputs(ctx context.Context, conversationID, source string, m
 	sort.Slice(receipts, func(i, j int) bool { return receipts[i].Sequence < receipts[j].Sequence })
 	inputs := make([]MainConversationQueuedInput, 0, len(receipts))
 	for _, receipt := range receipts {
+		if receipt.EntryPoint == models.MainConversationDispatchFailure {
+			continue
+		}
 		_, exists := seen[receipt.PublicMessageID]
 		if receipt.AssistantDispatch && (!exists || receipt.ErrorCode == "") {
 			if waitingReplyInputs != nil && !receipt.HistoryRemoved && receipt.Status == constants.MainConversationInputQueued {

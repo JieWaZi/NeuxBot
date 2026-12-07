@@ -227,6 +227,36 @@ func TestMainNativeFinalCommitsWithPublicationAndLeavesTicketOpen(t *testing.T) 
 	}
 }
 
+func TestMainNativeFinalReusesPublishedResult(t *testing.T) {
+	ctx := t.Context()
+	db, service, address := newTicketMain(t, nil)
+	binding := admit(t, service, ticketInput(address, "published-result"))
+	publication := models.MainConversationMessage{
+		Sequence: 1, ID: "confirmed-result", ConversationID: address.ID, Role: string(constants.MessageRoleAssistant),
+		SourceChatID: binding.Ticket.WorkChatID, SourceExecutionID: binding.ExecutionID, Content: "Previously delivered result",
+	}
+	if err := db.Create(&publication).Error; err != nil {
+		t.Fatal(err)
+	}
+	progress := publication
+	progress.Sequence, progress.ID, progress.Content, progress.ProgressOnly = 2, "later-progress", "Still checking details", true
+	if err := db.Create(&progress).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ReportNativeFinal(ctx, binding, func(context.Context) (string, error) {
+		return "An alternative phrasing of the result", nil
+	}, func(context.Context, models.WorkTicket, string, string) (string, error) {
+		t.Fatal("native fallback published another message")
+		return "", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ticket, found, err := service.ForMessage(ctx, address, publication.ID)
+	if err != nil || !found || ticket.Status != constants.WorkTicketStatusWaiting || ticket.Summary != publication.Content {
+		t.Fatalf("result receipt did not preserve the original publication: %+v, found=%t, %v", ticket, found, err)
+	}
+}
+
 func TestOrdinaryReportRecoveryIsolatesUnavailableSource(t *testing.T) {
 	_, service, address := newTicketChat(t, nil)
 	ctx := t.Context()

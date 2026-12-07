@@ -10,6 +10,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -41,8 +42,15 @@ type Service struct {
 	changed func(context.Context, Address)
 	// publishDeletedOrigin 将确认无法回到原址的报告交还原伙伴主会话。
 	publishDeletedOrigin DeletedOriginPublisher
+	// enqueueDispatchFailure 持久接纳由默认会话模型处理的派工失败事实。
+	enqueueDispatchFailure func(context.Context, models.WorkTicketInput, eventlog.ExecutionFinishedData) error
 	// settlements 串行同一工单的回报、执行结束和人为停止，包括普通聊天的日志写入。
 	settlements [64]sync.Mutex
+}
+
+// SetDispatchFailureEnqueuer 在启动协作前绑定默认会话的耐久回件队列。
+func (s *Service) SetDispatchFailureEnqueuer(enqueue func(context.Context, models.WorkTicketInput, eventlog.ExecutionFinishedData) error) {
+	s.enqueueDispatchFailure = enqueue
 }
 
 // New 将工单状态机连接到持久化与提交后通知端口。

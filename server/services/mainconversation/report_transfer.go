@@ -36,7 +36,7 @@ func (s *Service) ReadOnlyReportSource(ctx context.Context, kind, id, chatID, pu
 }
 
 // PublishTransferredWorkReport 将当前工单回件送回已验证的原主会话。
-func (s *Service) PublishTransferredWorkReport(ctx context.Context, ticket models.WorkTicket, executionID, reportID, content, replyID string) (msg models.MainConversationMessage, replay bool, err error) {
+func (s *Service) PublishTransferredWorkReport(ctx context.Context, ticket models.WorkTicket, executionID, reportID, content, replyID string, progressOnly bool) (msg models.MainConversationMessage, replay bool, err error) {
 	if !ticket.Transferred || ticket.OriginKind != constants.WorkTicketOriginMain || ticket.CurrentExecutionID != executionID ||
 		executionID == "" || reportID == "" || strings.TrimSpace(content) == "" {
 		return msg, false, status_error.WorkTicketAttemptUnavailable
@@ -87,10 +87,23 @@ func (s *Service) PublishTransferredWorkReport(ctx context.Context, ticket model
 				return err
 			}
 		}
+		if !found && !progressOnly {
+			sameBody, err := s.store.FindPublishedBody(tx, origin.ID, ticket.WorkChatID, executionID, content)
+			if err != nil {
+				return err
+			}
+			if sameBody.ID != "" {
+				msg, replay = sameBody, true
+				if sameBody.ProgressOnly {
+					msg, err = s.store.ConfirmWorkReportPublication(tx, sameBody, origin.SubjectType, origin.SubjectID)
+				}
+				return err
+			}
+		}
 		msg, replay, err = s.store.Append(tx, models.MainConversationMessage{
 			ID: reportID, ConversationID: origin.ID,
 			Role: string(constants.MessageRoleAssistant), Content: content, ReplyToMessageID: input.ID, SourceWakerID: ticket.OwnerWakerID,
-			SourceChatID: ticket.WorkChatID, SourceExecutionID: executionID, SourceReadOnly: true, DefaultConversation: input.DefaultConversation,
+			SourceChatID: ticket.WorkChatID, SourceExecutionID: executionID, SourceReadOnly: true, DefaultConversation: input.DefaultConversation, ProgressOnly: progressOnly,
 		}, origin.SubjectType, origin.SubjectID)
 		return err
 	})
