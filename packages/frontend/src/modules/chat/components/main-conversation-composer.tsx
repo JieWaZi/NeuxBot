@@ -49,6 +49,7 @@ import {
   useChatQueueStore,
   useScopedComposerSubmissions,
   type ChatCodeReference,
+  type QueuedChatPreview,
 } from "../runtime/chat-queue-store";
 import { ChatComposerPanel } from "./chat-composer-panel";
 import { dismissExecutionFailure } from "./chat-error-card";
@@ -56,6 +57,7 @@ import { dismissExecutionFailure } from "./chat-error-card";
 type Props = {
   subject: ConversationSubject;
   conversationId?: string;
+  queuedMessages?: readonly QueuedChatPreview[];
   reply?: ChatReplyReference;
   defaultConversation?: boolean;
   replyHasTicket?: boolean;
@@ -78,6 +80,7 @@ const clearNoReply = () => {};
 export function MainConversationComposer({
   subject,
   conversationId,
+  queuedMessages,
   reply,
   defaultConversation = false,
   replyHasTicket = false,
@@ -536,6 +539,7 @@ export function MainConversationComposer({
         }
         conversation={{
           submissionQueueKey: queueKey,
+          queuedMessages,
           reply,
           setReply,
           source: chat,

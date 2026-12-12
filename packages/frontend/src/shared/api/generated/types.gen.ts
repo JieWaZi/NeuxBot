@@ -17995,6 +17995,7 @@ export type ReadErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -18395,6 +18396,7 @@ export type CommandErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -19067,6 +19069,7 @@ export type StartAiAccountLoginErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -19476,6 +19479,7 @@ export type CancelAiAccountLoginErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -19984,6 +19988,7 @@ export type ListGlobalAutomaticTasksErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -20489,6 +20494,7 @@ export type GetGlobalAutomaticTaskErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -20894,6 +20900,7 @@ export type UpdateWorkflowAutomaticTaskErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -22464,6 +22471,12 @@ export type SendMessageErrors = {
     409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
+     * * `[RuntimeSteeringUnsupported][42200007303]`
+     *
+     */
+    422: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
      * * `[ChatLogCorrupted][50000000014]`
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[DatabaseError][50000000002]`
@@ -22974,6 +22987,7 @@ export type RetryChatWorkflowDeliveryErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -23648,6 +23662,7 @@ export type StreamEventsErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -24776,6 +24791,7 @@ export type UpdateMcpServiceErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -25275,6 +25291,7 @@ export type UpdateApiServiceErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -33872,6 +33889,7 @@ export type GetMainConversationErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -34345,6 +34363,7 @@ export type SendMainConversationMessageErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -36194,6 +36213,7 @@ export type ListPluginsErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -36615,6 +36635,7 @@ export type BrowsePluginsErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -37015,6 +37036,7 @@ export type RefreshPluginCatalogErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -37425,6 +37447,7 @@ export type GetCatalogPluginErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -37843,6 +37866,7 @@ export type GetCatalogPluginConnectorErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -38248,6 +38272,7 @@ export type PrepareCatalogPluginErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -38666,6 +38691,7 @@ export type GetCatalogPluginReadmeErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -39088,6 +39114,7 @@ export type GetCatalogPluginSkillErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -39488,6 +39515,7 @@ export type CreatePluginFromSkillsErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -40028,6 +40056,7 @@ export type GetPluginErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -40936,6 +40965,7 @@ export type GetPluginConfigurationErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -41566,6 +41596,7 @@ export type InstallPluginErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -42120,6 +42151,7 @@ export type UpdatePluginInstallationsErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -45444,6 +45476,7 @@ export type ListAutomaticTasksErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -45917,6 +45950,7 @@ export type ListAutomaticTaskAttentionErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -46355,6 +46389,7 @@ export type DeleteAutomaticTaskErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -46764,6 +46799,7 @@ export type GetAutomaticTaskErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -47245,6 +47281,7 @@ export type CheckAutomaticEventRuleErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -47735,6 +47772,7 @@ export type ListAutomaticRunsErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -48144,6 +48182,7 @@ export type TriggerAutomaticTaskErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -49221,6 +49260,7 @@ export type StartWakerOnboardingErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -49675,6 +49715,7 @@ export type ListWakerPluginsErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -51433,6 +51474,7 @@ export type CreateWorkflowErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -51851,6 +51893,7 @@ export type DeleteWorkflowErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -52279,6 +52322,7 @@ export type CreateWorkflowAnnotationErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -52742,6 +52786,7 @@ export type EditWorkflowConfigurationErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -53147,6 +53192,7 @@ export type SendWorkflowCreationMessageErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -53640,6 +53686,7 @@ export type RestoreWorkflowRevisionErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -54076,6 +54123,7 @@ export type DeleteWorkflowRevisionErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -54512,6 +54560,7 @@ export type StartWorkflowRunErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -54921,6 +54970,7 @@ export type DeleteWorkflowRunErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -55427,6 +55477,7 @@ export type RetryWorkflowConclusionErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -55840,6 +55891,7 @@ export type AnswerWorkflowHumanErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -56253,6 +56305,7 @@ export type GetWorkflowInstanceErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -56666,6 +56719,7 @@ export type SkipWorkflowWorkerErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -57079,6 +57133,7 @@ export type AnswerWorkflowOperationErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -57488,6 +57543,7 @@ export type RetryWorkflowRunErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -57967,6 +58023,7 @@ export type SaveWorkflowSourceErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */
@@ -58844,6 +58901,7 @@ export type GitActionErrors = {
      * * `[RuntimeContextTooLarge][42200009401]`
      * * `[RuntimeInstallationUnsupported][42200007301]`
      * * `[RuntimeMaintenanceUnsupported][42200007302]`
+     * * `[RuntimeSteeringUnsupported][42200007303]`
      * * `[WorkspaceGitHubUnsupported][42200007113]`
      *
      */

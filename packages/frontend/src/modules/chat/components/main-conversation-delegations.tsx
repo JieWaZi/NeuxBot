@@ -2,6 +2,7 @@ import { ChevronDown } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
+import { useLocation } from "react-router-dom";
 import { listWakersOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { localizedDateTimeFormat } from "@/shared/i18n/format";
 import { cn } from "@/shared/lib/cn";
@@ -13,6 +14,10 @@ import {
 } from "@/shared/lib/main-conversation-navigation";
 import { Button } from "@/shared/ui/button";
 import { QueryRefreshError } from "@/shared/ui/query-state";
+import {
+  chatPanelOwnerFromState,
+  withChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
 import {
   conversationAccessError,
   sourceHistoryOptions,
@@ -140,6 +145,7 @@ function DelegationDisclosure({
 }
 
 function DelegationMessageMarker({
+  subject,
   direction,
   personal,
   partner,
@@ -150,6 +156,7 @@ function DelegationMessageMarker({
   detail,
   executing = false,
 }: {
+  subject: ConversationSubject;
   direction: "incoming" | "outgoing";
   personal: boolean;
   partner?: DelegationPartner;
@@ -162,6 +169,7 @@ function DelegationMessageMarker({
 }) {
   const { t } = useTranslation("chat");
   const client = useQueryClient();
+  const panelOwner = chatPanelOwnerFromState(useLocation().state);
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
   const name = partner?.name ?? t("wakerFallback");
@@ -181,6 +189,16 @@ function DelegationMessageMarker({
       activity={activity}
       linkAvatarOnly={receipt}
       to={mainConversationHref(destination)}
+      linkState={
+        workChatId
+          ? withChatPanelOwner(
+              undefined,
+              panelOwner === undefined
+                ? conversationAddress(subject)
+                : panelOwner,
+            )
+          : undefined
+      }
       sourceAnchorId={workChatId ? sourceAnchorId : undefined}
       onClick={
         workChatId
@@ -370,6 +388,7 @@ function SentDelegation({
     ) : undefined;
   return (
     <DelegationMessageMarker
+      subject={subject}
       direction="outgoing"
       personal={personal}
       partner={partner}
@@ -407,6 +426,7 @@ export function ReceivedDelegation({
       : undefined;
   return (
     <DelegationMessageMarker
+      subject={subject}
       direction="incoming"
       personal={subject.subjectType === "waker"}
       partner={sender}
@@ -417,11 +437,13 @@ export function ReceivedDelegation({
 }
 
 function PartnerMessageReceipt({
+  subject,
   partner,
   destination,
   replyId,
   createdAt,
 }: {
+  subject: ConversationSubject;
   partner?: DelegationPartner;
   destination?: ConversationDestination;
   replyId?: string;
@@ -429,6 +451,7 @@ function PartnerMessageReceipt({
 }) {
   return (
     <DelegationMessageMarker
+      subject={subject}
       direction="incoming"
       personal
       partner={partner}
@@ -458,6 +481,7 @@ export function PublishedPartnerMessageReceipt({
       : undefined;
   return (
     <PartnerMessageReceipt
+      subject={subject}
       partner={partner}
       destination={destination}
       replyId={row.id}
@@ -497,6 +521,7 @@ export function partnerRepliesByMessage({
         afterMessageId: anchor,
         content: (
           <PartnerMessageReceipt
+            subject={subject}
             partner={partners.get(executorWakerId ?? "")}
             destination={delegationDestination(item)}
             replyId={replyId}

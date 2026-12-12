@@ -566,8 +566,10 @@ function AppShellContent({
     writePartnerNavigationPreferences(preferences);
   }, [preferences]);
 
-  const mainOwnerKind = mainOwner?.kind;
-  const mainOwnerId = mainOwner?.id;
+  const mainPreferenceOwner =
+    workSource && panelOverride !== undefined ? panelOverride : mainOwner;
+  const mainOwnerKind = mainPreferenceOwner?.kind;
+  const mainOwnerId = mainPreferenceOwner?.id;
   useLayoutEffect(() => {
     if (!mainOwnerKind || !mainOwnerId) return;
     const key = `${mainOwnerKind}:${mainOwnerId}`;
@@ -650,6 +652,7 @@ function AppShellContent({
       chat: t("common:sceneTabs.chat"),
       mainConversation: t("chat:mainConversation"),
       defaultConversation: t("chat:defaultConversationTitle"),
+      workConversation: t("chat:workRecordTitle"),
       detail: t("common:sceneTabs.detail"),
       newChat: t("common:sceneTabs.newChat"),
       newWaker: t("common:partnerNavigation.createWaker"),

@@ -439,6 +439,8 @@ func (v StatusError) Key() string {
 		return "RuntimeInstallationUnsupported"
 	case RuntimeMaintenanceUnsupported:
 		return "RuntimeMaintenanceUnsupported"
+	case RuntimeSteeringUnsupported:
+		return "RuntimeSteeringUnsupported"
 	case RuntimeContextTooLarge:
 		return "RuntimeContextTooLarge"
 	case KnowledgeCandidateInvalid:
@@ -903,6 +905,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			WorkspaceGitHubUnsupported:           "the selected push remote does not point to a single GitHub repository",
 			RuntimeInstallationUnsupported:       "installing this agent is unsupported on this platform",
 			RuntimeMaintenanceUnsupported:        "this program cannot be safely maintained; use its official installation method",
+			RuntimeSteeringUnsupported:           "the active agent does not support steering",
 			RuntimeContextTooLarge:               "The conversation exceeds the selected model's context limit. Shorten the input or start a new chat.",
 			KnowledgeCandidateInvalid:            "knowledge execution or candidate is not eligible for publication",
 			KnowledgeUnsupported:                 "knowledge provider or runtime does not support this operation",
@@ -1221,6 +1224,7 @@ func GetStatusErrorMap() map[string]map[StatusError]string {
 			WorkspaceGitHubUnsupported:           "所选推送远端未指向唯一的 GitHub 仓库",
 			RuntimeInstallationUnsupported:       "当前平台暂不支持安装此智能体",
 			RuntimeMaintenanceUnsupported:        "无法安全维护此程序，请使用其官方安装方式操作",
+			RuntimeSteeringUnsupported:           "当前智能体不支持在执行中引导",
 			RuntimeContextTooLarge:               "当前对话已超过所选模型的上下文上限，请缩短输入或新建对话",
 			KnowledgeCandidateInvalid:            "知识执行或候选未满足发布条件",
 			KnowledgeUnsupported:                 "当前知识服务或智能体不支持此操作",

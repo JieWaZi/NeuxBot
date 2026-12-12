@@ -8,6 +8,7 @@ import {
   localApiErrorMessage,
   withLocalErrorMutation,
 } from "@/shared/api/local-error-surface";
+import { wakerOnboardingMutation } from "@/shared/api/waker-onboarding";
 import { randomCompanionAvatar } from "@/shared/companion/appearance";
 import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 import { Button } from "@/shared/ui/button";
@@ -26,6 +27,7 @@ export function WakerCreatePage() {
   const navigate = useNavigate();
   const client = useQueryClient();
   const create = useMutation(withLocalErrorMutation(createWakerMutation()));
+  const startOnboarding = useMutation(wakerOnboardingMutation);
   const id = useId();
   const [avatar, setAvatar] = useState(() => randomCompanionAvatar());
   const [name, setName] = useState("");
@@ -49,6 +51,7 @@ export function WakerCreatePage() {
   }: NonNullable<typeof create.data>) => {
     if (!wakerId) return;
     navigate(mainConversationHref({ kind: "waker", id: wakerId }), {
+      flushSync: true,
       replace: true,
       state: startError ? { onboardingStartError: startError } : undefined,
     });
@@ -86,6 +89,12 @@ export function WakerCreatePage() {
               if (!result.wakerId) {
                 setValidationError(t("form.createError"));
                 return;
+              }
+              if (!result.chatId && !result.startError) {
+                startOnboarding.mutate({
+                  wakerId: result.wakerId,
+                  appearance: { name: body.name, avatar: body.avatar },
+                });
               }
               void client.invalidateQueries({ queryKey: listWakersQueryKey() });
               if (canNavigate.current) openPartner(result);

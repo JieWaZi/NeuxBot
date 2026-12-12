@@ -1608,6 +1608,7 @@ export const workspaceResources = {
       runtimeActivityRecorded: "工作记录已保存，可用于排查问题。",
       failed: "执行失败",
       messageNotSent: "发送失败",
+      messageQueued: "排队中",
       canceled: "执行已取消",
       dismissError: "关闭错误提示",
       errorDetails: "错误详情",

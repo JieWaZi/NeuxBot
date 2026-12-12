@@ -135,6 +135,8 @@ export type QueuedChatSteering =
     }
   | { state: "unavailable" };
 
+export type QueuedChatPreview = Pick<QueuedChatEntry, "id" | "prompt">;
+
 export type ChatSendSnapshot = {
   conversationKey: ChatScopeKey;
   queueKey: string;

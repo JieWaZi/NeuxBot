@@ -66,6 +66,7 @@ export function AppSceneWorkspaceProvider({
       chat: t("sceneTabs.chat"),
       mainConversation: t("chat:mainConversation"),
       defaultConversation: t("chat:defaultConversationTitle"),
+      workConversation: t("chat:workRecordTitle"),
       detail: t("sceneTabs.detail"),
       newChat: t("sceneTabs.newChat"),
       newWaker: t("partnerNavigation.createWaker"),

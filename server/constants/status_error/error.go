@@ -25,6 +25,9 @@ const (
 	// @errZH 无法安全维护此程序，请使用其官方安装方式操作
 	// @errEN this program cannot be safely maintained; use its official installation method
 	RuntimeMaintenanceUnsupported StatusError = http.StatusUnprocessableEntity*1e8 + 7302
+	// @errZH 当前智能体不支持在执行中引导
+	// @errEN the active agent does not support steering
+	RuntimeSteeringUnsupported StatusError = http.StatusUnprocessableEntity*1e8 + 7303
 	// @errZH 智能体程序维护失败，请重试
 	// @errEN agent program maintenance failed; retry the operation
 	RuntimeInstallationFailed StatusError = http.StatusBadGateway*1e8 + 7301

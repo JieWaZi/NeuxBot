@@ -120,7 +120,10 @@ import {
   clearStableCreateRequest,
   withStableCreateRequest,
 } from "@/shared/lib/create-request-idempotency";
-import { selectableRuntimes } from "../model/selectable-runtimes";
+import {
+  runtimeMaySupportSteering,
+  selectableRuntimes,
+} from "../model/selectable-runtimes";
 import { useWorkbench } from "../workbench/workbench-store";
 import { useSceneWorkspace } from "@/shared/workspace/workspace-context";
 import type { WorkspaceMemberTab } from "@/shared/workspace/workspace-tab";
@@ -946,7 +949,11 @@ function TeamChatView({
         !selectedDraftProject),
     ),
     serverManagedQueue: isTeamMainChat,
-    supportsNativeSteering: Boolean(activeMemberTab?.chatId),
+    supportsNativeSteering:
+      Boolean(activeMemberTab?.chatId) &&
+      runtimeMaySupportSteering(selectedRuntime) &&
+      (!detailQuery.data?.chat?.activeExecutionId ||
+        historicalRuntime?.id === selectedRuntime?.id),
     messageVisibility: isTeamMainChat ? teamMainChatMessageVisible : undefined,
     attachmentOnlyText: t("attachmentOnlyMessage"),
     referenceOnlyText: t("codeReferenceOnlyMessage"),

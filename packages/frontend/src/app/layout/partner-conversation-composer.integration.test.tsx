@@ -50,6 +50,7 @@ const server = vi.hoisted(() => ({
     ) => Promise<{ data: GetMainConversationResponse }>
   >(),
   source: vi.fn(),
+  ticketActivity: vi.fn(),
   mainReading: vi.fn(),
   markMainRead: vi.fn(),
   files: vi.fn(),
@@ -70,6 +71,7 @@ const server = vi.hoisted(() => ({
 vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
   ...(await original<typeof SDK>()),
   listWorkTickets: async () => ({ data: [] }),
+  listWorkTicketActivity: server.ticketActivity,
   getMainConversation: server.main,
   getMainConversationSource: server.source,
   getMainConversationReading: server.mainReading,
@@ -106,6 +108,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ data: { success: true } });
   server.source.mockReset();
+  server.ticketActivity.mockReset().mockResolvedValue({ data: [] });
   server.mainReading.mockReset();
   server.markMainRead.mockReset().mockResolvedValue({ data: {} });
   server.files
@@ -1821,7 +1824,7 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
       client.setQueryData(sourceHistoryOptions(subject, id).queryKey, {
         pages: [
           {
-            chat: { id, wakerId: "waker-1" },
+            chat: { id, wakerId: "waker-1", title: `任务 ${id}` },
             resources: [
               {
                 id: "input-" + id,
@@ -1852,6 +1855,12 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   );
   expect(router.state.location.search).toBe("?source=work-a&message=published");
   expect(await screen.findByText("工作 work-a")).toBeVisible();
+  const firstTab = await screen.findByRole("tab", { name: "任务 work-a" });
+  expect(firstTab).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "伙伴一" })).toHaveAttribute(
+    "aria-selected",
+    "false",
+  );
   expect(screen.queryByRole("button", { name: "返回主会话" })).toBeNull();
   expect(screen.queryByRole("heading", { name: "工作记录" })).toBeNull();
   const back = screen.getByRole("button", { name: "后退" });
@@ -1862,6 +1871,9 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   expect(viewport.scrollTop).toBe(165);
   await user.click(forward);
   expect(await screen.findByText("工作 work-a")).toBeVisible();
+  expect(screen.getAllByRole("tab", { name: "任务 work-a" })).toEqual([
+    firstTab,
+  ]);
   expect(router.state.location.search).toBe("?source=work-a&message=published");
   await user.click(back);
   const waitingRow = (
@@ -1875,6 +1887,10 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
     within(waitingRow).getByRole("button", { name: "打开工作会话" }),
   );
   expect(await screen.findByText("工作 work-b")).toBeVisible();
+  expect(
+    await screen.findByRole("tab", { name: "任务 work-b" }),
+  ).toHaveAttribute("aria-selected", "true");
+  expect(firstTab).toHaveAttribute("aria-selected", "false");
   expect(forward).toBeDisabled();
   await user.click(back);
   await user.click(forward);
@@ -1889,6 +1905,76 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   expect(router.state.location.key).toBe(homeLocation);
   await user.click(back);
   expect(await screen.findByText("工作 work-b")).toBeVisible();
+});
+
+it("跨伙伴的委派从发起方主会话打开可关闭的任务页签", async () => {
+  const user = userEvent.setup();
+  const input = {
+    id: "original",
+    role: "user",
+    sequence: 1,
+    content: "请其他伙伴核对结果",
+  };
+  const workChatId = "delegated-work";
+  const title = "核对调研结果";
+  const recipient = { subjectType: "waker", subjectId: "waker-2" } as const;
+  server.ticketActivity.mockImplementation(async ({ query }) => ({
+    data: query.rootMessageId
+      ? [
+          {
+            ticketId: "child-ticket",
+            parentTicketId: "original-ticket",
+            sourceMessageId: input.id,
+            senderWakerId: subject.subjectId,
+            executorWakerId: recipient.subjectId,
+            workSubjectType: recipient.subjectType,
+            workSubjectId: recipient.subjectId,
+            workChatId,
+            state: "running",
+            title,
+          },
+        ]
+      : [],
+  }));
+  server.source.mockResolvedValue({
+    data: {
+      chat: { id: workChatId, wakerId: recipient.subjectId, title },
+      resources: [
+        {
+          id: "work-input",
+          role: "user",
+          content: "受托工作原文",
+          createdSequence: 1,
+        },
+      ],
+    },
+  });
+  const { router } = renderPartner(undefined, true, (client) => {
+    const page = { messages: [input], activeWork: [] };
+    server.main.mockResolvedValue({ data: page });
+    client.setQueryData(mainKey, { pages: [page], pageParams: [undefined] });
+  });
+  await user.type(await activeEditor(), "发起方未发送的草稿");
+  await user.click(
+    await screen.findByRole("link", { name: "打开伙伴二的会话" }),
+  );
+  expect(await screen.findByText("受托工作原文")).toBeVisible();
+  expect(router.state.location.pathname).toBe("/chat/main/waker/waker-2");
+  expect(server.source).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: { ...recipient, workChatId },
+    }),
+  );
+  const tab = await screen.findByRole("tab", { name: title });
+  expect(tab).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "伙伴一" })).toHaveAttribute(
+    "aria-selected",
+    "false",
+  );
+  await user.click(screen.getByRole("button", { name: `关闭 ${title}` }));
+  expect(tab).not.toBeInTheDocument();
+  expect(router.state.location.pathname).toBe("/chat/main/waker/waker-1");
+  expect(await activeEditor()).toHaveTextContent("发起方未发送的草稿");
 });
 
 it.each([undefined, "default-chat"])(

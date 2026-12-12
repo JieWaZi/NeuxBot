@@ -42,6 +42,16 @@ export function conversationKeyParts(subject: ConversationSubject) {
   ] as const;
 }
 
+export function mainConversationKey(
+  subject: ConversationSubject,
+  defaultConversation = false,
+) {
+  return [
+    defaultConversation ? "main-conversation-default" : "main-conversation",
+    ...conversationKeyParts(subject),
+  ] as const;
+}
+
 export function conversationRequest(subject: ConversationSubject) {
   const { conversationId, ...path } = subject;
   return { path, ...(conversationId ? { query: { conversationId } } : {}) };
@@ -119,6 +129,28 @@ export function mainConversationAddress(
 
 export function mainConversationSourceId(params: URLSearchParams) {
   return params.get("source") || undefined;
+}
+
+/** 工作页签沿用授权来源，消息定位不改变同一来源的页签身份。 */
+export function mainConversationWorkTabId(
+  address: ConversationAddress,
+  params: URLSearchParams,
+) {
+  const source = mainConversationSourceId(params);
+  const publication = params.get("publication");
+  if (
+    !source ||
+    (!publication && mainConversationDefaultView(address.kind, params))
+  )
+    return;
+  const identity = [
+    address.kind,
+    address.id,
+    address.conversationId ?? "",
+    source,
+    ...(publication ? [publication] : []),
+  ];
+  return `work:${identity.map(encodeURIComponent).join(":")}`;
 }
 
 export function mainConversationRecordId(params: URLSearchParams) {

@@ -42,6 +42,7 @@ import {
   useChatQueueStore,
   type ChatCodeReference,
   type ChatSendSelection,
+  type QueuedChatPreview,
 } from "../runtime/chat-queue-store";
 import type {
   BotChatMessage,
@@ -118,7 +119,10 @@ import {
   useChatInteractions,
   type ChatRequestSource,
 } from "../model/use-conversation-interactions";
-import { selectableRuntimes } from "../model/selectable-runtimes";
+import {
+  runtimeMaySupportSteering,
+  selectableRuntimes,
+} from "../model/selectable-runtimes";
 import {
   useChatRuntime,
   type PreparedChatSubmission,
@@ -183,6 +187,7 @@ export type ChatWorkspaceEntry = {
   conversation?: {
     /** 新授权周期独立结算发送，沿用原编辑器和工作台。 */
     submissionQueueKey?: string;
+    queuedMessages?: readonly QueuedChatPreview[];
     reply?: ChatReplyReference;
     setReply: (reply: ChatReplyReference | undefined) => void;
     source?: {
@@ -1345,7 +1350,12 @@ function ChatView({
         !executionSelection.valid),
     ),
     serverManagedQueue: false,
-    supportsNativeSteering: !entry && !freshSession,
+    supportsNativeSteering:
+      !entry &&
+      !freshSession &&
+      runtimeMaySupportSteering(selectedRuntime) &&
+      (!detailQuery.data?.chat?.activeExecutionId ||
+        historicalRuntime?.id === selectedRuntime?.id),
 
     attachmentOnlyText: t("attachmentOnlyMessage"),
     referenceOnlyText: t("codeReferenceOnlyMessage"),
@@ -1541,7 +1551,11 @@ function ChatView({
             const code = applicationErrorKey(error.code);
             if (
               code !== "OperationCanceled" &&
-              !(selection?.nativeSteer && code === "RuntimePolicyUnsupported")
+              !(
+                selection?.nativeSteer &&
+                (code === "RuntimeSteeringUnsupported" ||
+                  code === "RuntimePolicyUnsupported")
+              )
             )
               return false;
             retire();
@@ -2308,6 +2322,7 @@ function ChatView({
           {...chatAdapter.thread}
           presentation="composer"
           composerExecutionFailure={conversation?.executionFailure}
+          queuedMessages={conversation?.queuedMessages}
           fileScopeChatId={
             conversation?.view === "source"
               ? conversation.source?.id

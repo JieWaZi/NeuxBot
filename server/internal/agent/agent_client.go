@@ -2139,7 +2139,7 @@ func translateNativeShape(source any, target any) error {
 func (c *directAgentClient) Steer(ctx context.Context, input AgentSteerRequest) (AgentSteerResult, error) {
 	steering, ok := c.native.(native.SteeringClient)
 	if !ok || !c.capabilities.Steer {
-		return AgentSteerResult{}, status_error.RuntimePolicyUnsupported
+		return AgentSteerResult{}, status_error.RuntimeSteeringUnsupported
 	}
 	if input.SessionID == "" || input.Target.SessionID != input.SessionID || input.Target.NativeInvocationID == "" ||
 		input.HostInvocationID == "" || input.HostInvocationID == input.Target.HostInvocationID || input.BeforeSubmit == nil {

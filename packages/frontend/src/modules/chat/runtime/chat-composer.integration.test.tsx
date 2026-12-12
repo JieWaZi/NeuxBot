@@ -2056,9 +2056,7 @@ describe("chat composer", () => {
     const cancel = vi.fn(async () => undefined);
     const send = vi
       .fn<SendMessage>()
-      .mockRejectedValue(
-        new ApiError("引导不可用", "RuntimePolicyUnsupported", 400),
-      );
+      .mockRejectedValue(new ApiError("引导不可用", "42200007303", 422));
     const { container } = render(
       <ChatQueueProvider>
         <ChatThreadLayoutHarness
@@ -2079,6 +2077,7 @@ describe("chat composer", () => {
     expect(await within(row).findByRole("status")).toHaveTextContent(
       "下一轮发送",
     );
+    expect(within(row).queryByRole("button", { name: "引导" })).toBeNull();
     expect(within(row).getByRole("button", { name: "移出队列" })).toBeEnabled();
     expect(row).toHaveTextContent("待引导的输入");
     expect(cancel).not.toHaveBeenCalled();

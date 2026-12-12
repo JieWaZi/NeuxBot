@@ -22,6 +22,7 @@ import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import {
   conversationKeyParts,
   conversationRequest,
+  mainConversationKey,
   type ConversationSubject,
 } from "@/shared/lib/main-conversation-navigation";
 
@@ -261,16 +262,6 @@ export function conversationSubmissionKey(
     "main-conversation-submit",
     ...conversationKeyParts(subject),
     ...(defaultConversation ? ["default"] : []),
-  ] as const;
-}
-
-function mainConversationKey(
-  subject: ConversationSubject,
-  defaultConversation: boolean,
-) {
-  return [
-    defaultConversation ? "main-conversation-default" : "main-conversation",
-    ...conversationKeyParts(subject),
   ] as const;
 }
 

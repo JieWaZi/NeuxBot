@@ -4,3 +4,11 @@ export function selectableRuntimes<
 >(runtimes: readonly Runtime[]): Runtime[] {
   return runtimes.filter((runtime) => runtime.enabled);
 }
+
+export function runtimeMaySupportSteering(runtime?: {
+  capabilities?: Record<string, boolean>;
+}) {
+  return Boolean(
+    runtime && runtime.capabilities?.streaming_user_messages !== false,
+  );
+}

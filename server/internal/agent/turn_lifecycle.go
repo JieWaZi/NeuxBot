@@ -528,7 +528,7 @@ func (t *Turn) Steer(ctx context.Context, input TurnRequest, ports TurnPorts) (A
 		return AgentSteerResult{}, err
 	}
 	if !client.Capabilities().Steer {
-		return AgentSteerResult{}, status_error.RuntimePolicyUnsupported
+		return AgentSteerResult{}, status_error.RuntimeSteeringUnsupported
 	}
 	// The queue can arrive before the adapter observes a native invocation.
 	// Keep the exact Turn as the target while its identity is being established.

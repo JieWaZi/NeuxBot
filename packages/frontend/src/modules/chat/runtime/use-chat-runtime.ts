@@ -651,6 +651,16 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
   const cancelExecutionId =
     runningAssistant?.executionId ??
     (runningAssistant?.optimistic ? undefined : activeExecutionId);
+  const [unsupportedSteering, setUnsupportedSteering] = useState<{
+    queueKey: string;
+    executionId: string;
+  }>();
+  const canSteerActiveExecution =
+    options.supportsNativeSteering &&
+    !(
+      unsupportedSteering?.queueKey === queueKey &&
+      unsupportedSteering.executionId === cancelExecutionId
+    );
   const cancelSubmissionId =
     runningAssistant?.submissionId ??
     pendingSubmission?.submission?.submissionId;
@@ -1488,7 +1498,12 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           error instanceof ApiError
             ? applicationErrorKey(error.code)
             : undefined;
-        if (errorKey === "RuntimePolicyUnsupported") {
+        if (
+          errorKey === "RuntimeSteeringUnsupported" ||
+          errorKey === "RuntimePolicyUnsupported"
+        ) {
+          if (errorKey === "RuntimeSteeringUnsupported")
+            setUnsupportedSteering({ queueKey, executionId });
           prepared.confirmRejected?.(error);
           queueStore.setSteering(queueKey, active, { state: "unavailable" });
           dismissErrorNotice(noticeId);
@@ -1546,7 +1561,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           message.executionId,
       )?.executionId;
     if (
-      !options.supportsNativeSteering ||
+      !canSteerActiveExecution ||
       !isRunning ||
       (executionId && cancelExecutionId && executionId !== cancelExecutionId)
     ) {
@@ -1564,7 +1579,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     isRunning,
     messages,
     options.queueActive,
-    options.supportsNativeSteering,
+    canSteerActiveExecution,
     queueKey,
     queueStore,
     sendQueuedSteering,
@@ -2082,7 +2097,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           selection: snapshot.selection,
           steering:
             steer &&
-            options.supportsNativeSteering &&
+            canSteerActiveExecution &&
             canSteerQueuedMessage(message, snapshot.selection)
               ? steerTarget
               : undefined,
@@ -2112,7 +2127,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         if (target.steering?.state === "uncertain") {
           void sendQueuedSteering(target, target.steering.executionId);
         } else if (
-          options.supportsNativeSteering &&
+          canSteerActiveExecution &&
           !target.steering &&
           steerTarget &&
           canSteerQueuedMessage(target.message, target.selection)
@@ -2148,7 +2163,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     options.serverManagedQueue,
     options.singleSubmission,
     options.queueActive,
-    options.supportsNativeSteering,
+    canSteerActiveExecution,
   ]);
 
   const onNew = useCallback(
@@ -2325,7 +2340,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     deferredSteeringIds: queuedEntries.flatMap(
       ({ id, message, selection, steering }) =>
         steering?.state === "uncertain" ||
-        (options.supportsNativeSteering &&
+        (canSteerActiveExecution &&
           isRunning &&
           !steering &&
           canSteerQueuedMessage(message, selection))

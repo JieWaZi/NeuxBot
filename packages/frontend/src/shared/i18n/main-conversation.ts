@@ -89,6 +89,11 @@ export const mainConversationZh = {
   delegationStopped: "已停止",
   newTeamThread: "新建团队对话",
   mainConversation: "主会话",
+  partnerOnboarding: {
+    prompt: "我们先聊聊你希望我负责什么、怎么工作。",
+    start: "开始",
+    startFailed: "未能开始建档，请重试。",
+  },
   openSource: "打开工作会话",
   openDefaultConversation: "打开默认会话",
   defaultConversationTitle: "默认会话",
@@ -229,6 +234,11 @@ export const mainConversationEn = {
   delegationStopped: "Stopped",
   newTeamThread: "New team conversation",
   mainConversation: "Main conversation",
+  partnerOnboarding: {
+    prompt: "Let’s talk about what I’ll do and how you’d like me to work.",
+    start: "Start",
+    startFailed: "Couldn’t start partner setup. Try again.",
+  },
   openSource: "Open work conversation",
   openDefaultConversation: "Open default conversation",
   defaultConversationTitle: "Default conversation",

@@ -31,7 +31,10 @@ export function mainConversationMessageGroups(
   messages: PublicMessage[],
   activeWork: GetMainConversationResponse["activeWork"] = [],
   pendingMainInputs?: ReadonlySet<string>,
-  personal?: { waitingInputIds?: readonly string[] },
+  personal?: {
+    waitingInputIds?: readonly string[];
+    anchorWaitingToReply?: boolean;
+  },
 ) {
   const lastReplyByExecution = new Map<string, PublicMessage>();
   const firstInputByExecution = new Map<string, string>();
@@ -141,6 +144,23 @@ export function mainConversationMessageGroups(
     if (waiting) inputsWithWork.add(waiting);
   }
 
+  const waitingReplies = new Map<PublicMessage, PublicMessage>();
+  if (personal?.anchorWaitingToReply && waitingForWork.size > 0) {
+    for (const [index, row] of messages.entries()) {
+      const replyTo = turns[index]?.replyTo;
+      const input = replyTo ? inputsById.get(replyTo) : undefined;
+      if (
+        row.role === "assistant" &&
+        input &&
+        input.sourceChatId === row.sourceChatId &&
+        waitingForWork.has(input) &&
+        !inputsWithWork.has(input)
+      ) {
+        waitingReplies.set(input, row);
+      }
+    }
+  }
+  const waitingReplyAnchors = new Set(waitingReplies.values());
   const canAwaitReply = (row: PublicMessage) =>
     row.role === "user" &&
     row.id &&
@@ -151,6 +171,7 @@ export function mainConversationMessageGroups(
     row.role === "user" &&
     !row.failureCode &&
     !inputsWithWork.has(row) &&
+    !waitingReplies.has(row) &&
     waitingForWork.has(row);
   const pendingWaits = messages.filter(
     (row) => row.id && canAwaitReply(row) && pendingMainInputs?.has(row.id),
@@ -169,6 +190,7 @@ export function mainConversationMessageGroups(
   let previousTurn: ReturnType<typeof turnKeys>;
   let avatarRow: PublicMessage | undefined;
   const workByAvatar = new Map<PublicMessage, MainConversationWork>();
+  const waitingByAvatar = new Set<PublicMessage>();
   const groupInput = (turn: ReturnType<typeof turnKeys>) =>
     (turn?.execution && firstInputByExecution.get(turn.execution)) ||
     turn?.input;
@@ -200,6 +222,8 @@ export function mainConversationMessageGroups(
         avatarRow = row;
       const avatarWork = workByLatestReply.get(row);
       if (avatarRow && avatarWork) workByAvatar.set(avatarRow, avatarWork);
+      if (avatarRow && waitingReplyAnchors.has(row))
+        waitingByAvatar.add(avatarRow);
       const workRecordFromMenu = Boolean(
         continued &&
         !startsTimeGroup &&
@@ -226,5 +250,6 @@ export function mainConversationMessageGroups(
     trailingWork,
     trailingWaits,
     workByAvatar,
+    waitingByAvatar,
   };
 }

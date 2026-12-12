@@ -79,6 +79,7 @@ export function TeamPartnerButton({
   identityReady = true,
   className,
   sourceAnchorId,
+  linkState,
   to,
   ...props
 }: Omit<
@@ -91,6 +92,7 @@ export function TeamPartnerButton({
   linkAvatarOnly?: boolean;
   identityReady?: boolean;
   sourceAnchorId?: string;
+  linkState?: unknown;
   to?: string;
 }) {
   const resolvedAvatar = companionAvatar(avatar, name);
@@ -116,6 +118,7 @@ export function TeamPartnerButton({
     to ? (
       <Link
         to={to}
+        state={linkState}
         preventScrollReset
         data-chat-source-link={
           sourceAnchorId ? JSON.stringify([sourceAnchorId, to]) : undefined

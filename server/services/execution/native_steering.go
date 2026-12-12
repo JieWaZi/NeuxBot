@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -175,6 +176,8 @@ func (m *service) SteerChat(ctx context.Context, intent WorkIntent) (AcceptedExe
 		return AcceptedExecution{}, gateError
 	case ctx.Err() != nil:
 		return AcceptedExecution{}, ctx.Err()
+	case errors.Is(steerErr, status_error.RuntimeSteeringUnsupported):
+		return AcceptedExecution{}, steerErr
 	default:
 		return AcceptedExecution{}, status_error.RuntimePolicyUnsupported
 	}

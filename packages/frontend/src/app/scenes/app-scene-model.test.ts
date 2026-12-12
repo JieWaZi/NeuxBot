@@ -42,12 +42,12 @@ describe("应用 Scene 模型", () => {
     let snapshot = initialAppSceneSnapshot(source);
     snapshot = appSceneReducer(snapshot, {
       type: "open",
-      tab: routeSceneForLocation({ pathname, search: "?source=record" }),
+      tab: routeSceneForLocation({ pathname, search: "?message=record" }),
     });
     expect(snapshot.tabs[0]).toMatchObject({
       chatOwner: owner,
       chatPanels: [panelA],
-      href: `${pathname}?source=record`,
+      href: `${pathname}?message=record`,
       navigationState: { chatPanelOwner: panelA },
     });
     expect(snapshot.tabs[0]?.navigationState).not.toHaveProperty(

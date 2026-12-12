@@ -19,7 +19,7 @@ export function QuestionCard({
       data-chat-elicitation-card
       data-message-id={id}
       aria-busy={busy || undefined}
-      className="bg-message-card-background max-w-chat-question w-full space-y-3 rounded-2xl px-4 py-3"
+      className="bg-message-card-background max-w-chat-question w-full space-y-3 rounded-2xl rounded-ss-xs px-4 py-3"
     >
       {children}
     </article>

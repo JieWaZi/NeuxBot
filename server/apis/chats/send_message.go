@@ -56,6 +56,7 @@ func (s *SendMessage) Path() string { return "/:chatId/messages" }
 // @err[WorkTicketCannotContinue][40900007211][工单当前无法继续]
 // @err[WorkTicketAttemptUnavailable][40900007212][这轮执行已无权更新工单]
 // @err[RuntimePolicyUnsupported][50000000011][运行时无法引导该回合]
+// @err[RuntimeSteeringUnsupported][42200007303][当前智能体不支持引导]
 // @err[CreateRequestInProgress][40900000022][引导的原生回执待确认]
 func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 	request := ctx.Request.Context()
@@ -136,7 +137,7 @@ func steerMessage(ctx context.Context, chatID string, input execution.WorkInput,
 	}
 	steerer, ok := global.ExecutionService.(execution.NativeChatSteerer)
 	if !ok {
-		return execution.AcceptedExecution{}, status_error.RuntimePolicyUnsupported
+		return execution.AcceptedExecution{}, status_error.RuntimeSteeringUnsupported
 	}
 	unlock, err := lockOrdinarySubmission(ctx, chatID, input.SubmissionID)
 	if err != nil {

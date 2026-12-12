@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, FolderOpen } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,6 +18,7 @@ import {
   localApiErrorMessage,
   withLocalErrorMutation,
 } from "@/shared/api/local-error-surface";
+import { listRuntimesOptions } from "@/shared/api/runtime-queries";
 import {
   permissionLevelOf,
   permissionLevels,
@@ -36,6 +37,10 @@ import {
 } from "@/shared/ui/select";
 import { Switch } from "@/shared/ui/switch";
 import { mainConversationOptions } from "../api/main-conversation";
+import {
+  runtimeMaySupportSteering,
+  selectableRuntimes,
+} from "../model/selectable-runtimes";
 
 export type PartnerHistorySnapshot = {
   version: number;
@@ -58,6 +63,10 @@ export function PartnerExecutionSettings({
   const { t } = useTranslation(["chat", "common", "waker"]);
   const client = useQueryClient();
   const wakerId = waker.id ?? "";
+  const runtimesQuery = useQuery({
+    ...listRuntimesOptions(),
+    enabled: section === "advanced",
+  });
   const [directoryError, setDirectoryError] = useState(false);
   const [confirmation, setConfirmation] = useState<{
     action: "restart" | "clear";
@@ -163,28 +172,42 @@ export function PartnerExecutionSettings({
     );
   }
   const directory = waker.workspaceDirectory;
+  const runtimes = selectableRuntimes(runtimesQuery.data?.resources ?? []);
+  const runtimeId =
+    waker.defaultModel?.runtimeId ||
+    runtimes.find((item) => item.isDefault)?.id ||
+    runtimes[0]?.id;
+  const canSteer = runtimeMaySupportSteering(
+    runtimes.find((item) => item.id === runtimeId),
+  );
   return (
     <div className="grid gap-4">
       <SettingsCard>
         <SettingsRow grouped inlineActions title={t("settingsBusyInput")}>
-          <Select
-            value={waker.busyInputMode || "inherit"}
-            disabled={disabled}
-            onValueChange={(value) =>
-              change({ busyInputMode: value === "inherit" ? "" : value })
-            }
-          >
-            <SelectTrigger aria-label={t("settingsBusyInput")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="inherit">
-                {t("settingsInheritApplication")}
-              </SelectItem>
-              <SelectItem value="queue">{t("settingsBusyQueue")}</SelectItem>
-              <SelectItem value="steer">{t("settingsBusySteer")}</SelectItem>
-            </SelectContent>
-          </Select>
+          {canSteer ? (
+            <Select
+              value={waker.busyInputMode || "inherit"}
+              disabled={disabled}
+              onValueChange={(value) =>
+                change({ busyInputMode: value === "inherit" ? "" : value })
+              }
+            >
+              <SelectTrigger aria-label={t("settingsBusyInput")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="inherit">
+                  {t("settingsInheritApplication")}
+                </SelectItem>
+                <SelectItem value="queue">{t("settingsBusyQueue")}</SelectItem>
+                <SelectItem value="steer">{t("settingsBusySteer")}</SelectItem>
+              </SelectContent>
+            </Select>
+          ) : (
+            <span className="text-content-secondary type-body">
+              {t("settingsBusyQueue")}
+            </span>
+          )}
         </SettingsRow>
         {directory ? (
           <SettingsRow

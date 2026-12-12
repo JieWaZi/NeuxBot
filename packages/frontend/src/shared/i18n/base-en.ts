@@ -2190,6 +2190,7 @@ export const baseEn = {
     runtimeActivityRecorded: "Work records are saved for troubleshooting.",
     failed: "Execution failed",
     messageNotSent: "Message not sent",
+    messageQueued: "Queued",
     canceled: "Execution canceled",
     user: "Me",
     placeholder:

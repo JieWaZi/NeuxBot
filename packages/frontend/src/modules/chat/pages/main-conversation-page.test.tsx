@@ -28,6 +28,7 @@ import { ApiError } from "@/shared/api/errors";
 import type * as SDK from "@/shared/api/generated/sdk.gen";
 import {
   getWakerQueryKey,
+  listRuntimesQueryKey,
   listWakersQueryKey,
   listWakerConnectorsQueryKey,
   listWakerPluginReferencesQueryKey,
@@ -39,10 +40,12 @@ import type {
   ListWorkTicketActivityData,
 } from "@/shared/api/generated/types.gen";
 import type * as GlobalEvents from "@/shared/api/global-events";
+import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import type * as SharedPlatform from "@/shared/platform";
 import { createCoreUploads } from "@/shared/platform/core-uploads";
 import "@/app/workspace-i18n";
 import { TooltipProvider } from "@/shared/ui/tooltip";
+import { WakerCreatePage } from "@/modules/waker/pages/waker-create-page";
 import {
   mainConversationOptions,
   sourceHistoryOptions,
@@ -64,11 +67,14 @@ type HistoryPage = Pick<
   | "pendingInputs"
   | "activeWork"
   | "defaultSource"
+  | "historyDefaultSourceId"
   | "waitingReplyInputIds"
   | "teamQuestions"
 >;
 
 const calls = vi.hoisted(() => ({
+  createWaker: vi.fn(),
+  startOnboarding: vi.fn(),
   removeMessage: vi.fn(),
   readState: vi.fn(),
   markUnread: vi.fn(),
@@ -138,6 +144,8 @@ vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
     };
   },
   getMainConversationSource: calls.source,
+  createWaker: calls.createWaker,
+  startWakerOnboarding: calls.startOnboarding,
   deleteMainConversationMessage: calls.removeMessage,
   getMainConversationReading: calls.readState,
   markMainConversationUnread: calls.markUnread,
@@ -208,6 +216,8 @@ afterAll(() => {
   HTMLElement.prototype.scrollTo = originalScroll;
 });
 beforeEach(() => {
+  calls.createWaker.mockReset();
+  calls.startOnboarding.mockReset();
   calls.removeMessage.mockReset();
   calls.readState.mockReset();
   calls.markUnread.mockReset();
@@ -238,6 +248,7 @@ function show(
   source?: string,
   search = "",
   kind: ConversationSubject["subjectType"] = "waker",
+  createPartner = false,
 ) {
   const client = new QueryClient({
     defaultOptions: {
@@ -253,11 +264,14 @@ function show(
         path: "/chat/main/:subjectType/:subjectId",
         element: <MainConversationPage />,
       },
+      { path: "/wakers/new", element: <WakerCreatePage /> },
     ],
     {
-      initialEntries: source
-        ? [mainHref, mainHref + "?source=" + source]
-        : [mainHref + search],
+      initialEntries: createPartner
+        ? ["/wakers/new"]
+        : source
+          ? [mainHref, mainHref + "?source=" + source]
+          : [mainHref + search],
     },
   );
   const result = render(
@@ -324,6 +338,55 @@ it("在实际工作台的设置页签切换右栏，并保留聊天草稿和入�
   });
   expect(screen.queryByRole("tab", { name: "伙伴设置" })).toBeNull();
   expect(host).toHaveAttribute("aria-hidden", "true");
+});
+
+it("伙伴高级设置按当前智能体的能力提供引导", async () => {
+  const { client } = show();
+  vi.spyOn(
+    screen.getByTestId("chat-page-layout"),
+    "getBoundingClientRect",
+  ).mockReturnValue(new DOMRect(0, 0, 1000, 800));
+  const wakerKey = getWakerQueryKey(
+    withLocalErrorSurface({ path: { wakerId: "w" } }),
+  );
+  client.setQueryData(listRuntimesQueryKey(), {
+    resources: [
+      {
+        id: "cursor",
+        enabled: true,
+        capabilities: { streaming_user_messages: false },
+      },
+      {
+        id: "codex",
+        enabled: true,
+        capabilities: { streaming_user_messages: true },
+      },
+    ],
+  });
+  const partner = {
+    id: "w",
+    name: "伙伴 A",
+    busyInputMode: "steer",
+    defaultModel: { runtimeId: "cursor" },
+  };
+  client.setQueryData(wakerKey, partner);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "展开伙伴设置" }));
+  await user.click(await screen.findByRole("button", { name: "高级" }));
+  const panel = within(screen.getByRole("tabpanel"));
+  expect(panel.getByText("排队")).toBeVisible();
+  expect(panel.queryByRole("combobox", { name: "忙碌时" })).toBeNull();
+  expect(panel.queryByText("引导")).toBeNull();
+
+  act(() => {
+    client.setQueryData(wakerKey, {
+      ...partner,
+      defaultModel: { runtimeId: "codex" },
+    });
+  });
+  expect(
+    await panel.findByRole("combobox", { name: "忙碌时" }),
+  ).toHaveTextContent("引导");
 });
 
 function mainConversationChanged(
@@ -759,22 +822,41 @@ describe("公开主会话", () => {
     );
     expect(screen.getByText("正在等待回复")).toBe(waiting);
 
+    const acknowledgment = turnReply(
+      "已派出任务，结果会发到这里",
+      3,
+      input.id,
+      input.sourceChatId,
+    );
+    calls.timeline.mockReturnValue({
+      ...working,
+      messages: [...working.messages, acknowledgment],
+    });
+    mainConversationChanged(2);
+    await screen.findByText(acknowledgment.content);
+    const avatar = timelineRow(acknowledgment.id).querySelector(
+      "[data-companion-avatar]",
+    );
+    expect(avatar).toHaveAttribute("data-activity", "working");
+    expect(screen.queryByText("正在等待回复")).toBeNull();
+
     calls.ticketActivity.mockReturnValue([
       { ...child, state: "completed", replyId: "receipt", replyAt: 5_000 },
     ]);
-    mainConversationChanged(2);
+    mainConversationChanged(3);
     const receipt = await screen.findByText(/^收到\s+的消息$/);
     expect(receipt).toBeVisible();
-    expect(screen.getByText("正在等待回复")).toBe(waiting);
+    expect(avatar).toHaveAttribute("data-activity", "working");
 
     calls.timeline.mockReturnValue({
       messages: [
         input,
         assignment,
-        turnReply("接手伙伴已回件", 3, input.id, "worker"),
+        acknowledgment,
+        turnReply("接手伙伴已回件", 4, input.id, "worker"),
       ],
     });
-    mainConversationChanged(3);
+    mainConversationChanged(4);
     const answer = await screen.findByText("接手伙伴已回件");
     expect(answer).toBeVisible();
     expect(screen.getByText(/^收到\s+的消息$/)).toBe(receipt);
@@ -782,6 +864,7 @@ describe("公开主会话", () => {
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     expect(screen.queryByText("正在等待回复")).toBeNull();
+    expect(avatar).toHaveAttribute("data-activity", "idle");
   });
 
   it.each([
@@ -2614,6 +2697,208 @@ it("主会话的并发结构化提问在原交办后展示，回答只提交对�
   expect(other).toBeVisible();
 });
 
+it("创建伙伴后在启动回执到达前打开主会话并显示工作的头像", async () => {
+  const chatId = "partner-default";
+  const executionId = "setup-execution";
+  const notice = {
+    ...turnReply("正在设置伙伴", 1, "", chatId),
+    forkExecutionId: executionId,
+  };
+  const question = {
+    elicitationId: "first-setup-question",
+    message: "选择伙伴的工作方向",
+    mode: "form",
+    requestedSchema: {
+      type: "object",
+      properties: { role: { type: "string", enum: ["整理资料", "复核日志"] } },
+      required: ["role"],
+    },
+  };
+  calls.source.mockResolvedValue({
+    data: {
+      chat: {
+        ...work,
+        id: chatId,
+        activeExecutionId: executionId,
+        pendingElicitations: [question],
+      },
+      resources: [],
+    },
+  });
+  let admit = () => {};
+  const admission = new Promise<void>((resolve) => {
+    admit = resolve;
+  });
+  calls.timeline.mockReturnValue({
+    messages: [],
+    historyDefaultSourceId: chatId,
+  });
+  calls.createWaker.mockResolvedValue({ data: { wakerId: "w" } });
+  calls.startOnboarding.mockImplementation(async () => {
+    await admission;
+    calls.timeline.mockReturnValue({
+      messages: [notice],
+      defaultSource: { id: chatId },
+      activeWork: [
+        {
+          workChatId: chatId,
+          sourceWakerId: "w",
+          executionId,
+          waitingElicitation: true,
+        },
+      ],
+    });
+    return { data: { wakerId: "w", chatId } };
+  });
+  const { client, router } = show(undefined, "", "waker", true);
+  const user = userEvent.setup();
+  try {
+    await user.type(screen.getByRole("textbox", { name: "名称" }), "新伙伴");
+    await user.click(screen.getByRole("button", { name: "创建伙伴" }));
+
+    await waitFor(
+      () => expect(router.state.location.pathname).toBe("/chat/main/waker/w"),
+      { timeout: 3000 },
+    );
+    const preparing = await screen.findByText("正在建立会话", undefined, {
+      timeout: 3000,
+    });
+    expect(
+      preparing
+        .closest("[data-role=assistant]")
+        ?.querySelector("[data-companion-avatar]"),
+    ).toHaveAttribute("data-activity", "working");
+    expect(calls.startOnboarding).toHaveBeenCalledOnce();
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toBeVisible();
+
+    calls.timeline.mockReturnValue({
+      messages: [notice],
+      historyDefaultSourceId: chatId,
+    });
+    mainConversationChanged(1);
+    expect(await screen.findByText(notice.content)).toBeVisible();
+    const avatar = timelineRow(notice.content).querySelector(
+      "[data-companion-avatar]",
+    );
+    expect(avatar).toHaveAttribute("data-activity", "working");
+    expect(screen.queryByText("正在建立会话")).toBeNull();
+
+    admit();
+    expect(await screen.findByText(question.message)).toBeVisible();
+    expect(screen.getByRole("button", { name: "整理资料" })).toBeVisible();
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(
+      timelineRow(notice.content).querySelector("[data-companion-avatar]"),
+    ).toHaveAttribute("data-activity", "waiting");
+    expect(screen.getAllByText(notice.content)).toHaveLength(1);
+  } finally {
+    admit();
+  }
+});
+
+it("待建档伙伴的消息卡片可点击开始，失败后在卡片中重试", async () => {
+  const chatId = "partner-default";
+  const executionId = "setup-execution";
+  const question = {
+    elicitationId: "setup-interview",
+    message: "确认伙伴职责",
+    mode: "form",
+    requestedSchema: {
+      type: "object",
+      properties: { role: { type: "string", enum: ["复核日志", "整理资料"] } },
+      required: ["role"],
+    },
+  };
+  calls.timeline.mockReturnValue({ messages: [] });
+  calls.startOnboarding
+    .mockResolvedValueOnce({
+      data: { wakerId: "w", startError: "智能体暂不可用" },
+    })
+    .mockImplementationOnce(async () => {
+      calls.timeline.mockReturnValue({
+        messages: [
+          {
+            ...turnReply("正在设置伙伴", 1, "", chatId),
+            forkExecutionId: executionId,
+          },
+        ],
+        defaultSource: { id: chatId },
+        activeWork: [
+          {
+            workChatId: chatId,
+            sourceWakerId: "w",
+            executionId,
+            waitingElicitation: true,
+          },
+        ],
+      });
+      return { data: { wakerId: "w", chatId } };
+    });
+  calls.source.mockResolvedValue({
+    data: {
+      chat: {
+        ...work,
+        id: chatId,
+        activeExecutionId: executionId,
+        pendingElicitations: [question],
+      },
+      resources: [],
+    },
+  });
+  calls.answer.mockResolvedValue({ data: {} });
+  const { client, router } = show();
+  client.setQueryData(getWakerQueryKey({ path: { wakerId: "w" } }), {
+    id: "w",
+    name: "伙伴 A",
+    onboardingStatus: "pending",
+  });
+  const user = userEvent.setup();
+  const start = await screen.findByRole("button", { name: "开始" });
+  const card = start.closest("[data-chat-message-card]");
+  expect(card).toBeVisible();
+  expect(card).toHaveTextContent("我们先聊聊你希望我负责什么、怎么工作。");
+  const partnerMessage = card?.closest('[data-role="assistant"]');
+  expect(partnerMessage).toHaveTextContent("伙伴 A");
+  expect(
+    partnerMessage?.querySelector("[data-companion-avatar]"),
+  ).toHaveAttribute("data-activity", "idle");
+  const composer = screen.getByRole("textbox", { name: "输入消息" });
+  expect(composer).toBeVisible();
+  expect(screen.getByRole("button", { name: "展开伙伴设置" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "选择模型 · GPT-5" }),
+  ).toBeVisible();
+  expect(calls.startOnboarding).not.toHaveBeenCalled();
+
+  await user.click(start);
+  const error = await screen.findByText("智能体暂不可用");
+  const retry = screen.getByRole("button", { name: "开始" });
+  expect(error.closest("[data-chat-message-card]")).toContainElement(retry);
+  retry.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("正在设置伙伴")).toBeVisible();
+  const choice = await screen.findByRole("button", { name: /复核日志/ });
+  expect(screen.getByRole("button", { name: /整理资料/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "开始" })).toBeNull();
+  expect(calls.startOnboarding).toHaveBeenCalledTimes(2);
+  expect(calls.startOnboarding).toHaveBeenLastCalledWith(
+    expect.objectContaining({ path: { wakerId: "w" } }),
+  );
+  await user.click(choice);
+  await user.click(screen.getByRole("button", { name: "继续" }));
+  await waitFor(() => expect(calls.answer).toHaveBeenCalledOnce());
+  expect(calls.answer.mock.calls[0]?.[0]).toMatchObject({
+    path: {
+      ...workPath,
+      workChatId: chatId,
+      elicitationId: question.elicitationId,
+    },
+    body: { content: { role: "复核日志" }, declined: false },
+  });
+  expect(router.state.location.pathname).toBe("/chat/main/waker/w");
+  expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(composer);
+});
+
 it("在主会话直接发送首条消息，完成建档后读到原问题的答复", async () => {
   const chatId = "partner-default";
   const executionId = "setup-execution";
@@ -2693,13 +2978,20 @@ it("在主会话直接发送首条消息，完成建档后读到原问题的答�
     });
     return { data: {} };
   });
-  const { router } = show();
+  const { client, router } = show();
+  client.setQueryData(getWakerQueryKey({ path: { wakerId: "w" } }), {
+    id: "w",
+    name: "伙伴 A",
+    onboardingStatus: "pending",
+  });
   const user = userEvent.setup();
   const composer = await screen.findByRole("textbox", { name: "输入消息" });
-  expect(screen.queryByRole("button", { name: "继续设置" })).toBeNull();
+  expect(await screen.findByRole("button", { name: "开始" })).toBeVisible();
   await user.type(composer, originalRequest);
   await user.keyboard("{Enter}");
   const waiting = await screen.findByText("正在等待回复");
+  expect(screen.queryByRole("button", { name: "开始" })).toBeNull();
+  expect(calls.startOnboarding).not.toHaveBeenCalled();
   expect(timelineRow(originalRequest).compareDocumentPosition(waiting)).toBe(
     Node.DOCUMENT_POSITION_FOLLOWING,
   );
@@ -2722,6 +3014,9 @@ it("在主会话直接发送首条消息，完成建档后读到原问题的答�
   });
   mainConversationChanged(1);
   const answer = await screen.findByRole("textbox", { name: "主要职责" });
+  expect(answer.closest("[data-chat-elicitation-card]")).toHaveClass(
+    "rounded-ss-xs",
+  );
   expect(router.state.location.pathname).toBe("/chat/main/waker/w");
   expect(screen.getByText(originalRequest)).toBeVisible();
   expect(
@@ -2744,6 +3039,9 @@ it("在主会话直接发送首条消息，完成建档后读到原问题的答�
     body: { content: { role: "复核日志" }, declined: false },
   });
   expect(await screen.findByText("伙伴设置成功")).toBeVisible();
+  expect(
+    screen.getByText("已回答").closest("[data-chat-elicitation-card]"),
+  ).toHaveClass("rounded-ss-xs");
   expect(await screen.findByText("我会检查日志里的错误。")).toBeVisible();
   expect(screen.getAllByText(originalRequest)).toHaveLength(1);
   expect(screen.getAllByText(question.message)).toHaveLength(1);
@@ -3071,6 +3369,73 @@ const turnReply = (
   sourceChatId,
   sourceWakerId,
   replyToMessageId,
+});
+
+it("默认来源仍在工作时，追加输入显示排队并在接纳后接替等待头像", async () => {
+  const source = "default-chat";
+  const started = turnInput("清理临时文件", 1, source);
+  const progress = {
+    ...turnReply("正在清理", 2, started.id, source),
+    forkExecutionId: "cleanup",
+  };
+  const next = turnInput("查看收件箱", 3, source);
+  const active = {
+    workChatId: source,
+    sourceWakerId: "w",
+    executionId: "cleanup",
+    inputMessageId: started.id,
+    hasPublicReply: true,
+  };
+  const pending = {
+    messages: [started, progress],
+    defaultSource: { id: source },
+    pendingInputs: [
+      {
+        id: next.id,
+        content: next.content,
+        workChatId: source,
+        fromMain: true,
+      },
+    ],
+    activeWork: [active],
+  };
+  calls.timeline.mockReturnValue(pending);
+  show();
+  const queue = await screen.findByRole("region", { name: "1 条待发送消息" });
+  expect(within(queue).getByText(next.content)).toBeVisible();
+  expect(within(queue).getByText("排队中")).toBeVisible();
+  expect(within(queue).queryByRole("button", { name: "引导" })).toBeNull();
+  expect(screen.getAllByText(next.content)).toHaveLength(1);
+  expect(screen.queryByText("正在等待回复")).toBeNull();
+  const avatar = timelineRow(progress.id).querySelector(
+    "[data-companion-avatar]",
+  );
+  expect(avatar).toHaveAttribute("data-activity", "working");
+
+  calls.timeline.mockReturnValue({ ...pending, activeWork: [] });
+  mainConversationChanged(1);
+  await waitFor(() => expect(avatar).toHaveAttribute("data-activity", "idle"));
+  expect(within(queue).getByText("排队中")).toBeVisible();
+  expect(screen.queryByText("正在等待回复")).toBeNull();
+
+  calls.timeline.mockReturnValue({
+    ...pending,
+    messages: [...pending.messages, next],
+    pendingInputs: [],
+    activeWork: [
+      {
+        ...active,
+        executionId: "inbox",
+        inputMessageId: next.id,
+        hasPublicReply: false,
+      },
+    ],
+  });
+  mainConversationChanged(2);
+  expect(await screen.findByText("正在等待回复")).toBeVisible();
+  expect(screen.queryByText("排队中")).toBeNull();
+  expect(queue).not.toBeInTheDocument();
+  expect(timelineRow(next.id)).toBeVisible();
 });
 
 it("主会话连续发送按原发送时间显示，排队与派发交接只显示一条等待提示", async () => {

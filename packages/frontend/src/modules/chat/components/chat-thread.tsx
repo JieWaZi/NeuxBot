@@ -160,6 +160,7 @@ import {
 } from "../runtime/chat-send-failure";
 import type {
   ChatCodeReference,
+  QueuedChatPreview,
   QueuedChatSteering,
 } from "../runtime/chat-queue-store";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingApproval as PendingApproval } from "@/shared/api/generated/types.gen";
@@ -248,6 +249,7 @@ type ChatThreadProps = {
   workTickets?: ReadonlyMap<string, WorkTicket>;
   deferredSteeringIds?: readonly string[];
   queuedSteering?: ReadonlyMap<string, QueuedChatSteering["state"] | undefined>;
+  queuedMessages?: readonly QueuedChatPreview[];
   wakerName: string;
   wakerId?: string;
   /** null 表示尚无伙伴资料，undefined 表示已确认的伙伴沿用自动外观。 */
@@ -2611,6 +2613,24 @@ function QueuedMessageActions({
   );
 }
 
+function QueuedMessageRow({
+  children,
+  title,
+}: {
+  children: ReactNode;
+  title?: string;
+}) {
+  return (
+    <ComposerContext data-chat-queued-message title={title}>
+      <ListStart
+        aria-hidden="true"
+        className="text-muted-foreground size-icon-sm shrink-0"
+      />
+      {children}
+    </ComposerContext>
+  );
+}
+
 const Composer = memo(function Composer({
   autoFocus,
   disabled = false,
@@ -2659,6 +2679,7 @@ const Composer = memo(function Composer({
   registerReplyDraftEditor,
   deferredSteeringIds,
   queuedSteering,
+  queuedMessages,
   focusInputRef,
   clearRevision,
   restoreRevision,
@@ -2725,6 +2746,7 @@ const Composer = memo(function Composer({
   registerReplyDraftEditor?: (editor: ChatReplyDraftEditor) => () => void;
   deferredSteeringIds?: readonly string[];
   queuedSteering?: ChatThreadProps["queuedSteering"];
+  queuedMessages?: ChatThreadProps["queuedMessages"];
   focusInputRef: RefObject<(() => void) | null>;
   clearRevision?: number;
   restoreRevision?: number;
@@ -2763,11 +2785,12 @@ const Composer = memo(function Composer({
     );
   };
   // 消息列表先于 assistant-ui 的队列适配器刷新也只能展示现有队列项。
-  const queuedMessageCount = useAuiState((state) =>
+  const localQueuedCount = useAuiState((state) =>
     queuedSteering
       ? state.composer.queue.filter(({ id }) => queuedSteering.has(id)).length
       : state.composer.queue.length,
   );
+  const queuedMessageCount = queuedMessages?.length ?? localQueuedCount;
   const [, refreshComposer] = useReducer((revision: number) => revision + 1, 0);
   const [submissionState, setSubmissionState] = useState(() => ({
     isRunning,
@@ -2842,32 +2865,36 @@ const Composer = memo(function Composer({
                 expandLabel={t("expandQueuedMessages")}
                 collapseLabel={t("collapseQueuedMessages")}
               >
-                <ComposerPrimitive.Queue>
-                  {({ queueItem }) =>
-                    queuedSteering &&
-                    !queuedSteering.has(queueItem.id) ? null : (
-                      <ComposerContext
-                        data-chat-queued-message
-                        title={t("temporaryQueueNotice")}
-                      >
-                        <ListStart
-                          aria-hidden="true"
-                          className="text-muted-foreground size-icon-sm shrink-0"
-                        />
-                        <QueueItemPrimitive.Text className="min-w-0 flex-1 truncate" />
-                        <QueuedMessageActions
-                          deferredIds={deferredSteeringIds}
-                          queuedSteering={queuedSteering}
-                          disabled={
-                            isWorkStopping ||
-                            pendingApprovals.length > 0 ||
-                            waitingForAnswer
-                          }
-                        />
-                      </ComposerContext>
-                    )
-                  }
-                </ComposerPrimitive.Queue>
+                {queuedMessages ? (
+                  queuedMessages.map(({ id, prompt }) => (
+                    <QueuedMessageRow key={id} title={prompt}>
+                      <span className="min-w-0 flex-1 truncate">{prompt}</span>
+                      <span className="text-muted-foreground shrink-0">
+                        {t("messageQueued")}
+                      </span>
+                    </QueuedMessageRow>
+                  ))
+                ) : (
+                  <ComposerPrimitive.Queue>
+                    {({ queueItem }) =>
+                      queuedSteering &&
+                      !queuedSteering.has(queueItem.id) ? null : (
+                        <QueuedMessageRow title={t("temporaryQueueNotice")}>
+                          <QueueItemPrimitive.Text className="min-w-0 flex-1 truncate" />
+                          <QueuedMessageActions
+                            deferredIds={deferredSteeringIds}
+                            queuedSteering={queuedSteering}
+                            disabled={
+                              isWorkStopping ||
+                              pendingApprovals.length > 0 ||
+                              waitingForAnswer
+                            }
+                          />
+                        </QueuedMessageRow>
+                      )
+                    }
+                  </ComposerPrimitive.Queue>
+                )}
               </ComposerLayerStack>
             ) : null
           }
@@ -3130,6 +3157,7 @@ function ChatThreadContent({
   workTickets,
   deferredSteeringIds,
   queuedSteering,
+  queuedMessages,
   wakerName,
   wakerId,
   wakerAvatar,
@@ -3784,6 +3812,7 @@ function ChatThreadContent({
                       registerReplyDraftEditor={registerReplyDraftEditor}
                       deferredSteeringIds={deferredSteeringIds}
                       queuedSteering={queuedSteering}
+                      queuedMessages={queuedMessages}
                       focusInputRef={focusInputRef}
                       clearRevision={composerClearRevision}
                       restoreRevision={composerRestoreRevision}

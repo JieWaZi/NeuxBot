@@ -1,4 +1,4 @@
-import { useOptionalAppSceneWorkspace } from "@/shared/workspace/app-scene-workspace";
+import { useAppSceneTabTitle } from "@/shared/workspace/app-scene-workspace";
 import {
   useInfiniteQuery,
   useQueryClient,
@@ -35,6 +35,7 @@ import {
   mainConversationRecordId,
   mainConversationRequestTarget,
   mainConversationSourceId,
+  mainConversationWorkTabId,
   teamConversationTabId,
 } from "@/shared/lib/main-conversation-navigation";
 import {
@@ -44,6 +45,7 @@ import {
 } from "@/shared/api/chat-reading";
 import { ApiError } from "@/shared/api/errors";
 import { useQueryEvents } from "@/shared/api/use-query-events";
+import { useWakerOnboardingAttempt } from "@/shared/api/waker-onboarding";
 import { Button } from "@/shared/ui/button";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
 import { ResourceUnavailable } from "@/shared/ui/resource-unavailable";
@@ -99,6 +101,7 @@ import { MainConversationWait } from "../components/main-conversation-wait";
 import { WorkTicketLoadError } from "../components/work-ticket-load-error";
 import { chatContentColumnClassName } from "../components/chat-layout";
 import { MainConversationComposer } from "../components/main-conversation-composer";
+import { MainConversationOnboarding } from "../components/main-conversation-onboarding";
 import { useChatViewportScroll } from "../components/use-chat-viewport-scroll";
 import { useChatHistoryScroll } from "../components/use-chat-history-scroll";
 import { useChatHistoryWindow } from "../components/use-chat-history-window";
@@ -151,13 +154,7 @@ function ConversationTabTitle({
   tabId: string;
   title: string;
 }) {
-  const scenes = useOptionalAppSceneWorkspace();
-  const label = scenes?.snapshot.tabs.find((tab) => tab.id === tabId)?.label;
-  const dispatch = scenes?.dispatch;
-  useLayoutEffect(() => {
-    if (label !== undefined && label !== title)
-      dispatch?.({ type: "rename", tabId, label: title });
-  }, [dispatch, label, tabId, title]);
+  useAppSceneTabTitle(tabId, title);
   return null;
 }
 
@@ -249,6 +246,10 @@ function Conversation({
   if (conversationAccessDenied && deletion) setDeletion(undefined);
   const tabId = selectedId ? teamConversationTabId(selectedId) : undefined;
   const conversationTitle = history.data?.pages[0]?.title?.trim();
+  const workTabId = mainConversationWorkTabId(
+    conversationAddress(subject),
+    params,
+  );
   const latestHistory = history.data?.pages[0];
   const activeWork = latestHistory?.activeWork;
   const onboardingStartError =
@@ -328,6 +329,22 @@ function Conversation({
   });
   const { messages: committed, byId: committedById, timelinePages } = located;
   const conversationId = history.data?.pages[0]?.id;
+  const onboarding = useWakerOnboardingAttempt(
+    subjectType === "waker" ? subjectId : undefined,
+  );
+  const onboardingStarting = Boolean(
+    !defaultSource &&
+    (onboarding?.status === "pending" ||
+      (onboarding?.data?.chatId && !onboarding.data.startError)),
+  );
+  const onboardingSource = latestHistory?.historyDefaultSourceId;
+  const onboardingNotice =
+    onboardingStarting && onboardingSource
+      ? committed.find(
+          (row) =>
+            row.role === "assistant" && row.sourceChatId === onboardingSource,
+        )
+      : undefined;
   useLayoutEffect(() => {
     if (conversationAccessDenied) answerPreviews.clear();
     if (canPreview) return answerPreviews.cancelPending;
@@ -457,27 +474,71 @@ function Conversation({
         ? []
         : activeWork,
   });
-  const { rows, trailingWork, trailingWaits, workByAvatar } = useMemo(() => {
+  const defaultChatId =
+    subjectType === "waker"
+      ? (defaultSource ?? latestHistory?.historyDefaultSourceId)
+      : undefined;
+  const {
+    rows,
+    trailingWork,
+    trailingWaits,
+    workByAvatar,
+    waitingByAvatar,
+    queuedMessages,
+  } = useMemo(() => {
     const awaitingReply = new Set(pendingMainInputs);
+    const queuedInputs = new Set<string>();
+    const queuedMessages: { id: string; prompt: string }[] = [];
+    const executingBySource = new Map(
+      activeWork
+        ?.filter((work) => work.executionId)
+        .map((work) => [work.workChatId, work]),
+    );
+    // 发出 HTTP 请求时已有运行头像。等到队列回执后再显示排队状态。
+    if (defaultChatId && executingBySource.has(defaultChatId))
+      awaitingReply.clear();
     for (const input of pendingInputs ?? []) {
       if (
-        input.id &&
-        !input.failureCode &&
-        (input.fromMain || !input.workChatId)
+        !input.id ||
+        input.failureCode ||
+        (!input.fromMain && input.workChatId)
       )
+        continue;
+      const sourceId = input.workChatId || defaultChatId;
+      const execution = executingBySource.get(sourceId);
+      if (
+        !committedById.has(input.id) &&
+        execution?.inputMessageId !== input.id &&
+        (execution || (defaultChatId && sourceId === defaultChatId))
+      ) {
+        queuedInputs.add(input.id);
+        queuedMessages.push({ id: input.id, prompt: input.content ?? "" });
+        awaitingReply.delete(input.id);
+      } else {
         awaitingReply.add(input.id);
+      }
     }
-    return mainConversationMessageGroups(
-      messages,
-      activeWork,
-      awaitingReply,
-      subjectType === "waker"
-        ? { waitingInputIds: waitingReplyInputIds }
-        : undefined,
-    );
+    return {
+      ...mainConversationMessageGroups(
+        queuedInputs.size
+          ? messages.filter(({ id }) => !id || !queuedInputs.has(id))
+          : messages,
+        activeWork,
+        awaitingReply,
+        subjectType === "waker"
+          ? {
+              waitingInputIds: waitingReplyInputIds,
+              anchorWaitingToReply: true,
+            }
+          : undefined,
+      ),
+      queuedMessages,
+    };
   }, [
     messages,
     activeWork,
+    committedById,
+    defaultChatId,
     pendingMainInputs,
     pendingInputs,
     waitingReplyInputIds,
@@ -1013,7 +1074,14 @@ function Conversation({
         key={`message:${row.id}`}
         subject={subject}
         row={row}
-        partner={partnerId ? profiles.get(partnerId) : undefined}
+        partner={
+          partnerId
+            ? (profiles.get(partnerId) ??
+              (row === onboardingNotice
+                ? onboarding?.variables?.appearance
+                : undefined))
+            : undefined
+        }
         replyAuthor={replyAuthorId ? profiles.get(replyAuthorId) : undefined}
         sourceScope={fileScope?.hasError ? undefined : fileScope?.scope}
         inTimeline={inTimeline}
@@ -1030,7 +1098,12 @@ function Conversation({
         navigateToSource={navigateToSource}
         openRecord={inTimeline && rowId ? openPublicRecord : undefined}
         avatarActivity={
-          avatarWork && (mainConversationWorkRequest(avatarWork) ?? "working")
+          avatarWork
+            ? (mainConversationWorkRequest(avatarWork) ?? "working")
+            : inTimeline &&
+                (waitingByAvatar.has(row) || row === onboardingNotice)
+              ? "working"
+              : undefined
         }
         showWorkRecord={showWorkRecord}
         sourceBusy={activeWorkSources.has(row.sourceChatId)}
@@ -1131,12 +1204,31 @@ function Conversation({
             data-chat-message-column
             className={`mx-auto grid w-full grid-cols-1 gap-2 overflow-y-clip py-4 ${chatContentColumnClassName}`}
           >
-            {history.isPending && <ChatHistoryLoadingState />}
+            {history.isPending && !onboardingStarting && (
+              <ChatHistoryLoadingState />
+            )}
             {!replyLocation && feedback}
             {visible && onboardingStartError && (
               <p className="type-body text-destructive px-6" role="alert">
                 {onboardingStartError}
               </p>
+            )}
+            {subjectType === "waker" && !conversationAccessDenied && (
+              <MainConversationOnboarding
+                wakerId={subjectId}
+                attempt={onboarding}
+                showStartup={onboardingStarting && !onboardingNotice}
+                canStart={Boolean(
+                  conversationId &&
+                  !onboardingStarting &&
+                  (!defaultSource ||
+                    onboarding?.data?.startError ||
+                    onboarding?.error) &&
+                  !activeWork?.length &&
+                  !pendingInputs?.some(({ failureCode }) => !failureCode) &&
+                  !pendingMainInputs?.size,
+                )}
+              />
             )}
             {historyError &&
               (conversationAccessDenied || !history.isFetchNextPageError) &&
@@ -1326,6 +1418,7 @@ function Conversation({
           <MainConversationComposer
             subject={subject}
             conversationId={conversationId}
+            queuedMessages={queuedMessages}
             onManageProjects={
               subject.subjectType === "team"
                 ? () => selectSettingsSection("projects")
@@ -1358,6 +1451,7 @@ function Conversation({
             subject={subject}
             conversationId={conversationId}
             workChatId={openSourceId}
+            tabId={workTabId}
             pendingInputs={pendingInputs}
             publicMessageId={sourcePublicId}
             sourceWakerId={

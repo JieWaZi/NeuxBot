@@ -1,5 +1,11 @@
 import { i18n } from "@/shared/i18n";
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
 import type { ChatPanelOwner } from "./chat-panel-navigation";
 
 import {
@@ -79,6 +85,17 @@ export function useAppSceneWorkspace() {
 
 export function useOptionalAppSceneWorkspace() {
   return useContext(AppSceneWorkspaceContext);
+}
+
+/** 使用页面已读取的真实标题更新对应页签。 */
+export function useAppSceneTabTitle(tabId?: string, title?: string) {
+  const scenes = useOptionalAppSceneWorkspace();
+  const label = scenes?.snapshot.tabs.find((tab) => tab.id === tabId)?.label;
+  const dispatch = scenes?.dispatch;
+  useLayoutEffect(() => {
+    if (tabId && title && label !== undefined && label !== title)
+      dispatch?.({ type: "rename", tabId, label: title });
+  }, [dispatch, label, tabId, title]);
 }
 
 /** 呈现生命周期沿用 Scene 的挂载身份；嵌入入口显式提供所属工作区身份。 */

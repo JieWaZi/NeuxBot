@@ -5042,7 +5042,7 @@
             ]
           },
           "422": {
-            "description": ">\n* `[KnowledgeCandidateInvalid][42200009501]`\n* `[KnowledgeEmbeddingNotConfigured][42200009503]`\n* `[KnowledgeUnsupported][42200009502]`\n* `[PluginCapabilityUnsupported][42200006501]`\n* `[PluginPackageUnsupported][42200006502]`\n* `[RuntimeContextTooLarge][42200009401]`\n* `[RuntimeInstallationUnsupported][42200007301]`\n* `[RuntimeMaintenanceUnsupported][42200007302]`\n* `[WorkspaceGitHubUnsupported][42200007113]`\n",
+            "description": ">\n* `[KnowledgeCandidateInvalid][42200009501]`\n* `[KnowledgeEmbeddingNotConfigured][42200009503]`\n* `[KnowledgeUnsupported][42200009502]`\n* `[PluginCapabilityUnsupported][42200006501]`\n* `[PluginPackageUnsupported][42200006502]`\n* `[RuntimeContextTooLarge][42200009401]`\n* `[RuntimeInstallationUnsupported][42200007301]`\n* `[RuntimeMaintenanceUnsupported][42200007302]`\n* `[RuntimeSteeringUnsupported][42200007303]`\n* `[WorkspaceGitHubUnsupported][42200007113]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -5059,6 +5059,7 @@
               "[RuntimeContextTooLarge][42200009401]",
               "[RuntimeInstallationUnsupported][42200007301]",
               "[RuntimeMaintenanceUnsupported][42200007302]",
+              "[RuntimeSteeringUnsupported][42200007303]",
               "[WorkspaceGitHubUnsupported][42200007113]"
             ]
           },
@@ -5571,7 +5572,7 @@
             ]
           },
           "422": {
-            "description": ">\n* `[KnowledgeCandidateInvalid][42200009501]`\n* `[KnowledgeEmbeddingNotConfigured][42200009503]`\n* `[KnowledgeUnsupported][42200009502]`\n* `[PluginCapabilityUnsupported][42200006501]`\n* `[PluginPackageUnsupported][42200006502]`\n* `[RuntimeContextTooLarge][42200009401]`\n* `[RuntimeInstallationUnsupported][42200007301]`\n* `[RuntimeMaintenanceUnsupported][42200007302]`\n* `[WorkspaceGitHubUnsupported][42200007113]`\n",
+            "description": ">\n* `[KnowledgeCandidateInvalid][42200009501]`\n* `[KnowledgeEmbeddingNotConfigured][42200009503]`\n* `[KnowledgeUnsupported][42200009502]`\n* `[PluginCapabilityUnsupported][42200006501]`\n* `[PluginPackageUnsupported][42200006502]`\n* `[RuntimeContextTooLarge][42200009401]`\n* `[RuntimeInstallationUnsupported][42200007301]`\n* `[RuntimeMaintenanceUnsupported][42200007302]`\n* `[RuntimeSteeringUnsupported][42200007303]`\n* `[WorkspaceGitHubUnsupported][42200007113]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -5588,6 +5589,7 @@
               "[RuntimeContextTooLarge][42200009401]",
               "[RuntimeInstallationUnsupported][42200007301]",
               "[RuntimeMaintenanceUnsupported][42200007302]",
+              "[RuntimeSteeringUnsupported][42200007303]",
               "[WorkspaceGitHubUnsupported][42200007113]"
             ]
           },
@@ -6100,7 +6102,7 @@
             ]
           },
           "422": {
-            "description": ">\n* `[KnowledgeCandidateInvalid][42200009501]`\n* `[KnowledgeEmbeddingNotConfigured][42200009503]`\n* `[KnowledgeUnsupported][42200009502]`\n* `[PluginCapabilityUnsupported][42200006501]`\n* `[PluginPackageUnsupported][42200006502]`\n* `[RuntimeContextTooLarge][42200009401]`\n* `[RuntimeInstallationUnsupported][42200007301]`\n* `[RuntimeMaintenanceUnsupported][42200007302]`\n* `[WorkspaceGitHubUnsupported][42200007113]`\n",
+            "description": ">\n* `[KnowledgeCandidateInvalid][42200009501]`\n* `[KnowledgeEmbeddingNotConfigured][42200009503]`\n* `[KnowledgeUnsupported][42200009502]`\n* `[PluginCapabilityUnsupported][42200006501]`\n* `[PluginPackageUnsupported][42200006502]`\n* `[RuntimeContextTooLarge][42200009401]`\n* `[RuntimeInstallationUnsupported][42200007301]`\n* `[RuntimeMaintenanceUnsupported][42200007302]`\n* `[RuntimeSteeringUnsupported][42200007303]`\n* `[WorkspaceGitHubUnsupported][42200007113]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -6117,6 +6119,7 @@
               "[RuntimeContextTooLarge][42200009401]",
               "[RuntimeInstallationUnsupported][42200007301]",
               "[RuntimeMaintenanceUnsupported][42200007302]",
+              "[RuntimeSteeringUnsupported][42200007303]",
               "[WorkspaceGitHubUnsupported][42200007113]"
             ]
           },
@@ -6731,7 +6734,7 @@
             ]
           },
           "422": {
-            "description": ">\n* `[KnowledgeCandidateInvalid][42200009501]`\n* `[KnowledgeEmbeddingNotConfigured][42200009503]`\n* `[KnowledgeUnsupported][42200009502]`\n* `[PluginCapabilityUnsupported][42200006501]`\n* `[PluginPackageUnsupported][42200006502]`\n* `[RuntimeContextTooLarge][42200009401]`\n* `[RuntimeInstallationUnsupported][42200007301]`\n* `[RuntimeMaintenanceUnsupported][42200007302]`\n* `[WorkspaceGitHubUnsupported][42200007113]`\n",
+            "description": ">\n* `[KnowledgeCandidateInvalid][42200009501]`\n* `[KnowledgeEmbeddingNotConfigured][42200009503]`\n* `[KnowledgeUnsupported][42200009502]`\n* `[PluginCapabilityUnsupported][42200006501]`\n* `[PluginPackageUnsupported][42200006502]`\n* `[RuntimeContextTooLarge][42200009401]`\n* `[RuntimeInstallationUnsupported][42200007301]`\n* `[RuntimeMaintenanceUnsupported][42200007302]`\n* `[RuntimeSteeringUnsupported][42200007303]`\n* `[WorkspaceGitHubUnsupported][42200007113]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -6748,6 +6751,7 @@
               "[RuntimeContextTooLarge][42200009401]",
               "[RuntimeInstallationUnsupported][42200007301]",
               "[RuntimeMaintenanceUnsupported][42200007302]",
+              "[RuntimeSteeringUnsupported][42200007303]",
               "[WorkspaceGitHubUnsupported][42200007113]"
             ]
           },

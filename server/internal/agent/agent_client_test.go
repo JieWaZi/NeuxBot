@@ -423,7 +423,7 @@ func TestProviderClientKeepsStructuredInputAndAdmission(t *testing.T) {
 	default:
 		t.Fatal("native text was not observed")
 	}
-	if _, err := client.Steer(t.Context(), AgentSteerRequest{SessionID: session.ID, Text: "another"}); err != status_error.RuntimePolicyUnsupported {
+	if _, err := client.Steer(t.Context(), AgentSteerRequest{SessionID: session.ID, Text: "another"}); err != status_error.RuntimeSteeringUnsupported {
 		t.Fatalf("unsupported steer = %v", err)
 	}
 }

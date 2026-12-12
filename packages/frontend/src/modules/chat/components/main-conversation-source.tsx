@@ -37,6 +37,7 @@ import {
   conversationAddress,
   mainConversationHref,
 } from "@/shared/lib/main-conversation-navigation";
+import { useAppSceneTabTitle } from "@/shared/workspace/app-scene-workspace";
 import { StaticAvatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import { ResourceUnavailable } from "@/shared/ui/resource-unavailable";
@@ -76,6 +77,7 @@ function SourceInputOrigin({
 /** 工作会话展示原始消息和过程，后续指示由来源输入框提交到同一工作。 */
 export function MainConversationSource({
   subject,
+  tabId,
   conversationId,
   workChatId,
   pendingInputs,
@@ -93,6 +95,7 @@ export function MainConversationSource({
   codeReferenceRequest,
 }: {
   subject: ConversationSubject;
+  tabId?: string;
   conversationId?: string;
   workChatId: string;
   pendingInputs?: PendingMainConversationInput[];
@@ -128,6 +131,7 @@ export function MainConversationSource({
     active,
     readOnlyPublicationId,
   );
+  useAppSceneTabTitle(tabId, chat?.title?.trim() || t("workRecordTitle"));
   const interactions = useMainConversationInteractions(
     subject,
     workChatId,

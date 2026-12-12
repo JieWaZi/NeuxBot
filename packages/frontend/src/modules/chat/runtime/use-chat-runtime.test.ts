@@ -3582,10 +3582,10 @@ it("原生引导不支持时保留队列顺序，原回合结束后才正常发�
   options.send = vi
     .fn()
     .mockRejectedValueOnce(
-      new ApiError("不支持引导", "RuntimePolicyUnsupported", 400),
+      new ApiError("不支持引导", "RuntimeSteeringUnsupported", 422),
     )
     .mockResolvedValue({ execution: { id: "execution-2", status: "running" } });
-  const { rerender } = renderHook(() => useChatRuntime(options), {
+  const { result, rerender } = renderHook(() => useChatRuntime(options), {
     wrapper: TestProviders,
   });
   act(() => {
@@ -3596,9 +3596,21 @@ it("原生引导不支持时保留队列顺序，原回合结束后才正常发�
     );
   });
   await waitFor(() => expect(options.send).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(result.current.deferredSteeringIds).toEqual(
+      runtimeAdapter.current?.queue?.items?.map(({ id }) => id),
+    ),
+  );
+  act(() => {
+    runtimeAdapter.current?.queue?.enqueue(
+      { ...queuedMessage, content: [{ type: "text", text: "同一轮继续排队" }] },
+      { steer: true },
+    );
+  });
   expect(
     runtimeAdapter.current?.queue?.items?.map((item) => item.prompt),
-  ).toEqual(["排队消息", "需要的新消息"]);
+  ).toEqual(["排队消息", "需要的新消息", "同一轮继续排队"]);
+  expect(options.send).toHaveBeenCalledTimes(1);
   expect(options.cancel).not.toHaveBeenCalled();
   options.activeExecutionId = undefined;
   rerender();

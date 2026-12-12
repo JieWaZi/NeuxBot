@@ -2,6 +2,7 @@ import {
   mainConversationAddress,
   mainConversationDefaultView,
   mainConversationHref,
+  mainConversationWorkTabId,
   teamConversationTabId,
 } from "@/shared/lib/main-conversation-navigation";
 import type {
@@ -22,23 +23,22 @@ export function mainConversationOwner(
   return address && { kind: address.kind, id: address.id };
 }
 
-/** 默认会话按所属公开会话复用独立页签与挂载身份。 */
+/** 固定主会话、默认会话和工作来源各自保留页签与挂载身份。 */
 export function mainConversationScene(
   location: RouteSceneLocation,
   label: string,
   independentLabel = label,
   defaultLabel = label,
+  workLabel = label,
 ): Omit<AppSceneTab, "lastUsed"> | undefined {
   const address = mainConversationAddress(location.pathname);
   if (!address) return;
   const { conversationId, ...owner } = address;
   const tab = mainConversationTab(owner, label, location);
-  if (
-    mainConversationDefaultView(
-      owner.kind,
-      new URLSearchParams(location.search),
-    )
-  ) {
+  const params = new URLSearchParams(location.search);
+  const workId = mainConversationWorkTabId(address, params);
+  if (workId) return { ...tab, id: workId, mountKey: workId, label: workLabel };
+  if (mainConversationDefaultView(owner.kind, params)) {
     const id = `default:${conversationId ? teamConversationTabId(conversationId) : tab.id}`;
     return { ...tab, id, mountKey: id, label: defaultLabel };
   }

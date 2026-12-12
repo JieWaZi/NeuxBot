@@ -3101,6 +3101,19 @@ export const statusErrorCatalog = {
       },
     ],
   },
+  RuntimeSteeringUnsupported: {
+    code: 42200007303,
+    en: [
+      {
+        text: "the active agent does not support steering",
+      },
+    ],
+    zh: [
+      {
+        text: "当前智能体不支持在执行中引导",
+      },
+    ],
+  },
   RuntimeUnavailable: {
     code: 50000000006,
     en: [
