@@ -171,11 +171,36 @@ export function useMainConversationSubmissions(
           : undefined;
       const pending = state.status === "pending";
       return pending || result?.receipt
-        ? { mutation, result, pending }
+        ? {
+            input: state.variables as MainConversationSubmission | undefined,
+            result,
+            pending,
+          }
         : undefined;
     },
   });
-  const messages = submissions.some(Boolean)
+  const { previews, runtimeByInput } = useMemo(() => {
+    const runtimeByInput = new Map<string, string>();
+    const previews = submissions.flatMap((submission) => {
+      if (!submission) return [];
+      const { input, result, pending } = submission;
+      const row = input?.preview;
+      if (
+        !input ||
+        input.publicCommand.revokedAt !== revokedAt ||
+        !row?.id ||
+        row.conversationId !== conversationId
+      )
+        return [];
+      const receipt = result?.receipt;
+      const id = receipt?.id ?? row.id;
+      if (input.request.message.runtimeId)
+        runtimeByInput.set(id, input.request.message.runtimeId);
+      return [{ request: input.request, row, receipt, id, result, pending }];
+    });
+    return { previews, runtimeByInput };
+  }, [conversationId, revokedAt, submissions]);
+  const messages = previews.length
     ? new Map(committed.map((row) => [row.id, row]))
     : undefined;
   const confirmed: MainConversationSubmissionRequest[] = [];
@@ -183,22 +208,8 @@ export function useMainConversationSubmissions(
   const oldest = committed[0]?.sequence;
   let pendingMainInputs: Set<string> | undefined;
   let changed = false;
-  for (const submission of submissions) {
-    if (!messages || !submission) continue;
-    // 该键只由主会话的发送 mutation 使用。重试复用原请求对象。
-    const input = submission.mutation.state.variables as
-      MainConversationSubmission | undefined;
-    const row = input?.preview;
-    if (
-      !input ||
-      input.publicCommand.revokedAt !== revokedAt ||
-      !row?.id ||
-      row.conversationId !== conversationId
-    )
-      continue;
-    const { request } = input;
-    const receipt = submission.result?.receipt;
-    const id = receipt?.id ?? row.id;
+  for (const { request, row, receipt, id, result, pending } of previews) {
+    if (!messages) break;
     const current = messages.get(id);
     if (current) {
       if (!appended.has(id) && !coveredByHistory.has(request))
@@ -222,7 +233,7 @@ export function useMainConversationSubmissions(
     // 确认后更新的权威历史决定消息是否仍可见，旧回执只能填补对账失败。
     if (
       coveredByHistory.has(request) ||
-      (submission.result && historyUpdates > submission.result.historyUpdates)
+      (result && historyUpdates > result.historyUpdates)
     )
       continue;
     if (
@@ -238,7 +249,7 @@ export function useMainConversationSubmissions(
       inputContent: row.content,
     });
     appended.add(id);
-    if (submission.pending && !row.sourceChatId) {
+    if (pending && !row.sourceChatId) {
       pendingMainInputs ??= new Set();
       pendingMainInputs.add(id);
     }
@@ -258,5 +269,5 @@ export function useMainConversationSubmissions(
     () => placeInputsBySendTime(rows, hasEarlier),
     [rows, hasEarlier],
   );
-  return { messages: timeline, pendingMainInputs };
+  return { messages: timeline, pendingMainInputs, runtimeByInput };
 }

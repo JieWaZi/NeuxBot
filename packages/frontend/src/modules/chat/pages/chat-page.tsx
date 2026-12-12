@@ -120,6 +120,7 @@ import {
   type ChatRequestSource,
 } from "../model/use-conversation-interactions";
 import {
+  mainConversationRequiresQueue,
   runtimeMaySupportSteering,
   selectableRuntimes,
 } from "../model/selectable-runtimes";
@@ -204,6 +205,7 @@ export type ChatWorkspaceEntry = {
     requests?: ChatRequestSource;
     executionFailure?: BotChatMessage;
     view: "main" | "source";
+    defaultConversation?: boolean;
     fixedMember: boolean;
     projectTeamId?: string;
     onManageProjects?: () => void;
@@ -1310,17 +1312,24 @@ function ChatView({
           refresh: () => messageSource.reconcile(),
         }
       : undefined);
+  const publicMainConversation =
+    conversation?.view === "main" && !conversation.defaultConversation;
   const chatRuntime = useChatRuntime({
     conversationKey: currentChatKey,
     queueKey: runtimeQueueKey,
     queueActive: sceneActive,
-    singleSubmission: Boolean(
-      presentation === "composer" ||
-      conversation ||
-      boardDraft ||
-      (optimizeProfile && !activeChatId),
-    ),
+    singleSubmission:
+      !publicMainConversation &&
+      Boolean(
+        presentation === "composer" ||
+        conversation ||
+        boardDraft ||
+        (optimizeProfile && !activeChatId),
+      ),
     scopedSubmissions: Boolean(conversation),
+    allowConcurrentSubmissions:
+      publicMainConversation &&
+      !mainConversationRequiresQueue(effectiveRuntimeID),
     chatId: activeChatId,
     messageSource,
     activeExecutionId: detailQuery.data?.chat?.activeExecutionId,
@@ -2334,7 +2343,10 @@ function ChatView({
               ? "tall"
               : conversation && "compact"
           }
-          composerSingleSubmission={Boolean(boardDraft || conversation)}
+          composerSingleSubmission={Boolean(
+            boardDraft || (conversation && !publicMainConversation),
+          )}
+          composerAlwaysShowSend={publicMainConversation}
           composerBeforeSend={
             conversationSourceId
               ? () => {

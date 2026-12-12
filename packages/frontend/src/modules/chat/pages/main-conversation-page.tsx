@@ -117,6 +117,7 @@ import {
   usePublicConversationMessageData,
 } from "../model/main-conversation-message-data";
 import { mainConversationQuestionEvents } from "../model/main-conversation-questions";
+import { mainConversationRequiresQueue } from "../model/selectable-runtimes";
 import { useMainConversationRequestSnapshots } from "../model/use-main-conversation-interactions";
 import {
   pendingMainConversationMessage,
@@ -430,14 +431,15 @@ function Conversation({
   });
   const historyUpdates =
     client.getQueryState(options.queryKey)?.dataUpdateCount ?? 0;
-  const { messages, pendingMainInputs } = useMainConversationSubmissions(
-    subject,
-    conversationId,
-    knownInputs,
-    history.hasNextPage,
-    historyUpdates,
-    conversationRevokedAt(history.data?.pages[0]),
-  );
+  const { messages, pendingMainInputs, runtimeByInput } =
+    useMainConversationSubmissions(
+      subject,
+      conversationId,
+      knownInputs,
+      history.hasNextPage,
+      historyUpdates,
+      conversationRevokedAt(history.data?.pages[0]),
+    );
   const byId =
     messages === committed
       ? committedById
@@ -478,6 +480,7 @@ function Conversation({
     subjectType === "waker"
       ? (defaultSource ?? latestHistory?.historyDefaultSourceId)
       : undefined;
+  const defaultRuntimeId = latestHistory?.defaultSource?.lastRuntimeId;
   const {
     rows,
     trailingWork,
@@ -494,9 +497,21 @@ function Conversation({
         ?.filter((work) => work.executionId)
         .map((work) => [work.workChatId, work]),
     );
-    // 发出 HTTP 请求时已有运行头像。等到队列回执后再显示排队状态。
-    if (defaultChatId && executingBySource.has(defaultChatId))
-      awaitingReply.clear();
+    const defaultExecution = executingBySource.get(defaultChatId);
+    // Cursor 的上一轮仍在运行时，先沿用该轮的运行头像。
+    if (defaultExecution) {
+      for (const id of awaitingReply) {
+        if (
+          mainConversationRequiresQueue(
+            runtimeByInput.get(id) ||
+              defaultExecution.runtimeId ||
+              defaultRuntimeId,
+          )
+        ) {
+          awaitingReply.delete(id);
+        }
+      }
+    }
     for (const input of pendingInputs ?? []) {
       if (
         !input.id ||
@@ -506,7 +521,12 @@ function Conversation({
         continue;
       const sourceId = input.workChatId || defaultChatId;
       const execution = executingBySource.get(sourceId);
+      const runtimeId =
+        runtimeByInput.get(input.id) ||
+        execution?.runtimeId ||
+        (sourceId === defaultChatId ? defaultRuntimeId : undefined);
       if (
+        mainConversationRequiresQueue(runtimeId) &&
         !committedById.has(input.id) &&
         execution?.inputMessageId !== input.id &&
         (execution || (defaultChatId && sourceId === defaultChatId))
@@ -539,8 +559,10 @@ function Conversation({
     activeWork,
     committedById,
     defaultChatId,
+    defaultRuntimeId,
     pendingMainInputs,
     pendingInputs,
+    runtimeByInput,
     waitingReplyInputIds,
     subjectType,
   ]);

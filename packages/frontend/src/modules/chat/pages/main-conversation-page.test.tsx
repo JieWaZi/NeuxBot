@@ -41,6 +41,7 @@ import type {
 } from "@/shared/api/generated/types.gen";
 import type * as GlobalEvents from "@/shared/api/global-events";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
+import { nativeModelCatalogQueryKey } from "@/shared/api/runtime-queries";
 import type * as SharedPlatform from "@/shared/platform";
 import { createCoreUploads } from "@/shared/platform/core-uploads";
 import "@/app/workspace-i18n";
@@ -3371,7 +3372,7 @@ const turnReply = (
   replyToMessageId,
 });
 
-it("默认来源仍在工作时，追加输入显示排队并在接纳后接替等待头像", async () => {
+it("Cursor 默认来源仍在工作时，追加输入显示排队并在接纳后接替等待头像", async () => {
   const source = "default-chat";
   const started = turnInput("清理临时文件", 1, source);
   const progress = {
@@ -3382,13 +3383,14 @@ it("默认来源仍在工作时，追加输入显示排队并在接纳后接替�
   const active = {
     workChatId: source,
     sourceWakerId: "w",
+    runtimeId: "cursor",
     executionId: "cleanup",
     inputMessageId: started.id,
     hasPublicReply: true,
   };
   const pending = {
     messages: [started, progress],
-    defaultSource: { id: source },
+    defaultSource: { id: source, lastRuntimeId: "cursor" },
     pendingInputs: [
       {
         id: next.id,
@@ -3437,6 +3439,99 @@ it("默认来源仍在工作时，追加输入显示排队并在接纳后接替�
   expect(queue).not.toBeInTheDocument();
   expect(timelineRow(next.id)).toBeVisible();
 });
+
+it.each(["codex", "cursor"])(
+  "%s 在上一条发送回执到达前按 CLI 策略发送下一条",
+  async (runtimeId) => {
+    const workChatId = "default-chat";
+    const defaultSource = { id: workChatId, lastRuntimeId: "cursor" };
+    const pendingInputs: NonNullable<HistoryPage["pendingInputs"]> = [];
+    calls.timeline.mockImplementation(() => ({
+      messages: [],
+      defaultSource,
+      pendingInputs: [...pendingInputs],
+    }));
+    let releaseFirst = () => {};
+    const firstReceipt = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const first = "第一条消息";
+    const second = "第二条消息";
+    calls.send.mockImplementation(
+      async ({
+        body,
+      }: Parameters<typeof SDK.sendMainConversationMessage>[0]) => {
+        expect(body.message?.runtimeId).toBe(runtimeId);
+        const content = body.message?.text ?? "";
+        if (content === first) await firstReceipt;
+        const id = createHash("sha256")
+          .update(JSON.stringify(["user", "main", body.submissionId]))
+          .digest("hex")
+          .slice(0, 32);
+        const queuedInput = { id, content, workChatId, fromMain: true };
+        pendingInputs.push(queuedInput);
+        return { data: { queuedInput } };
+      },
+    );
+    const { client } = show();
+    if (runtimeId === "cursor") {
+      const model = {
+        id: "auto",
+        name: "Auto",
+        permissionLevels: ["default", "auto", "full-access"],
+      };
+      client.setQueryData(listRuntimesQueryKey(), {
+        resources: [
+          {
+            id: runtimeId,
+            enabled: true,
+            installed: true,
+            state: "ready",
+            defaultModel: model.id,
+            models: [model],
+          },
+        ],
+      });
+      client.setQueryData(
+        nativeModelCatalogQueryKey({ runtimeId, accountId: "system" }),
+        {
+          runtimeId,
+          accountId: "system",
+          state: "fresh",
+          defaultModel: model.id,
+          models: [model],
+        },
+      );
+    }
+    const user = userEvent.setup();
+    const composer = await screen.findByRole("textbox", { name: "输入消息" });
+    try {
+      await user.type(composer, first);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(calls.send).toHaveBeenCalledOnce());
+      expect(timelineRow(first)).toBeVisible();
+      await user.type(composer, second);
+      await user.keyboard("{Enter}");
+      if (runtimeId === "cursor") {
+        const queue = await screen.findByRole("region", {
+          name: "1 条待发送消息",
+        });
+        expect(within(queue).getByText(second)).toBeVisible();
+        expect(calls.send).toHaveBeenCalledOnce();
+      } else {
+        await waitFor(() => expect(calls.send).toHaveBeenCalledTimes(2));
+        await screen.findByText(second);
+        expect(timelineRow(second)).toBeVisible();
+        expect(
+          screen.queryByRole("region", { name: /条待发送消息/ }),
+        ).toBeNull();
+      }
+    } finally {
+      await act(async () => releaseFirst());
+    }
+    await waitFor(() => expect(calls.send).toHaveBeenCalledTimes(2));
+  },
+);
 
 it("主会话连续发送按原发送时间显示，排队与派发交接只显示一条等待提示", async () => {
   const first = { ...turnInput("在安排他处理下", 2), createdAt: 1_000 };

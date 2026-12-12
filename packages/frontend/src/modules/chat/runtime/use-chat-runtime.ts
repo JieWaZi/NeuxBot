@@ -121,6 +121,8 @@ type ChatRuntimeOptions = {
   singleSubmission?: boolean;
   /** 主会话可独立核对原输入，单条待确认回执不占其他发送。 */
   scopedSubmissions?: boolean;
+  /** 新输入可在上一条的回执到达前直接提交。 */
+  allowConcurrentSubmissions?: boolean;
   serverManagedQueue?: boolean;
   supportsNativeSteering?: boolean;
   messageVisibility?: ChatMessageVisibility;
@@ -2080,7 +2082,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         )
           return;
         const snapshot = clearOutgoingDraft(message);
-        if (options.serverManagedQueue) {
+        if (options.serverManagedQueue || options.allowConcurrentSubmissions) {
           void submit(message, snapshot);
           return;
         }
@@ -2161,6 +2163,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     sendQueuedSteering,
     submit,
     options.serverManagedQueue,
+    options.allowConcurrentSubmissions,
     options.singleSubmission,
     options.queueActive,
     canSteerActiveExecution,
@@ -2174,7 +2177,11 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         (options.singleSubmission && runningRef.current)
       )
         return;
-      if (!serverManagedQueue && queueStore.getEntries(queueKey).length > 0) {
+      if (
+        !serverManagedQueue &&
+        !options.allowConcurrentSubmissions &&
+        queueStore.getEntries(queueKey).length > 0
+      ) {
         queue.enqueue(message, { steer: false });
         return;
       }
@@ -2182,6 +2189,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     },
     [
       clearOutgoingDraft,
+      options.allowConcurrentSubmissions,
       options.singleSubmission,
       queue,
       queueKey,

@@ -335,6 +335,7 @@ type ChatThreadProps = {
   composerDisabled?: boolean;
   /** 首发获得对话标识前只显示发送操作。 */
   composerSingleSubmission?: boolean;
+  composerAlwaysShowSend?: boolean;
   composerClearRevision?: number;
   composerRestoreRevision?: number;
   onOpenLink?: (url: string) => boolean;
@@ -2635,6 +2636,7 @@ const Composer = memo(function Composer({
   autoFocus,
   disabled = false,
   singleSubmission = false,
+  alwaysShowSend = false,
   inputSize,
   activityStatus,
   composerRecovery,
@@ -2699,6 +2701,7 @@ const Composer = memo(function Composer({
   autoFocus?: boolean;
   disabled?: boolean;
   singleSubmission?: boolean;
+  alwaysShowSend?: boolean;
   inputSize?: ChatThreadProps["composerLayout"];
   activityStatus?: ReactNode;
   composerRecovery?: ReactNode;
@@ -2790,7 +2793,7 @@ const Composer = memo(function Composer({
       ? state.composer.queue.filter(({ id }) => queuedSteering.has(id)).length
       : state.composer.queue.length,
   );
-  const queuedMessageCount = queuedMessages?.length ?? localQueuedCount;
+  const queuedMessageCount = (queuedMessages?.length ?? 0) + localQueuedCount;
   const [, refreshComposer] = useReducer((revision: number) => revision + 1, 0);
   const [submissionState, setSubmissionState] = useState(() => ({
     isRunning,
@@ -2805,13 +2808,14 @@ const Composer = memo(function Composer({
     setSubmissionState({ isRunning, pending: false, sendFailure });
   }
   const effectiveIsRunning = isRunning || submissionState.pending;
-  const primaryAction = singleSubmission
-    ? "send"
-    : chatPrimaryAction({
-        isComposerEmpty: composerIsEmpty,
-        isRunning: effectiveIsRunning,
-        isWorkRunning,
-      });
+  const primaryAction =
+    singleSubmission || alwaysShowSend
+      ? "send"
+      : chatPrimaryAction({
+          isComposerEmpty: composerIsEmpty,
+          isRunning: effectiveIsRunning,
+          isWorkRunning,
+        });
   const sendDisabled =
     disabled || sendBlocked || (singleSubmission && effectiveIsRunning);
   const prepareComposerSend = () => {
@@ -2865,36 +2869,33 @@ const Composer = memo(function Composer({
                 expandLabel={t("expandQueuedMessages")}
                 collapseLabel={t("collapseQueuedMessages")}
               >
-                {queuedMessages ? (
-                  queuedMessages.map(({ id, prompt }) => (
-                    <QueuedMessageRow key={id} title={prompt}>
-                      <span className="min-w-0 flex-1 truncate">{prompt}</span>
-                      <span className="text-muted-foreground shrink-0">
-                        {t("messageQueued")}
-                      </span>
-                    </QueuedMessageRow>
-                  ))
-                ) : (
-                  <ComposerPrimitive.Queue>
-                    {({ queueItem }) =>
-                      queuedSteering &&
-                      !queuedSteering.has(queueItem.id) ? null : (
-                        <QueuedMessageRow title={t("temporaryQueueNotice")}>
-                          <QueueItemPrimitive.Text className="min-w-0 flex-1 truncate" />
-                          <QueuedMessageActions
-                            deferredIds={deferredSteeringIds}
-                            queuedSteering={queuedSteering}
-                            disabled={
-                              isWorkStopping ||
-                              pendingApprovals.length > 0 ||
-                              waitingForAnswer
-                            }
-                          />
-                        </QueuedMessageRow>
-                      )
-                    }
-                  </ComposerPrimitive.Queue>
-                )}
+                {queuedMessages?.map(({ id, prompt }) => (
+                  <QueuedMessageRow key={id} title={prompt}>
+                    <span className="min-w-0 flex-1 truncate">{prompt}</span>
+                    <span className="text-muted-foreground shrink-0">
+                      {t("messageQueued")}
+                    </span>
+                  </QueuedMessageRow>
+                ))}
+                <ComposerPrimitive.Queue>
+                  {({ queueItem }) =>
+                    queuedSteering &&
+                    !queuedSteering.has(queueItem.id) ? null : (
+                      <QueuedMessageRow title={t("temporaryQueueNotice")}>
+                        <QueueItemPrimitive.Text className="min-w-0 flex-1 truncate" />
+                        <QueuedMessageActions
+                          deferredIds={deferredSteeringIds}
+                          queuedSteering={queuedSteering}
+                          disabled={
+                            isWorkStopping ||
+                            pendingApprovals.length > 0 ||
+                            waitingForAnswer
+                          }
+                        />
+                      </QueuedMessageRow>
+                    )
+                  }
+                </ComposerPrimitive.Queue>
               </ComposerLayerStack>
             ) : null
           }
@@ -3223,6 +3224,7 @@ function ChatThreadContent({
   composerAutoFocus,
   composerDisabled,
   composerSingleSubmission,
+  composerAlwaysShowSend,
   composerClearRevision,
   composerRestoreRevision,
   onOpenLink,
@@ -3755,6 +3757,7 @@ function ChatThreadContent({
                       autoFocus={composerAutoFocus}
                       disabled={composerDisabled}
                       singleSubmission={composerSingleSubmission}
+                      alwaysShowSend={composerAlwaysShowSend}
                       inputSize={compactComposer ? "compact" : composerLayout}
                       activityStatus={activityStatus}
                       composerRecovery={composerRecovery}

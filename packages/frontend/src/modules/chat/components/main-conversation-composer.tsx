@@ -546,6 +546,7 @@ export function MainConversationComposer({
           sessionSource,
           executionFailure,
           view: workChatId ? "source" : "main",
+          defaultConversation,
           fixedMember: isTeam,
           projectTeamId: isTeam ? subject.subjectId : undefined,
           onManageProjects,
