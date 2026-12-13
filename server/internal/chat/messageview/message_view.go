@@ -56,6 +56,8 @@ type MessageViewBuilder struct {
 	toolStates map[string]map[string]*toolProjectionState
 	// latestToolKeys 为缺少 Invocation 的旧审批事实定位最近的原生工具身份。
 	latestToolKeys map[string]map[string]string
+	// approvalCommands 按审批标识暂存仅在原生请求标题中提供的受限命令摘要。
+	approvalCommands map[string]string
 	// approvalResults 保存可能早于工具展示事件到达的审批结果。
 	approvalResults map[string]map[string]ToolApprovalResult
 	// textBuilders 保存正文和展示段的唯一可编辑文本缓冲；消息字段只引用不可变前缀视图。
@@ -103,6 +105,7 @@ func NewMessageViewBuilder() *MessageViewBuilder {
 		toolIndexes:            make(map[string]map[string]int),
 		toolStates:             make(map[string]map[string]*toolProjectionState),
 		latestToolKeys:         make(map[string]map[string]string),
+		approvalCommands:       make(map[string]string),
 		approvalResults:        make(map[string]map[string]ToolApprovalResult),
 		textBuilders:           make(map[string]map[string]*strings.Builder),
 		pendingTextIndexes:     make(map[string][]int),
@@ -171,6 +174,19 @@ func (p *MessageViewBuilder) Apply(record eventlog.Record) (string, error) {
 		return p.applyFileChanges(record)
 	case constants.ChatEventTypeExecutionDelivery:
 		return p.applyExecutionDelivery(record)
+	case constants.ChatEventTypeApprovalRequested:
+		var request eventlog.ApprovalRequestedData
+		if json.Unmarshal(record.Data, &request) != nil {
+			return "", status_error.ChatLogCorrupted
+		}
+		if request.ApprovalID != "" && (request.Kind == "execute" || request.Kind == "command") {
+			command := request.Command
+			if command == "" {
+				command = request.Title
+			}
+			p.approvalCommands[request.ApprovalID] = traceField(traceText(command), 2048)
+		}
+		return "", nil
 	case constants.ChatEventTypeApprovalResolved:
 		return p.applyApprovalResolved(record)
 	case constants.ChatEventTypeAssistantMessage,
@@ -194,6 +210,10 @@ func (p *MessageViewBuilder) applyApprovalResolved(record eventlog.Record) (stri
 	if resolved.ToolCallID == "" || resolved.Result == "" {
 		return "", status_error.ChatLogCorrupted
 	}
+	if resolved.Command == "" {
+		resolved.Command = p.approvalCommands[resolved.ApprovalID]
+	}
+	delete(p.approvalCommands, resolved.ApprovalID)
 	result := ToolApprovalResult{
 		Result:     resolved.Result,
 		OptionKind: resolved.OptionKind,
@@ -803,6 +823,13 @@ func (p *MessageViewBuilder) projectToolPart(executionID string, part *MessageDi
 	part.ToolAction = displayToolAction(data)
 	part.ToolLabel, part.ToolLoadingLabel = buildToolPhrase(data, p.workspacePathScope())
 	part.ToolSafeSummary = mergeToolSafeSummary(buildToolSafeSummary(data, p.workspacePathScope()), state.contentSummary)
+	if webTool(data) {
+		direct := firstNestedDisplayString(data, "url")
+		if direct == "" {
+			direct = firstDisplayString(webSearchActionObject(data), "url")
+		}
+		part.ToolSafeSummary = withToolSources(part.ToolSafeSummary, webResultSources(direct), state.inputSources, state.outputSources, state.contentSources, state.titleSources)
+	}
 	p.applyCommandCaption(executionID, state.commandID, part)
 }
 
@@ -1020,6 +1047,7 @@ func cloneMessage(message Message, public bool) Message {
 	for index, part := range clone.DisplayParts {
 		if part.ToolSafeSummary != nil {
 			summary := *part.ToolSafeSummary
+			summary.Sources = append([]string(nil), part.ToolSafeSummary.Sources...)
 			summary.Files = append([]ToolFileChangeSummary(nil), part.ToolSafeSummary.Files...)
 			clone.DisplayParts[index].ToolSafeSummary = &summary
 		}

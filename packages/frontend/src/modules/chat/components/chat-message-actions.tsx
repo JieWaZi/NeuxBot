@@ -13,9 +13,16 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
   type Ref,
 } from "react";
+import {
+  MessageActions,
+  MessageActionButton,
+} from "#affectui/message-actions-clean";
+import { MessageReplyAction } from "./chat-message-reply";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/shared/ui/button";
 import {
@@ -26,15 +33,72 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
 
-export function ChatMessageCopyButton({
-  getText,
-  label,
-  onError,
-}: {
+type CopyProps = {
   getText: () => string;
   label: string;
   onError?: () => void;
+};
+
+export function ChatMessageActionBar({
+  copy,
+  onReply,
+  replyFirst = false,
+  children,
+}: {
+  copy?: CopyProps;
+  onReply?: () => void;
+  replyFirst?: boolean;
+  children?: ReactNode;
 }) {
+  const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
+  if (ordinary) {
+    return (
+      <MessageActions
+        quiet={false}
+        actions={copy ? ["copy"] : []}
+        copyLabel={copy?.label}
+        label={t("messageActions.group")}
+        copiedLabel={t("copied")}
+        onCopy={
+          copy
+            ? async () => {
+                try {
+                  await navigator.clipboard.writeText(copy.getText());
+                  return true;
+                } catch {
+                  copy.onError?.();
+                  return false;
+                }
+              }
+            : undefined
+        }
+      >
+        {onReply && (
+          <MessageActionButton
+            icon="reply"
+            label={t("reply")}
+            onClick={onReply}
+          />
+        )}
+        {children}
+      </MessageActions>
+    );
+  }
+  const reply = onReply && (
+    <MessageReplyAction label={t("reply")} onSelect={onReply} />
+  );
+  return (
+    <>
+      {replyFirst && reply}
+      {copy && <ChatMessageCopyButton {...copy} />}
+      {!replyFirst && reply}
+      {children}
+    </>
+  );
+}
+
+function ChatMessageCopyButton({ getText, label, onError }: CopyProps) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -59,6 +123,27 @@ export function ChatMessageCopyButton({
       }}
     >
       {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+    </Button>
+  );
+}
+
+export function MessageMoreButton({
+  label,
+  ...props
+}: ComponentProps<"button"> & { label: string }) {
+  const ordinary = useOrdinaryConversation();
+  return ordinary ? (
+    <MessageActionButton icon="more" label={label} {...props} />
+  ) : (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      title={label}
+      aria-label={label}
+      {...props}
+    >
+      <Ellipsis aria-hidden="true" />
     </Button>
   );
 }
@@ -142,15 +227,7 @@ function MessageMenu({
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger ref={trigger} asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          title={label}
-          aria-label={label}
-        >
-          <Ellipsis aria-hidden="true" />
-        </Button>
+        <MessageMoreButton label={label} />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
@@ -215,13 +292,9 @@ function DeferredMessageMenu({
 
   return (
     <>
-      <Button
+      <MessageMoreButton
         id={triggerId}
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        title={label}
-        aria-label={label}
+        label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -243,9 +316,7 @@ function DeferredMessageMenu({
         onClick={(event) => {
           if (event.detail === 0 && !open) showMenu(event.currentTarget, true);
         }}
-      >
-        <Ellipsis aria-hidden="true" />
-      </Button>
+      />
       {menu && (
         <DropdownMenu
           modal={false}

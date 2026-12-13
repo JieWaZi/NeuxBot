@@ -1,3 +1,5 @@
+import { MessageActionButton } from "#affectui/message-actions-clean";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { createContext, useCallback, useContext, useMemo } from "react";
 import {
   useIsMutating,
@@ -198,6 +200,7 @@ export function useChatFork({
 
 export function MessageForkAction({ message }: { message: ChatMessage }) {
   const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
   const controls = useContext(ChatForkContext);
   const id = message.inherited ? message.id : message.executionId || message.id;
   const status = message.status;
@@ -214,6 +217,16 @@ export function MessageForkAction({ message }: { message: ChatMessage }) {
   const reason = target.available
     ? t("forkHere")
     : forkUnavailableReason(target.reasonCode, t);
+  if (ordinary)
+    return (
+      <MessageActionButton
+        icon="fork"
+        label={t("forkHere")}
+        tip={reason}
+        disabled={!target.available || controls.pending}
+        onClick={() => void controls.fork(target.executionId)}
+      />
+    );
   return (
     <span className="inline-flex" title={reason}>
       <Button

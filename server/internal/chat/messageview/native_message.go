@@ -40,6 +40,7 @@ func (p *MessageViewBuilder) ReplaceStoredContent(stored agent.StoredMessage, cu
 
 // SeedNativeLiveMessage 初始化已接纳助手消息的实时投影，版本来自执行开始事实。
 func (p *MessageViewBuilder) SeedNativeLiveMessage(messageID string, revision int64) {
+	p.executionMessages[messageID] = messageID
 	p.messageIndexes[messageID] = len(p.messages)
 	p.messages = append(p.messages, Message{ID: messageID, ExecutionID: messageID, LiveRevision: revision})
 }
@@ -62,8 +63,13 @@ func (p *MessageViewBuilder) ApplyNativeIncrement(messageID string, change agent
 
 // NativeToolMovesPart 判断最新工具快照是否会跨过已经显示的部件。
 func (p *MessageViewBuilder) NativeToolMovesPart(messageID, toolCallID string) bool {
-	index, exists := p.toolIndexes[messageID][toolProjectionKey("", toolCallID)]
-	return exists && index < len(p.messages[p.messageIndexes[messageID]].DisplayParts)-1
+	i, ok := p.messageIndexes[messageID]
+	if !ok {
+		return false
+	}
+	message := &p.messages[i]
+	index, exists := p.toolIndexes[messageID][toolProjectionKey(message.ExecutionID, toolCallID)]
+	return exists && index < len(message.DisplayParts)-1
 }
 
 func (p *MessageViewBuilder) applyNativePart(message *Message, part agent.MessagePart, cursor, recordedAt int64) error {
@@ -80,10 +86,14 @@ func (p *MessageViewBuilder) applyNativePart(message *Message, part agent.Messag
 			return status_error.ChatLogCorrupted
 		}
 		data["toolCallId"] = part.ToolCallID
+		if data["webSearch"] == true {
+			data["type"] = "webSearch"
+		}
 		if input, exists := data["input"]; exists {
 			data["rawInput"] = input
 		}
-		event := MessageRuntimeEvent{Sequence: cursor, RecordedAt: recordedAt, Type: part.Type}
+		// 原生审批以执行标识作为调用作用域，实时增量与检查点必须使用同一工具身份。
+		event := MessageRuntimeEvent{InvocationID: message.ExecutionID, Sequence: cursor, RecordedAt: recordedAt, Type: part.Type}
 		status, _ := data["status"].(string)
 		if output, exists := data["output"]; exists {
 			data["rawOutput"] = output
@@ -147,6 +157,11 @@ func (p *MessageViewBuilder) SetNativeResult(messageID string, result *agent.Nat
 	if !showUsage {
 		return
 	}
+	message.RunMetrics.TokenUsage = nativeTokenUsage(result, tokens)
+}
+
+func nativeTokenUsage(result *agent.NativeResult, tokens ledger.Tokens) *MessageTokenUsage {
+	observed := result.Turn.Usage
 	digest := result.Key.Digest()
 	view := &MessageTokenUsage{InvocationID: hex.EncodeToString(digest[:])}
 	var totals ledger.TokenAccumulator
@@ -157,7 +172,7 @@ func (p *MessageViewBuilder) SetNativeResult(messageID string, result *agent.Nat
 		view.TokenMetrics, _ = totals.Metrics()
 	}
 	view.Complete = view.TotalWithCacheRead != nil
-	message.RunMetrics.TokenUsage = view
+	return view
 }
 
 // SetNativeUsage exposes primary counters only when the native result covers the turn.

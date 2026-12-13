@@ -711,6 +711,12 @@ func fixtureCodexFrame(out *json.Encoder, frame map[string]any, raw, session str
 			}
 			emit("item/completed", map[string]any{"threadId": session, "turnId": *nativeTurn, "item": tool})
 		}
+		if strings.Contains(raw, "rich-parts") {
+			for _, method := range []string{"item/started", "item/completed"} {
+				emit(method, map[string]any{"threadId": session, "turnId": *nativeTurn,
+					"item": map[string]any{"id": "web-tool", "type": "webSearch", "query": "ACP spec https://example.com/docs?token=private"}})
+			}
+		}
 		answer := "native answer"
 		if strings.Contains(raw, "Prepare a concise private handoff") {
 			answer = "private switch summary"
@@ -1395,7 +1401,15 @@ func TestThreadTurnPreservesOrderedNativeMessageSemantics(t *testing.T) {
 	lifecycle, store, req, trace := newTurnFixture(t, "codex")
 	configureThreadFixture(&req, trace)
 	input := chatTurn(0, "rich-parts")
-	turn, err := lifecycle.Prepare(t.Context(), req, input, chatPorts(req.ChatID, input, true))
+	ports := chatPorts(req.ChatID, input, true)
+	ports.TraceExecution = true
+	admit := ports.Admit
+	ports.Admit = func(ctx context.Context, admission agent.TurnAdmission) (agent.ConversationBatch, error) {
+		batch, err := admit(ctx, admission)
+		batch.Changes = append(batch.Changes, agent.ConversationChange{Fact: &agent.ChatFact{Type: constants.ChatEventTypeExecutionStarted, ExecutionID: input.ExecutionID, Data: json.RawMessage(fmt.Sprintf(`{"startedAt":%d}`, time.Now().UnixMilli()))}})
+		return batch, err
+	}
+	turn, err := lifecycle.Prepare(t.Context(), req, input, ports)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1409,7 +1423,7 @@ func TestThreadTurnPreservesOrderedNativeMessageSemantics(t *testing.T) {
 	}
 	want := []constants.RuntimeEventType{
 		constants.RuntimeEventTypeCommentaryDelta, constants.RuntimeEventTypeThinkingDelta,
-		constants.RuntimeEventTypeToolUpdate, constants.RuntimeEventTypeTextDelta,
+		constants.RuntimeEventTypeToolUpdate, constants.RuntimeEventTypeToolUpdate, constants.RuntimeEventTypeTextDelta,
 	}
 	var types []constants.RuntimeEventType
 	for _, part := range message.Parts {
@@ -1419,6 +1433,52 @@ func TestThreadTurnPreservesOrderedNativeMessageSemantics(t *testing.T) {
 		message.Parts[1].Text != "reasoning text" || !strings.Contains(string(message.Parts[2].Data), "tool output") ||
 		!strings.Contains(string(message.Parts[2].Data), "completed") || message.Text != "native answer" {
 		t.Fatalf("durable ordered parts = %+v", message)
+	}
+	builder := messageview.NewPublicMessageViewBuilder()
+	builder.SeedNativeLiveMessage(message.ID, 1)
+	if err := builder.ReplaceStoredContent(message, 5, 100); err != nil {
+		t.Fatal(err)
+	}
+	search := builder.PublicMessage(message.ID).DisplayParts[3]
+	if search.ToolAction != constants.MessageToolActionSearchWeb || !strings.Contains(search.ToolLabel, "ACP spec") ||
+		strings.Contains(search.ToolLabel, "private") || search.ToolSafeSummary == nil || !slices.Equal(search.ToolSafeSummary.Sources, []string{"https://example.com/docs"}) {
+		t.Fatalf("native web search projection: %+v", search)
+	}
+	rows, err := store.ReadTurn(t.Context(), req.ChatID, input.ExecutionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var completed bool
+	for _, row := range rows {
+		checkpoint := row.Change.Message
+		if checkpoint == nil || checkpoint.Fragments == nil {
+			continue
+		}
+		o := checkpoint.Observation
+		if o == nil || o.StartedAt <= 0 || o.LastAt < o.StartedAt || o.LastAt > result.PromptReturnedAt || o.LastAt > row.RecordedAt {
+			t.Fatalf("invalid observation %+v before %d", o, result.PromptReturnedAt)
+		}
+		if o.ToolCallID != "" && o.ToolStatus == "completed" {
+			completed = true
+		}
+	}
+	projected, err := messageview.ReadExecutionTrace(t.Context(), store, req.ChatID, input.ExecutionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var phases []constants.TraceSpanKind
+	for _, span := range projected.Spans {
+		if span.Kind == constants.TraceSpanKindTool && span.Title == "Search" {
+			if span.ToolInput != "ACP spec https://example.com/docs" || span.ToolOutput != "" {
+				t.Fatalf("web tool must only expose the observed query: %+v", span)
+			}
+		} else if span.Kind == constants.TraceSpanKindTool && (!strings.Contains(span.ToolInput, "fixture command") || !strings.Contains(span.ToolOutput, "tool output")) {
+			t.Fatalf("missing native tool detail: %+v", span)
+		}
+		phases = append(phases, span.Kind)
+	}
+	if !completed || !slices.Equal(phases, []constants.TraceSpanKind{"runtime", "commentary", "thinking", "tool", "tool", "answer"}) {
+		t.Fatalf("trace phases %v, completed=%v", phases, completed)
 	}
 }
 

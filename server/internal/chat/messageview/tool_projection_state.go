@@ -13,6 +13,14 @@ type toolProjectionState struct {
 	fields map[string]interface{}
 	// contentSummary 是当前 content 集合派生的安全摘要；显式空集合清除先前摘要。
 	contentSummary *ToolSafeSummary
+	// titleSources 在标题裁剪前保留网页检索项中完整的链接。
+	titleSources []string
+	// inputSources 是工具当前输入中明确指定的网页链接。
+	inputSources []string
+	// outputSources 是当前结构化结果中的合法来源。
+	outputSources []string
+	// contentSources 是当前 ACP 结果块中的合法来源。
+	contentSources []string
 	// commandID 引用已匹配的同执行 Core 命令事实，后续原生元数据不得覆盖其业务短语。
 	commandID string
 }
@@ -30,6 +38,24 @@ func (s *toolProjectionState) apply(data map[string]interface{}, scope workspace
 	}
 	for key, value := range data {
 		shape[key] = value
+	}
+	if webTool(shape) {
+		if value, present := data["title"]; present {
+			s.titleSources = webResultSources(value)
+		}
+		if value, present := data["rawInput"]; present {
+			s.inputSources = webResultSources(value)
+		} else if value, present := data["input"]; present {
+			s.inputSources = webResultSources(value)
+		}
+		if value, present := data["rawOutput"]; present {
+			s.outputSources = webResultSources(value)
+		} else if value, present := data["output"]; present {
+			s.outputSources = webResultSources(value)
+		}
+		if value, present := data["content"]; present {
+			s.contentSources = webResultSources(value)
+		}
 	}
 	allowFallback := toolUsesGenericParameterValue(shape)
 	for key, value := range projectToolFacts(data, 0, allowFallback) {
@@ -148,7 +174,7 @@ func projectToolFacts(data map[string]interface{}, depth int, allowFallback bool
 			safe := make([]interface{}, 0, 1)
 			for _, item := range items {
 				if text, ok := item.(string); ok && text != "" {
-					safe = append(safe, truncateToolPhrase(text, 80))
+					safe = append(safe, truncateToolPhrase(traceText(text), 80))
 					break
 				}
 			}
@@ -163,6 +189,9 @@ func projectToolFacts(data map[string]interface{}, depth int, allowFallback bool
 			}
 		case "title":
 			if text, ok := value.(string); ok {
+				if webURLPattern.MatchString(text) || strings.EqualFold(firstDisplayString(data, "kind"), "search") {
+					text = traceText(text)
+				}
 				projected[key] = truncateToolPhrase(text, constants.MessageToolSafeSummaryMaxRunes)
 				projected["displayTitleCommandAction"] = string(displayCommandAction(text))
 			} else {
@@ -176,12 +205,18 @@ func projectToolFacts(data map[string]interface{}, depth int, allowFallback bool
 			}
 		case "description", "prompt", "subject", "query", "pattern", "glob":
 			if text, ok := value.(string); ok {
+				if key == "query" || key == "pattern" {
+					text = traceText(text)
+				}
 				projected[key] = truncateToolPhrase(text, 80)
 			} else {
 				projected[key] = nil
 			}
-		case "path", "file_path", "filePath", "url":
-			// 路径和 URL 的安全范围由既有摘要校验器检查；这些标量不包含工具正文。
+		case "url":
+			text, _ := value.(string)
+			projected[key] = safeSourceURL(text)
+		case "path", "file_path", "filePath":
+			// 路径的安全范围由既有摘要校验器检查。
 			if text, ok := value.(string); ok {
 				projected[key] = text
 			} else {

@@ -523,3 +523,67 @@ func TestMainWorkRequestTargetsUsesBoundedRelatedQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestTraceWorkSourcesRequiresActiveOwnerAndHiddenChat(t *testing.T) {
+	db := newTestDB(t)
+	for _, row := range []any{
+		&models.Waker{ID: "member", Name: "Member"},
+		&models.Channel{ID: "team", Name: "Team", LeadWakerID: "lead"},
+		&models.ChannelMember{ChannelID: "team", WakerID: "member"},
+		&models.MainConversation{ID: "personal", SubjectType: "waker", SubjectID: "member"},
+		&models.MainConversation{ID: "active", SubjectType: "team", SubjectID: "team"},
+		&models.MainConversation{ID: "removed", SubjectType: "team", SubjectID: "team", ScopeID: "removed", RemovedAt: 1},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids []string
+	add := func(id, conversation, actor, owner string, hidden bool) {
+		t.Helper()
+		if err := db.Create(&models.MainConversationWork{WorkChatID: id, ConversationID: conversation, WakerID: actor, ScopeKey: id}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&models.Chat{ID: id, WakerID: owner, HiddenFromWakerHistory: hidden}).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	add("direct", "personal", "member", "member", true)
+	add("team-member", "active", "member", "member", true)
+	add("former-member", "active", "former", "former", true)
+	add("deleted", "removed", "member", "member", true)
+	add("public", "active", "member", "member", false)
+	add("wrong-owner", "active", "member", "other", true)
+	log := &repositoryQueryLog{Interface: logger.Discard}
+	observed := db.Session(&gorm.Session{Logger: log})
+	store := NewMainConversationController(observed)
+	tx := NewTransactionController(dbhelper.NewGormTransactionManager(observed))
+	for _, candidates := range [][]string{ids[:2], append(ids, ids...)} {
+		log.Statements = nil
+		var got map[string]models.MainConversationWork
+		err := tx.Transaction(t.Context(), func(ctx context.Context) error {
+			var err error
+			got, err = store.TraceWorkSources(ctx, candidates)
+			return err
+		})
+		if err != nil || len(got) != 2 || got["direct"].ConversationID != "personal" || got["team-member"].ConversationID != "active" {
+			t.Fatalf("unexpected authorized work: %+v, %v", got, err)
+		}
+		if len(log.Statements) != 6 {
+			t.Fatalf("expected one batch per table: %v", log.Statements)
+		}
+		for _, query := range log.Statements {
+			var plan []struct {
+				// Detail 是 SQLite 返回的查询计划步骤。
+				Detail string
+			}
+			if err := db.Raw("EXPLAIN QUERY PLAN " + query).Scan(&plan).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(plan) != 1 || !strings.HasPrefix(plan[0].Detail, "SEARCH ") {
+				t.Fatalf("unbounded trace source query: %+v", plan)
+			}
+		}
+	}
+}

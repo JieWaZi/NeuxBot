@@ -1,3 +1,5 @@
+import { MessageActionButton } from "#affectui/message-actions-clean";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, FilePenLine } from "lucide-react";
 import { useContext, useState } from "react";
@@ -26,21 +28,26 @@ type ExecutionFileChangesProps = {
 /** 消息操作栏只展示入口，展开后才挂载摘要。 */
 export function ExecutionFileChangesAction(props: ExecutionFileChangesProps) {
   const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
   const active = useContext(ContentVisibility);
   if (!active) return null;
   const label = t("fileChanges.label");
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={label}
-          title={label}
-        >
-          <FilePenLine aria-hidden="true" />
-        </Button>
+        {ordinary ? (
+          <MessageActionButton icon="changes" label={label} />
+        ) : (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            aria-label={label}
+            title={label}
+          >
+            <FilePenLine aria-hidden="true" />
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent
         align="start"

@@ -2534,6 +2534,7 @@ describe("useChatRuntime queue", () => {
           executionId: "execution-1",
           approvalId: "approval-1",
           toolCallId: "tool-1",
+          command: "pnpm test",
           title: "执行命令",
           options: [
             { id: "allow-once", name: "Allow once", kind: "allow_once" },
@@ -2547,6 +2548,7 @@ describe("useChatRuntime queue", () => {
       expect.objectContaining({
         approvalId: "approval-1",
         toolCallId: "tool-1",
+        command: "pnpm test",
         requestedAt: 200,
       }),
     ]);

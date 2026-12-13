@@ -59,7 +59,14 @@ export type MarkdownLinkProps = ComponentPropsWithoutRef<"a"> & {
 export type MarkdownImageProps = ComponentPropsWithoutRef<"img"> & {
   inLink: boolean;
 };
+export type MarkdownLinkSummary = {
+  href: string;
+  title?: string;
+  label: string;
+};
 export interface MarkdownComponents {
+  streamText?: ComponentType<{ text: string }>;
+  linkSummary?: ComponentType<{ links: readonly MarkdownLinkSummary[] }>;
   link?: ComponentType<MarkdownLinkProps>;
   inlineCode?: ComponentType<MarkdownInlineCodeProps>;
   code?: ComponentType<MarkdownCodeProps>;
@@ -124,6 +131,8 @@ export interface MarkdownRenderContext {
   readonly inLink?: boolean;
   /** The paragraph contains just this link, with no surrounding prose. */
   readonly standaloneLink?: boolean;
+  /** 只在宿主需要汇总链接的终态渲染中收集，不重复解析正文。 */
+  readonly links?: MarkdownLinkSummary[];
   /** Reference targets visible to this pass. */
   readonly targets: ReferenceTargets;
   /** Footnote identifiers in first-reference order; a footnote's number is its 1-based index here. */
@@ -218,8 +227,15 @@ function renderNode(
   context: MarkdownRenderContext,
 ): ReactNode {
   switch (node.type) {
-    case "text":
-      return node.value;
+    case "text": {
+      // 链接标签保留字符串，供文件识别和编号引用使用。
+      const StreamText = context.components.streamText;
+      return context.streaming && !context.inLink && StreamText ? (
+        <StreamText key={key} text={node.value} />
+      ) : (
+        node.value
+      );
+    }
     case "paragraph":
       return <p key={key}>{renderParagraph(node, context)}</p>;
     case "heading":
@@ -490,6 +506,17 @@ function renderAnchor(
   key: Key,
   context: MarkdownRenderContext,
 ): ReactNode {
+  if (
+    context.links &&
+    children.length === 1 &&
+    typeof children[0] === "string"
+  ) {
+    context.links.push({
+      href: url,
+      title: title ?? undefined,
+      label: children[0],
+    });
+  }
   const Link = context.components.link;
   if (Link)
     return (

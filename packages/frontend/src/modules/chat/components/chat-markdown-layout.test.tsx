@@ -2,7 +2,7 @@ import { build } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, assert, beforeAll, expect, it } from "vitest";
 import { AssistantMarkdown, UserMarkdown } from "./chat-message-content";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FileReferenceProvider } from "@/shared/workspace/file-reference-link";
@@ -95,6 +95,68 @@ it.each(["light", "dark"] as const)(
         }),
       ).toBeGreaterThanOrEqual(4.5);
     }
+  },
+);
+
+it.each(["light", "dark"] as const)(
+  "%s 主会话灰色气泡内的代码与表格使用独立表面，引用和链接保持可读",
+  (theme) => {
+    const { container } = render(
+      <div data-theme={theme} data-main-conversation>
+        <div data-chat-message-card className="bg-message-card-background">
+          <AssistantMarkdown
+            text={
+              "说明 `value`\n\n~~~text\nexample\n~~~\n\n> 引用\n\n| 参数 |\n| --- |\n| `name` |"
+            }
+          />
+        </div>
+      </div>,
+    );
+    const markdown = container.querySelector(
+      '[data-chat-markdown="assistant"]',
+    );
+    assert.isNotNull(markdown);
+    const quote = markdown.querySelector("blockquote");
+    assert.isNotNull(quote);
+    expect(getComputedStyle(quote).borderInlineStartColor).toBe(
+      "var(--content-muted)",
+    );
+    const tokens = themeTokens(theme);
+    for (const element of [
+      screen.getByText("value"),
+      markdown.querySelector('[data-streamdown="code-block"]'),
+      markdown.querySelector('[role="region"]'),
+    ]) {
+      assert.isNotNull(element);
+      expect(getComputedStyle(element).backgroundColor).toBe(
+        "var(--surface-raised)",
+      );
+    }
+    expect(getComputedStyle(screen.getByText("name")).backgroundColor).not.toBe(
+      "var(--surface-raised)",
+    );
+    expect(getComputedStyle(markdown).getPropertyValue("--link")).toBe(
+      "var(--file-link-blue)",
+    );
+    for (const surface of [
+      "--main-conversation-message-background",
+      "--surface-raised",
+    ]) {
+      for (const content of [
+        "--content-primary",
+        "--content-secondary",
+        "--file-link-blue",
+      ]) {
+        expect(contrast(content, surface, tokens)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    expect(
+      contrast(
+        "--surface-raised",
+        "--main-conversation-message-background",
+        tokens,
+      ),
+    ).toBeGreaterThan(1.1);
   },
 );
 

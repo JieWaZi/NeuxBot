@@ -2,6 +2,22 @@
 
 NeuxBot 自有代码与文档采用根目录 [MIT License](LICENSE)。以下版权及许可适用于对应的第三方组成，集中保存在本文件，并随安装包分发。
 
+## affectUI
+
+普通会话使用 [affectUI](https://affectui.collectui.pro/components) 的 Clean 组件，包括 AI Answer、Thinking Loader、Shimmer Loader、Thinking State、Message Actions、Approval Card、Permission Request、Decision Card、Chat Composer、Context Window 和 Tool Calls Network，并复用 Run Controls 的停止和排队图标。组件源码位于 `packages/frontend/vendor/affectui`，`packages/frontend/src` 负责编辑器、Markdown、运行状态、授权、国际化和宿主操作的适配。原组件的权利归原权利人，适用 affectUI 的授权条款。
+
+Tool Calls Network、Decision Card 和 Permission Request 中的部分图标来自 Hugeicons Free（MIT）。
+
+```text
+Copyright (c) Hugeicons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ## 伙伴档案分词
 
 Go Core 使用 [tiktoken-go/tokenizer v0.7.0](https://github.com/tiktoken-go/tokenizer/tree/v0.7.0) 的内置 `cl100k_base` 词表和 [regexp2 v1.11.5](https://github.com/dlclark/regexp2/tree/v1.11.5) 进行本地分词。两者采用 MIT 许可。

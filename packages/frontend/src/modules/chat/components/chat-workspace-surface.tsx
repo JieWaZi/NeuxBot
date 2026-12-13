@@ -44,6 +44,7 @@ import {
   ChatRightPanelHost,
   type ChatRightPanel,
 } from "./chat-right-panel-host";
+import { OrdinaryConversation } from "../ordinary-conversation/ordinary-conversation";
 import { ChatConversation } from "./chat-conversation";
 import { ChatSummary } from "./chat-summary";
 import { ChatHistoryContentContext } from "./chat-history-navigation";
@@ -122,6 +123,8 @@ export type ChatWorkspaceMainContent = {
 };
 
 type ChatWorkspaceSurfaceProps = {
+  ordinaryConversation?: boolean;
+  teamThreadId?: string;
   active?: boolean;
   chatOwner?: ChatSceneOwner;
   mainContent?: ChatWorkspaceMainContent;
@@ -166,6 +169,8 @@ function maximumWorkbenchWidth(availableWidth: number): number {
 
 /** Chat、Team 与 Workflow 共用会话内容和可交换位置的工作台。 */
 export function ChatWorkspaceSurface({
+  ordinaryConversation = false,
+  teamThreadId,
   active = true,
   chatOwner,
   mainContent,
@@ -795,17 +800,23 @@ export function ChatWorkspaceSurface({
                   {"content" in adapter ? (
                     adapter.content
                   ) : (
-                    <ChatConversation
-                      {...adapter.thread}
-                      emptyStatePosition={
-                        canvasInput
-                          ? "center"
-                          : adapter.thread.emptyStatePosition
-                      }
-                      animateComposerSize={canvasInput !== undefined}
-                      fileScopeChatId={identity.chatId}
-                      isRunning={snapshot.isRunning}
-                    />
+                    <OrdinaryConversation
+                      enabled={ordinaryConversation}
+                      conversationId={teamThreadId}
+                      chatId={identity.chatId}
+                    >
+                      <ChatConversation
+                        {...adapter.thread}
+                        emptyStatePosition={
+                          canvasInput
+                            ? "center"
+                            : adapter.thread.emptyStatePosition
+                        }
+                        animateComposerSize={canvasInput !== undefined}
+                        fileScopeChatId={identity.chatId}
+                        isRunning={snapshot.isRunning}
+                      />
+                    </OrdinaryConversation>
                   )}
                 </FloatingChat>
               </div>

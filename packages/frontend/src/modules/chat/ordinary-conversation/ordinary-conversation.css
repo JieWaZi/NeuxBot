@@ -1,0 +1,69 @@
+.ui-th-user[data-status="pending"] .ui-th-user__bubble {
+  opacity: 0.65;
+}
+
+/* 消息和输入区沿用宿主的同一列宽。输入框悬浮在画布之上，仍参与布局并为最后一条消息留位。 */
+.ui-th .ui-ccc,
+.ui-th .ui-thinkc,
+.ui-th .ui-ansc {
+  max-width: none;
+}
+.ui-th .ui-ccc {
+  --ui-ccc-card: var(--surface-raised);
+  --ui-ccc-shadow: var(--composer-shadow);
+  --ui-ccc-tray: var(--card-surface);
+}
+.ui-th [data-chat-composer] {
+  position: relative;
+  z-index: 1;
+}
+
+/* 首条消息接纳后复用原编辑器和菜单，仅收起上方的目录和连接应用栏并将工具栏切换为图标。 */
+[data-ordinary-compact] .ui-ccc__write {
+  padding: 12px 8px 8px;
+}
+[data-ordinary-compact] .ui-ccc__field {
+  padding-inline: 8px;
+  --composer-input-min-height: 1lh;
+  --composer-input-max-height: 5lh;
+}
+[data-ordinary-compact] .ui-ccc__tools {
+  margin-top: 10px;
+}
+[data-ordinary-compact] .ui-ccc__approval,
+[data-ordinary-compact] .ui-ccc__model:has(.ui-ccc__model-logo) {
+  justify-content: center;
+  padding-inline: 0;
+  min-width: 28px;
+}
+[data-ordinary-compact] .ui-ccc__approval-text,
+[data-ordinary-compact]
+  .ui-ccc__model:has(.ui-ccc__model-logo)
+  .ui-ccc__model-name,
+[data-ordinary-compact] .ui-ccc__chevron {
+  display: none;
+}
+[data-ordinary-compact] .ui-ccc__send {
+  border-radius: 50%;
+}
+[data-ordinary-compact] .ui-ccc__tools > .ui-ccc__group {
+  flex: 1;
+}
+[data-ordinary-compact] .ui-ccc__approval {
+  margin-inline-start: auto;
+}
+
+.ui-th .ui-thinkc {
+  --ui-tkc-accent: var(--link-default);
+}
+.ui-th .ui-tlc {
+  --ui-tlc-accent: var(--link-default);
+}
+.ui-th .ui-ansc a[data-chat-link="web"],
+.ui-th .ui-ansc .ui-ansc__cite {
+  color: var(--status-info-content);
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+.ui-th .ui-ansc a[data-chat-link="web"]:hover {
+  text-decoration-color: currentColor;
+}

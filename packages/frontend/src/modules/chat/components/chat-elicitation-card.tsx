@@ -1,7 +1,21 @@
 import { ExternalLink, Loader2, MessageCircleQuestion } from "lucide-react";
-import { useCallback, useMemo, useState, type KeyboardEvent } from "react";
+import {
+  useContext,
+  useCallback,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 
+import {
+  MainQuestionContext,
+  MainQuestionBubble,
+  MainQuestionResult,
+} from "./main-conversation-question-bubble";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
+import { DecisionCard, type Decision } from "#affectui/decision-card-clean";
+import { DecisionResult } from "../ordinary-conversation/controls/decision";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
 import {
@@ -211,6 +225,9 @@ export function ChatElicitationCard({
   onResolve,
 }: ChatElicitationCardProps) {
   const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
+  const main = useContext(MainQuestionContext);
+  const FormCard = main ? MainQuestionBubble : QuestionCard;
   const elicitationId = elicitation.elicitationId ?? "";
   const parsedSchema = useMemo(
     () => parseRequestedSchema(elicitation.requestedSchema),
@@ -273,11 +290,18 @@ export function ChatElicitationCard({
 
   const isSubmitting = submissionState !== "idle";
   const disabled = isSubmitting || waitingForTurn;
-  const queueStatus = waitingForTurn ? (
-    <p className="text-muted-foreground type-ui">
-      {t("elicitation.waitingForTurn")}
-    </p>
-  ) : null;
+  const queueStatus =
+    ordinary && isSubmitting ? (
+      <p className="type-ui text-muted-foreground" role="status">
+        {submissionState === "confirming"
+          ? t("approval.confirming")
+          : t("approval.submitting")}
+      </p>
+    ) : waitingForTurn ? (
+      <p className="text-muted-foreground type-ui">
+        {t("elicitation.waitingForTurn")}
+      </p>
+    ) : null;
   const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
     if (
       event.key !== "Enter" ||
@@ -301,6 +325,74 @@ export function ChatElicitationCard({
   if (resolution?.result) {
     const fields = parsedSchema?.fields ?? [];
     const resultLabel = t(`elicitation.result.${resolution.result}`);
+    const rows = fields.map((field) => {
+      const question = fieldQuestion(field);
+      const value = resolution.answers?.[field.key];
+      const custom = field.customKey
+        ? resolution.answers?.[field.customKey]
+        : undefined;
+      const answers = field.secret
+        ? []
+        : (Array.isArray(value) ? value : [value]).flatMap((item) => {
+            if (typeof item !== "string" || !item.trim()) return [];
+            const index = field.options.findIndex(
+              (option) => option.value === item,
+            );
+            return [
+              {
+                label: field.options[index]?.label ?? item,
+                index: index < 0 ? field.options.length : index,
+              },
+            ];
+          });
+      if (!field.secret && typeof custom === "string" && custom.trim()) {
+        answers.push({ label: custom, index: field.options.length });
+      }
+      return { field, question, answers };
+    });
+    if (main && fields.length) {
+      return (
+        <MainQuestionResult
+          id={elicitationId}
+          status={resultLabel}
+          message={message}
+          rows={rows.map(({ field, question, answers }) => ({
+            key: field.key,
+            title: field.title === field.key ? question : field.title,
+            question,
+            answer:
+              resolution.result === "accepted"
+                ? answers
+                    .map(({ label }) => label)
+                    .join(t("elicitation.answerSeparator"))
+                : "",
+          }))}
+        />
+      );
+    }
+    if (ordinary) {
+      return (
+        <DecisionResult
+          id={elicitationId}
+          status={resultLabel}
+          accepted={resolution.result === "accepted"}
+          message={showMessage ? message : undefined}
+          rows={rows.map(({ field, question, answers }) => ({
+            key: field.key,
+            question,
+            answer: answers
+              .map(({ label }) => label)
+              .join(t("elicitation.answerSeparator")),
+            description: field.options.length
+              ? answers
+                  .map(({ index }) => field.options[index]?.description)
+                  .filter(Boolean)
+                  .join("\n")
+              : field.description,
+          }))}
+        />
+      );
+    }
     return (
       <QuestionCard id={elicitationId} busy={isSubmitting}>
         {showMessage || fields.length === 0 ? (
@@ -312,61 +404,37 @@ export function ChatElicitationCard({
             ) : null}
           </QuestionResultHeader>
         ) : null}
-        {fields.map((field, fieldIndex) => {
-          const question = fieldQuestion(field);
-          const value = resolution.answers?.[field.key];
-          const custom = field.customKey
-            ? resolution.answers?.[field.customKey]
-            : undefined;
-          const answers = field.secret
-            ? []
-            : (Array.isArray(value) ? value : [value]).flatMap((item) => {
-                if (typeof item !== "string" || !item.trim()) return [];
-                const index = field.options.findIndex(
-                  (option) => option.value === item,
-                );
-                return [
-                  {
-                    label: field.options[index]?.label ?? item,
-                    index: index < 0 ? field.options.length : index,
-                  },
-                ];
-              });
-          if (!field.secret && typeof custom === "string" && custom.trim()) {
-            answers.push({ label: custom, index: field.options.length });
-          }
-          return (
-            <div key={field.key} className="space-y-1">
-              <QuestionResultHeader
-                status={
-                  !showMessage && fieldIndex === 0 ? resultLabel : undefined
-                }
-              >
-                <p className="type-label min-w-0 font-medium break-words whitespace-pre-wrap">
-                  {question}
-                </p>
-              </QuestionResultHeader>
-              {field.options.length === 0 && field.description ? (
-                <p className="text-muted-foreground type-caption break-words whitespace-pre-wrap">
-                  {field.description}
-                </p>
-              ) : null}
-              {answers.length > 0 ? (
-                <ul className="type-body space-y-1">
-                  {answers.map((answer) => (
-                    <li
-                      key={`${answer.index}:${answer.label}`}
-                      className="flex items-start gap-2 break-words whitespace-pre-wrap"
-                    >
-                      <QuestionOptionLetter index={answer.index} selected />
-                      <span className="min-w-0">{answer.label}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          );
-        })}
+        {rows.map(({ field, question, answers }, fieldIndex) => (
+          <div key={field.key} className="space-y-1">
+            <QuestionResultHeader
+              status={
+                !showMessage && fieldIndex === 0 ? resultLabel : undefined
+              }
+            >
+              <p className="type-label min-w-0 font-medium break-words whitespace-pre-wrap">
+                {question}
+              </p>
+            </QuestionResultHeader>
+            {field.options.length === 0 && field.description ? (
+              <p className="text-muted-foreground type-caption break-words whitespace-pre-wrap">
+                {field.description}
+              </p>
+            ) : null}
+            {answers.length > 0 ? (
+              <ul className="type-body space-y-1">
+                {answers.map((answer) => (
+                  <li
+                    key={`${answer.index}:${answer.label}`}
+                    className="flex items-start gap-2 break-words whitespace-pre-wrap"
+                  >
+                    <QuestionOptionLetter index={answer.index} selected />
+                    <span className="min-w-0">{answer.label}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ))}
       </QuestionCard>
     );
   }
@@ -391,15 +459,17 @@ export function ChatElicitationCard({
         </div>
         {queueStatus}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={disabled}
-            onClick={decline}
-          >
-            {t("elicitation.decline")}
-          </Button>
+          {(!ordinary || elicitation.allowSkip !== false) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={decline}
+            >
+              {t("elicitation.decline")}
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -417,15 +487,128 @@ export function ChatElicitationCard({
     );
   }
 
+  const choose = (field: SchemaField, value: string) => {
+    const previous = values[field.key];
+    if (field.multiSelect) {
+      const selected = Array.isArray(previous) ? previous : [];
+      updateValue(
+        field.key,
+        selected.includes(value)
+          ? selected.filter((item) => item !== value)
+          : [...selected, value],
+      );
+      return;
+    }
+    updateValue(field.key, value);
+    if (field.customKey) updateValue(field.customKey, "");
+    setCustomFields((current) => ({ ...current, [field.key]: false }));
+  };
+  const actions = (
+    <QuestionActions
+      canSubmit={canSubmit}
+      disabled={disabled}
+      submitting={isSubmitting}
+      onSkip={elicitation.allowSkip !== false ? decline : undefined}
+      onSubmit={submit}
+    />
+  );
+
+  if (ordinary && parsedSchema) {
+    const decisions: Decision[] = parsedSchema.fields.map((field) => {
+      const value = values[field.key];
+      const question = fieldQuestion(field);
+      const custom = field.options.length > 0;
+      const inputKey = custom ? field.customKey : field.key;
+      const inputValue = inputKey && values[inputKey];
+      return {
+        id: field.key,
+        question,
+        task: field.multiSelect
+          ? t("elicitation.multipleChoiceHint")
+          : !custom
+            ? field.description
+            : undefined,
+        options: field.options.map((option) => ({
+          id: option.value,
+          title: option.label,
+          summary: option.description,
+        })),
+        form: {
+          selected: Array.isArray(value) ? value : value ? [value] : [],
+          multiple: field.multiSelect,
+          disabled,
+          input: inputKey
+            ? {
+                label: custom ? t("elicitation.other") : question,
+                placeholder: custom
+                  ? t("elicitation.otherPlaceholder")
+                  : t("elicitation.answerPlaceholder"),
+                secret: field.secret,
+                value: typeof inputValue === "string" ? inputValue : "",
+                onChange: (text) => {
+                  updateValue(inputKey, text);
+                  if (custom && !field.multiSelect && text.trim())
+                    updateValue(field.key, "");
+                },
+                onSubmit: !disabled && canSubmit ? submit : undefined,
+              }
+            : undefined,
+        },
+      };
+    });
+    return (
+      <article
+        data-chat-elicitation-card
+        data-message-id={elicitationId}
+        aria-busy={isSubmitting || undefined}
+      >
+        {showMessage && <p>{message}</p>}
+        <DecisionCard
+          key={elicitationId}
+          decisions={decisions}
+          actions={actions}
+          labels={{
+            needsYou: t("waitingElicitation"),
+            later: t("collapseProcess"),
+            show: t("elicitation.show"),
+            previous: t("elicitation.previous"),
+            next: t("elicitation.nextQuestion"),
+            of: (current, total) => `${current} / ${total}`,
+            waiting: (count) => String(count),
+            send: t("elicitation.submitAnswer"),
+          }}
+          onDecide={(id, answer) => {
+            const field = parsedSchema.fields.find((item) => item.key === id);
+            if (
+              !disabled &&
+              field &&
+              typeof answer === "object" &&
+              answer.option !== undefined
+            ) {
+              choose(field, answer.option);
+            }
+          }}
+        />
+        {queueStatus}
+      </article>
+    );
+  }
+
   return (
-    <QuestionCard id={elicitationId} busy={isSubmitting}>
+    <FormCard id={elicitationId} busy={isSubmitting}>
       {showMessage ? (
-        <p className="type-title font-medium break-words whitespace-pre-wrap">
+        <p
+          className={
+            main
+              ? undefined
+              : "type-title font-medium break-words whitespace-pre-wrap"
+          }
+        >
           {message}
         </p>
       ) : null}
       {parsedSchema ? (
-        <div className="space-y-5 p-1">
+        <div className={main ? "space-y-3 py-1" : "space-y-5 p-1"}>
           {parsedSchema.fields.map((field) => {
             const customKey = field.customKey;
             const customOpen = Boolean(customFields[field.key]);
@@ -437,7 +620,13 @@ export function ChatElicitationCard({
                 className="min-w-0 space-y-2"
                 disabled={disabled}
               >
-                <legend className="type-title mb-2 font-medium break-words whitespace-pre-wrap">
+                <legend
+                  className={
+                    main
+                      ? "type-label mb-1 font-medium"
+                      : "type-title mb-2 font-medium break-words whitespace-pre-wrap"
+                  }
+                >
                   {question}
                 </legend>
                 {field.options.length === 0 && field.description ? (
@@ -465,28 +654,7 @@ export function ChatElicitationCard({
                           description={option.description}
                           selected={selected}
                           disabled={disabled}
-                          onClick={() => {
-                            if (field.multiSelect) {
-                              const current = Array.isArray(currentValue)
-                                ? currentValue
-                                : [];
-                              updateValue(
-                                field.key,
-                                selected
-                                  ? current.filter(
-                                      (value) => value !== option.value,
-                                    )
-                                  : [...current, option.value],
-                              );
-                              return;
-                            }
-                            updateValue(field.key, option.value);
-                            if (customKey) updateValue(customKey, "");
-                            setCustomFields((current) => ({
-                              ...current,
-                              [field.key]: false,
-                            }));
-                          }}
+                          onClick={() => choose(field, option.value)}
                         />
                       );
                     })}
@@ -545,14 +713,8 @@ export function ChatElicitationCard({
         </div>
       ) : null}
       {queueStatus}
-      <QuestionActions
-        canSubmit={canSubmit}
-        disabled={disabled}
-        submitting={isSubmitting}
-        onSkip={elicitation.allowSkip !== false ? decline : undefined}
-        onSubmit={submit}
-      />
-    </QuestionCard>
+      {actions}
+    </FormCard>
   );
 }
 

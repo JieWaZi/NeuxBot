@@ -478,6 +478,7 @@ export function MainConversationDefault({
       hidden={!active}
     >
       <ChatConversation
+        plainAnswers
         active={active}
         messages={active && !accessDenied ? messages : []}
         timelineEvents={accessDenied ? [] : timeline}

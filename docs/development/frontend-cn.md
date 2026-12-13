@@ -74,6 +74,7 @@ app -> modules -> shared
 
 - Tailwind CSS 4 是唯一页面样式体系；
 - shadcn/ui 源码组件位于 `shared/ui`，Radix 用于复杂交互原语；
+- affectUI 使用 [共享前端的组件配置](../../packages/frontend/components.json)。将 `AFFECTUI_TOKEN` 写入本机 `packages/frontend/.env.local`，在仓库根目录运行 `pnpm dlx shadcn@latest add @affectui/<组件名> -c packages/frontend --dry-run` 核对目标文件，确认后去掉 `--dry-run` 安装。普通会话的官方组件源码在 `packages/frontend/vendor/affectui`，升级时对照 registry 核对原生样式、交互和宿主适配。布局宽度与输入框层色由普通会话约束，避免在全局重写组件色板；
 - Lucide 是默认图标库；
 - 变体使用 `cva`，class 合并使用统一 `cn`；
 - 禁止引入第二套组件或样式体系；

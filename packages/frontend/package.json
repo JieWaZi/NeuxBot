@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#affectui/*": "./vendor/affectui/*.tsx"
+  },
   "exports": {
     "./start": "./src/start.tsx",
     "./platform": "./src/shared/platform/provider.ts",

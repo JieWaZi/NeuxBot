@@ -13,6 +13,8 @@ import (
 
 // WorkTicketStore 保存工单、尝试、输入和原会话报告，写入加入用例事务。
 type WorkTicketStore interface {
+	// TraceDelegations 仅读取本次执行实际发出且已经接纳的直接委派。
+	TraceDelegations(ctx context.Context, parent models.WorkTicketInput) ([]TraceDelegation, error)
 	// ActivityCandidates 读取主体自己的根工单、其任务树和伙伴接受的子工单。
 	ActivityCandidates(ctx context.Context, conversationID, subjectType, subjectID string, rootMessageIDs ...string) ([]models.WorkTicket, error)
 	// SidebarActivityCandidates 读取主体各会话已接纳的活动根工单和实际受托项。

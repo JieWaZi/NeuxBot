@@ -87,7 +87,17 @@ export type ChatComposerDraftReference = {
   id: string;
 };
 
+export type ComposerInsertion =
+  | "@"
+  | "/"
+  | "#"
+  | {
+      id: string;
+      type: "plugin" | "connector";
+    };
+
 type ChatComposerInputProps = {
+  insertRef?: RefObject<((item: ComposerInsertion) => void) | null>;
   autoFocus?: boolean;
   placeholder: string;
   ariaLabel: string;
@@ -594,6 +604,7 @@ export function ChatComposerInput({
   draftReference,
   registerReplyDraftEditor,
   focusRef,
+  insertRef,
   clearRevision = 0,
   restoreRevision = 0,
   disabled = false,
@@ -1196,7 +1207,8 @@ export function ChatComposerInput({
         "aria-multiline": "true",
         "data-chat-composer-input": "true",
         class: cn(
-          "type-label block max-h-40 w-full overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-0 outline-none [overflow-wrap:anywhere]",
+          "block max-h-40 w-full overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-0 outline-none [overflow-wrap:anywhere]",
+          insertRef ? "type-body text-foreground" : "type-label",
           className,
         ),
       },
@@ -1416,6 +1428,73 @@ export function ChatComposerInput({
     () => () => {
       if (editor && !editor.isDestroyed && editor.isEditable)
         editor.view.focus();
+    },
+    [editor],
+  );
+
+  // 工具栏和键入共用 TipTap 的建议入口。使用编辑器保留的选区，避免菜单焦点重置光标。
+  useImperativeHandle(
+    insertRef,
+    () => (item: ComposerInsertion) => {
+      if (
+        !editor ||
+        editor.isDestroyed ||
+        !editor.isEditable ||
+        isComposingRef.current
+      )
+        return;
+      const { $from } = editor.state.selection;
+      if (typeof item === "string") {
+        const prefix =
+          $from.parentOffset && !$from.nodeBefore?.text?.endsWith(" ")
+            ? " "
+            : "";
+        editor
+          .chain()
+          .focus()
+          .insertContent(prefix + item)
+          .run();
+        return;
+      }
+      const choices: ChatPluginOption[] =
+        item.type === "plugin" ? pluginsRef.current : connectorsRef.current;
+      const option = choices.find((choice) => choice.id === item.id);
+      if (!option) return;
+      const transaction = editor.state.tr;
+      editor.state.doc.descendants((node, pos) => {
+        if (
+          node.type.name === "mention" &&
+          node.attrs.referenceType === item.type &&
+          node.attrs.id === item.id
+        ) {
+          transaction.delete(
+            transaction.mapping.map(pos),
+            transaction.mapping.map(pos + node.nodeSize),
+          );
+        }
+      });
+      if (transaction.docChanged) {
+        editor.view.dispatch(transaction);
+        editor.view.focus();
+        return;
+      }
+      editor
+        .chain()
+        .focus()
+        .insertContent({
+          type: "mention",
+          attrs: {
+            id: option.id,
+            label: option.name,
+            referenceType: item.type,
+            pluginIcon:
+              item.type === "plugin"
+                ? { icon: option.icon, icons: option.icons }
+                : undefined,
+            mentionSuggestionChar: item.type === "connector" ? "#" : "/",
+          },
+        })
+        .run();
     },
     [editor],
   );
@@ -1803,7 +1882,7 @@ export function ChatComposerInput({
         event.stopPropagation();
       }}
     >
-      <div className="flex flex-wrap gap-1 pb-2 in-data-[composer-compact]:empty:hidden">
+      <div className="flex flex-wrap gap-1 pb-2 in-data-[composer-compact]:empty:hidden in-data-[ordinary-input]:empty:hidden">
         <ChatComposerAttachments
           onOpenFile={onOpenFile}
           onRemove={async (path) => {

@@ -80,6 +80,8 @@ import { useChatMessageLocator } from "../components/chat-message-locator";
 import { ChatMessageReplyActions } from "../components/chat-message-reply";
 import type { ChatTimelineEvent } from "../components/chat-thread";
 import { SettledChatQuestion } from "../components/chat-timeline-interactions";
+import { OrdinaryConversation } from "../ordinary-conversation/ordinary-conversation";
+import { OrdinaryConversationContext } from "../ordinary-conversation/context";
 import { ChatWorkspaceSurface } from "../components/chat-workspace-surface";
 import {
   MainConversationRestartMarker,
@@ -96,6 +98,7 @@ import { MainConversationDefault } from "../components/main-conversation-default
 import { MainConversationSource } from "../components/main-conversation-source";
 import { MainConversationSettingsContent } from "../components/main-conversation-settings";
 import { MainConversationRequests } from "../components/main-conversation-requests";
+import { MainQuestionContext } from "../components/main-conversation-question-bubble";
 import { MainConversationQuestion } from "../components/main-conversation-question";
 import { MainConversationWait } from "../components/main-conversation-wait";
 import { WorkTicketLoadError } from "../components/work-ticket-load-error";
@@ -1212,146 +1215,164 @@ function Conversation({
     )),
   ];
   // 消息区单独暂停，保留定位和阅读所需的节点，工作台原生内容沿用其挂载周期。
+  const independent = subjectType === "team" && Boolean(selectedId);
+  const hasAcceptedMessages =
+    independent &&
+    rows.some(({ row }) => row.id && !pendingMainInputs?.has(row.id));
+  const independentScope = useMemo(
+    () =>
+      independent ? { conversationId: selectedId, hasAcceptedMessages } : null,
+    [independent, selectedId, hasAcceptedMessages],
+  );
   const publicTimeline = openedPublic && (
     <Activity mode={visible ? "visible" : "hidden"}>
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div
-          ref={viewport}
-          onScroll={scrolling.onScroll}
-          onWheel={positioning ? undefined : scrolling.onWheel}
-          data-chat-scroll-viewport
-          className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
-        >
+      <OrdinaryConversation
+        enabled={independent}
+        teamId={subjectId}
+        conversationId={selectedId}
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div
-            data-chat-message-column
-            className={`mx-auto grid w-full grid-cols-1 gap-2 overflow-y-clip py-4 ${chatContentColumnClassName}`}
+            ref={viewport}
+            onScroll={scrolling.onScroll}
+            onWheel={positioning ? undefined : scrolling.onWheel}
+            data-chat-scroll-viewport
+            className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
           >
-            {history.isPending && !onboardingStarting && (
-              <ChatHistoryLoadingState />
-            )}
-            {!replyLocation && feedback}
-            {visible && onboardingStartError && (
-              <p className="type-body text-destructive px-6" role="alert">
-                {onboardingStartError}
-              </p>
-            )}
-            {subjectType === "waker" && !conversationAccessDenied && (
-              <MainConversationOnboarding
-                wakerId={subjectId}
-                attempt={onboarding}
-                showStartup={onboardingStarting && !onboardingNotice}
-                canStart={Boolean(
-                  conversationId &&
-                  !onboardingStarting &&
-                  (!defaultSource ||
-                    onboarding?.data?.startError ||
-                    onboarding?.error) &&
-                  !activeWork?.length &&
-                  !pendingInputs?.some(({ failureCode }) => !failureCode) &&
-                  !pendingMainInputs?.size,
-                )}
-              />
-            )}
-            {historyError &&
-              (conversationAccessDenied || !history.isFetchNextPageError) &&
-              (history.data && !conversationAccessDenied ? (
+            <div
+              data-chat-message-column
+              data-main-conversation={!independent || undefined}
+              className={`mx-auto grid w-full grid-cols-1 gap-2 overflow-y-clip py-4 ${chatContentColumnClassName}`}
+            >
+              {history.isPending && !onboardingStarting && (
+                <ChatHistoryLoadingState unframed={independent} />
+              )}
+              {!replyLocation && feedback}
+              {visible && onboardingStartError && (
+                <p className="type-body text-destructive px-6" role="alert">
+                  {onboardingStartError}
+                </p>
+              )}
+              {subjectType === "waker" && !conversationAccessDenied && (
+                <MainConversationOnboarding
+                  wakerId={subjectId}
+                  attempt={onboarding}
+                  showStartup={onboardingStarting && !onboardingNotice}
+                  canStart={Boolean(
+                    conversationId &&
+                    !onboardingStarting &&
+                    (!defaultSource ||
+                      onboarding?.data?.startError ||
+                      onboarding?.error) &&
+                    !activeWork?.length &&
+                    !pendingInputs?.some(({ failureCode }) => !failureCode) &&
+                    !pendingMainInputs?.size,
+                  )}
+                />
+              )}
+              {historyError &&
+                (conversationAccessDenied || !history.isFetchNextPageError) &&
+                (history.data && !conversationAccessDenied ? (
+                  <QueryRefreshError
+                    error={historyError}
+                    pending={history.isFetching}
+                    onRetry={() => void history.refetch()}
+                  />
+                ) : (
+                  <QueryState
+                    error={historyError}
+                    onRetry={() => void history.refetch()}
+                  />
+                ))}
+              {earlier.hasNextPage && (
+                <div className="flex justify-center">
+                  <ChatEarlierMessagesButton
+                    loading={
+                      scrolling.loadingEarlier || earlier.isFetchingNextPage
+                    }
+                    disabled={positioning}
+                    onLoad={() => void scrolling.loadEarlier()}
+                  />
+                </div>
+              )}
+              {visible && tickets.loadError && (
+                <div className="px-6">
+                  <WorkTicketLoadError {...tickets.loadError} />
+                </div>
+              )}
+              {scrolling.error && !positioning && !feedback ? (
                 <QueryRefreshError
-                  error={historyError}
-                  pending={history.isFetching}
-                  onRetry={() => void history.refetch()}
+                  error={scrolling.error}
+                  pending={earlier.isFetchingNextPage}
+                  onRetry={() => void scrolling.loadEarlier()}
                 />
-              ) : (
-                <QueryState
-                  error={historyError}
-                  onRetry={() => void history.refetch()}
-                />
-              ))}
-            {earlier.hasNextPage && (
-              <div className="flex justify-center">
-                <ChatEarlierMessagesButton
-                  loading={
-                    scrolling.loadingEarlier || earlier.isFetchingNextPage
-                  }
-                  disabled={positioning}
-                  onLoad={() => void scrolling.loadEarlier()}
-                />
-              </div>
-            )}
-            {visible && tickets.loadError && (
-              <div className="px-6">
-                <WorkTicketLoadError {...tickets.loadError} />
-              </div>
-            )}
-            {scrolling.error && !positioning && !feedback ? (
-              <QueryRefreshError
-                error={scrolling.error}
-                pending={earlier.isFetchingNextPage}
-                onRetry={() => void scrolling.loadEarlier()}
-              />
-            ) : null}
-            {!conversationAccessDenied && (
-              <ChatMessageReplyActions value={replyActions}>
-                <MainConversationTimeline
-                  visible={visible}
-                  rows={rows}
-                  events={timelineEvents}
-                  gapBeforeId={located.gapBeforeId}
-                  gap={
-                    located.gapBeforeId && (
-                      <div
-                        key="main-conversation-gap"
-                        className="flex flex-col items-center"
-                      >
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={located.query.isFetching}
-                          onClick={() =>
-                            void located.query.fetchPreviousPage({
-                              cancelRefetch: false,
-                            })
-                          }
+              ) : null}
+              {!conversationAccessDenied && (
+                <ChatMessageReplyActions value={replyActions}>
+                  <MainConversationTimeline
+                    visible={visible}
+                    rows={rows}
+                    events={timelineEvents}
+                    gapBeforeId={located.gapBeforeId}
+                    gap={
+                      located.gapBeforeId && (
+                        <div
+                          key="main-conversation-gap"
+                          className="flex flex-col items-center"
                         >
-                          {t("loadBetweenMessages")}
-                        </Button>
-                        {located.query.isFetchPreviousPageError && (
-                          <QueryRefreshError
-                            error={located.query.error}
-                            pending={located.query.isFetchingPreviousPage}
-                            onRetry={() =>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={located.query.isFetching}
+                            onClick={() =>
                               void located.query.fetchPreviousPage({
                                 cancelRefetch: false,
                               })
                             }
-                          />
-                        )}
-                      </div>
-                    )
-                  }
-                  renderRow={(row, deferLayout) =>
-                    renderTimelineRow(row, true, deferLayout)
-                  }
-                  tail={timelineTail}
-                />
-              </ChatMessageReplyActions>
-            )}
+                          >
+                            {t("loadBetweenMessages")}
+                          </Button>
+                          {located.query.isFetchPreviousPageError && (
+                            <QueryRefreshError
+                              error={located.query.error}
+                              pending={located.query.isFetchingPreviousPage}
+                              onRetry={() =>
+                                void located.query.fetchPreviousPage({
+                                  cancelRefetch: false,
+                                })
+                              }
+                            />
+                          )}
+                        </div>
+                      )
+                    }
+                    renderRow={(row, deferLayout) =>
+                      renderTimelineRow(row, true, deferLayout)
+                    }
+                    tail={timelineTail}
+                  />
+                </ChatMessageReplyActions>
+              )}
+            </div>
           </div>
+          {visible && deletion && (
+            <MainConversationDeleteMessage
+              subject={subject}
+              messageId={deletion.messageId}
+              trigger={deletion.trigger}
+              close={() => setDeletion(undefined)}
+              onDeleted={removeFromHistory}
+            />
+          )}
         </div>
-        {visible && deletion && (
-          <MainConversationDeleteMessage
-            subject={subject}
-            messageId={deletion.messageId}
-            trigger={deletion.trigger}
-            close={() => setDeletion(undefined)}
-            onDeleted={removeFromHistory}
-          />
-        )}
-      </div>
+      </OrdinaryConversation>
     </Activity>
   );
   const content = (
     <div className="relative flex h-full min-h-0 flex-col">
-      {publicTimeline}
+      <MainQuestionContext value={!independent}>
+        {publicTimeline}
+      </MainQuestionContext>
       {openedDefault && (
         <MainConversationDefault
           subject={subject}
@@ -1437,33 +1458,35 @@ function Conversation({
         ))}
       {openedPublic && !conversationAccessDenied && (
         <Activity mode={visible ? "visible" : "hidden"}>
-          <MainConversationComposer
-            subject={subject}
-            conversationId={conversationId}
-            queuedMessages={queuedMessages}
-            onManageProjects={
-              subject.subjectType === "team"
-                ? () => selectSettingsSection("projects")
-                : undefined
-            }
-            reply={reply}
-            replyHasTicket={Boolean(replyTicket)}
-            replySourceId={replySourceId}
-            setReply={setReply}
-            executionFailure={
-              latestAcceptedInput?.failureCode
-                ? {
-                    id: `main-conversation:${latestAcceptedInput.id}`,
-                    role: "user",
-                    status: "failed",
-                    errorCode: latestAcceptedInput.failureCode,
-                    createdAt: latestAcceptedInput.createdAt,
-                  }
-                : undefined
-            }
-            active={visible}
-            ready
-          />
+          <OrdinaryConversationContext value={independentScope}>
+            <MainConversationComposer
+              subject={subject}
+              conversationId={conversationId}
+              queuedMessages={queuedMessages}
+              onManageProjects={
+                subject.subjectType === "team"
+                  ? () => selectSettingsSection("projects")
+                  : undefined
+              }
+              reply={reply}
+              replyHasTicket={Boolean(replyTicket)}
+              replySourceId={replySourceId}
+              setReply={setReply}
+              executionFailure={
+                latestAcceptedInput?.failureCode
+                  ? {
+                      id: `main-conversation:${latestAcceptedInput.id}`,
+                      role: "user",
+                      status: "failed",
+                      errorCode: latestAcceptedInput.failureCode,
+                      createdAt: latestAcceptedInput.createdAt,
+                    }
+                  : undefined
+              }
+              active={visible}
+              ready
+            />
+          </OrdinaryConversationContext>
         </Activity>
       )}
       {openSourceId && (

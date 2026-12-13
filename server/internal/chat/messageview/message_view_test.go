@@ -241,6 +241,7 @@ func TestReplayMessagesBuildsSafeToolPhrasesWithoutResults(t *testing.T) {
 	for _, forbidden := range []string{
 		"file body must stay private",
 		"command output must stay private",
+		"user:pass", "q=secret", "#frag",
 	} {
 		if strings.Contains(jsonText, forbidden) {
 			t.Fatalf("DisplayParts leaked %q in %s", forbidden, jsonText)
@@ -252,7 +253,7 @@ func TestReplayMessagesBuildsSafeToolPhrasesWithoutResults(t *testing.T) {
 		"\"domain\":\"example.com\"",
 		"\"toolLabel\":\"读取 main.go\"",
 		"\"toolLabel\":\"读取文件 · cat /workspace/project/secret.txt\"",
-		"\"toolLabel\":\"抓取 https://user:pass@example.com/private?q=secret#frag\"",
+		"\"toolLabel\":\"抓取 https://example.com/private\"",
 	} {
 		if !strings.Contains(jsonText, required) {
 			t.Fatalf("DisplayParts missing %q in %s", required, jsonText)

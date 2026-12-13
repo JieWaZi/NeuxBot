@@ -4,6 +4,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  type ComponentProps,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -141,7 +142,13 @@ function ResolvedReferenceText({
 }
 
 /** 网站图标不读取页面元数据；失败保留随主题继承颜色的链接图标。 */
-function WebsiteLinkIcon({ url }: { url: string }) {
+export function WebsiteLinkIcon({
+  url,
+  className,
+}: {
+  url: string;
+  className?: string;
+}) {
   const [status, setStatus] = useState<"pending" | "loaded" | "failed">(
     "pending",
   );
@@ -156,7 +163,10 @@ function WebsiteLinkIcon({ url }: { url: string }) {
   return (
     <span
       aria-hidden="true"
-      className="size-icon-inline relative mr-1 inline-block align-middle"
+      className={cn(
+        "size-icon-inline relative mr-1 inline-block align-middle",
+        className,
+      )}
     >
       {status !== "loaded" && <Link2 className="size-full" />}
       {iconURL && status !== "failed" && (
@@ -194,7 +204,6 @@ export function ReferenceLink({
   title?: string;
   showCopy?: boolean;
 }) {
-  const navigation = useContext(ReferenceContext);
   if (reference.kind === "file")
     return (
       <LocalReferenceLink
@@ -207,26 +216,42 @@ export function ReferenceLink({
       </LocalReferenceLink>
     );
   return (
-    <a
+    <WebReferenceLink
       href={reference.url}
       title={title ?? reference.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      data-chat-link="web"
       className={cn(
         "text-link decoration-link/50 hover:decoration-link focus-visible:ring-ring rounded-xs font-semibold wrap-anywhere underline underline-offset-4 transition-colors outline-none focus-visible:ring-2",
         className,
       )}
-      onClick={(event) => {
-        if (event.defaultPrevented || !isPlainPrimaryActivation(event)) return;
-        event.preventDefault();
-        if (navigation.onOpenURL) navigation.onOpenURL(reference.url);
-        else void openExternalURL(reference.url);
-      }}
     >
       <WebsiteLinkIcon key={reference.url} url={reference.url} />
       {children || reference.url}
-    </a>
+    </WebReferenceLink>
+  );
+}
+
+/** 网页引用共用宿主打开行为，保留修饰点击和控件传入的事件。 */
+export function WebReferenceLink({
+  href,
+  onClick,
+  ...props
+}: ComponentProps<"a"> & { href: string }) {
+  const navigation = useContext(ReferenceContext);
+  return (
+    <a
+      {...props}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-chat-link="web"
+      onClick={(event) => {
+        onClick?.(event);
+        if (event.defaultPrevented || !isPlainPrimaryActivation(event)) return;
+        event.preventDefault();
+        if (navigation.onOpenURL) navigation.onOpenURL(href);
+        else void openExternalURL(href);
+      }}
+    />
   );
 }
 

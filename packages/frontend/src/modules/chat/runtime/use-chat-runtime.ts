@@ -1855,6 +1855,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
             approvalId: approvalRequest.approvalId,
             toolCallId: approvalRequest.toolCallId,
             title: approvalRequest.title,
+            command: approvalRequest.command,
             summary: approvalRequest.summary,
             kind: approvalRequest.kind,
             locations: approvalRequest.locations?.map((location) => ({

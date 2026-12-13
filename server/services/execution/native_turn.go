@@ -635,6 +635,12 @@ type nativeExecutionWork struct {
 	recording *chatservice.FileChangesRecording
 }
 
+// 只为普通 Chat 和公开会话的工作来源采集阶段，不影响私有生成及其他后台任务。
+func (work *nativeExecutionWork) traceExecution() bool {
+	return (!work.chat.HiddenFromWakerHistory || work.input.entryPoint == MainConversationEntryPoint || work.input.entryPoint == MainConversationSourceEntryPoint) &&
+		work.input.automaticRunID == "" && work.input.imReplyLinkID == "" && work.input.workflowCreationSessionID == "" && !work.state.profileOptimization
+}
+
 func (work *nativeExecutionWork) admission(invocationID string) chatservice.StartedTurn {
 	admission := chatservice.StartedTurn{NewChat: work.state.isNew && !work.precommitted, Chat: work.chat, Execution: work.execution}
 	if !work.precommitted {
@@ -643,8 +649,11 @@ func (work *nativeExecutionWork) admission(invocationID string) chatservice.Star
 			slices.Concat(work.selectedPlugins, work.input.messagePlugins))
 	}
 	if invocationID != "" {
-		admission.Facts = append(admission.Facts, eventlog.AppendInput{Type: constants.ChatEventTypeExecutionStarted,
-			ExecutionID: work.execution.ID, InvocationID: invocationID})
+		started := eventlog.AppendInput{Type: constants.ChatEventTypeExecutionStarted, ExecutionID: work.execution.ID, InvocationID: invocationID}
+		if work.traceExecution() {
+			started.Data = marshalData(eventlog.ExecutionStartedData{StartedAt: nowMillis()})
+		}
+		admission.Facts = append(admission.Facts, started)
 	}
 	return admission
 }
@@ -653,6 +662,7 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 	chatID, executionID := work.chat.ID, work.execution.ID
 	var live *chatservice.NativeLiveMessage
 	ports := agent.TurnPorts{
+		TraceExecution: work.traceExecution(),
 		Admit: func(ctx context.Context, admitted agent.TurnAdmission) (agent.ConversationBatch, error) {
 			work.admissionFacts = work.admission(admitted.Input.HostInvocationID)
 			return work.journal.PrepareTurnAdmission(ctx, work.admissionFacts, "turn:"+admitted.Input.HostInvocationID)

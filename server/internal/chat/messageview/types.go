@@ -53,8 +53,10 @@ type MessageFileChangeDiff struct {
 type ToolSafeSummary struct {
 	// Path 是位于锁定工作目录内的项目相对路径。
 	Path string `json:"path,omitempty"`
-	// Domain 是合法 HTTP 或 HTTPS URL 的域名。
+	// 来源域名
 	Domain string `json:"domain,omitempty"`
+	// 安全来源链接
+	Sources []string `json:"sources,omitempty"`
 	// AddedLines 是工具明确结构化提供的新增行数。
 	AddedLines *int `json:"addedLines,omitempty"`
 	// DeletedLines 是工具明确结构化提供的删除行数。

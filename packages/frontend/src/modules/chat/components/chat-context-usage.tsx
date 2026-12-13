@@ -1,6 +1,9 @@
+import { ContextWindow } from "#affectui/context-window-clean";
 import { localizedNumberFormat } from "@/shared/i18n/format";
 import { useTranslation } from "react-i18next";
 
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import type { ChatRunMetrics } from "../runtime/chat-projection";
 import { Button } from "@/shared/ui/button";
 import {
@@ -79,26 +82,74 @@ type ChatContextUsageProps = {
 
 export function ChatContextUsage({ metrics }: ChatContextUsageProps) {
   const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
   if (!metrics?.contextWindowTokens) return null;
+  if (
+    ordinary &&
+    (!Number.isFinite(metrics.contextWindowTokens) ||
+      metrics.contextWindowTokens <= 0 ||
+      metrics.contextUsedTokens == null ||
+      !Number.isFinite(metrics.contextUsedTokens) ||
+      metrics.contextUsedTokens < 0)
+  )
+    return null;
 
   const used = metrics.contextUsedTokens ?? 0;
   const window = metrics.contextWindowTokens;
   const percent = contextUsagePercent(metrics);
 
+  const trigger = (
+    <Button
+      type="button"
+      size="icon-sm"
+      variant="ghost"
+      className="text-muted-foreground"
+      aria-label={t("contextUsage.details")}
+      title={t("contextUsage.details")}
+    >
+      <ContextUsageRing percent={percent} />
+    </Button>
+  );
+  if (ordinary) {
+    return (
+      <Popover>
+        <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="center"
+          aria-label={t("contextUsage.details")}
+          className="w-92 border-0 bg-transparent p-1 shadow-none"
+        >
+          <ContextWindow
+            title={t("modelPicker.contextWindow")}
+            limit={window}
+            parts={[
+              {
+                id: "used",
+                label: t("contextUsage.used"),
+                tokens: used,
+                locked: true,
+              },
+            ]}
+            labels={{
+              limit: (amount) => t("contextUsage.limit", { amount }),
+              remaining: (amount) => t("contextUsage.remaining", { amount }),
+              over: (amount) => t("contextUsage.over", { amount }),
+              full: t("contextUsage.full"),
+              share: (percent) => t("contextUsage.share", { percent }),
+              summary: (used, limit, percent) =>
+                t("contextUsage.summary", { used, limit, percent }),
+              tokens: (amount) => t("contextUsage.tokens", { amount }),
+            }}
+          />
+        </PopoverContent>
+      </Popover>
+    );
+  }
+
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          className="text-muted-foreground"
-          aria-label={t("contextUsage.details")}
-          title={t("contextUsage.details")}
-        >
-          <ContextUsageRing percent={percent} />
-        </Button>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="center" className="w-[280px]">
         <DropdownMenuLabel>{t("contextUsage.title")}</DropdownMenuLabel>
         <div className="type-body space-y-3 px-2 pb-2">

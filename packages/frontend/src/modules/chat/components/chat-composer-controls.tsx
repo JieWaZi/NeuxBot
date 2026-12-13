@@ -5,7 +5,8 @@ import { listAiAccountsOptions } from "@/shared/api/generated/@tanstack/react-qu
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useContext } from "react";
+import { useContext, type ComponentProps } from "react";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { WorkspaceProjectWorkbench } from "./chat-workspace-host";
 
 import type {
@@ -14,7 +15,16 @@ import type {
   GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeModelOption as RuntimeModelOption,
   GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeReasoningOption as RuntimeReasoningOption,
 } from "@/shared/api/generated/types.gen";
-import type { PermissionLevel } from "@/shared/lib/runtime-permissions";
+import {
+  permissionLevelTranslationKeys,
+  permissionLevels,
+  type PermissionLevel,
+} from "@/shared/lib/runtime-permissions";
+import {
+  ComposerApproval,
+  ComposerFolder,
+} from "#affectui/chat-composer-clean";
+import { useNavigate } from "react-router-dom";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
 import { WorkspaceScopePicker } from "@/shared/ui/workspace-scope-picker";
@@ -87,7 +97,172 @@ type ChatComposerControlsProps = {
   workspaceLabel: string;
 };
 
+// 入口在 ChatThread 内提供上下文，模型目录和账号仍由原选择器读取。
+function ComposerModelPicker(props: ComponentProps<typeof ExecutionPicker>) {
+  const ordinary = useOrdinaryConversation();
+  return <ExecutionPicker {...props} clean={ordinary} />;
+}
+
 const stripControlClassName = composerContextControlClassName;
+
+const approvalMode = {
+  default: "ask",
+  auto: "auto",
+  "full-access": "full",
+} as const;
+
+function ComposerPermission({
+  selectedPermissionLevel,
+  supportedPermissions,
+  permissionNote,
+  permissionDisabled,
+  updateExecutionSelection,
+}: Pick<
+  ChatComposerControlsProps,
+  | "selectedPermissionLevel"
+  | "supportedPermissions"
+  | "permissionNote"
+  | "permissionDisabled"
+  | "updateExecutionSelection"
+>) {
+  const { t } = useTranslation("common");
+  const choice = (level: PermissionLevel) => ({
+    id: approvalMode[level],
+    label: t(permissionLevelTranslationKeys[level].label),
+    description: t(permissionLevelTranslationKeys[level].description),
+  });
+  const mode = choice(selectedPermissionLevel);
+  return (
+    <ComposerApproval
+      mode={mode}
+      label={t("permission.pickerAria", { name: mode.label })}
+      choices={permissionLevels
+        .filter((level) => supportedPermissions.has(level))
+        .map(choice)}
+      disabled={permissionDisabled}
+      note={permissionNote}
+      onApprovalChange={(id) => {
+        const level = permissionLevels.find(
+          (level) => approvalMode[level] === id,
+        );
+        if (level && supportedPermissions.has(level))
+          updateExecutionSelection({ permissionLevel: level });
+      }}
+    />
+  );
+}
+
+function ComposerWorkspace({
+  workspaceLabel,
+  workspaceDirectory,
+  workspaceReadOnly,
+  selectedDraftProject,
+  selectedWakerId,
+  projects,
+  projectScope,
+  onManageProjects,
+  onPickDirectory,
+  onSelectManaged,
+  onSelectProject,
+}: Pick<
+  ChatComposerControlsProps,
+  | "workspaceLabel"
+  | "workspaceDirectory"
+  | "workspaceReadOnly"
+  | "selectedDraftProject"
+  | "selectedWakerId"
+  | "projects"
+  | "projectScope"
+  | "onManageProjects"
+  | "onPickDirectory"
+  | "onSelectManaged"
+  | "onSelectProject"
+>) {
+  const { t } = useTranslation(["chat", "project"]);
+  const navigate = useNavigate();
+  const manage =
+    onManageProjects ??
+    (selectedWakerId
+      ? () => navigate("/wakers/" + selectedWakerId + "/projects")
+      : undefined);
+  return (
+    <ComposerFolder
+      label={t("selectWorkspace")}
+      folder={workspaceLabel || t("selectWorkspace")}
+      title={
+        workspaceReadOnly
+          ? t("workspaceLockedHint")
+          : workspaceDirectory || t("selectWorkspace")
+      }
+      disabled={workspaceReadOnly}
+      sections={
+        workspaceReadOnly
+          ? []
+          : [
+              {
+                rows: [
+                  {
+                    id: "managed",
+                    label: t("defaultWorkspace"),
+                    checked: !selectedDraftProject && !workspaceDirectory,
+                  },
+                  { id: "local", label: t("chooseLocalDirectory") },
+                ],
+              },
+              {
+                title: t(
+                  projectScope === "team"
+                    ? "availableTeamProjects"
+                    : "availableProjects",
+                ),
+                rows: [
+                  ...projects.flatMap((project) =>
+                    project.id
+                      ? [
+                          {
+                            id: "project:" + project.id,
+                            label: project.name || project.id,
+                            description: project.available
+                              ? [
+                                  t(
+                                    project.shared
+                                      ? "project:catalog.shared"
+                                      : "project:catalog.personal",
+                                  ),
+                                  project.sources?.find(
+                                    (source) => source.isDefault,
+                                  )?.path ||
+                                    t("projectDirectoryCount", {
+                                      count: project.sources?.length ?? 0,
+                                    }),
+                                ].join(" · ")
+                              : t("projectUnavailable"),
+                            checked: project.id === selectedDraftProject?.id,
+                            disabled: !project.available,
+                          },
+                        ]
+                      : [],
+                  ),
+                  ...(manage
+                    ? [{ id: "manage", label: t("manageProjects") }]
+                    : []),
+                ],
+              },
+            ]
+      }
+      onFolderChange={(id) => {
+        if (workspaceReadOnly) return;
+        if (id === "managed") onSelectManaged();
+        else if (id === "local") void onPickDirectory();
+        else if (id === "manage") void manage?.();
+        else {
+          const project = projects.find((item) => "project:" + item.id === id);
+          if (project?.id && project.available) onSelectProject(project.id);
+        }
+      }}
+    />
+  );
+}
 
 /** 普通与 Team composer 共用工作区、权限、Runtime、模型和推理控件。 */
 export function useChatComposerControls({
@@ -223,7 +398,7 @@ export function useChatComposerControls({
   const renderComposerSettings = (simplified: boolean) => (
     <>
       {simplified ? renderPermissionControl(true) : null}
-      <ExecutionPicker
+      <ComposerModelPicker
         iconOnly={simplified}
         disabled={executionControlsDisabled}
         onOpenChange={onModelPickerOpenChange}
@@ -300,14 +475,45 @@ export function useChatComposerControls({
     </>
   );
 
-  const renderContextStrip = () => (
-    <ChatComposerWorkspaceStrip
-      permissionControl={renderPermissionControl(false)}
-      workspaceControl={hideWorkspace ? undefined : workspaceControl}
-      workspaceDirectory={workspaceDirectory}
-      workspaceLabel={hideWorkspace ? undefined : workspaceLabel}
-    />
-  );
+  const renderContextStrip = (part?: "approval" | "folder") => {
+    if (part === "approval")
+      return (
+        <ComposerPermission
+          selectedPermissionLevel={selectedPermissionLevel}
+          supportedPermissions={supportedPermissions}
+          permissionNote={permissionNote}
+          permissionDisabled={permissionDisabled}
+          updateExecutionSelection={updateExecutionSelection}
+        />
+      );
+    if (part === "folder")
+      return (
+        <ComposerWorkspace
+          workspaceLabel={workspaceLabel}
+          workspaceDirectory={workspaceDirectory}
+          workspaceReadOnly={workspaceLocked || hideWorkspace}
+          selectedDraftProject={selectedDraftProject}
+          selectedWakerId={selectedWakerId}
+          projects={projects}
+          projectScope={projectScope}
+          onManageProjects={
+            onManageProjects ??
+            (projectWorkbench ? () => projectWorkbench.open() : undefined)
+          }
+          onPickDirectory={onPickDirectory}
+          onSelectManaged={onSelectManaged}
+          onSelectProject={onSelectProject}
+        />
+      );
+    return (
+      <ChatComposerWorkspaceStrip
+        permissionControl={renderPermissionControl(false)}
+        workspaceControl={hideWorkspace ? undefined : workspaceControl}
+        workspaceDirectory={workspaceDirectory}
+        workspaceLabel={hideWorkspace ? undefined : workspaceLabel}
+      />
+    );
+  };
 
   return {
     composerEffects: (

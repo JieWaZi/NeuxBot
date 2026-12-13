@@ -127,6 +127,7 @@ export function MainConversationAnswerTail({
             role: "assistant",
             content: answer.content,
             sourceChatId: answer.workChatId,
+            traceExecutionId: answer.executionId,
             sourceWakerId: work.sourceWakerId,
           }}
           partner={profiles.get(

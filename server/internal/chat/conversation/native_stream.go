@@ -504,6 +504,11 @@ func toolOutputLane(message, tool string) string {
 }
 
 func hydrateToolOutput(ctx context.Context, file *os.File, idx *streamIndex, fragment *nativeFragment) error {
+	return hydrateToolOutputPrefix(ctx, file, idx, fragment, math.MaxInt)
+}
+
+// 轨迹只需要有界前缀。完整回放仍校验全部输出字节和尾游标。
+func hydrateToolOutputPrefix(ctx context.Context, file *os.File, idx *streamIndex, fragment *nativeFragment, limit int) error {
 	ref := fragment.Output
 	if ref == nil {
 		return nil
@@ -523,7 +528,7 @@ func hydrateToolOutput(ctx context.Context, file *os.File, idx *streamIndex, fra
 	var output strings.Builder
 	next := ref.First
 	var last int64
-	for next <= ref.Last {
+	for next <= ref.Last && output.Len() < limit {
 		if err := contextError(ctx); err != nil {
 			return err
 		}
@@ -551,10 +556,14 @@ func hydrateToolOutput(ctx context.Context, file *os.File, idx *streamIndex, fra
 			}
 			output.WriteString(row.Fragment.Change.Text)
 			last = pos.Cursor
+			if output.Len() >= limit {
+				break
+			}
 		}
 		next = last + 1
 	}
-	if last != ref.Last || int64(output.Len()) != ref.Bytes {
+	truncated := output.Len() >= limit && int64(limit) < ref.Bytes
+	if !truncated && (last != ref.Last || int64(output.Len()) != ref.Bytes) {
 		return status_error.ChatLogCorrupted
 	}
 	var fields map[string]json.RawMessage

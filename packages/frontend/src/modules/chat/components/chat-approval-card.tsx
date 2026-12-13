@@ -15,7 +15,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { TFunction } from "i18next";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingApproval as PendingApproval } from "@/shared/api/generated/types.gen";
@@ -26,6 +26,13 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
+
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
+import {
+  isPermissionRequest,
+  type ApprovalResolution,
+} from "../ordinary-conversation/controls/use-approval-presentation";
+import { OrdinaryApproval } from "../ordinary-conversation/controls/approval";
 
 export type ApprovalSubmissionState = "idle" | "submitting" | "confirming";
 
@@ -61,6 +68,7 @@ export function approvalQueuePosition(
 
 type ChatApprovalCardProps = {
   approval: PendingApproval;
+  resolution?: ApprovalResolution;
   current: number;
   total: number;
   queuedApproval?: PendingApproval;
@@ -84,9 +92,10 @@ const approvalKindIcons: Record<string, LucideIcon> = {
   other: Wrench,
 };
 
-const allowCommandPrefixPattern = /^Allow Commands Starting With `(.+)`$/;
-const allowFuturePattern = /^Allow (.+) in the Future$/;
-const blockFuturePattern = /^Block (.+) in the Future$/;
+const allowCommandPrefixPattern =
+  /^allow commands starting with(?:\s*:\s*|\s+)(.+)$/is;
+const allowFuturePattern = /^Allow (.+) in the Future$/i;
+const blockFuturePattern = /^Block (.+) in the Future$/i;
 
 const approvalOptionNameKeys = {
   "allow for session": "allowSession",
@@ -146,7 +155,11 @@ function patternTarget(pattern: RegExp, value: string): string | undefined {
 export function matchApprovalOptionName(name: string): ApprovalOptionMatch {
   const trimmed = name.trim();
   const command = patternTarget(allowCommandPrefixPattern, trimmed);
-  if (command) return { type: "allowCommandPrefix", command };
+  if (command)
+    return {
+      type: "allowCommandPrefix",
+      command: command.replace(/^([`'"])(.+)\1$/s, "$2"),
+    };
   const allowedTarget = patternTarget(allowFuturePattern, trimmed);
   if (allowedTarget) return { type: "allowFuture", target: allowedTarget };
   const blockedTarget = patternTarget(blockFuturePattern, trimmed);
@@ -244,8 +257,27 @@ export function approvalResultLabel(
   return match.name || t("toolApproval.handled");
 }
 
+/** 收起动画期间状态列保持简短，完整范围由消息中的审批记录展示。 */
+export function compactApprovalResultLabel(
+  { result, optionName, optionKind }: ApprovalResolution & { result?: string },
+  t: TFunction<"chat">,
+): string {
+  if (result === "invalidated") return t("toolApproval.invalidated");
+  if (result === "cancelled") return t("toolApproval.cancelled");
+  const match = matchApprovalOptionName(optionName ?? "");
+  if (match.type === "allowCommandPrefix")
+    return t("toolApproval.allowedCommandPattern");
+  if (match.type === "named") return t(approvalResultLabelKeys[match.key]);
+  if (match.type === "allowFuture") return t("toolApproval.approved");
+  if (match.type === "blockFuture") return t("toolApproval.rejected");
+  if (optionKind === "allow_always" && match.name)
+    return t("toolApproval.approved");
+  return approvalResultLabel({ kind: optionKind }, t);
+}
+
 export function ChatApprovalCard({
   approval,
+  resolution,
   current,
   total,
   queuedApproval,
@@ -254,6 +286,7 @@ export function ChatApprovalCard({
   onResolve,
 }: ChatApprovalCardProps) {
   const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
   const options = approval.options ?? [];
   const allowOnce = options.find((option) => option.kind === "allow_once");
   const rejectOnce = options.find((option) => option.kind === "reject_once");
@@ -261,19 +294,39 @@ export function ChatApprovalCard({
     (option) => option.id !== allowOnce?.id && option.id !== rejectOnce?.id,
   );
   const pending = submissionState !== "idle";
+  const [remember, setRemember] = useState<{
+    approvalId?: string;
+    optionId: string;
+  }>();
+  if (remember && remember.approvalId !== approval.approvalId)
+    setRemember(undefined);
+  const remembered =
+    ordinary && allowOnce?.id && remember?.approvalId === approval.approvalId
+      ? extras.find(
+          (option) =>
+            option.kind === "allow_always" && option.id === remember?.optionId,
+        )
+      : undefined;
+  const grantId = remembered?.id ?? allowOnce?.id;
   const ApprovalIcon = approvalKindIcons[approval.kind ?? ""] ?? Wrench;
   const resolve = useCallback(
     (optionId?: string) => {
-      if (pending || !approval.approvalId || !optionId) return;
+      if (pending || resolution || !approval.approvalId || !optionId) return;
       onResolve(approval.approvalId, optionId);
     },
-    [approval.approvalId, onResolve, pending],
+    [approval.approvalId, onResolve, pending, resolution],
   );
 
   useEffect(() => {
-    if (!hotkeys) return;
+    if (!hotkeys || resolution) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (pending || !approvalHotkeysAllowed(event)) return;
+      if (
+        pending ||
+        event.repeat ||
+        event.isComposing ||
+        !approvalHotkeysAllowed(event)
+      )
+        return;
       const target = event.target;
       if (
         event.key === "Enter" &&
@@ -286,14 +339,130 @@ export function ChatApprovalCard({
         event.preventDefault();
         resolve(rejectOnce.id);
       }
-      if (event.key === "Enter" && allowOnce?.id) {
+      if (
+        event.key === "Enter" &&
+        grantId &&
+        (!ordinary || event.metaKey || event.ctrlKey)
+      ) {
         event.preventDefault();
-        resolve(allowOnce.id);
+        resolve(grantId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [allowOnce?.id, hotkeys, pending, rejectOnce?.id, resolve]);
+  }, [
+    grantId,
+    hotkeys,
+    ordinary,
+    pending,
+    rejectOnce?.id,
+    resolve,
+    resolution,
+  ]);
+
+  if (ordinary) {
+    const kind = approval.kind;
+    // 原生工具可能只在标题提供命令，放入可换行的正文，避免被单行标题截断。
+    const command =
+      approval.command ||
+      (kind === "command" || kind === "execute" ? approval.title : undefined);
+    const title =
+      approval.title && approval.title !== command
+        ? approval.title
+        : command
+          ? t("approval.kind.execute")
+          : t("approval.fallbackTitle");
+    const resultLabel = resolution && compactApprovalResultLabel(resolution, t);
+    const position =
+      submissionState === "submitting"
+        ? t("approval.submitting")
+        : submissionState === "confirming"
+          ? t("approval.confirming")
+          : total > 1
+            ? t("approval.position", { current, total })
+            : t("waitingApproval");
+    return (
+      <section
+        data-chat-approval-card
+        className="w-full max-w-xl min-w-0"
+        aria-label={resultLabel ?? t("approval.aria")}
+        aria-busy={pending}
+      >
+        <OrdinaryApproval
+          key={approval.approvalId}
+          permission={isPermissionRequest(approval)}
+          resultLabel={resultLabel}
+          status={
+            resolution
+              ? resolution.optionKind?.startsWith("reject")
+                ? "denied"
+                : "approved"
+              : "pending"
+          }
+          rememberedId={remembered?.id}
+          onRemember={(optionId) =>
+            setRemember(
+              optionId
+                ? { approvalId: approval.approvalId, optionId }
+                : undefined,
+            )
+          }
+          icon={<ApprovalIcon aria-hidden />}
+          title={title}
+          position={position}
+          kind={
+            kind && kind !== "permission"
+              ? t(`approval.kind.${kind}`, { defaultValue: kind })
+              : undefined
+          }
+          description={
+            approval.summary !== title && approval.summary !== command
+              ? approval.summary
+              : undefined
+          }
+          command={command}
+          locations={
+            approval.locations?.flatMap(({ path, line }) =>
+              path ? [line === undefined ? path : `${path}:${line}`] : [],
+            ) ?? []
+          }
+          options={options.flatMap((option) => {
+            if (!option.id) return [];
+            const match = matchApprovalOptionName(option.name ?? "");
+            const label =
+              option === allowOnce
+                ? t("approval.allowOnce")
+                : option === rejectOnce
+                  ? t("approval.reject")
+                  : approvalOptionLabel(option, t) ||
+                    (option.kind === "allow_always"
+                      ? t("approval.option.allowAlways")
+                      : option.kind === "reject_always"
+                        ? t("approval.option.rejectAlways")
+                        : option.kind || option.id);
+            const shortLabel =
+              match.type === "allowCommandPrefix"
+                ? t("approval.option.commandPrefix")
+                : undefined;
+            return [{ id: option.id, label, kind: option.kind, shortLabel }];
+          })}
+          busy={pending || !approval.approvalId}
+          hotkeys={hotkeys}
+          onChoose={resolve}
+        />
+        {queuedApproval && (
+          <p
+            role="status"
+            className="type-caption text-muted-foreground px-4 pb-3 wrap-anywhere"
+          >
+            {t("approval.waitingForTurn", {
+              title: queuedApproval.title || t("approval.fallbackTitle"),
+            })}
+          </p>
+        )}
+      </section>
+    );
+  }
 
   return (
     <section

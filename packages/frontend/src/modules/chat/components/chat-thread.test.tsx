@@ -1300,16 +1300,14 @@ describe("execution file changes", () => {
     );
 
     expect(
-      screen.getByRole("button", { name: "与 项目经理 互动" }),
-    ).toBeVisible();
+      screen.queryByRole("button", { name: "与 项目经理 互动" }),
+    ).toBeNull();
     expect(screen.getByText("项目经理")).toBeVisible();
     expect(screen.queryByText("负责人")).not.toBeInTheDocument();
   });
   it.each(["completed", "failed"] as const)(
-    "最新 %s 团队回复悬停也能切换表情，移开恢复原状态",
+    "团队普通会话的 %s 回复只显示作者名和正文，不显示伙伴头像",
     (status) => {
-      const random = vi.spyOn(Math, "random").mockReturnValue(0.6);
-      onTestFinished(() => random.mockRestore());
       const view = new ChatMessageProjection().update([
         {
           id: "latest-team-reply",
@@ -1329,20 +1327,14 @@ describe("execution file changes", () => {
           messageAuthors={{}}
         />,
       );
-      const button = screen.getByRole("button", { name: "与 团队负责人 互动" });
-      const avatar = button.querySelector("svg[data-companion-avatar]");
-      const resting = avatar?.getAttribute("data-expression");
-      fireEvent.pointerEnter(button);
-      expect(avatar?.getAttribute("data-expression")).not.toBe(resting);
-      expect(avatar).toHaveAttribute("data-activity", status);
-      fireEvent.pointerLeave(button);
-      expect(avatar).toHaveAttribute("data-expression", resting);
-      expect(avatar).toHaveAttribute("data-activity", status);
+      expect(screen.getByText("团队负责人")).toBeVisible();
+      const row = screen.getByText("团队结果").closest("[data-message-id]");
+      expect(
+        row?.querySelector("[data-companion-avatar], [data-chat-message-card]"),
+      ).toBeNull();
     },
   );
-  it("团队历史回复保留头像与名称，不随最新回复切换而消失", () => {
-    const random = vi.spyOn(Math, "random").mockReturnValue(0.6);
-    onTestFinished(() => random.mockRestore());
+  it("团队历史回复保留名称，无头像占位", () => {
     const view = new ChatMessageProjection().update([
       {
         id: "older-team-reply",
@@ -1360,24 +1352,13 @@ describe("execution file changes", () => {
       />,
     );
     expect(screen.getByText("团队负责人")).toBeVisible();
-    expect(
-      container.querySelector("svg[data-companion-avatar]"),
-    ).toBeInTheDocument();
+    expect(container.querySelector("[data-companion-avatar]")).toBeNull();
     expect(screen.getByText("较早的团队回复")).toBeVisible();
-    const avatarButton = screen.getByRole("button", {
-      name: "与 团队负责人 互动",
-    });
-    const avatar = avatarButton.querySelector("svg[data-companion-avatar]");
-    const resting = avatar?.getAttribute("data-expression");
-    fireEvent.pointerEnter(avatarButton);
-    expect(avatar?.getAttribute("data-expression")).not.toBe(resting);
-    fireEvent.pointerLeave(avatarButton);
-    expect(avatar).toHaveAttribute("data-expression", resting);
   });
 });
 
 describe("assistant message shell", () => {
-  it("续接回复只在最后一段显示头像，历史段不保留静态头像", () => {
+  it("普通会话的续接回复和历史段均不显示头像", () => {
     const messages: BotChatMessage[] = [
       { id: "previous-segment", role: "assistant", status: "canceled" },
       { id: "latest-segment", role: "assistant", status: "completed" },
@@ -1400,19 +1381,8 @@ describe("assistant message shell", () => {
         ))}
       </TooltipProvider>,
     );
-    expect(
-      container.querySelectorAll("svg[data-companion-avatar]"),
-    ).toHaveLength(1);
-    expect(
-      container.querySelector(
-        '[data-message-id="previous-segment"] svg[data-companion-avatar]',
-      ),
-    ).toBeNull();
-    expect(
-      container.querySelector(
-        '[data-message-id="latest-segment"] svg[data-companion-avatar]',
-      ),
-    ).not.toBeNull();
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(2);
+    expect(container.querySelector("[data-companion-avatar]")).toBeNull();
   });
   it("完成后用一个入口收起交错的中间文字与工具，保留最后的正文", () => {
     const message: BotChatMessage = {
@@ -1482,7 +1452,7 @@ describe("assistant message shell", () => {
     expect(screen.queryByText("插件已就绪")).toBeNull();
     expect(screen.getByText("可以直接使用")).toBeVisible();
   });
-  it("首发立即显示建立会话文案，接纳后原位收起文字并保留头像和三点", () => {
+  it("普通会话首发立即显示建立会话文案，接纳后原位显示等待状态", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-06T03:00:00Z"));
     const pending: BotChatMessage & { preparingSession: boolean } = {
@@ -1499,9 +1469,7 @@ describe("assistant message shell", () => {
     const view = render(
       <PureAssistantMessage view={preparing} latest name="nova" />,
     );
-    const avatar = view.container.querySelector("[data-companion-avatar]");
-    expect(avatar).toHaveAttribute("data-animation", "working");
-    expect(avatar?.querySelector("[data-body]")).toBeInTheDocument();
+    expect(view.container.querySelector("[data-companion-avatar]")).toBeNull();
     const establishing = screen.getByText("正在建立会话");
     expect(establishing).toBeVisible();
     expect(establishing).toHaveAttribute("data-running-shimmer", "true");
@@ -1509,10 +1477,6 @@ describe("assistant message shell", () => {
       vi.advanceTimersByTime(5_000);
     });
     expect(screen.getByRole("status")).toHaveTextContent("正在建立会话");
-    const dots = avatar?.querySelectorAll(
-      '[data-native-attention="working"] > circle',
-    );
-    expect(dots).toHaveLength(3);
     expect(
       view.container.querySelector("[data-chat-message-card]"),
     ).not.toBeInTheDocument();
@@ -1531,23 +1495,19 @@ describe("assistant message shell", () => {
       "closed",
     );
     expect(screen.getByRole("status")).toHaveTextContent("正在等待回复");
-    expect(view.container.querySelector("[data-companion-avatar]")).toBe(
-      avatar,
-    );
-    const acceptedDots = avatar?.querySelectorAll(
-      '[data-native-attention="working"] > circle',
-    );
-    dots?.forEach((dot, index) => expect(acceptedDots?.[index]).toBe(dot));
+    expect(view.container.querySelector("[data-companion-avatar]")).toBeNull();
     act(() => {
       vi.advanceTimersByTime(140);
     });
     expect(screen.queryByText("正在建立会话")).not.toBeInTheDocument();
-    expect(view.container.querySelector("[data-running-shimmer]")).toBeNull();
-    expect(avatar).toHaveAttribute("data-animation", "working");
+    expect(screen.getByText("正在等待回复")).toHaveAttribute(
+      "data-running-shimmer",
+      "true",
+    );
     view.unmount();
     expect(vi.getTimerCount()).toBe(0);
   });
-  it("续发等待使用头像和三点，出现正文后三点收起", () => {
+  it("续发等待使用状态文字，出现正文后提示收起", () => {
     const projection = new ChatMessageProjection();
     const pending = projection.update([
       {
@@ -1562,9 +1522,9 @@ describe("assistant message shell", () => {
       <PureAssistantMessage view={pending} latest name="nova" />,
     );
     expect(screen.queryByText("正在建立会话")).not.toBeInTheDocument();
-    expect(container.querySelector("[data-companion-avatar]")).toHaveAttribute(
-      "data-animation",
-      "working",
+    expect(container.querySelector("[data-companion-avatar]")).toBeNull();
+    expect(screen.getByText("正在等待回复").parentElement).not.toHaveClass(
+      "sr-only",
     );
 
     const responding = projection.update([
@@ -1582,7 +1542,7 @@ describe("assistant message shell", () => {
       container.querySelector('[data-native-attention="working"]'),
     ).not.toBeInTheDocument();
   });
-  it("最新助手消息变成历史消息后移除头像，名称不重复展示且时间位于底部", () => {
+  it("最新助手消息变成历史消息前后都没有头像，名称不重复展示且时间位于底部", () => {
     messageState.current = {
       role: "assistant",
       id: "assistant-avatar-state",
@@ -1593,9 +1553,7 @@ describe("assistant message shell", () => {
       content: [toolPart("file_read", "running")],
     };
     const view = render(<AssistantMessage name="测试伙伴" />);
-    expect(
-      view.container.querySelector("[data-companion-avatar]"),
-    ).toHaveAttribute("data-animation", "idle");
+    expect(view.container.querySelector("[data-companion-avatar]")).toBeNull();
     expect(
       view.container.querySelector('[data-native-attention="working"]'),
     ).not.toBeInTheDocument();
@@ -1635,7 +1593,7 @@ describe("assistant message shell", () => {
     expect(container.querySelector("svg[data-companion-avatar]")).toBeNull();
     expect(container.querySelector("img")).toBeNull();
   });
-  it("尚无输出时保留伙伴头像，隐藏空卡片与底部占位", () => {
+  it("尚无输出时显示等待文字，隐藏头像、空卡片与底部占位", () => {
     messageState.current = {
       role: "assistant",
       createdAt: new Date("2026-09-05T01:58:48.000Z"),
@@ -1650,7 +1608,7 @@ describe("assistant message shell", () => {
     expect(screen.queryByText("测试伙伴")).not.toBeInTheDocument();
     expect(container.querySelector("time")).toBeNull();
     expect(container.querySelector("footer")).toBeNull();
-    expect(container.querySelector("[data-activity]")).not.toBeNull();
+    expect(container.querySelector("[data-companion-avatar]")).toBeNull();
     expect(screen.queryByText("飞速运转")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("正在等待回复");
     expect(container.querySelector("[data-chat-message-card]")).toBeNull();
@@ -1888,12 +1846,14 @@ describe("团队成员消息折叠", () => {
       expect(row?.querySelector("time")?.closest("footer")).not.toBeNull();
       expect(row?.querySelectorAll("footer")).toHaveLength(1);
     }
-    expect(
-      reportRow?.querySelector("[data-chat-message-card]")?.className,
-    ).toBe(ordinaryRow?.querySelector("[data-chat-message-card]")?.className);
+    for (const row of [reportRow, ordinaryRow]) {
+      expect(
+        row?.querySelector("[data-chat-message-card], [data-companion-avatar]"),
+      ).toBeNull();
+    }
   });
 
-  it("默认只显示负责人结果，按伙伴独立展开并复用普通消息卡片", () => {
+  it("默认只显示负责人结果，按伙伴独立展开并沿用无框布局", () => {
     const views = projection.update([
       report("report-a", "A 的消息"),
       report("report-b", "B 的消息"),
@@ -1914,11 +1874,11 @@ describe("团队成员消息折叠", () => {
     expect(screen.getByText("A 的消息")).toBeVisible();
     expect(screen.getByText("A 的补充")).toBeVisible();
     expect(screen.queryByText("B 的消息")).not.toBeInTheDocument();
-    const card = screen
+    const body = screen
       .getByText("A 的消息")
-      .closest("[data-chat-message-card]");
-    expect(card).toHaveClass("bg-message-card-background");
-    expect(card).not.toHaveClass("border-l-2");
+      .closest("[data-chat-message-bubble]");
+    expect(body).not.toHaveClass("bg-message-card-background");
+    expect(body).not.toHaveClass("border-l-2");
     fireEvent.click(screen.getByRole("button", { name: "展开 B 的消息" }));
     expect(screen.getByText("A 的消息")).toBeVisible();
     expect(screen.getByText("B 的消息")).toBeVisible();

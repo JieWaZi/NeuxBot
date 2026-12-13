@@ -110,6 +110,31 @@ func (c *MainConversationController) OwnedWorkSources(ctx context.Context, conve
 	return sources, nil
 }
 
+// TraceWorkSources 批量核对委派的隐藏来源、会话与原执行者的当前资格。调用方仍需核对工单与发起团队成员。
+func (c *MainConversationController) TraceWorkSources(ctx context.Context, chatIDs []string) (map[string]models.MainConversationWork, error) {
+	db := controllerDB(ctx, c.db)
+	sources, err := readRelatedRows[models.MainConversationWork](db, "work_chat_id", "work_chat_id,conversation_id,waker_id", chatIDs)
+	if err != nil || len(sources) == 0 {
+		return nil, err
+	}
+	targets, err := mainWorkRequestTargets(db, sources)
+	if err != nil {
+		return nil, err
+	}
+	chats, err := readRelatedRows[models.Chat](db.Where("hidden_from_waker_history = ?", true), "id", "id,waker_id", chatIDs)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]models.MainConversationWork)
+	for _, chat := range chats {
+		target := targets[chat.ID]
+		if target.Title != nil && target.Owner.RemovedAt == 0 && target.Work.WakerID == chat.WakerID {
+			allowed[chat.ID] = target.Work
+		}
+	}
+	return allowed, nil
+}
+
 // RecentQuestionSources 限定为当前公开会话内在窗口起点之后有日志更新的工作来源。
 func (c *MainConversationController) RecentQuestionSources(ctx context.Context, conversationID string, since int64) ([]models.MainConversationWork, error) {
 	db := controllerDB(ctx, c.db)
@@ -161,7 +186,7 @@ func mainWorkRequestTargets(db *gorm.DB, sources []models.MainConversationWork) 
 	for _, source := range sources {
 		conversationIDs = append(conversationIDs, source.ConversationID)
 	}
-	owners, err := readRelatedRows[models.MainConversation](db, "id", "id,subject_type,subject_id,scope_id,title", conversationIDs)
+	owners, err := readRelatedRows[models.MainConversation](db, "id", "id,subject_type,subject_id,scope_id,title,removed_at", conversationIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -2383,6 +2383,7 @@ function ChatView({
         />
       ) : (
         <ChatWorkspaceSurface
+          ordinaryConversation
           chatOwner={
             teamId
               ? { kind: "team", id: teamId }

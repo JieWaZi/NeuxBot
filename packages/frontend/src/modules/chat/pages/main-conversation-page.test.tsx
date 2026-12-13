@@ -262,7 +262,7 @@ function show(
   const router = createMemoryRouter(
     [
       {
-        path: "/chat/main/:subjectType/:subjectId",
+        path: "/chat/main/:subjectType/:subjectId/:conversationId?",
         element: <MainConversationPage />,
       },
       { path: "/wakers/new", element: <WakerCreatePage /> },
@@ -1107,7 +1107,18 @@ describe("公开主会话", () => {
     });
     const user = userEvent.setup();
     await user.type(field, "成都{enter}");
-    expect(await within(card).findByText("已回答")).toBeVisible();
+    const reply = await within(card).findByText("成都");
+    expect(reply.closest("[data-chat-message-bubble]")).toHaveClass(
+      "bg-user-message-background",
+    );
+    const caption = within(card).getByText("已回答：城市");
+    expect(caption).toHaveAttribute("title", question.message);
+    expect(caption.closest("[data-chat-message-bubble]")).toBeNull();
+    expect(reply.closest("[data-chat-message-bubble]")).toHaveTextContent(
+      /^成都$/,
+    );
+    expect(within(card).queryByText(question.message)).toBeNull();
+    expect(within(card).queryByText("A")).toBeNull();
     expect(calls.answer).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         path: expect.objectContaining({
@@ -3040,6 +3051,8 @@ it("在主会话直接发送首条消息，完成建档后读到原问题的答�
     body: { content: { role: "复核日志" }, declined: false },
   });
   expect(await screen.findByText("伙伴设置成功")).toBeVisible();
+  expect(screen.queryByText("复核日志")).toBeNull();
+  expect(screen.getByText("已回答")).toBeVisible();
   expect(
     screen.getByText("已回答").closest("[data-chat-elicitation-card]"),
   ).toHaveClass("rounded-ss-xs");
@@ -3076,6 +3089,59 @@ it("重新打开主会话时按发送时间展示尚未入历史的建档消息�
   expect(timelineRow("正在设置伙伴").compareDocumentPosition(waiting)).toBe(
     Node.DOCUMENT_POSITION_FOLLOWING,
   );
+});
+
+it("主会话历史将多题答复合并成一个用户气泡，隐藏保密答案", async () => {
+  const input = turnInput("整理空间", 2, "cleanup-work");
+  const question = {
+    elicitationId: "cleanup",
+    message: "哪些文件需要整理？",
+    mode: "form",
+    requestedSchema: {
+      properties: {
+        scope: { type: "string", title: "清理范围", description: "请输入目录" },
+        files: {
+          type: "array",
+          title: "文件类型",
+          items: {
+            anyOf: [
+              { const: "log", title: "日志" },
+              { const: "tmp", title: "缓存" },
+            ],
+          },
+        },
+        secret: {
+          type: "string",
+          title: "凭据",
+          _meta: { codex: { isSecret: true } },
+        },
+      },
+    },
+    result: "accepted",
+    answers: {
+      scope: "一些临时文件",
+      files: ["log", "tmp"],
+      secret: "hidden-value",
+    },
+  };
+  calls.timeline.mockReturnValue({
+    messages: [{ ...input, questions: [question] }],
+  });
+  show();
+  const answer = await screen.findByText("一些临时文件");
+  const bubble = answer.closest("[data-chat-message-bubble]");
+  expect(bubble).toHaveClass("bg-user-message-background");
+  expect(bubble).toContainElement(screen.getByText("日志、缓存"));
+  expect(bubble).toHaveTextContent("清理范围");
+  expect(bubble).toHaveTextContent("文件类型");
+  expect(screen.queryByText("hidden-value")).toBeNull();
+  expect(screen.getByText("已回答 2 个问题")).toHaveAttribute(
+    "title",
+    question.message,
+  );
+  expect(screen.queryByText(question.message)).toBeNull();
+  expect(screen.queryByText("请输入目录")).toBeNull();
+  expect(calls.answer).not.toHaveBeenCalled();
 });
 
 it("公开交办的已失效提问在重新加载后仍显示原问题与状态", async () => {
@@ -5823,4 +5889,31 @@ it("Core 粘贴上传超时后主会话可发送原文字，忽略迟到附件",
     timeout.mockRestore();
     fetch.mockRestore();
   }
+});
+
+it("独立团队页签启用普通会话，返回固定主会话后保留旧界面", async () => {
+  calls.timeline.mockReturnValue({
+    messages: [{ ...turnReply("独立成员答复", 1), traceExecutionId: "task" }],
+  });
+  const { router, container } = show(undefined, "/" + "a".repeat(32), "team");
+  const answer = await screen.findByText("独立成员答复");
+  expect(answer.closest("[data-ordinary-conversation] .ui-ansc")).toBeTruthy();
+  expect(answer.closest("[data-main-conversation]")).toBeNull();
+  expect(screen.getByRole("button", { name: "查看执行轨迹" })).toBeVisible();
+  expect(container.querySelector(".ui-ccc")).toHaveAttribute(
+    "data-tray",
+    "off",
+  );
+  expect(container.querySelector(".ui-ccc__foot")).toBeNull();
+  await act(async () => {
+    await router.navigate("/chat/main/team/w");
+  });
+  expect(
+    (await screen.findByText("独立成员答复")).closest(
+      "[data-main-conversation] [data-chat-message-card]",
+    ),
+  ).toHaveClass("bg-message-card-background");
+  expect(
+    container.querySelector("[data-ordinary-conversation], .ui-ccc"),
+  ).toBeNull();
 });

@@ -14,6 +14,10 @@ describe("语义主题", () => {
         indexStyles.match(/\.file-reference:hover\s*\{([^}]+)\}/)?.[1] ?? "";
       const hoverBackground =
         /background-color:\s*([^;]+);/.exec(hoverRule)?.[1] ?? "";
+      const bubbleColor =
+        indexStyles.match(
+          /:root\[data-theme="dark"\]\s+\[data-main-conversation\]\s+\[data-chat-message-bubble\]\s+\.file-reference\s*\{\s*--file-reference-color:([^;]+);/,
+        )?.[1] ?? "";
       for (const tone of [
         "neutral",
         "blue",
@@ -43,9 +47,20 @@ describe("语义主题", () => {
             ["--surface-scene", "--surface-panel", "--surface-tertiary"],
           ],
           ["user", userColor, ["--user-message-background"]],
+          [
+            "main",
+            bubbleColor,
+            [
+              "--main-conversation-message-background",
+              ...(theme === "dark"
+                ? ["--main-conversation-user-background"]
+                : []),
+            ],
+          ],
         ] as const) {
           const referenceTokens = {
             ...tokens,
+            "--file-reference-default-color": color,
             "--file-reference-color": contentColor,
             "--file-reference-hover": hoverBackground,
           };
@@ -102,6 +117,62 @@ describe("语义主题", () => {
       }
     },
   );
+
+  it("浅色窗口、工作台和资源库共用中性灰外框与暖白内容底色", () => {
+    const tokens = themeTokens("light");
+    const frame = { r: 237, g: 236, b: 237, a: 1 };
+    const sheet = { r: 252, g: 251, b: 249, a: 1 };
+    expect(
+      resolveColor("--main-conversation-message-background", tokens),
+    ).toEqual({ r: 237, g: 235, b: 233, a: 1 });
+    expect(resolveColor("--user-message-background", tokens)).toEqual({
+      r: 0,
+      g: 0,
+      b: 0,
+      a: 1,
+    });
+    expect(resolveColor("--user-message-content", tokens)).toEqual({
+      r: 255,
+      g: 255,
+      b: 255,
+      a: 1,
+    });
+    expect(indexStyles).toMatch(
+      /:root\[data-theme="dark"\]\s+\[data-main-conversation\]\s+\[data-chat-message-bubble\]\.bg-user-message-background\s*\{/,
+    );
+    for (const surface of ["--shell-surface-frame", "--surface-chrome"]) {
+      expect(resolveColor(surface, tokens), surface).toEqual(frame);
+    }
+    for (const surface of [
+      "--shell-surface-canvas",
+      "--surface-canvas",
+      "--surface-scene",
+      "--surface-workbench",
+      "--resource-canvas",
+      "--message-card-background",
+    ]) {
+      expect(resolveColor(surface, tokens), surface).toEqual(sheet);
+    }
+    for (const [text, resource] of [
+      ["--content-primary", "--resource-content"],
+      ["--content-secondary", "--resource-secondary"],
+      ["--content-muted", "--resource-muted"],
+    ] as const) {
+      expect(resolveColor(resource, tokens)).toEqual(
+        resolveColor(text, tokens),
+      );
+      for (const surface of [
+        "--shell-surface-frame",
+        "--shell-surface-canvas",
+        "--surface-raised",
+      ]) {
+        expect(
+          contrast(text, surface, tokens),
+          text + " / " + surface,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 
   it("使用 NeuxBot 主题绿统一亮暗主题与控件交互强调色", () => {
     expect(themeStyles).toContain(
@@ -161,6 +232,13 @@ describe("语义主题", () => {
         ["--content-muted", "--surface-scene"],
         ["--content-caption", "--surface-scene"],
         ["--field-placeholder", "--field-background"],
+        ["--user-message-content", "--user-message-background"],
+        ["--content-primary", "--main-conversation-message-background"],
+        ...(theme === "dark"
+          ? ([
+              ["--content-primary", "--main-conversation-user-background"],
+            ] as const)
+          : []),
         ["--link-default", "--surface-scene"],
         ["--destructive", "--surface-scene"],
         ["--success", "--surface-scene"],
@@ -179,6 +257,8 @@ describe("语义主题", () => {
       expect(
         contrast("--focus-ring", "--field-background", tokens),
       ).toBeGreaterThanOrEqual(3);
+      // 基础主题不写入 affectUI 专用变量，窗口只映射中性色。
+      expect(themeStyles).not.toMatch(/--aui-[a-z-]+\s*:/);
     },
   );
 });

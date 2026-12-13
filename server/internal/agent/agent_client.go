@@ -288,6 +288,8 @@ type AgentClientCallbacks struct {
 
 // AgentEvent carries scoped execution evidence consumed by the Turn.
 type AgentEvent struct {
+	// observedAt captures arrival before the optional durable observation queue.
+	observedAt int64
 	// Kind distinguishes text, reasoning, tools, settings and usage.
 	Kind string
 	// MessageID identifies a native message segment when supplied.
@@ -324,6 +326,8 @@ type AgentTool struct {
 	ID string `json:"id"`
 	// Kind identifies the tool category when supplied.
 	Kind *string `json:"kind,omitempty"`
+	// WebSearch distinguishes a provider-confirmed web lookup from a local search.
+	WebSearch bool `json:"webSearch,omitempty"`
 	// Title is the native tool label when supplied.
 	Title *string `json:"title,omitempty"`
 	// Status is the reported status when supplied.
@@ -1695,6 +1699,11 @@ func nativeHostCallbacks(callbacks AgentClientCallbacks, isCodex bool) native.Ho
 			event, ok := agentEvent(update)
 			if !ok {
 				return nil
+			}
+			// Codex reports local searches as command executions. Only a web
+			// search has the ACP search kind, with its query in the initial title.
+			if isCodex && event.Tool != nil && event.Tool.Kind != nil && acp.ToolKind(*event.Tool.Kind) == acp.ToolKindSearch {
+				event.Tool.WebSearch = true
 			}
 			return callbacks.Observe(ctx, agentScope(scope), event)
 		}

@@ -15,6 +15,8 @@ import {
   useMainConversationInteractions,
   type MainConversationRequestSnapshot,
 } from "../model/use-main-conversation-interactions";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
+import { SourceName } from "../ordinary-conversation/controls/source-name";
 import { ChatReplyMessage } from "./chat-thread";
 import { ChatTimelineInteractions } from "./chat-timeline-interactions";
 import {
@@ -42,6 +44,7 @@ export function MainConversationRequests({
   settledQuestions?: PublicMessage["questions"];
 }) {
   const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
   const { sourceWakerId, workChatId = "" } = work;
   const actor =
     sourceWakerId || (subject.subjectType === "waker" ? subject.subjectId : "");
@@ -55,7 +58,18 @@ export function MainConversationRequests({
     <ChatReplyMessage
       message={{ role: "assistant" }}
       continued={continued}
+      variant={ordinary ? "answer" : undefined}
+      name={
+        ordinary && !continued ? (
+          <SourceName
+            name={name}
+            workChatId={workChatId}
+            openSource={openSource}
+          />
+        ) : undefined
+      }
       identity={
+        !ordinary &&
         !continued && (
           <MainConversationAvatar
             key={actor}

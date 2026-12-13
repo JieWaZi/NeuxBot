@@ -48,6 +48,7 @@ import { TooltipProvider } from "@/shared/ui/tooltip";
 import themeStyles from "@/shared/styles/index.css?raw";
 import { compile } from "tailwindcss";
 import { contrast, resolveColor, themeTokens } from "@/test/theme-colors";
+import { OrdinaryConversationContext } from "../ordinary-conversation/context";
 import { ChatComposerInput } from "../components/chat-composer-input";
 import { workspaceFileDragType } from "../model/workspace-file-drag";
 import { ChatThread } from "../components/chat-thread";
@@ -97,6 +98,7 @@ const nativeDrop = vi.hoisted(() => ({
 const attachmentStaging = vi.hoisted(() =>
   vi.fn(async (file: File) => `/tmp/bot-paste/${file.name}`),
 );
+const chooseLocalFiles = vi.hoisted(() => vi.fn(async () => [] as string[]));
 const scopedSearch = vi.hoisted(() =>
   vi.fn(async () => [] as { path: string; relativePath: string }[]),
 );
@@ -117,6 +119,7 @@ vi.mock("@/shared/platform", async (importOriginal) => ({
   hasPlatformService: (name: string) =>
     name === "workspace" && workspaceCapability.available,
   stageAttachment: attachmentStaging,
+  selectFiles: chooseLocalFiles,
   searchWorkspaceResourceFiles: scopedSearch,
   resolveWorkspaceResourceReference: scopedResolve,
   subscribeFileDrop: (handler: (event: FileDropEvent) => void) => {
@@ -511,6 +514,116 @@ function WorkflowComposerHarness({
   );
 }
 
+it("普通输入区通过加号打开真实引用菜单，保持草稿并按文档接纳团队成员、技能和工作流", async () => {
+  const user = userEvent.setup();
+  const member = vi.fn(),
+    skill = vi.fn(),
+    workflow = vi.fn();
+  const search = vi
+    .fn()
+    .mockResolvedValue([{ id: "review", name: "Review flow" }]);
+  render(
+    <MemoryRouter>
+      <ChatQueueProvider>
+        <OrdinaryConversationContext value={{ chatId: "chat-layout" }}>
+          <ChatThreadLayoutHarness
+            renderComposerContextStrip={() => null}
+            composerResources={{
+              composerMembers: [{ id: "member", name: "小云", isLead: true }],
+              composerSkills: [
+                { id: "skill", name: "Review skill", description: "" },
+              ],
+              composerConnectors: [
+                { id: "storage", name: "Remote storage", description: "" },
+              ],
+              composerWorkflowPicker: { search, onSelectionChange: workflow },
+              onMemberMentionChange: member,
+              onSkillSelectionChange: skill,
+            }}
+          />
+        </OrdinaryConversationContext>
+      </ChatQueueProvider>
+    </MemoryRouter>,
+  );
+  const input = await screen.findByRole("textbox", { name: "输入消息" });
+  const add = screen.getByRole("button", { name: "添加附件" });
+  await user.type(input, "保留草稿");
+  add.focus();
+  await user.keyboard("{ArrowDown}");
+  const actions = await screen.findByRole("menu", { name: "添加附件" });
+  expect(actions).toHaveFocus();
+  expect(
+    within(actions).getByRole("menuitem", { name: "选择文件" }),
+  ).toBeVisible();
+  expect(within(actions).queryByText("引用文件")).toBeNull();
+  await user.keyboard("{ArrowDown}{Enter}");
+  await user.click(await screen.findByRole("option", { name: /小云/ }));
+  expect(member).toHaveBeenCalledWith("member");
+  await user.click(add);
+  await user.click(screen.getByRole("menuitem", { name: /技能/ }));
+  await user.click(await screen.findByRole("option", { name: "Review skill" }));
+  expect(skill).toHaveBeenCalledWith(["skill"]);
+  expect(search).not.toHaveBeenCalled();
+  await user.click(add);
+  await user.click(
+    screen.getByRole("menuitem", { name: /MCP 连接器.*工作流/ }),
+  );
+  expect(
+    await screen.findByRole("option", { name: "Remote storage" }),
+  ).toBeVisible();
+  await user.click(await screen.findByRole("option", { name: "Review flow" }));
+  expect(workflow).toHaveBeenCalledWith(
+    { id: "review", name: "Review flow" },
+    false,
+  );
+  expect(input).toHaveTextContent("保留草稿");
+  expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(input);
+});
+
+it("普通输入区的加号读取真实文件候选并保留附件，不显示缺少候选的入口", async () => {
+  const user = userEvent.setup();
+  chooseLocalFiles.mockResolvedValueOnce(["/tmp/bot/readme.md"]);
+  scopedSearch.mockResolvedValueOnce([
+    { path: "/tmp/project/AGENTS.md", relativePath: "projects/bot/AGENTS.md" },
+  ]);
+  workspaceCapability.available = true;
+  try {
+    render(
+      <MemoryRouter>
+        <ChatQueueProvider>
+          <OrdinaryConversationContext value={{ chatId: "chat-layout" }}>
+            <ChatThreadLayoutHarness
+              renderComposerContextStrip={() => null}
+              composerResources={{
+                composerFileRoots: ["/tmp/bot"],
+                fileScopeChatId: "chat-layout",
+              }}
+            />
+          </OrdinaryConversationContext>
+        </ChatQueueProvider>
+      </MemoryRouter>,
+    );
+    const add = await screen.findByRole("button", { name: "添加附件" });
+    await user.click(add);
+    const menu = screen.getByRole("menu", { name: "添加附件" });
+    expect(within(menu).getAllByRole("menuitem")).toHaveLength(2);
+    await user.keyboard("{Escape}");
+    expect(add).toHaveFocus();
+    await user.click(add);
+    await user.click(screen.getByRole("menuitem", { name: "选择文件" }));
+    expect(await screen.findByText("readme.md")).toBeVisible();
+    await user.click(add);
+    await user.click(screen.getByRole("menuitem", { name: /引用文件/ }));
+    await user.click(await screen.findByRole("option", { name: /AGENTS\.md/ }));
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveTextContent(
+      "AGENTS.md",
+    );
+    expect(screen.getByText("readme.md")).toBeVisible();
+  } finally {
+    workspaceCapability.available = false;
+  }
+});
+
 it("lists workflows alongside MCP in # and keeps / for skills and plugins", async () => {
   let answerSearch:
     ((items: { id: string; name: string }[]) => void) | undefined;
@@ -680,6 +793,7 @@ function ChatThreadLayoutHarness({
   onLoadEarlier,
   readingChatId,
   queueSteeringOverride,
+  composerResources,
   send = vi.fn(),
   sendFailure = { kind: "none" },
 }: {
@@ -709,6 +823,20 @@ function ChatThreadLayoutHarness({
   onLoadEarlier?: ComponentProps<typeof ChatThread>["onLoadEarlier"];
   readingChatId?: string;
   queueSteeringOverride?: ComponentProps<typeof ChatThread>["queuedSteering"];
+  composerResources?: Pick<
+    ComponentProps<typeof ChatThread>,
+    | "composerSkills"
+    | "composerConnectors"
+    | "composerMembers"
+    | "composerWorkflowPicker"
+    | "composerFileRoots"
+    | "fileScopeChatId"
+    | "composerPlugins"
+    | "onPluginSelectionChange"
+    | "onConnectorSelectionChange"
+    | "onMemberMentionChange"
+    | "onSkillSelectionChange"
+  >;
   send?: SendMessage;
   sendFailure?: ComponentProps<typeof ChatThread>["sendFailure"];
 }) {
@@ -755,6 +883,7 @@ function ChatThreadLayoutHarness({
       runtime={runtime}
       deferredSteeringIds={deferredSteeringIds}
       queuedSteering={queueSteeringOverride ?? queuedSteering}
+      {...composerResources}
       messages={timeline}
       wakerName="测试伙伴"
       emptyState={<div>空对话</div>}
@@ -1892,6 +2021,41 @@ describe("chat composer", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("普通会话在严格模式下可连续编辑、发送和切换队列操作", async () => {
+    const user = userEvent.setup();
+    const send = vi
+      .fn<SendMessage>()
+      .mockResolvedValue({ execution: { id: "run", status: "completed" } });
+    const view = (activeExecutionId?: string) => (
+      <StrictMode>
+        <OrdinaryConversationContext value={{}}>
+          <ChatQueueProvider>
+            <ChatThreadLayoutHarness
+              send={send}
+              activeExecutionId={activeExecutionId}
+            />
+          </ChatQueueProvider>
+        </OrdinaryConversationContext>
+      </StrictMode>
+    );
+    const { rerender } = render(view());
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    await user.type(input, "检查模型配置");
+    const submit = screen.getByRole("button", { name: "发送消息" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(submit).toHaveAttribute("data-run-action", "send");
+    await user.click(submit);
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    rerender(view("run-2"));
+    expect(
+      await screen.findByRole("button", { name: "停止执行" }),
+    ).toHaveAttribute("data-run-action", "stop");
+    await user.type(input, "下一个");
+    expect(
+      screen.getByRole("button", { name: "加入发送队列" }),
+    ).toHaveAttribute("data-run-action", "queue");
+  });
+
   it("空输入时发送按钮保持禁用", () => {
     render(
       <ChatQueueProvider>
@@ -2560,24 +2724,26 @@ describe("chat composer", () => {
           : request,
       };
       return (
-        <ChatQueueProvider>
-          <ChatThreadLayoutHarness
-            messages={[
-              {
-                id: "assistant-reply",
-                role: "assistant",
-                executionId: "execution-one",
-                createdSequence: 2,
-                status: settled ? "completed" : "running",
-                displayParts: [{ type: "text", text: "助手回复" }],
-              },
-              history,
-            ]}
-            pendingElicitations={settled ? [] : [request]}
-            onResolveElicitation={onResolveElicitation}
-            send={send}
-          />
-        </ChatQueueProvider>
+        <OrdinaryConversationContext value={{}}>
+          <ChatQueueProvider>
+            <ChatThreadLayoutHarness
+              messages={[
+                {
+                  id: "assistant-reply",
+                  role: "assistant",
+                  executionId: "execution-one",
+                  createdSequence: 2,
+                  status: settled ? "completed" : "running",
+                  displayParts: [{ type: "text", text: "助手回复" }],
+                },
+                history,
+              ]}
+              pendingElicitations={settled ? [] : [request]}
+              onResolveElicitation={onResolveElicitation}
+              send={send}
+            />
+          </ChatQueueProvider>
+        </OrdinaryConversationContext>
       );
     };
     const { container, rerender } = render(view(false));
@@ -2591,14 +2757,10 @@ describe("chat composer", () => {
         .getByText(question.message)
         .closest("[data-chat-elicitation-card]");
       const questionColumn = questionCard?.parentElement;
-      expect(questionColumn).toHaveClass("col-start-2");
+      expect(questionColumn).not.toHaveClass("col-start-2");
       for (const row of [replyRow, questionColumn?.parentElement]) {
-        expect(row).toHaveClass(
-          "grid",
-          "grid-cols-[32px_minmax(0,1fr)]",
-          "gap-3",
-          "px-6",
-        );
+        expect(row).toHaveClass("px-6");
+        expect(row).not.toHaveClass("grid-cols-[32px_minmax(0,1fr)]");
       }
       expect(questionCard?.closest("[data-chat-message-column]")).toHaveClass(
         "pb-8",
@@ -2620,7 +2782,7 @@ describe("chat composer", () => {
     await user.keyboard("{Enter}");
     expect(send).not.toHaveBeenCalled();
     expect(onResolveElicitation).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "文件" }));
+    await user.click(screen.getByRole("option", { name: "文件" }));
     await user.click(screen.getByRole("button", { name: "继续" }));
     expect(onResolveElicitation).toHaveBeenCalledExactlyOnceWith(
       question.elicitationId,
@@ -2631,11 +2793,8 @@ describe("chat composer", () => {
     rerender(view(true));
     expect(viewport).toContainElement(screen.getByText(question.message));
     expect(viewport).toContainElement(screen.getByText("文件"));
-    const result = screen.getByText("已回答");
-    expect(result.parentElement).toContainElement(
-      screen.getByText(question.message),
-    );
-    expect(result).toHaveClass("ms-auto", "shrink-0");
+    expect(screen.getByText(question.message).closest("details")).toBeNull();
+    expect(screen.getByText("文件")).toBeVisible();
     expectAligned();
     expect(
       screen
@@ -2646,6 +2805,7 @@ describe("chat composer", () => {
     expect(
       screen.queryByRole("button", { name: "继续" }),
     ).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(input);
     expect(input).toHaveTextContent("待发送的消息");
   });
 
@@ -2715,6 +2875,85 @@ describe("chat composer", () => {
     expect(screen.getByText("要调整哪个步骤？")).toBeVisible();
     expect(composer).not.toContainElement(screen.getByText("要调整哪个步骤？"));
     expect(screen.getByRole("textbox", { name: "输入消息" })).toBeVisible();
+  });
+
+  it("普通命令审批的原位卡片收到工具决定后收起，保留输入草稿", async () => {
+    const user = userEvent.setup();
+    const onResolveApproval = vi.fn();
+    const view = (settled: boolean) => (
+      <OrdinaryConversationContext value={{}}>
+        <ChatQueueProvider>
+          <ChatThreadLayoutHarness
+            messages={[
+              {
+                id: "command-reply",
+                executionId: "execution-1",
+                role: "assistant",
+                status: settled ? "completed" : "running",
+                displayParts: [
+                  {
+                    type: "tool",
+                    toolCallId: "call",
+                    toolCategory: "command",
+                    toolStatus: settled ? "completed" : "running",
+                    toolApprovalResult: settled
+                      ? {
+                          result: "selected",
+                          optionKind: "reject_once",
+                          command: "pnpm test",
+                        }
+                      : undefined,
+                  },
+                ],
+              },
+            ]}
+            pendingApprovals={
+              settled
+                ? []
+                : [
+                    {
+                      approvalId: "approval",
+                      toolCallId: "call",
+                      title: "运行检查",
+                      command: "pnpm test",
+                      kind: "command",
+                      options: [
+                        { id: "allow", kind: "allow_once" },
+                        { id: "deny", kind: "reject_once" },
+                      ],
+                    },
+                  ]
+            }
+            onResolveApproval={onResolveApproval}
+          />
+        </ChatQueueProvider>
+      </OrdinaryConversationContext>
+    );
+    const { container, rerender } = render(view(false));
+    const card = container.querySelector(".ui-apc");
+    expect(card).toHaveTextContent("pnpm test");
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    await user.type(input, "保留我的输入");
+    await user.click(screen.getByRole("button", { name: "拒绝" }));
+    expect(onResolveApproval).toHaveBeenCalledExactlyOnceWith(
+      "approval",
+      "deny",
+    );
+    rerender(view(true));
+    expect(card).toHaveAttribute("data-status", "denied");
+    expect(card?.querySelector(".ui-apc__resolved")).toHaveTextContent(
+      "已拒绝",
+    );
+    expect(screen.queryByRole("button", { name: "拒绝" })).toBeNull();
+    expect(container.querySelector("[data-approval-receipt]")).toBeNull();
+    await waitFor(() => expect(card).not.toBeInTheDocument(), {
+      timeout: 2500,
+    });
+    const receipts = container.querySelectorAll("[data-approval-receipt]");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toHaveTextContent("pnpm test");
+    expect(receipts[0]).toHaveTextContent("已拒绝");
+    expect(input).toHaveTextContent("保留我的输入");
   });
 
   it("旧待办失效但有新审批时仍保留审批操作和上下文", () => {
@@ -2810,6 +3049,74 @@ describe("chat composer", () => {
     expect(load).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "继续定位" }));
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+  });
+
+  it("流式正文在定稿前不提交阅读边界，改判为旁白后只观察正式答复", async () => {
+    const observed = new Set<Element>();
+    const original = globalThis.IntersectionObserver;
+    class Intersection {
+      observe(node: Element) {
+        observed.add(node);
+      }
+      unobserve(node: Element) {
+        observed.delete(node);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", Intersection);
+    const page = (status: "running" | "completed", commentary = false) => (
+      <MemoryRouter>
+        <OrdinaryConversationContext value={{}}>
+          <ChatQueueProvider>
+            <ChatThreadLayoutHarness
+              readingChatId={"a".repeat(32)}
+              messages={[
+                {
+                  id: "reply",
+                  role: "assistant",
+                  status,
+                  readable: !commentary,
+                  createdSequence: 132,
+                  displayParts: [
+                    {
+                      id: "part",
+                      type: commentary ? "process_commentary" : "text",
+                      text: status === "completed" ? "正式答复" : "先查询一下",
+                    },
+                  ],
+                },
+              ]}
+            />
+          </ChatQueueProvider>
+        </OrdinaryConversationContext>
+      </MemoryRouter>
+    );
+    const view = render(page("running"));
+    try {
+      expect(screen.getByText("先查询一下")).toBeVisible();
+      expect(
+        view.container.querySelector(
+          "[data-chat-readable-sequence] [data-chat-readable-body]",
+        ),
+      ).toBeNull();
+      view.rerender(page("running", true));
+      expect(
+        view.container.querySelector(
+          "[data-chat-readable-sequence] [data-chat-readable-body]",
+        ),
+      ).toBeNull();
+      view.rerender(page("completed"));
+      const body = screen
+        .getByText("正式答复")
+        .closest("[data-chat-readable-body]");
+      expect(body).not.toBeNull();
+      await waitFor(() => expect(observed).toContain(body));
+    } finally {
+      view.unmount();
+      vi.stubGlobal("IntersectionObserver", original);
+    }
   });
 
   it.each(["定位后不恢复吸底", "切回后先重定位"])("%s", async (scenario) => {
@@ -3165,8 +3472,13 @@ describe("chat composer", () => {
       userMessage?.querySelector("[data-companion-avatar], img, time"),
     ).toBeNull();
     expect(
-      assistantMessage?.querySelector("[data-companion-avatar]"),
-    ).toBeVisible();
+      assistantMessage?.querySelector(
+        "[data-companion-avatar], [data-chat-message-card]",
+      ),
+    ).toBeNull();
+    expect(
+      assistantMessage?.querySelector(".ui-ansc__answer"),
+    ).toHaveTextContent("回复");
     expect(screen.queryByText("测试伙伴")).not.toBeInTheDocument();
     const timestamps = container.querySelectorAll("time");
     expect(timestamps).toHaveLength(1);

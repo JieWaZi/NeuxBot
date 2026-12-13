@@ -88,6 +88,8 @@ type MainConversationTimelineMessage struct {
 	models.MainConversationMessage
 	// 可读发言
 	Readable bool `json:"readable,omitempty"`
+	// 轨迹回合
+	TraceExecutionID string `json:"traceExecutionId,omitempty"`
 	// 分支回合
 	ForkExecutionID string `json:"forkExecutionId,omitempty"`
 	// 历史提问
@@ -265,6 +267,10 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 		message, err := timelineMessage(request, row)
 		if err != nil {
 			return nil, ginx.WithStack(err)
+		}
+		if isTeam && conversation.ScopeID != "" && !g.DefaultConversation && !row.DefaultConversation &&
+			!row.SourceReadOnly && !row.AdmissionPending && row.SourceChatID != "" && row.RemovedAt == 0 {
+			message.TraceExecutionID = row.SourceExecutionID
 		}
 		if !isTeam {
 			for _, question := range questions[row.SourceChatID][publicInputExecution(row)].messages {

@@ -72,6 +72,7 @@ func (p *MessageViewBuilder) incrementTool(part MessageDisplayPart) {
 	clone := part
 	if part.ToolSafeSummary != nil {
 		summary := *part.ToolSafeSummary
+		summary.Sources = append([]string(nil), part.ToolSafeSummary.Sources...)
 		summary.Files = append([]ToolFileChangeSummary(nil), part.ToolSafeSummary.Files...)
 		clone.ToolSafeSummary = &summary
 	}

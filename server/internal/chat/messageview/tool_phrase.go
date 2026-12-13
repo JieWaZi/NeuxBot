@@ -19,6 +19,9 @@ func buildToolPhrase(data map[string]interface{}, scope workspacePathScope) (str
 	if label := userInputToolPhrase(data, rawToolName); label != "" {
 		return completedAndLoadingPhrase(label)
 	}
+	if action == constants.MessageToolActionSearchWeb {
+		toolName = "websearch"
+	}
 	if action == constants.MessageToolActionViewImage {
 		return completedAndLoadingPhrase(toolPhraseWithTarget("查看图片", "查看图片", pathName))
 	}
@@ -340,6 +343,11 @@ func webSearchPhraseQuery(data map[string]interface{}) string {
 	}
 	action := webSearchActionObject(data)
 	if action == nil {
+		if firstDisplayString(data, "type") == "webSearch" && firstDisplayString(data, "kind") == "search" {
+			if title := firstDisplayString(data, "title"); !strings.EqualFold(title, "webSearch") {
+				return title
+			}
+		}
 		return ""
 	}
 	if query := firstDisplayString(action, "query"); query != "" {

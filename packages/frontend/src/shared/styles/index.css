@@ -8,6 +8,7 @@
 @import "./resource-catalog.css";
 @import "../assets/fonts/inter/inter.css";
 @import "./motion.css";
+@import "./ai-answer.css";
 @import "./notification.css";
 @import "./welcome.css";
 @import "@ncdai/react-wheel-picker/style.css" layer(components);
@@ -401,6 +402,50 @@
   --surface-workbench: var(--shell-surface-canvas);
   --surface-chrome: var(--shell-surface-frame);
   --surface-module-rail: var(--shell-surface-frame);
+}
+
+/* 窗口内的 affectUI 组件共享中性色，保留组件的品牌色与阴影。 */
+:root[data-theme="light"] .app-window-shell {
+  --aui-ink: var(--content-primary);
+  --aui-muted: var(--content-secondary);
+  --aui-placeholder: var(--content-muted);
+  --aui-border: var(--border-default);
+  --aui-surface: var(--surface-raised);
+  --aui-subtle: var(--surface-subtle);
+}
+:root[data-theme="light"] [data-chat-history-list] {
+  color: var(--content-secondary);
+}
+:root[data-theme="dark"]
+  [data-main-conversation]
+  [data-chat-message-bubble].bg-user-message-background {
+  --user-message-background: var(--main-conversation-user-background);
+  --user-message-content: var(--content-primary);
+}
+[data-main-conversation] [data-chat-message-card] {
+  --message-card-background: var(--main-conversation-message-background);
+}
+
+/* 主会话的灰色气泡内，代码与表格使用独立表面，表头和单元格内的代码保留局部底色。 */
+[data-main-conversation]
+  [data-chat-message-card]
+  [data-chat-markdown="assistant"] {
+  --link: var(--file-link-blue);
+
+  &
+    :is(
+      [data-streamdown="code-block"],
+      [data-streamdown="table-wrapper"] > [role="region"]
+    ),
+  & :not(pre) > code.bg-muted:not(table code) {
+    background-color: var(--surface-raised);
+  }
+  & blockquote {
+    border-inline-start-color: var(--content-muted);
+  }
+  & hr {
+    border-top-color: var(--border-strong);
+  }
 }
 
 /* 工作流与窗口底色连成完整画布，不再包在独立的圆角底板内。 */
@@ -1467,6 +1512,17 @@ button:disabled {
   }
   .bg-user-message-background .file-reference {
     --file-reference-color: var(--file-reference-user-color);
+  }
+  [data-main-conversation] [data-chat-message-card] .file-reference,
+  :root[data-theme="dark"]
+    [data-main-conversation]
+    [data-chat-message-bubble]
+    .file-reference {
+    --file-reference-color: color-mix(
+      in srgb,
+      var(--file-reference-default-color) 60%,
+      var(--content-primary)
+    );
   }
   /* 用户消息内的表格和代码块恢复正文表面，链接也使用正文的明度。 */
   .bg-user-message-background [data-streamdown="table-wrapper"] .file-reference,

@@ -64,7 +64,7 @@ describe("ChatApprovalCard", () => {
     await user.click(screen.getByRole("button", { name: "更多审批选项" }));
     expect(await screen.findByText("本次会话允许")).toBeInTheDocument();
     expect(
-      await screen.findByText("始终允许以 `curl` 开头的命令"),
+      await screen.findByText("始终允许以「curl」开头的命令"),
     ).toBeInTheDocument();
   });
 
@@ -230,7 +230,7 @@ describe("ChatApprovalCard", () => {
     ).toBe("本次会话已允许");
     expect(
       approvalOptionLabel({ name: "Allow Commands Starting With `curl`" }, t),
-    ).toBe("始终允许以 `curl` 开头的命令");
+    ).toBe("始终允许以「curl」开头的命令");
     expect(
       approvalResultLabel(
         {
@@ -239,6 +239,6 @@ describe("ChatApprovalCard", () => {
         },
         t,
       ),
-    ).toBe("已允许以 `curl` 开头的命令");
+    ).toBe("已允许所有以「curl」开头的命令");
   });
 });

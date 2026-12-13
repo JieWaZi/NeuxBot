@@ -621,12 +621,14 @@ func configureNativeMainConversation(t *testing.T) {
 func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, initialize bool, alternateRuntimeIDs ...string) *conversation.Store {
 	t.Helper()
 	ctx := t.Context()
+	previousReader, previousDB := global.ConversationReader, global.DB
 	previousConfig, previousAccounts, previousThreads := global.Config, global.AIAccountService, global.AgentThreads
 	previousChats, previousExecution, previousTickets := global.ChatService, global.ExecutionService, global.WorkTicketService
 	previousWakers, previousProjects, previousRuntime := global.WakerControllerManager, global.ProjectControllerManager, global.RuntimeEnvironmentControllerManager
 	previousTeams, previousChatController := global.ChannelControllerManager, global.ChatControllerManager
 	previousMain, previousStore, previousTransactions := global.MainConversationService, global.MainConversationControllerManager, global.TransactionControllerManager
 	t.Cleanup(func() {
+		global.ConversationReader, global.DB = previousReader, previousDB
 		global.Config, global.AIAccountService, global.AgentThreads = previousConfig, previousAccounts, previousThreads
 		global.ChatService, global.ExecutionService, global.WorkTicketService = previousChats, previousExecution, previousTickets
 		global.WakerControllerManager, global.ProjectControllerManager, global.RuntimeEnvironmentControllerManager = previousWakers, previousProjects, previousRuntime
@@ -712,6 +714,7 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 	if err != nil {
 		t.Fatal(err)
 	}
+	global.ConversationReader, global.DB = store, database.DB
 	t.Cleanup(store.Close)
 	global.AIAccountService = aiaccount.New(controllers.NewAIAccountController(database.DB))
 	providers := agent.NewProviderRuntime(agent.ProviderRuntimeOptions{AcquireAccount: global.AIAccountService.AcquireAccount})

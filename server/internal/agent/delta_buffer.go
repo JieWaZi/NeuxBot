@@ -46,6 +46,8 @@ type deltaTarget struct {
 }
 
 type pendingToolFrame struct {
+	// observedAt is fixed even if the terminal bytes span multiple writes.
+	observedAt int64
 	// scope freezes the producer of the unfinished native frame.
 	scope AgentScope
 	// event retains message identity and unconsumed terminal bytes from one frame.
@@ -83,6 +85,7 @@ type DeltaBuffer struct {
 }
 
 func (b *DeltaBuffer) observe(observation context.Context, target deltaTarget, scope AgentScope, event AgentEvent) error {
+	observedAt := event.observedAt
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -92,11 +95,11 @@ func (b *DeltaBuffer) observe(observation context.Context, target deltaTarget, s
 		return err
 	}
 	if event.Kind == "tool" && event.Tool != nil && len(event.Tool.TerminalDelta) > deltaBudget {
-		b.toolFrame = &pendingToolFrame{scope: scope, event: event, tool: *event.Tool}
+		b.toolFrame = &pendingToolFrame{observedAt: observedAt, scope: scope, event: event, tool: *event.Tool}
 		b.toolFrame.event.Tool = nil
 		return b.drainToolFrame(observation, target)
 	}
-	return b.observeLocked(observation, target, scope, event)
+	return b.observeLocked(observation, target, scope, event, observedAt)
 }
 
 func (b *DeltaBuffer) drainToolFrame(ctx context.Context, target deltaTarget) error {
@@ -126,6 +129,7 @@ func (b *DeltaBuffer) drainToolFrame(ctx context.Context, target deltaTarget) er
 			return err
 		}
 		change = prepared.Changes[0]
+		change.Observation = observeFragment(event, change, frame.observedAt, nil)
 		n := len(change.Text)
 		change.MessageID = message
 		b.pending, b.key = change, key
@@ -144,7 +148,7 @@ func (b *DeltaBuffer) drainToolFrame(ctx context.Context, target deltaTarget) er
 	return nil
 }
 
-func (b *DeltaBuffer) observeLocked(observation context.Context, target deltaTarget, scope AgentScope, event AgentEvent) error {
+func (b *DeltaBuffer) observeLocked(observation context.Context, target deltaTarget, scope AgentScope, event AgentEvent, observedAt int64) error {
 	change, ok, err := b.messageChange(event)
 	if !ok && err == nil {
 		return nil
@@ -180,6 +184,7 @@ func (b *DeltaBuffer) observeLocked(observation context.Context, target deltaTar
 				change.Data, change.Text = data, b.pending.Text+change.Text
 			}
 		}
+		change.Observation = observeFragment(event, change, observedAt, b.pending.Observation)
 		b.pending, b.key = change, key
 		// Announcements and lifecycle changes remain immediate boundaries.
 		if !event.Tool.Update || event.Tool.Status != nil || len(change.Data)+len(change.Text) >= deltaBudget {
@@ -197,6 +202,7 @@ func (b *DeltaBuffer) observeLocked(observation context.Context, target deltaTar
 	knownPhase := event.Kind == "text" && event.Message != nil && event.Message.Complete &&
 		event.Message.Source == acpmeta.MessageSourceNativePhase && event.Message.Phase != acpmeta.MessagePhaseUnknown
 	if change.Kind != MessageAppend {
+		change.Observation = observeFragment(event, change, observedAt, nil)
 		b.pending, b.key = change, key
 		return b.flush(ctx, target)
 	}
@@ -213,10 +219,15 @@ func (b *DeltaBuffer) observeLocked(observation context.Context, target deltaTar
 		if target.appendLive != nil {
 			change.Revision = max(b.pending.Revision, b.revision) + 1
 		}
+		change.Observation = observeFragment(event, change, observedAt, b.pending.Observation)
+		if change.Observation != nil {
+			change.Observation.Complete = change.Observation.Complete && n == len(text)
+		}
 		b.pending, b.key = change, key
 		b.text.WriteString(text[:n])
 		if target.appendLive != nil {
 			part := change
+			part.Observation = nil
 			part.Text = text[:n]
 			target.appendLive(part)
 		}
@@ -232,12 +243,34 @@ func (b *DeltaBuffer) observeLocked(observation context.Context, target deltaTar
 			return err
 		}
 		if knownPhase {
-			return b.classify(ctx, target, key, change)
+			return b.classify(ctx, target, key, change, observedAt)
 		}
 		return nil
 	}
 	b.armTimer(observation, target)
 	return nil
+}
+
+// observeFragment measures the delivered interval independently of delayed flushes and retries.
+func observeFragment(event AgentEvent, change MessageChange, at int64, previous *FragmentObservation) *FragmentObservation {
+	if at <= 0 {
+		return nil
+	}
+	observation := previous
+	if observation == nil {
+		observation = &FragmentObservation{StartedAt: at, ContentType: change.ContentType, ToolCallID: change.ToolCallID}
+	}
+	observation.LastAt = max(observation.StartedAt, observation.LastAt, at)
+	observation.Complete = event.Message != nil && event.Message.Complete
+	if tool := event.Tool; tool != nil {
+		if tool.Kind != nil {
+			observation.ToolKind = *tool.Kind
+		}
+		if tool.Status != nil {
+			observation.ToolStatus = *tool.Status
+		}
+	}
+	return observation
 }
 
 // armTimer bounds only uncommitted operations, independently of cumulative output.
@@ -280,10 +313,13 @@ func fragmentPrefixBytes(text string, budget int) int {
 	return n
 }
 
-func (b *DeltaBuffer) classify(ctx context.Context, target deltaTarget, key NativeResultKey, text MessageChange) error {
+func (b *DeltaBuffer) classify(ctx context.Context, target deltaTarget, key NativeResultKey, text MessageChange, observedAt int64) error {
 	// Native completion can classify text after earlier chunks passed a
 	// commit boundary. The metadata applies to the whole exact lane.
 	b.pending = MessageChange{MessageID: text.MessageID, Kind: MessageClassify, ContentType: text.ContentType}
+	if observedAt > 0 {
+		b.pending.Observation = &FragmentObservation{StartedAt: observedAt, LastAt: observedAt, ContentType: text.ContentType, Complete: true}
+	}
 	b.key = key
 	return b.flush(ctx, target)
 }
@@ -353,6 +389,10 @@ func (b *DeltaBuffer) flush(ctx context.Context, target deltaTarget) error {
 		return nil
 	}
 	change := b.pending
+	// The observation belongs only to the public reference. Native content and
+	// the operation retried after a failed public commit must remain identical.
+	observed := change.Observation
+	change.Observation = nil
 	if change.Kind == MessageAppend {
 		change.Text = b.text.String()
 		if change.Text == "" {
@@ -390,7 +430,7 @@ func (b *DeltaBuffer) flush(ctx context.Context, target deltaTarget) error {
 		receipt, err := commitConversation(ctx, target.store, ConversationBatch{
 			ChatID: target.chatID, Key: commitKey, ExpectedVersion: b.chatVersion, Changes: []ConversationChange{{Message: &MessageChange{
 				MessageID: target.messageID, ExecutionID: target.executionID,
-				Kind: MessageNativeFragment, Fragments: &rng, Revision: revision,
+				Kind: MessageNativeFragment, Fragments: &rng, Revision: revision, Observation: observed,
 			}}},
 		})
 		if err != nil {

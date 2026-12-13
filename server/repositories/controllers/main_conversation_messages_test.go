@@ -294,3 +294,50 @@ func TestDispatchHistoryKeepsHandoffIdentityAndFindsOtherUnansweredInput(t *test
 		t.Fatalf("every input was handled: target=%q, %v", target, err)
 	}
 }
+
+func TestHasPublicExecutionRequiresVisibleScopedSource(t *testing.T) {
+	db := newTestDB(t)
+	rows := []models.MainConversationMessage{
+		{ID: "public"}, {ID: "read-only", SourceReadOnly: true}, {ID: "private", DefaultConversation: true},
+		{ID: "pending", AdmissionPending: true}, {ID: "removed", RemovedAt: 100},
+	}
+	for i := range rows {
+		row := &rows[i]
+		row.SourceExecutionID, row.SourceChatID, row.ConversationID, row.Role, row.Sequence = row.ID, "source", "team", "assistant", int64(i+1)
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	log := &repositoryQueryLog{Interface: logger.Discard}
+	observed := db.Session(&gorm.Session{Logger: log})
+	store := NewMainConversationController(observed)
+	transactions := NewTransactionController(dbhelper.NewGormTransactionManager(observed))
+	check := func(conv, source, exec string, want bool) {
+		t.Helper()
+		log.Statements = nil
+		var got bool
+		err := transactions.Transaction(t.Context(), func(tx context.Context) error {
+			var err error
+			got, err = store.HasPublicExecution(tx, conv, source, exec)
+			return err
+		})
+		if err != nil || got != want || len(log.Statements) != 1 {
+			t.Fatalf("scope %s/%s/%s got %v, %v (%v)", conv, source, exec, got, err, log.Statements)
+		}
+	}
+	for _, row := range rows {
+		check("team", "source", row.ID, row.ID == "public")
+	}
+	check("team", "other", "public", false)
+	check("other", "source", "public", false)
+	var plan []struct {
+		// Detail 是单条查询的 SQLite 访问路径。
+		Detail string
+	}
+	if err := db.Raw("EXPLAIN QUERY PLAN " + log.Statements[0]).Scan(&plan).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(plan) != 1 || !strings.Contains(plan[0].Detail, "SEARCH main_conversation_messages USING INDEX idx_main_conversation_messages_source_execution_id") {
+		t.Fatalf("unbounded public trace lookup: %+v", plan)
+	}
+}

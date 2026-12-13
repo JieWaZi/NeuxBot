@@ -15,7 +15,14 @@ import {
   type MarkdownImageProps,
   type MarkdownInlineCodeProps,
   type MarkdownLinkProps,
+  type MarkdownLinkSummary,
 } from "@/shared/markdown/MarkdownText";
+import {
+  AnswerCitation,
+  AnswerSources,
+  AnswerStreamText,
+  type AnswerSource,
+} from "@/shared/ui/ai-answer";
 import { CodeBlock } from "@/shared/markdown/CodeBlock";
 import { ChatMermaid } from "./chat-mermaid";
 import { ChatPreviewDialog } from "./chat-preview-dialog";
@@ -143,6 +150,35 @@ function ChatCode({ code, language, streaming }: MarkdownCodeProps) {
     />
   );
 }
+/** 仅采纳 Markdown 明确关联的编号网页链接，普通序号和工具域名都不构成引文。 */
+function answerSource({
+  label,
+  href,
+  title,
+}: MarkdownLinkSummary): AnswerSource | undefined {
+  if (!/^[1-9]\d*$/.test(label) || !/^https?:\/\//i.test(href)) return;
+  const target = URL.parse(href);
+  if (!target || target.username || target.password) return;
+  return {
+    number: label,
+    name: target.host,
+    href,
+    title: title?.trim() || href,
+  };
+}
+
+function ChatAnswerSources({
+  links,
+}: {
+  links: readonly MarkdownLinkSummary[];
+}) {
+  const sources = useMemo(
+    () => links.flatMap((link) => answerSource(link) ?? []),
+    [links],
+  );
+  return sources.length ? <AnswerSources sources={sources} /> : null;
+}
+
 function ChatLink({
   children,
   href = "",
@@ -152,12 +188,21 @@ function ChatLink({
   allowFileReferences,
   showImageLinks,
   allowAutomaticTaskLinks,
+  answerCitations,
 }: MarkdownLinkProps & {
   allowFileReferences: boolean;
   showImageLinks: boolean;
   allowAutomaticTaskLinks: boolean;
+  answerCitations: boolean;
 }) {
   const inRouter = useInRouterContext();
+  if (answerCitations && Children.count(children) === 1) {
+    const [label] = Children.toArray(children);
+    if (typeof label === "string") {
+      const source = answerSource({ label, href, title });
+      if (source) return <AnswerCitation source={source} />;
+    }
+  }
   if (
     inRouter &&
     allowAutomaticTaskLinks &&
@@ -231,6 +276,7 @@ export type AssistantMarkdownProps = {
   isTerminal?: boolean;
   renderImage?: (props: ComponentPropsWithoutRef<"img">) => ReactNode;
   allowFileReferences?: boolean;
+  answerCitations?: boolean;
 };
 /** 聊天正文直接消费唯一节点文本；不再排队逐字追赶服务器内容。 */
 function MarkdownBody({
@@ -239,6 +285,7 @@ function MarkdownBody({
   isTerminal = true,
   renderImage: CustomImage,
   allowFileReferences = true,
+  answerCitations = false,
   role,
 }: AssistantMarkdownProps & { role: "assistant" | "user" }) {
   const { t } = useTranslation(["chat", "plugin"]);
@@ -254,12 +301,15 @@ function MarkdownBody({
   );
   const components = useMemo<MarkdownComponents>(
     () => ({
+      streamText: answerCitations ? AnswerStreamText : undefined,
+      linkSummary: answerCitations ? ChatAnswerSources : undefined,
       link: (props) => (
         <ChatLink
           {...props}
           allowFileReferences={allowFileReferences}
           showImageLinks={isTerminal && !CustomImage}
           allowAutomaticTaskLinks={role === "assistant"}
+          answerCitations={answerCitations}
         />
       ),
       inlineCode: (props) => (
@@ -278,7 +328,7 @@ function MarkdownBody({
           ? { image: ChatImage }
           : {}),
     }),
-    [allowFileReferences, CustomImage, isTerminal, role],
+    [allowFileReferences, answerCitations, CustomImage, isTerminal, role],
   );
   return (
     <MarkdownText

@@ -1,4 +1,4 @@
-import { memo, type ComponentProps, type ReactNode } from "react";
+import { memo, useContext, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import {
@@ -25,12 +25,19 @@ import {
   ChatMessageAttachments,
   type ChatFileOpenRequest,
 } from "./chat-attachment";
+import { OrdinaryConversationContext } from "../ordinary-conversation/context";
+import { SourceName } from "../ordinary-conversation/controls/source-name";
+import { TeamProcess } from "../ordinary-conversation/team-process";
+import {
+  OrdinaryAnswer,
+  TraceAction,
+} from "../ordinary-conversation/ordinary-message";
 import { ChatReplyMessage, UserMessage } from "./chat-thread";
 import { ChatTimelineMarker } from "./chat-timeline-marker";
-import { MessageReplyAction, MessageReplyQuote } from "./chat-message-reply";
+import { MessageReplyQuote } from "./chat-message-reply";
 import {
   ChatMessageActions,
-  ChatMessageCopyButton,
+  ChatMessageActionBar,
 } from "./chat-message-actions";
 import { PublicMessageForkMenuItem } from "./chat-fork";
 import { MainConversationAvatar } from "./main-conversation-avatar";
@@ -175,6 +182,8 @@ function PublicConversationMessageView({
   ) => void;
 }) {
   const { t } = useTranslation("chat");
+  const scope = useContext(OrdinaryConversationContext);
+  const ordinary = !!scope && inTimeline;
   const workChatId = row.sourceChatId || "";
   const openSource =
     navigateToSource && !(row.sourceReadOnly && row.role === "user")
@@ -259,16 +268,31 @@ function PublicConversationMessageView({
         {quoteFeedback}
       </>
     ) : undefined;
+  const traceAction =
+    ordinary &&
+    !preview &&
+    scope?.conversationId &&
+    subject.subjectType === "team" &&
+    role === "assistant" &&
+    workChatId &&
+    row.traceExecutionId ? (
+      <TraceAction chatId={workChatId} executionId={row.traceExecutionId} />
+    ) : null;
   const actions = (
-    <>
-      {selectReply && (
-        <MessageReplyAction label={t("reply")} onSelect={selectReply} />
-      )}
-      <ChatMessageCopyButton
-        getText={() => content ?? ""}
-        label={t("messageActions.copy")}
-        onError={() => toast.error(t("messageActions.copyFailed"))}
-      />
+    <ChatMessageActionBar
+      replyFirst
+      onReply={selectReply}
+      copy={
+        !ordinary || content
+          ? {
+              getText: () => content ?? "",
+              label: t("messageActions.copy"),
+              onError: () => toast.error(t("messageActions.copyFailed")),
+            }
+          : undefined
+      }
+    >
+      {traceAction}
       <ChatMessageActions
         getLabel={() => t("messageActions.more")}
         deferMenu={inTimeline}
@@ -301,29 +325,30 @@ function PublicConversationMessageView({
         }
         onDelete={deleteAction}
       />
-    </>
+    </ChatMessageActionBar>
   );
   const defaultRecord = isDefaultConversationReply(row);
-  const identity = showIdentity ? (
-    <MainConversationAvatar
-      name={name}
-      src={partner?.avatar}
-      identityReady={Boolean(partner)}
-      workChatId={workChatId}
-      activity={avatarActivity}
-      deferImage={deferLayout}
-      openSource={openSource}
-      defaultConversation={defaultSource || defaultRecord}
-      openRecord={
-        active &&
-        !workChatId &&
-        (row.replyToMessageId || originalWork) &&
-        openRecord
-          ? () => openRecord(id, defaultRecord)
-          : undefined
-      }
-    />
-  ) : null;
+  const identity =
+    !ordinary && showIdentity ? (
+      <MainConversationAvatar
+        name={name}
+        src={partner?.avatar}
+        identityReady={Boolean(partner)}
+        workChatId={workChatId}
+        activity={avatarActivity}
+        deferImage={deferLayout}
+        openSource={openSource}
+        defaultConversation={defaultSource || defaultRecord}
+        openRecord={
+          active &&
+          !workChatId &&
+          (row.replyToMessageId || originalWork) &&
+          openRecord
+            ? () => openRecord(id, defaultRecord)
+            : undefined
+        }
+      />
+    ) : null;
   return (
     <FileReferenceProvider
       context={{
@@ -373,12 +398,28 @@ function PublicConversationMessageView({
             <ChatReplyMessage
               message={message}
               deferLayout={deferLayout}
-              variant={inTimeline ? "post" : undefined}
-              name={inTimeline && showIdentity ? name : undefined}
+              variant={ordinary ? "answer" : inTimeline ? "post" : undefined}
+              name={
+                inTimeline && showIdentity ? (
+                  ordinary && openSource && workChatId ? (
+                    <SourceName
+                      name={name}
+                      workChatId={workChatId}
+                      openSource={openSource}
+                    />
+                  ) : (
+                    name
+                  )
+                ) : undefined
+              }
               continued={continued}
               identity={identity}
-              sideAction={inTimeline && !preview ? actions : undefined}
-              footer={inTimeline || preview ? undefined : actions}
+              sideAction={
+                !ordinary && inTimeline && !preview ? actions : undefined
+              }
+              footer={
+                (!inTimeline || ordinary) && !preview ? actions : undefined
+              }
             >
               {replyQuote ||
               content ||
@@ -387,19 +428,40 @@ function PublicConversationMessageView({
               originalWork?.ticketId ? (
                 <>
                   {replyQuote}
-                  {content && (
-                    <AssistantMarkdown
-                      text={content}
-                      isTerminal={!preview}
-                      leadingText={
-                        reportAuthorId
-                          ? t("partnerReplyPrefix", {
-                              name: replyAuthor?.name || t("wakerFallback"),
-                            })
-                          : undefined
-                      }
+                  {ordinary && workChatId && row.traceExecutionId && (
+                    <TeamProcess
+                      key={row.traceExecutionId}
+                      chatId={workChatId}
+                      executionId={row.traceExecutionId}
+                      failed={!!row.failureCode}
                     />
                   )}
+                  {content &&
+                    (ordinary ? (
+                      <OrdinaryAnswer
+                        text={content}
+                        streaming={!!preview}
+                        leadingText={
+                          reportAuthorId
+                            ? t("partnerReplyPrefix", {
+                                name: replyAuthor?.name || t("wakerFallback"),
+                              })
+                            : undefined
+                        }
+                      />
+                    ) : (
+                      <AssistantMarkdown
+                        text={content}
+                        isTerminal={!preview}
+                        leadingText={
+                          reportAuthorId
+                            ? t("partnerReplyPrefix", {
+                                name: replyAuthor?.name || t("wakerFallback"),
+                              })
+                            : undefined
+                        }
+                      />
+                    ))}
                   {runLink}
                   {message.attachments?.length ? (
                     <div className="flex flex-wrap items-start gap-1 py-1">

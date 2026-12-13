@@ -1,5 +1,6 @@
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
 
 import {
   companionAppearance,
@@ -53,6 +54,8 @@ export function TeamPartnerIdentity({
   identityReady?: boolean;
   renderAvatar?: (avatar: ReactNode) => ReactNode;
 }) {
+  if (useOrdinaryConversation())
+    return <span className="truncate">{name}</span>;
   const icon = (
     <TeamPartnerAvatar
       name={name}
@@ -95,6 +98,7 @@ export function TeamPartnerButton({
   linkState?: unknown;
   to?: string;
 }) {
+  const ordinary = useOrdinaryConversation();
   const resolvedAvatar = companionAvatar(avatar, name);
   const appearance = companionAppearance(resolvedAvatar);
   const partner = {
@@ -129,7 +133,7 @@ export function TeamPartnerButton({
     ) : (
       content
     );
-  if (linkAvatarOnly && to) {
+  if (!ordinary && linkAvatarOnly && to) {
     // 头像保留图标按钮的命中区，横向占位与完整伙伴入口的头像槽相同。
     return (
       <span
@@ -166,8 +170,8 @@ export function TeamPartnerButton({
       variant="ghost"
       size="sm"
       className={surfaceClass}
-      style={style}
-      data-avatar-hover
+      style={ordinary ? undefined : style}
+      data-avatar-hover={ordinary ? undefined : true}
     >
       {link(<TeamPartnerIdentity {...partner} />)}
     </Button>

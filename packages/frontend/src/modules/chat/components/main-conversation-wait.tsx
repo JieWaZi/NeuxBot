@@ -6,6 +6,11 @@ import {
 } from "@/shared/api/generated/@tanstack/react-query.gen";
 import type { ConversationSubject } from "../api/main-conversation";
 import type { MainConversationWork } from "../model/main-conversation-message-group";
+import { useContext } from "react";
+import { OrdinaryConversationContext } from "../ordinary-conversation/context";
+import { SourceName } from "../ordinary-conversation/controls/source-name";
+import { TeamProcess } from "../ordinary-conversation/team-process";
+import { ThinkingLoader } from "@/shared/ui/thinking-state-clean";
 import { AssistantReplyWaitStatus, ChatReplyMessage } from "./chat-thread";
 import {
   MainConversationAvatar,
@@ -41,6 +46,43 @@ export function MainConversationWait({
     ({ waker }) => waker?.id === actor,
   )?.waker;
   const name = author.data?.name || member?.name || t("wakerFallback");
+  const ordinary = useContext(OrdinaryConversationContext);
+  if (ordinary) {
+    const sourceChatId = work?.workChatId;
+    const paused = work?.waitingApproval || work?.waitingElicitation;
+    const label = t(
+      work?.waitingApproval
+        ? "waitingApproval"
+        : work?.waitingElicitation
+          ? "waitingElicitation"
+          : "awaitingReply",
+    );
+    return (
+      <div
+        data-ui-message=""
+        className="group/message-actions min-w-0 px-6 py-2"
+      >
+        <SourceName
+          name={name}
+          workChatId={sourceChatId}
+          openSource={openSource}
+        />
+        <div>
+          {work?.workChatId && work.executionId ? (
+            <TeamProcess
+              key={work.executionId}
+              chatId={work.workChatId}
+              executionId={work.executionId}
+              activeLabel={label}
+              paused={paused}
+            />
+          ) : (
+            <ThinkingLoader paused={paused} label={label} />
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <ChatReplyMessage
       message={{ role: "assistant" }}

@@ -17,6 +17,7 @@ import { accountSupportsRuntime } from "@/shared/lib/account-runtime-compatibili
 import { cn } from "@/shared/lib/cn";
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { Button } from "@/shared/ui/button";
+import { ModelPickerTrigger } from "./model-picker-clean";
 import { FieldControlTrigger } from "@/shared/ui/field-control-trigger";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { RadioGroup, RadioGroupOption } from "@/shared/ui/radio-group";
@@ -110,6 +111,7 @@ function modelGroups(models: Model[], provider: string, search: string) {
 type Props = {
   onOpenChange?: (open: boolean) => void;
   trigger?: ReactElement;
+  clean?: boolean;
   iconOnly?: boolean;
   runtimes: Runtime[];
   accounts: Account[];
@@ -510,6 +512,16 @@ export function ExecutionPicker(props: Props) {
                 {selection}
               </span>
             </FieldControlTrigger>
+          ) : props.clean ? (
+            <ModelPickerTrigger
+              disabled={props.disabled}
+              icon={icon}
+              label={chooseModel}
+              name={triggerName}
+              account={triggerAccount?.name}
+              effort={triggerEffort}
+              fast={props.fast}
+            />
           ) : (
             <Button
               type="button"

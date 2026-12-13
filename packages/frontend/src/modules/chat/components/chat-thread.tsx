@@ -33,11 +33,13 @@ import {
 import {
   ChatMessageReplyActions,
   ComposerReplyContext,
-  MessageReplyAction,
   MessageReplyQuote,
   useSelectMessageReply,
 } from "./chat-message-reply";
-import { ChatMessageCopyButton } from "./chat-message-actions";
+import {
+  ChatMessageActionBar,
+  MessageMoreButton,
+} from "./chat-message-actions";
 import {
   useChatReading,
   usePresentedChatBoundary,
@@ -84,7 +86,6 @@ import {
   Cable,
   ChevronRight,
   CircleEllipsis,
-  Ellipsis,
   CornerDownRight,
   File,
   FilePenLine,
@@ -120,6 +121,17 @@ import { motion, useReducedMotion } from "motion/react";
 
 import type { ResolvedFileReference } from "@/shared/workspace/file-reference";
 import { cn } from "@/shared/lib/cn";
+import {
+  type ComposerAdd,
+  ComposerField,
+  ComposerTools,
+} from "#affectui/chat-composer-clean";
+import {
+  ChatComposer,
+  RunQueue,
+  RunSend,
+  RunStop,
+} from "../ordinary-conversation/controls/composer";
 import { readLayoutMotionTokens } from "@/shared/lib/ui-motion-tokens";
 import { Avatar } from "@/shared/ui/avatar";
 import { Collapsible, CollapsibleContent } from "@/shared/ui/collapsible";
@@ -171,11 +183,13 @@ import {
 import type { ElicitationSubmissionState } from "./chat-elicitation-card";
 import {
   ChatComposerInput,
+  type ComposerInsertion,
   type ChatMemberMentionOption,
   type ChatComposerDraftReference,
   type ChatComposerContextReference,
 } from "./chat-composer-input";
 import type { ChatWorkflowPicker } from "./chat-workflow-reference";
+import { ChatComposerApps } from "./chat-composer-apps";
 import { ChatMessageReferenceChip } from "./chat-reference-chip";
 import {
   CancelWorkflowInvocation,
@@ -183,6 +197,7 @@ import {
 } from "./chat-workflow-cancel";
 import {
   assistantMessageRowClassName,
+  userMessageBubbleClassName,
   chatMessageDeferredLayoutClassName,
   chatContentColumnClassName,
 } from "./chat-layout";
@@ -204,6 +219,21 @@ import {
   type ChatFileOpenRequest,
   type ChatSkillOption,
 } from "./chat-reference-menus";
+import {
+  InlineApproval,
+  MessageApproval,
+} from "../ordinary-conversation/controls/approval-history";
+import { useApprovalPresentation } from "../ordinary-conversation/controls/use-approval-presentation";
+import {
+  OrdinaryConversationContext,
+  useOrdinaryConversation,
+} from "../ordinary-conversation/context";
+import {
+  OrdinaryMessage,
+  TraceAction,
+} from "../ordinary-conversation/ordinary-message";
+import { ThinkingLoader } from "@/shared/ui/thinking-state-clean";
+import { AIAnswer } from "@/shared/ui/ai-answer";
 import { AssistantMarkdown, UserMarkdown } from "./chat-message-content";
 import { ChatTurnNavigator } from "./chat-turn-navigator";
 
@@ -272,6 +302,8 @@ type ChatThreadProps = {
     | undefined;
   /** 工作记录以原生结尾或该轮已发布回件作为结果。 */
   sourceWork?: boolean;
+  /** 默认记录沿用原始消息呈现。 */
+  plainAnswers?: boolean;
   workflowInvocation?: WorkflowInvocationStop;
   activityStatus?: ReactNode;
   composerRecovery?: ReactNode;
@@ -299,7 +331,7 @@ type ChatThreadProps = {
   composerEffects?: ReactNode;
   composerReferences?: ChatComposerContextReference[];
   onComposerReferencesChange?: (ids: string[]) => void;
-  renderComposerContextStrip?: () => ReactNode;
+  renderComposerContextStrip?: (part?: "approval" | "folder") => ReactNode;
   composerSkills?: ChatSkillOption[];
   composerSkillsError?: boolean;
   composerPlugins?: ChatPluginOption[];
@@ -392,7 +424,7 @@ export type ChatMessageAuthor = {
   displayAsPrefix?: boolean;
   displayAsParticipant?: boolean;
   sourceChatId?: string;
-  kind?: "member-report";
+  kind?: "member-report" | "member-answer";
   truncated?: boolean;
 };
 
@@ -994,9 +1026,11 @@ const MessageWorkProcess = memo(function MessageWorkProcess({
 const ChatPart = memo(function ChatPart({
   node,
   terminal,
+  answer,
   leadingText,
 }: {
   node: ChatPartNode;
+  answer?: boolean;
   terminal: boolean;
   leadingText?: string;
 }) {
@@ -1007,6 +1041,7 @@ const ChatPart = memo(function ChatPart({
         <AssistantMarkdown
           text={part.text ?? ""}
           isTerminal={terminal}
+          answerCitations={answer}
           leadingText={leadingText}
         />
       ) : part.type === "reasoning" ? (
@@ -1026,15 +1061,23 @@ function ChatMessageParts({
   segments = view.segments,
   metrics = view.message.runMetrics,
   showUsageMetrics,
+  showAnswer,
   leadingText,
 }: {
   view: ChatMessageView;
   segments?: readonly ChatMessageSegment[];
   metrics?: ChatRunMetrics;
   showUsageMetrics: boolean;
+  showAnswer: boolean;
   leadingText?: string;
 }) {
   const terminal = isTerminalMessage(view.message);
+  // 同一轮末尾可能有多个连续的正文节点，过程中的临时说明仍按原节点呈现。
+  const answerStart = showAnswer
+    ? segments.findLastIndex(
+        (segment) => "kind" in segment || segment.part.type !== "text",
+      ) + 1
+    : segments.length;
   const firstText = leadingText
     ? segments.find(
         (segment) => !("kind" in segment) && segment.part.type === "text",
@@ -1050,36 +1093,45 @@ function ChatMessageParts({
     finalNode && "kind" in finalNode
       ? finalNode.nodes.at(-1)?.key
       : finalNode?.key;
+  const parts = segments.map((segment, index) => {
+    if (!("kind" in segment)) {
+      return (
+        <ChatPart
+          key={segment.key}
+          node={segment}
+          answer={index >= answerStart}
+          terminal={terminal}
+          leadingText={segment === firstText ? leadingText : undefined}
+        />
+      );
+    }
+    const next = segments[index + 1];
+    return (
+      <MessageWorkProcess
+        key={segment.key}
+        group={segment}
+        currentKey={currentKey}
+        completed={view.message.status === "completed"}
+        terminal={terminal}
+        followedByText={Boolean(
+          next && !("kind" in next) && next.part.type === "text",
+        )}
+        metrics={metrics}
+        showUsageMetrics={showUsageMetrics}
+        focusedProcessElementRef={focusedProcessElementRef}
+      />
+    );
+  });
   return (
     <div className="space-y-4">
-      {segments.map((segment, index) => {
-        if (!("kind" in segment)) {
-          return (
-            <ChatPart
-              key={segment.key}
-              node={segment}
-              terminal={terminal}
-              leadingText={segment === firstText ? leadingText : undefined}
-            />
-          );
-        }
-        const next = segments[index + 1];
-        return (
-          <MessageWorkProcess
-            key={segment.key}
-            group={segment}
-            currentKey={currentKey}
-            completed={view.message.status === "completed"}
-            terminal={terminal}
-            followedByText={Boolean(
-              next && !("kind" in next) && next.part.type === "text",
-            )}
-            metrics={metrics}
-            showUsageMetrics={showUsageMetrics}
-            focusedProcessElementRef={focusedProcessElementRef}
-          />
-        );
-      })}
+      {parts.slice(0, answerStart)}
+      {answerStart < parts.length && (
+        <AIAnswer
+          key={segments[answerStart]?.key}
+          streaming={!terminal}
+          answer={parts.slice(answerStart)}
+        />
+      )}
     </div>
   );
 }
@@ -1263,6 +1315,28 @@ export function MessageRunStatus({
 const messageFooterLayoutClassName =
   "mt-1 flex min-h-control-sm items-center gap-1";
 
+// 普通会话的操作、时间和其他附加内容共用整行显隐，隐藏时保留布局和键盘入口。
+function MessageFooter({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className: string;
+}) {
+  const ordinary = useOrdinaryConversation();
+  return (
+    <footer
+      className={cn(
+        className,
+        ordinary &&
+          "duration-quick pointer-events-none opacity-0 transition-opacity group-hover/message-actions:pointer-events-auto group-hover/message-actions:opacity-100 group-has-[:focus-visible]/message-actions:pointer-events-auto group-has-[:focus-visible]/message-actions:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+      )}
+    >
+      {children}
+    </footer>
+  );
+}
+
 const userMessageActionVisibilityClassName =
   "duration-quick pointer-events-none opacity-0 transition-opacity group-focus-within/user-message:pointer-events-auto group-focus-within/user-message:opacity-100 group-hover/user-message:pointer-events-auto group-hover/user-message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100";
 
@@ -1303,6 +1377,7 @@ export function UserMessage({
   onSelectReply?: () => void;
 }) {
   const { t } = useTranslation("chat");
+  const clean = useOrdinaryConversation();
   const selectMessageReply = useSelectMessageReply(message, undefined, {
     workTicketAnchor,
   });
@@ -1322,7 +1397,10 @@ export function UserMessage({
     <div
       data-message-id={message.id}
       data-role="user"
+      data-ui-message={clean || undefined}
+      data-status={clean ? message.status : undefined}
       className={cn(
+        clean && "ui-th-user group/message-actions",
         "group/user-message mt-1",
         deferLayout && chatMessageDeferredLayoutClassName,
       )}
@@ -1331,16 +1409,22 @@ export function UserMessage({
       <div
         className={cn(
           "flex min-w-0 items-start justify-end px-6",
-          sideAction && "gap-1",
+          sideAction && !clean && "gap-1",
         )}
       >
-        <div className="grid w-fit max-w-[78%] min-w-0 justify-items-end">
+        <div
+          className={cn(
+            "grid w-fit min-w-0 justify-items-end",
+            clean ? "max-w-[80%]" : "max-w-[78%]",
+          )}
+        >
           {origin}
           <div
             data-chat-message-bubble
             tabIndex={-1}
             className={cn(
-              "bg-user-message-background text-user-message-content type-chat data-[chat-message-located]:bg-user-message-background/85 max-w-full min-w-0 overflow-hidden rounded-xl px-4 py-1.5",
+              clean && "ui-th-user__bubble",
+              userMessageBubbleClassName,
               messageLocationClassName,
             )}
           >
@@ -1404,22 +1488,25 @@ export function UserMessage({
               {t("messageNotSent")}
             </p>
           )}
+          {sideAction && clean && (
+            <MessageFooter className="flex flex-wrap items-center gap-0.5">
+              {sideAction}
+            </MessageFooter>
+          )}
           {!sideAction && (
-            <footer
+            <MessageFooter
               className={cn(
                 messageFooterLayoutClassName,
-                userMessageActionVisibilityClassName,
+                !clean && userMessageActionVisibilityClassName,
               )}
             >
-              <MessageCopyAction message={message} />
-              {selectReply ? (
-                <MessageReplyAction label={t("reply")} onSelect={selectReply} />
-              ) : null}
-              <MessageReadActions message={message} />
-            </footer>
+              <ThreadMessageActions message={message} onReply={selectReply}>
+                <MessageReadActions message={message} />
+              </ThreadMessageActions>
+            </MessageFooter>
           )}
         </div>
-        {sideAction && (
+        {sideAction && !clean && (
           <div
             className={cn(
               "order-first flex shrink-0 items-center gap-1 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100",
@@ -1436,12 +1523,10 @@ export function UserMessage({
 
 function ParticipantMessage({
   message,
-  avatar,
   messageAuthors,
   name,
 }: {
   message: BotChatMessage;
-  avatar?: string | null;
   messageAuthors?: Readonly<Record<string, ChatMessageAuthor>>;
   name: string;
 }) {
@@ -1449,7 +1534,6 @@ function ParticipantMessage({
   const messageID = message.id ?? "";
   const author = messageAuthors?.[messageID];
   const displayName = author?.name ?? name;
-  const displayAvatar = author ? author.avatar : avatar;
   const selectReply = useSelectMessageReply(message, undefined, {
     allowMemberReport: true,
   });
@@ -1458,32 +1542,28 @@ function ParticipantMessage({
     <ChatReplyMessage
       message={message}
       name={displayName}
-      identity={
-        displayAvatar === null ? (
-          <span
-            aria-hidden="true"
-            className="size-avatar-sm inline-flex shrink-0"
-          />
-        ) : (
-          <Avatar name={displayName} src={displayAvatar} size="sm" />
-        )
-      }
+      variant="answer"
       footer={
         <>
-          <MessageCopyAction message={message} />
-          {selectReply ? (
-            <MessageReplyAction label={t("reply")} onSelect={selectReply} />
-          ) : null}
-          <MessageReadActions message={message} />
+          <ThreadMessageActions message={message} onReply={selectReply}>
+            <MessageReadActions message={message} />
+          </ThreadMessageActions>
           <span className="ml-auto shrink-0">
             <MessageTimestamp timestamp={message.createdAt} />
           </span>
         </>
       }
     >
-      <div data-chat-readable-body>
-        <UserMarkdown text={message.content ?? ""} />
-      </div>
+      {author?.kind === "member-answer" && message.content?.trim() ? (
+        <AIAnswer
+          streaming={false}
+          answer={<AssistantMarkdown text={message.content} answerCitations />}
+        />
+      ) : (
+        <div data-chat-readable-body>
+          <UserMarkdown text={message.content ?? ""} />
+        </div>
+      )}
       {author?.truncated ? (
         <p className="text-warning type-caption mt-2 inline-flex items-center gap-1">
           <AlertTriangle className="size-icon-xs" aria-hidden="true" />
@@ -1494,38 +1574,67 @@ function ParticipantMessage({
   );
 }
 
-function MessageCopyAction({
+function ThreadMessageActions({
   message,
-  hideWhenRunning = false,
   text,
+  onReply,
+  children,
 }: {
-  message: BotChatMessage;
-  hideWhenRunning?: boolean;
+  message?: BotChatMessage;
   text?: string;
+  onReply?: () => void;
+  children: ReactNode;
 }) {
   const { t } = useTranslation("chat");
-  if (text === "" || (hideWhenRunning && !isTerminalMessage(message)))
-    return null;
-  const getCopyText = () =>
-    text ??
-    (message.role === "assistant"
-      ? (message.displayParts ?? [])
-          .filter((part) => part.type === "text")
-          .map((part) => part.text ?? "")
-          .join("\n")
-      : (message.content ?? ""));
-  return <ChatMessageCopyButton getText={getCopyText} label={t("copy")} />;
+  const ordinary = useOrdinaryConversation();
+  const hasText =
+    text !== undefined
+      ? Boolean(text)
+      : message?.role === "assistant"
+        ? message.displayParts?.some(
+            (part) => part.type === "text" && part.text,
+          )
+        : Boolean(message?.content);
+  return (
+    <ChatMessageActionBar
+      onReply={onReply}
+      copy={
+        message && text !== "" && (!ordinary || hasText)
+          ? {
+              getText: () =>
+                text ??
+                (message.role === "assistant"
+                  ? (message.displayParts ?? [])
+                      .filter((part) => part.type === "text")
+                      .map((part) => part.text ?? "")
+                      .join("\n")
+                  : (message.content ?? "")),
+              label: t("copy"),
+            }
+          : undefined
+      }
+    >
+      {children}
+    </ChatMessageActionBar>
+  );
 }
 
 function AddAttachmentButton({
   disabled,
   onAttachmentsChange,
+  apps,
+  references,
+  onReference,
 }: {
   disabled?: boolean;
   onAttachmentsChange: () => void;
+  apps: ComponentProps<typeof ChatComposerApps>;
+  references: ComponentProps<typeof ComposerAdd>["references"];
+  onReference: ComponentProps<typeof ComposerAdd>["onReference"];
 }) {
   const { t } = useTranslation("chat");
   const aui = useAui();
+  const ordinary = useOrdinaryConversation();
   const [selecting, setSelecting] = useState(false);
   const errors = useContext(ChatErrorActions);
   const addAttachments = async () => {
@@ -1544,6 +1653,21 @@ function AddAttachmentButton({
       setSelecting(false);
     }
   };
+  if (ordinary) {
+    return (
+      <ChatComposerApps
+        {...apps}
+        add={{
+          disabled: disabled || selecting,
+          label: t("addAttachment"),
+          files: t("chooseFiles"),
+          references,
+          onReference,
+          onAttach: () => void addAttachments(),
+        }}
+      />
+    );
+  }
   return (
     <Button
       type="button"
@@ -1560,7 +1684,7 @@ function AddAttachmentButton({
   );
 }
 
-/** 公开发言和普通助手回复共用卡片、身份列与消息定位。 */
+/** 普通回复与公开发言共用消息定位和操作，普通回复不预留头像列。 */
 export function ChatReplyMessage({
   message,
   deferLayout,
@@ -1575,22 +1699,30 @@ export function ChatReplyMessage({
 }: {
   message: BotChatMessage;
   deferLayout?: boolean;
-  variant?: "post" | "status";
-  identity: ReactNode;
-  name?: string;
+  variant?: "post" | "status" | "answer" | "question";
+  identity?: ReactNode;
+  name?: ReactNode;
   continued?: boolean;
   status?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
   sideAction?: ReactNode;
 }) {
+  const clean = useOrdinaryConversation();
+  const unframed = variant === "answer";
+  // 原生流式正文可能被改判为过程说明。等回复定稿后再交给阅读观察器，独立回执仍按自己的边界呈现。
+  const streaming =
+    message.role === "assistant" &&
+    (message.status === "pending" || message.status === "running");
   const bubble = children ? (
     <div
-      data-chat-message-card
+      data-chat-message-card={unframed ? undefined : true}
       data-chat-message-bubble
       tabIndex={-1}
       className={cn(
-        "bg-message-card-background w-fit max-w-full min-w-0 rounded-xl px-4 py-1.5 data-[chat-message-located]:bg-[color-mix(in_srgb,var(--message-card-background),var(--accent-default)_12%)]",
+        unframed
+          ? "data-[chat-message-located]:bg-accent min-w-0"
+          : "bg-message-card-background w-fit max-w-full min-w-0 rounded-xl px-4 py-1.5 data-[chat-message-located]:bg-[color-mix(in_srgb,var(--message-card-background),var(--accent-default)_12%)]",
         variant === "post" && "rounded-ss-xs",
         messageLocationClassName,
       )}
@@ -1607,7 +1739,7 @@ export function ChatReplyMessage({
           key={task.receiptId}
           task={task}
           className={messageLocationClassName}
-          messageAuthorName={name}
+          messageAuthorName={typeof name === "string" ? name : undefined}
           readingMessageId={message.id}
           readingSequence={
             message.readable ? message.createdSequence : undefined
@@ -1622,23 +1754,31 @@ export function ChatReplyMessage({
     <div
       data-message-id={message.id}
       data-chat-readable-sequence={
-        message.readable && !message.optimistic
+        message.readable && !message.optimistic && !streaming
           ? message.createdSequence
           : undefined
       }
       data-role={message.role}
+      data-ui-message={clean || undefined}
       className={cn(
         "group group/reply-row",
+        clean && "group/message-actions",
         !continued && "mt-1",
         continued && variant !== "post" && "-mt-1",
         answer && !footer && !sideAction && "pb-4",
-        assistantMessageRowClassName,
+        unframed ? "min-w-0 px-6" : assistantMessageRowClassName,
         variant === "status" && "items-center",
         deferLayout && chatMessageDeferredLayoutClassName,
       )}
     >
-      {identity}
-      <div className="group/reply col-start-2 w-fit max-w-full min-w-0">
+      {!unframed && identity}
+      <div
+        className={cn(
+          "group/reply min-w-0",
+          !unframed && "col-start-2 w-fit max-w-full",
+          variant === "question" && "w-full",
+        )}
+      >
         {name ? (
           <div
             className={cn(
@@ -1660,15 +1800,19 @@ export function ChatReplyMessage({
         ) : (
           answer
         )}
-        {footer ? (
-          <footer
+        {footer && clean ? (
+          <MessageFooter className="min-h-control-sm mt-1 flex flex-wrap items-center gap-0.5">
+            {footer}
+          </MessageFooter>
+        ) : footer ? (
+          <MessageFooter
             className={cn(
               messageFooterLayoutClassName,
               "duration-quick pointer-events-none opacity-0 transition-opacity group-focus-within/reply:pointer-events-auto group-focus-within/reply:opacity-100 group-hover/reply:pointer-events-auto group-hover/reply:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
             )}
           >
             {footer}
-          </footer>
+          </MessageFooter>
         ) : null}
       </div>
     </div>
@@ -1753,6 +1897,7 @@ export function AssistantMessage({
   onOpenFileChange,
   showUsageMetrics = true,
   showFileChanges = true,
+  plainAnswers,
   showHistoricalExecutionFailures = true,
 }: {
   view: ChatMessageView;
@@ -1767,6 +1912,7 @@ export function AssistantMessage({
   onOpenFileChange?: (file: ChatFileChangeOpenRequest) => void;
   showUsageMetrics?: boolean;
   showFileChanges?: boolean;
+  plainAnswers?: boolean;
   showHistoricalExecutionFailures?: boolean;
 }) {
   const { t } = useTranslation("chat");
@@ -1815,6 +1961,10 @@ export function AssistantMessage({
   const showFooterActions =
     (hasContent || hasTaskReceipts || isTerminalMessage(message)) &&
     !continuation?.continued;
+  const ordinary = !plainAnswers && !view.sourceWork;
+  const ordinaryScope = useContext(OrdinaryConversationContext);
+  const clean = !!ordinaryScope && ordinary;
+  const expansion = useContext(ProcessExpansion);
   const isLatestAssistant = latest;
   const interaction = useContext(CompanionInteraction);
   const activityMessage = continuation?.activityMessage ?? message;
@@ -1837,6 +1987,23 @@ export function AssistantMessage({
       ? "idle"
       : companionActivity;
   const author = messageAuthors?.[messageID];
+  const cleanAnswer =
+    clean &&
+    author?.kind !== "member-report" &&
+    message.actor !== "work_ticket_report";
+  const traceAction =
+    cleanAnswer &&
+    showFooterActions &&
+    isTerminalMessage(message) &&
+    (author?.sourceChatId || ordinaryScope?.chatId) &&
+    message.executionId &&
+    !message.optimistic &&
+    !message.inherited ? (
+      <TraceAction
+        chatId={author?.sourceChatId}
+        executionId={message.executionId}
+      />
+    ) : null;
   const displayedAuthor = author?.displayAsPrefix ? undefined : author;
   const displayName = displayedAuthor?.name ?? name;
   const displayAvatar = displayedAuthor ? displayedAuthor.avatar : avatar;
@@ -1852,6 +2019,7 @@ export function AssistantMessage({
 
   if (
     !showHistoricalExecutionFailures &&
+    !traceAction &&
     message.status === "failed" &&
     !hasContent &&
     !hasFileChanges &&
@@ -1859,9 +2027,18 @@ export function AssistantMessage({
   )
     return null;
 
+  const footerMessage = continuation?.footerMessage ?? message;
+  const fileChanges = hasFileChanges ? (
+    <ExecutionFileChangesAction
+      message={message}
+      chatId={author?.sourceChatId}
+      onOpenFile={openFileChange}
+    />
+  ) : null;
   return (
     <ChatReplyMessage
       message={message}
+      variant={ordinary ? "answer" : undefined}
       name={showIdentity ? displayName : undefined}
       continued={groupedContinuation}
       status={
@@ -1869,8 +2046,17 @@ export function AssistantMessage({
           <p role="status" className="type-body text-muted-foreground">
             {stopRequested}
           </p>
+        ) : waitingForReply && clean ? (
+          <ThinkingLoader
+            label={t(
+              activityMessage.preparingSession
+                ? "preparingSession"
+                : "awaitingReply",
+            )}
+          />
         ) : waitingForReply ? (
           <AssistantReplyWaitStatus
+            showWaitingText={ordinary}
             establishingSession={activityMessage.preparingSession}
           />
         ) : emptySourceResult ? (
@@ -1878,7 +2064,7 @@ export function AssistantMessage({
         ) : null
       }
       identity={
-        showAvatar && displayAvatar !== null ? (
+        ordinary ? null : showAvatar && displayAvatar !== null ? (
           <Avatar
             name={displayName}
             src={displayAvatar}
@@ -1892,16 +2078,10 @@ export function AssistantMessage({
         )
       }
       footer={
-        showFooterActions || hasFileChanges || selectReply ? (
+        showFooterActions || hasFileChanges || selectReply || traceAction ? (
           <>
-            {hasFileChanges ? (
-              <ExecutionFileChangesAction
-                message={message}
-                chatId={author?.sourceChatId}
-                onOpenFile={openFileChange}
-              />
-            ) : null}
-            {showFooterActions && isTerminalMessage(message) ? (
+            {!clean && fileChanges}
+            {showFooterActions && !cleanAnswer && isTerminalMessage(message) ? (
               <MessageRunStatus
                 message={
                   continuation
@@ -1914,47 +2094,68 @@ export function AssistantMessage({
                 showUsageDetails={showUsageMetrics}
               />
             ) : null}
-            {showFooterActions ? (
-              <MessageCopyAction
-                message={continuation?.footerMessage ?? message}
-                hideWhenRunning
-                text={sourceResult}
-              />
-            ) : null}
-            {selectReply ? (
-              <MessageReplyAction label={t("reply")} onSelect={selectReply} />
-            ) : null}
-            {showFooterActions ? (
-              <>
-                <MessageForkAction message={message} />
-                <MessageReadActions message={message} />
-                <span className="ml-auto shrink-0">
-                  <MessageTimestamp
-                    timestamp={
-                      (continuation?.footerMessage ?? message).createdAt
-                    }
-                  />
-                </span>
-              </>
-            ) : null}
+            <ThreadMessageActions
+              message={
+                showFooterActions && isTerminalMessage(footerMessage)
+                  ? footerMessage
+                  : undefined
+              }
+              onReply={selectReply}
+              text={sourceResult}
+            >
+              {clean && fileChanges}
+              {showFooterActions && <MessageForkAction message={message} />}
+              {traceAction}
+              {showFooterActions && <MessageReadActions message={message} />}
+            </ThreadMessageActions>
+            {showFooterActions && (
+              <span className="ml-auto shrink-0">
+                <MessageTimestamp timestamp={footerMessage.createdAt} />
+              </span>
+            )}
           </>
         ) : null
       }
     >
-      {hasContent ? (
+      {hasContent ||
+      (cleanAnswer && isLatestAssistant && interaction && !stopRequested) ? (
         <>
           <div className="min-w-0">
-            <ChatMessageParts
-              view={view}
-              segments={segments}
-              metrics={continuation?.footerMessage.runMetrics}
-              showUsageMetrics={showUsageMetrics}
-              leadingText={
-                author?.displayAsPrefix
-                  ? t("partnerReplyPrefix", { name: author.name })
-                  : undefined
-              }
-            />
+            {cleanAnswer ? (
+              <OrdinaryMessage
+                message={message}
+                segments={segments}
+                expansion={expansion}
+                interaction={isLatestAssistant ? interaction : undefined}
+                duration={
+                  message.runMetrics?.durationMs
+                    ? formatRunDuration(message.runMetrics.durationMs)
+                    : undefined
+                }
+                leadingText={
+                  author?.displayAsPrefix
+                    ? t("partnerReplyPrefix", { name: author.name })
+                    : undefined
+                }
+              />
+            ) : (
+              <ChatMessageParts
+                view={view}
+                segments={segments}
+                showAnswer={
+                  ordinary &&
+                  author?.kind !== "member-report" &&
+                  message.actor !== "work_ticket_report"
+                }
+                metrics={continuation?.footerMessage.runMetrics}
+                showUsageMetrics={showUsageMetrics}
+                leadingText={
+                  author?.displayAsPrefix
+                    ? t("partnerReplyPrefix", { name: author.name })
+                    : undefined
+                }
+              />
+            )}
             {message.attachments?.length ? (
               <div className="flex flex-wrap items-start gap-1 py-1">
                 <ChatMessageAttachments
@@ -1972,7 +2173,10 @@ export function AssistantMessage({
               </div>
             ) : null}
           </div>
-          {message.status === "canceled" && !continuation?.continued ? (
+          {clean && !cleanAnswer && <MessageApproval id={message.id} />}
+          {!cleanAnswer &&
+          message.status === "canceled" &&
+          !continuation?.continued ? (
             <p className="text-muted-foreground type-body mt-2">
               {t("canceled")}
             </p>
@@ -2031,6 +2235,7 @@ const ChatMessage = memo(function ChatMessage({
   presentUserMessage,
   showUsageMetrics,
   showFileChanges,
+  plainAnswers,
   showHistoricalExecutionFailures,
 }: {
   view: ChatMessageView;
@@ -2053,6 +2258,7 @@ const ChatMessage = memo(function ChatMessage({
   presentUserMessage?: ChatThreadProps["presentUserMessage"];
   showUsageMetrics?: boolean;
   showFileChanges?: boolean;
+  plainAnswers?: boolean;
   showHistoricalExecutionFailures?: boolean;
 }) {
   const message = view.message;
@@ -2075,7 +2281,6 @@ const ChatMessage = memo(function ChatMessage({
       <ParticipantMessage
         message={message}
         name={name}
-        avatar={avatar}
         messageAuthors={messageAuthors}
       />
     ) : (
@@ -2120,6 +2325,7 @@ const ChatMessage = memo(function ChatMessage({
       onOpenFileChange={onOpenFileChange}
       showUsageMetrics={showUsageMetrics}
       showFileChanges={showFileChanges}
+      plainAnswers={plainAnswers}
       showHistoricalExecutionFailures={showHistoricalExecutionFailures}
     />
   ) : null;
@@ -2191,14 +2397,7 @@ function MessageReadActions({ message }: { message: BotChatMessage }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
-          aria-label={t("reading.actions")}
-          title={t("reading.actions")}
-          variant="ghost"
-          size="icon-sm"
-        >
-          <Ellipsis />
-        </Button>
+        <MessageMoreButton label={t("reading.actions")} />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         <DropdownMenuItem
@@ -2632,6 +2831,20 @@ function QueuedMessageRow({
   );
 }
 
+function ClassicComposerTools({
+  leading,
+  children,
+}: ComponentProps<typeof ComposerTools>) {
+  return (
+    <div className="min-h-control-lg flex items-center justify-between gap-2 px-2 pb-2 in-data-[chat-corner-launcher]:pr-3">
+      <div className="flex min-w-0 items-center gap-1">{leading}</div>
+      <div className="flex min-w-0 items-center justify-end gap-1">
+        {children}
+      </div>
+    </div>
+  );
+}
+
 const Composer = memo(function Composer({
   autoFocus,
   disabled = false,
@@ -2709,7 +2922,7 @@ const Composer = memo(function Composer({
   effects?: ReactNode;
   contextReferences?: ChatComposerContextReference[];
   onContextReferencesChange?: (ids: string[]) => void;
-  renderContextStrip?: () => ReactNode;
+  renderContextStrip?: ChatThreadProps["renderComposerContextStrip"];
   skills: ChatSkillOption[];
   skillsError: boolean;
   plugins: ChatPluginOption[];
@@ -2767,6 +2980,14 @@ const Composer = memo(function Composer({
   onStopWork?: () => void;
 }) {
   const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
+  const insertRef = useRef<((item: ComposerInsertion) => void) | null>(null);
+  const Surface = ordinary ? ChatComposer : ComposerSurface;
+  const InputBody = ordinary ? ComposerField : ComposerInputBody;
+  const Tools = ordinary ? ComposerTools : ClassicComposerTools;
+  const Stop = ordinary ? RunStop : ComposerStopButton;
+  const Send = ordinary ? RunSend : ComposerSendButton;
+  const Queue = ordinary ? RunQueue : ComposerSendButton;
   const aui = useAui();
   const composerIsEmpty = useAuiState((state) => state.composer.isEmpty);
   const composerCanSend = useAuiState((state) => state.composer.canSend);
@@ -2832,6 +3053,16 @@ const Composer = memo(function Composer({
     failure,
     appearance: "composer",
   });
+  const compact = ordinary && inputSize === "compact";
+  const apps = {
+    plugins,
+    connectors,
+    selectedPluginIds,
+    selectedConnectorIds,
+    disabled: isWorkStopping || disabled || Boolean(currentApproval),
+    compact,
+    onPick: (item: ComposerInsertion) => insertRef.current?.(item),
+  };
   const composerContext =
     composerRecovery ??
     errorNotices ??
@@ -2839,18 +3070,26 @@ const Composer = memo(function Composer({
       <div data-chat-work-status className="flex min-w-0 flex-1 items-center">
         {activityStatus}
       </div>
-    ) : (
+    ) : ordinary ? null : (
       renderContextStrip?.()
     ));
 
   return (
     <div className="w-full">
       <ComposerPrimitive.Root className="w-full">
-        <ComposerSurface
+        <Surface
           visualEffect={effects}
           bodyClassName="p-0"
           className="overflow-hidden"
           context={composerContext}
+          trailingActions={
+            ordinary && !compact ? (
+              <>
+                {renderContextStrip?.("folder")}
+                <ChatComposerApps {...apps} />
+              </>
+            ) : undefined
+          }
           contextTone={composerRecovery || errorNotices ? "danger" : "neutral"}
           contextFooter={
             replyTo && onDismissReply ? (
@@ -2908,7 +3147,7 @@ const Composer = memo(function Composer({
           />
           {/* 审批期间保留输入草稿和发送恢复状态。 */}
           <div hidden={Boolean(currentApproval)}>
-            <ComposerInputBody data-chat-composer-input-body size={inputSize}>
+            <InputBody data-chat-composer-input-body size={inputSize}>
               <ChatComposerInput
                 contextReferences={contextReferences}
                 onContextReferencesChange={onContextReferencesChange}
@@ -2945,6 +3184,19 @@ const Composer = memo(function Composer({
                 onAttachmentAdd={async (path) => {
                   await aui.composer.addAttachment(pathFile(path));
                 }}
+                onValueChange={
+                  ordinary
+                    ? () => {
+                        // 严格模式重挂订阅时，编辑器可能已更新而操作按钮仍保留上次的可发送状态。
+                        const { isEmpty, canSend } = aui.composer.getState();
+                        if (
+                          isEmpty !== composerIsEmpty ||
+                          canSend !== composerCanSend
+                        )
+                          refreshComposer();
+                      }
+                    : undefined
+                }
                 onAttachmentsChange={refreshComposer}
                 onOpenFile={onOpenFile}
                 onOpenPlugin={onOpenPlugin}
@@ -2981,98 +3233,127 @@ const Composer = memo(function Composer({
                 draftReference={draftReference}
                 registerReplyDraftEditor={registerReplyDraftEditor}
                 focusRef={focusInputRef}
+                insertRef={ordinary ? insertRef : undefined}
                 clearRevision={clearRevision}
                 restoreRevision={restoreRevision}
-                className="placeholder:text-muted-foreground type-label resize-none bg-transparent outline-none disabled:opacity-55"
+                className={
+                  ordinary
+                    ? "bg-transparent px-0 outline-none disabled:opacity-55"
+                    : "placeholder:text-muted-foreground type-label resize-none bg-transparent outline-none disabled:opacity-55"
+                }
               />
-            </ComposerInputBody>
-            {/* 角落入口的命中区延伸至 36px，发送操作在其左侧留出空间。 */}
-            <div className="min-h-control-lg flex items-center justify-between gap-2 px-2 pb-2 in-data-[chat-corner-launcher]:pr-3">
-              <div className="flex min-w-0 items-center gap-1">
-                <AddAttachmentButton
-                  disabled={isWorkStopping || disabled}
-                  onAttachmentsChange={refreshComposer}
-                />
-                <ComposerContextUsage
-                  metrics={contextMetrics}
-                  visible={showUsageMetrics}
-                />
-              </div>
-              <div className="flex min-w-0 items-center justify-end gap-1">
-                {settings}
-                {primaryAction === "stop" && effectiveIsRunning ? (
-                  <ComposerPrimitive.Cancel asChild>
-                    <ComposerStopButton
-                      aria-label={
-                        isWorkStopping ? t("team.stoppingWork") : t("stop")
-                      }
-                      title={
-                        isWorkStopping ? t("team.stoppingWork") : t("stop")
-                      }
-                      data-chat-primary-action="stop"
-                      loading={isWorkStopping}
-                    />
-                  </ComposerPrimitive.Cancel>
-                ) : null}
-                {primaryAction === "stop" && !effectiveIsRunning ? (
-                  <ComposerStopButton
+            </InputBody>
+            <Tools
+              leading={
+                <>
+                  <AddAttachmentButton
+                    apps={apps}
+                    references={{
+                      "@": members.length
+                        ? t(
+                            fileRoots.length
+                              ? "team.mentionMenu"
+                              : "team.member",
+                          )
+                        : fileRoots.length
+                          ? t("fileReferenceMenu")
+                          : undefined,
+                      "/": [
+                        skills.length && t("skills"),
+                        plugins.length && t("plugin:plugins"),
+                      ]
+                        .filter(Boolean)
+                        .join(" · "),
+                      "#": [
+                        connectors.length && t("connectors"),
+                        workflowPicker?.search && t("workflow.group"),
+                      ]
+                        .filter(Boolean)
+                        .join(" · "),
+                    }}
+                    onReference={(trigger) => insertRef.current?.(trigger)}
+                    disabled={isWorkStopping || disabled}
+                    onAttachmentsChange={refreshComposer}
+                  />
+                  {ordinary ? renderContextStrip?.("approval") : null}
+                  <ComposerContextUsage
+                    metrics={contextMetrics}
+                    visible={showUsageMetrics}
+                  />
+                </>
+              }
+            >
+              {settings}
+              {primaryAction === "stop" && effectiveIsRunning ? (
+                <ComposerPrimitive.Cancel asChild>
+                  <Stop
                     aria-label={
                       isWorkStopping ? t("team.stoppingWork") : t("stop")
                     }
                     title={isWorkStopping ? t("team.stoppingWork") : t("stop")}
                     data-chat-primary-action="stop"
                     loading={isWorkStopping}
-                    onClick={onStopWork}
                   />
-                ) : null}
-                {isTransfer ? (
-                  <ComposerSendButton
-                    type="button"
+                </ComposerPrimitive.Cancel>
+              ) : null}
+              {primaryAction === "stop" && !effectiveIsRunning ? (
+                <Stop
+                  aria-label={
+                    isWorkStopping ? t("team.stoppingWork") : t("stop")
+                  }
+                  title={isWorkStopping ? t("team.stoppingWork") : t("stop")}
+                  data-chat-primary-action="stop"
+                  loading={isWorkStopping}
+                  onClick={onStopWork}
+                />
+              ) : null}
+              {isTransfer ? (
+                <Send
+                  type="button"
+                  aria-label={t("send")}
+                  title={t("send")}
+                  disabled={disabled || isWorkStopping || transfer.pending}
+                  data-chat-primary-action="send"
+                  onClick={submitTransfer}
+                />
+              ) : null}
+              {!isTransfer && primaryAction === "send" ? (
+                <ComposerPrimitive.Send asChild>
+                  <Send
                     aria-label={t("send")}
                     title={t("send")}
-                    disabled={disabled || isWorkStopping || transfer.pending}
+                    disabled={
+                      waitingForAnswer || sendDisabled || !composerCanSend
+                    }
                     data-chat-primary-action="send"
-                    onClick={submitTransfer}
+                    onClickCapture={(event) => {
+                      if (!prepareComposerSend() && beforeSend) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                      }
+                    }}
                   />
-                ) : null}
-                {!isTransfer && primaryAction === "send" ? (
-                  <ComposerPrimitive.Send asChild>
-                    <ComposerSendButton
-                      aria-label={t("send")}
-                      title={t("send")}
-                      disabled={
-                        waitingForAnswer || sendDisabled || !composerCanSend
-                      }
-                      data-chat-primary-action="send"
-                      onClickCapture={(event) => {
-                        if (!prepareComposerSend() && beforeSend) {
-                          event.preventDefault();
-                          event.stopPropagation();
-                        }
-                      }}
-                    />
-                  </ComposerPrimitive.Send>
-                ) : null}
-                {!isTransfer && primaryAction === "queue" ? (
-                  <ComposerPrimitive.Send asChild>
-                    <ComposerSendButton
-                      aria-label={t("addToQueue")}
-                      title={t("addToQueue")}
-                      data-chat-primary-action="send"
-                      disabled={
-                        waitingForAnswer ||
-                        isWorkStopping ||
-                        sendDisabled ||
-                        !composerCanSend
-                      }
-                      onClickCapture={prepareComposerSend}
-                    />
-                  </ComposerPrimitive.Send>
-                ) : null}
-              </div>
-            </div>
+                </ComposerPrimitive.Send>
+              ) : null}
+              {!isTransfer && primaryAction === "queue" ? (
+                <ComposerPrimitive.Send asChild>
+                  <Queue
+                    aria-label={t("addToQueue")}
+                    title={t("addToQueue")}
+                    data-chat-primary-action="send"
+                    disabled={
+                      waitingForAnswer ||
+                      isWorkStopping ||
+                      sendDisabled ||
+                      !composerCanSend
+                    }
+                    onClickCapture={prepareComposerSend}
+                  />
+                </ComposerPrimitive.Send>
+              ) : null}
+            </Tools>
           </div>
-        </ComposerSurface>
+        </Surface>
       </ComposerPrimitive.Root>
     </div>
   );
@@ -3168,6 +3449,7 @@ function ChatThreadContent({
   replyGroupPositions,
   presentUserMessage,
   sourceWork,
+  plainAnswers,
   workflowInvocation,
   activityStatus,
   composerRecovery,
@@ -3264,6 +3546,7 @@ function ChatThreadContent({
   pluginHrefPrefix?: string;
 }) {
   const { t } = useTranslation("chat");
+  const clean = useOrdinaryConversation();
   const candidateIcons = useMemo<ChatPluginIcons>(
     () =>
       Object.fromEntries(
@@ -3405,11 +3688,21 @@ function ChatThreadContent({
         !settledQuestionIds.has(question.elicitationId),
     );
   }, [messages, pendingElicitations]);
-  const timelineApprovals = interactionsInTimeline
-    ? pendingApprovals
-    : emptyList;
+  const showInTimeline = interactionsInTimeline || clean;
+  const approvalView = useApprovalPresentation({
+    pendingApprovals: clean ? pendingApprovals : emptyList,
+    approvalSubmissionState,
+    onResolveApproval,
+    messages,
+    scopeKey: presentationScope,
+  });
+  const timelineApprovals = clean
+    ? approvalView.pendingApprovals
+    : showInTimeline
+      ? pendingApprovals
+      : emptyList;
   const hasLiveInteractions = Boolean(
-    openQuestions.length || timelineApprovals.length,
+    openQuestions.length || (showInTimeline && pendingApprovals.length),
   );
   const questionProps = {
     elicitationSubmissionState,
@@ -3423,6 +3716,26 @@ function ChatThreadContent({
         />
       ) : null,
   };
+  // 未匹配到触发工具的消息时仍在消息列末尾保留操作入口。
+  const approvalTarget = useMemo(() => {
+    const toolCallId = timelineApprovals[0]?.toolCallId;
+    if (!clean || presentation !== "thread" || isHistoryLoading || !toolCallId)
+      return;
+    return messages.findLast(
+      (message) =>
+        message.role === "assistant" &&
+        !message.question &&
+        (approvalView.approvalResolution || !isTerminalMessage(message)) &&
+        message.displayParts?.some((part) => part.toolCallId === toolCallId),
+    )?.id;
+  }, [
+    clean,
+    presentation,
+    isHistoryLoading,
+    timelineApprovals,
+    messages,
+    approvalView.approvalResolution,
+  ]);
   const liveInteractions = (
     <ChatTimelineInteractions
       {...questionProps}
@@ -3430,9 +3743,13 @@ function ChatThreadContent({
       pendingApprovals={timelineApprovals}
       approvalSubmissionState={approvalSubmissionState}
       requestedInteractionId={requestedInteractionId}
-      onResolveApproval={onResolveApproval}
-      approvalHotkeys={active && interactionsInTimeline}
-      pendingElicitations={interactionsInTimeline ? emptyList : openQuestions}
+      approvalResolution={approvalView.approvalResolution}
+      onResolveApproval={
+        clean ? approvalView.onResolveApproval : onResolveApproval
+      }
+      embedded={!!approvalTarget}
+      approvalHotkeys={active && showInTimeline}
+      pendingElicitations={showInTimeline ? emptyList : openQuestions}
       interactionErrorScope={interactionErrorScope}
     />
   );
@@ -3446,7 +3763,7 @@ function ChatThreadContent({
     [timelineEvents, messages, hasEarlierMessages],
   );
   const visibleTimelineEvents =
-    interactionsInTimeline && openQuestions.length
+    showInTimeline && openQuestions.length
       ? [
           ...scopedTimelineEvents,
           ...pendingQuestionTimelineEvents(messages, {
@@ -3512,15 +3829,22 @@ function ChatThreadContent({
     ? (composerExecutionFailure ??
       messages.findLast((message) => !message.question))
     : undefined;
+  const ordinaryScope = useContext(OrdinaryConversationContext);
   const compactComposer =
     showComposer &&
-    (composerLayout !== undefined
-      ? composerLayout === "compact"
-      : presentation === "thread" &&
-        (((hasExistingConversation || Boolean(fileScopeChatId)) &&
-          (isHistoryLoading || Boolean(historyError))) ||
-          hasEarlierMessages ||
-          messages.some((message) => !message.optimistic)));
+    (clean
+      ? (ordinaryScope?.hasAcceptedMessages ??
+        (hasEarlierMessages ||
+          messages.some((message) => !message.optimistic) ||
+          ((hasExistingConversation || Boolean(fileScopeChatId)) &&
+            (isHistoryLoading || Boolean(historyError)))))
+      : composerLayout !== undefined
+        ? composerLayout === "compact"
+        : presentation === "thread" &&
+          (((hasExistingConversation || Boolean(fileScopeChatId)) &&
+            (isHistoryLoading || Boolean(historyError))) ||
+            hasEarlierMessages ||
+            messages.some((message) => !message.optimistic)));
   const companionInteraction = isWorkStopping
     ? "stopping"
     : pendingApprovals.length || openQuestions.length
@@ -3604,6 +3928,7 @@ function ChatThreadContent({
                         {isHistoryLoading ? (
                           active && (
                             <ChatHistoryLoadingState
+                              unframed={!plainAnswers && !sourceWork}
                               key={JSON.stringify([
                                 presentationScope,
                                 fileScopeChatId,
@@ -3655,46 +3980,67 @@ function ChatThreadContent({
                                     <ChatMessageReplyActions
                                       value={replyActions}
                                     >
-                                      <ChatMessageList
-                                        views={views}
-                                        workTickets={workTickets}
-                                        requestedMessageId={
-                                          active ? targetMessageId : undefined
+                                      <InlineApproval
+                                        value={
+                                          approvalTarget
+                                            ? {
+                                                messageId: approvalTarget,
+                                                foldingToolId:
+                                                  approvalView.approvalResolution
+                                                    ? timelineApprovals[0]
+                                                        ?.toolCallId
+                                                    : undefined,
+                                                card: liveInteractions,
+                                              }
+                                            : null
                                         }
-                                        requestedMessageKey={targetKey}
-                                        timelineEvents={visibleTimelineEvents}
-                                        replyGroupPositions={
-                                          replyGroupPositions
-                                        }
-                                        presentUserMessage={presentUserMessage}
-                                        forkBoundaryMessageId={
-                                          forkBoundaryMessageId
-                                        }
-                                        forkSourceChatId={forkSourceChatId}
-                                        onOpenForkSource={onOpenForkSource}
-                                        name={wakerName}
-                                        avatar={wakerAvatar}
-                                        availableSkillIds={availableSkillIds}
-                                        availableConnectorIds={
-                                          availableConnectorIds
-                                        }
-                                        pluginIcons={pluginIcons}
-                                        wakerId={wakerId}
-                                        messageAuthors={messageAuthors}
-                                        teamReplyAuthorNames={
-                                          teamReplyAuthorNames
-                                        }
-                                        showUsageMetrics={showUsageMetrics}
-                                        showFileChanges={showFileChanges}
-                                        showHistoricalExecutionFailures={
-                                          showHistoricalExecutionFailures
-                                        }
-                                        onOpenCodeReference={
-                                          onOpenCodeReference
-                                        }
-                                        onOpenFile={onOpenFile}
-                                        onOpenFileChange={onOpenFileChange}
-                                      />
+                                      >
+                                        <ChatMessageList
+                                          views={views}
+                                          workTickets={workTickets}
+                                          requestedMessageId={
+                                            active ? targetMessageId : undefined
+                                          }
+                                          requestedMessageKey={targetKey}
+                                          timelineEvents={visibleTimelineEvents}
+                                          replyGroupPositions={
+                                            replyGroupPositions
+                                          }
+                                          presentUserMessage={
+                                            presentUserMessage
+                                          }
+                                          forkBoundaryMessageId={
+                                            forkBoundaryMessageId
+                                          }
+                                          forkSourceChatId={forkSourceChatId}
+                                          onOpenForkSource={onOpenForkSource}
+                                          name={wakerName}
+                                          avatar={wakerAvatar}
+                                          availableSkillIds={availableSkillIds}
+                                          availableConnectorIds={
+                                            availableConnectorIds
+                                          }
+                                          pluginIcons={pluginIcons}
+                                          wakerId={wakerId}
+                                          messageAuthors={messageAuthors}
+                                          teamReplyAuthorNames={
+                                            teamReplyAuthorNames
+                                          }
+                                          plainAnswers={
+                                            plainAnswers || sourceWork
+                                          }
+                                          showUsageMetrics={showUsageMetrics}
+                                          showFileChanges={showFileChanges}
+                                          showHistoricalExecutionFailures={
+                                            showHistoricalExecutionFailures
+                                          }
+                                          onOpenCodeReference={
+                                            onOpenCodeReference
+                                          }
+                                          onOpenFile={onOpenFile}
+                                          onOpenFileChange={onOpenFileChange}
+                                        />
+                                      </InlineApproval>
                                     </ChatMessageReplyActions>
                                   </CompanionInteraction>
                                 </ProcessExpansion>
@@ -3702,7 +4048,7 @@ function ChatThreadContent({
                             </ChatMessageReading>
                           </>
                         )}
-                        {liveInteractions}
+                        {!approvalTarget && liveInteractions}
                         {!isHistoryLoading && afterMessages}
                       </ChatMessageColumn>
                     </>
@@ -3732,6 +4078,10 @@ function ChatThreadContent({
                 centerEmptyState={centerEmptyState}
               >
                 <div
+                  data-ordinary-column={clean || undefined}
+                  data-ordinary-compact={
+                    (clean && compactComposer) || undefined
+                  }
                   className={cn(
                     "mx-auto w-full",
                     presentation === "thread" && "px-6 pb-4",
@@ -3758,15 +4108,25 @@ function ChatThreadContent({
                       disabled={composerDisabled}
                       singleSubmission={composerSingleSubmission}
                       alwaysShowSend={composerAlwaysShowSend}
-                      inputSize={compactComposer ? "compact" : composerLayout}
+                      inputSize={
+                        compactComposer
+                          ? "compact"
+                          : clean
+                            ? "tall"
+                            : composerLayout
+                      }
                       activityStatus={activityStatus}
                       composerRecovery={composerRecovery}
-                      settings={renderComposerSettings?.(compactComposer)}
+                      settings={renderComposerSettings?.(
+                        !clean && compactComposer,
+                      )}
                       effects={composerEffects}
                       contextReferences={composerReferences}
                       onContextReferencesChange={onComposerReferencesChange}
                       renderContextStrip={
-                        compactComposer ? undefined : renderComposerContextStrip
+                        !clean && compactComposer
+                          ? undefined
+                          : renderComposerContextStrip
                       }
                       skills={composerSkills}
                       skillsError={composerSkillsError}
@@ -3825,11 +4185,14 @@ function ChatThreadContent({
                       pluginHrefPrefix={pluginHrefPrefix}
                       requestedInteractionId={requestedInteractionId}
                       pendingApprovals={
-                        interactionsInTimeline ? emptyList : pendingApprovals
+                        showInTimeline ? emptyList : pendingApprovals
                       }
                       approvalSubmissionState={approvalSubmissionState}
                       onResolveApproval={onResolveApproval}
-                      waitingForAnswer={openQuestions.length > 0}
+                      waitingForAnswer={
+                        openQuestions.length > 0 ||
+                        (clean && pendingApprovals.length > 0)
+                      }
                       isWorkRunning={isWorkRunning}
                       isWorkStopping={isWorkStopping}
                       onStopWork={onStopWork}

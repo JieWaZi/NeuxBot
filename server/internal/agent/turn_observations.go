@@ -9,15 +9,16 @@ import (
 )
 
 const (
-	turnObservationLimit = 128
-	turnObservationBytes = 4 << 20
+	turnObservationLimit      = 128
+	turnObservationBatchLimit = 32
+	turnObservationBytes      = 4 << 20
 )
 
-type queuedTurnObservation struct {
+type turnObservationBatch struct {
 	// scope freezes the verified native invocation at intake.
 	scope AgentScope
-	// event is the normalized observation owned by the host queue.
-	event AgentEvent
+	// events preserves each delta and its arrival time in delivery order.
+	events []AgentEvent
 	// size charges retained payload bytes to the current turn.
 	size int
 }
@@ -27,7 +28,9 @@ type turnObservations struct {
 	// mu protects admission, retained bytes and the first failure.
 	mu sync.Mutex
 	// pending holds observations in adapter delivery order.
-	pending chan queuedTurnObservation
+	pending chan *turnObservationBatch
+	// tail is appendable only until the writer claims it under mu.
+	tail *turnObservationBatch
 	// retained includes the observation currently being persisted.
 	retained int
 	// done closes after the writer stops.
@@ -40,15 +43,25 @@ type turnObservations struct {
 
 func startTurnObservations(ctx context.Context, persist func(context.Context, AgentScope, AgentEvent) error) *turnObservations {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	pending := make(chan queuedTurnObservation, turnObservationLimit)
+	pending := make(chan *turnObservationBatch, turnObservationLimit)
 	queue := &turnObservations{pending: pending, done: make(chan struct{}), cancel: cancel}
 	go func() {
 		defer close(queue.done)
 		for item := range pending {
-			if ctx.Err() != nil {
-				return
+			queue.mu.Lock()
+			if queue.tail == item {
+				queue.tail = nil
 			}
-			err := persist(ctx, item.scope, item.event)
+			queue.mu.Unlock()
+			var err error
+			for _, event := range item.events {
+				if ctx.Err() != nil {
+					return
+				}
+				if err = persist(ctx, item.scope, event); err != nil {
+					break
+				}
+			}
 			queue.mu.Lock()
 			queue.retained -= item.size
 			if queue.err == nil {
@@ -70,12 +83,24 @@ func (q *turnObservations) offer(scope AgentScope, event AgentEvent) error {
 		return q.err
 	}
 	size := turnObservationSize(event)
-	if len(q.pending) == cap(q.pending) || size > turnObservationBytes-q.retained {
+	// Journal I/O may stall while the adapter emits hundreds of tiny deltas.
+	// Share a pending slot without waiting for a batch or merging native events.
+	tail := q.tail
+	appendDelta := tail != nil && tail.scope == scope && len(tail.events) < turnObservationBatchLimit &&
+		(event.Kind == "text" || event.Kind == "reasoning") && event.Content == nil &&
+		tail.events[0].Kind == event.Kind && tail.events[0].MessageID == event.MessageID && tail.events[0].Content == nil
+	if size > turnObservationBytes-q.retained || (!appendDelta && len(q.pending) == cap(q.pending)) {
 		q.err = status_error.RuntimeEventQueueOverflow
 		return q.err
 	}
 	q.retained += size
-	q.pending <- queuedTurnObservation{scope: scope, event: event, size: size}
+	if appendDelta {
+		tail.events = append(tail.events, event)
+		tail.size += size
+		return nil
+	}
+	q.tail = &turnObservationBatch{scope: scope, events: []AgentEvent{event}, size: size}
+	q.pending <- q.tail
 	return nil
 }
 

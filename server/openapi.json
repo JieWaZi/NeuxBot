@@ -7368,6 +7368,151 @@
         }
       }
     },
+    "/api/v1/chats/{chatId}/executions/{executionId}/trace": {
+      "get": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/chats"
+        ],
+        "summary": "获取执行轨迹",
+        "operationId": "GetChatExecutionTrace",
+        "parameters": [
+          {
+            "name": "chatId",
+            "in": "path",
+            "description": "对话标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "对话标识",
+              "x-go-field-name": "ChatID",
+              "x-tag-in": "path",
+              "x-tag-name": "chatId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "executionId",
+            "in": "path",
+            "description": "执行标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "执行标识",
+              "x-go-field-name": "ExecutionID",
+              "x-tag-in": "path",
+              "x-tag-name": "executionId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "conversationId",
+            "in": "query",
+            "description": "独立团队会话",
+            "schema": {
+              "type": "string",
+              "description": "独立团队会话",
+              "x-go-field-name": "ConversationID",
+              "x-tag-in": "query",
+              "x-tag-name": "conversationId",
+              "x-tag-validate": "omitempty,len=32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerInternalChatMessageviewExecutionTrace"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[BadRequest][40000000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[BadRequest][40000000001]"
+            ]
+          },
+          "403": {
+            "description": ">\n* `[AgentOperationForbidden][40300009001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentOperationForbidden][40300009001]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[ChatNotFound][40400000005]`\n* `[ExecutionNotFound][40400000004]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChatNotFound][40400000005]",
+              "[ExecutionNotFound][40400000004]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[DatabaseOperationCancelled][40800001001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseOperationCancelled][40800001001]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[ChatLogCorrupted][50000000014]`\n* `[ChatLogError][50000000004]`\n* `[DatabaseError][50000000002]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChatLogCorrupted][50000000014]",
+              "[ChatLogError][50000000004]",
+              "[DatabaseError][50000000002]"
+            ]
+          },
+          "503": {
+            "description": ">\n* `[DatabaseBusy][50300001001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseBusy][50300001001]"
+            ]
+          }
+        }
+      }
+    },
     "/api/v1/chats/{chatId}/fork": {
       "post": {
         "tags": [
@@ -80736,6 +80881,12 @@
                 "description": "可读发言",
                 "x-go-field-name": "Readable",
                 "x-tag-json": "readable,omitempty"
+              },
+              "traceExecutionId": {
+                "type": "string",
+                "description": "轨迹回合",
+                "x-go-field-name": "TraceExecutionID",
+                "x-tag-json": "traceExecutionId,omitempty"
               }
             },
             "description": "主会话发言",
@@ -89891,6 +90042,72 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerConstantsTeamMemberActivityState",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/constants.TeamMemberActivityState"
       },
+      "GithubComJieWaZiNeuxBotServerConstantsTraceCoverage": {
+        "type": "string",
+        "enum": [
+          "complete",
+          "none",
+          "partial"
+        ],
+        "description": ">\n* `complete` - TraceCoverageComplete 表示已覆盖本轮可观测阶段。\n* `none` - TraceCoverageNone 表示未采集。\n* `partial` - TraceCoveragePartial 表示部分阶段有记录。\n",
+        "x-enum-labels": {
+          "complete": "TraceCoverageComplete 表示已覆盖本轮可观测阶段。",
+          "none": "TraceCoverageNone 表示未采集。",
+          "partial": "TraceCoveragePartial 表示部分阶段有记录。"
+        },
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerConstantsTraceCoverage",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/constants.TraceCoverage"
+      },
+      "GithubComJieWaZiNeuxBotServerConstantsTraceSpanKind": {
+        "type": "string",
+        "enum": [
+          "answer",
+          "approval",
+          "commentary",
+          "preparation",
+          "question",
+          "runtime",
+          "subagent",
+          "thinking",
+          "tool"
+        ],
+        "description": ">\n* `answer` - TraceSpanKindAnswer 表示答复输出。\n* `approval` - TraceSpanKindApproval 表示等待审批。\n* `commentary` - TraceSpanKindCommentary 表示过程说明。\n* `preparation` - TraceSpanKindPreparation 表示准备执行。\n* `question` - TraceSpanKindQuestion 表示等待回答。\n* `runtime` - TraceSpanKindRuntime 表示原生运行。\n* `subagent` - TraceSpanKindSubagent 表示已验证的委派成员执行。\n* `thinking` - TraceSpanKindThinking 表示思考输出。\n* `tool` - TraceSpanKindTool 表示工具调用。\n",
+        "x-enum-labels": {
+          "answer": "TraceSpanKindAnswer 表示答复输出。",
+          "approval": "TraceSpanKindApproval 表示等待审批。",
+          "commentary": "TraceSpanKindCommentary 表示过程说明。",
+          "preparation": "TraceSpanKindPreparation 表示准备执行。",
+          "question": "TraceSpanKindQuestion 表示等待回答。",
+          "runtime": "TraceSpanKindRuntime 表示原生运行。",
+          "subagent": "TraceSpanKindSubagent 表示已验证的委派成员执行。",
+          "thinking": "TraceSpanKindThinking 表示思考输出。",
+          "tool": "TraceSpanKindTool 表示工具调用。"
+        },
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerConstantsTraceSpanKind",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/constants.TraceSpanKind"
+      },
+      "GithubComJieWaZiNeuxBotServerConstantsTraceStatus": {
+        "type": "string",
+        "enum": [
+          "canceled",
+          "completed",
+          "failed",
+          "interrupted",
+          "running",
+          "waiting"
+        ],
+        "description": ">\n* `canceled` - TraceStatusCanceled 表示已取消。\n* `completed` - TraceStatusCompleted 表示正常完成。\n* `failed` - TraceStatusFailed 表示执行失败。\n* `interrupted` - TraceStatusInterrupted 表示结束时未收到完成证据。\n* `running` - TraceStatusRunning 表示仍在运行。\n* `waiting` - TraceStatusWaiting 表示等待交互。\n",
+        "x-enum-labels": {
+          "canceled": "TraceStatusCanceled 表示已取消。",
+          "completed": "TraceStatusCompleted 表示正常完成。",
+          "failed": "TraceStatusFailed 表示执行失败。",
+          "interrupted": "TraceStatusInterrupted 表示结束时未收到完成证据。",
+          "running": "TraceStatusRunning 表示仍在运行。",
+          "waiting": "TraceStatusWaiting 表示等待交互。"
+        },
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerConstantsTraceStatus",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/constants.TraceStatus"
+      },
       "GithubComJieWaZiNeuxBotServerConstantsWakerActivityState": {
         "type": "string",
         "enum": [
@@ -90764,6 +90981,81 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerInternalChatEventstreamLiveMessageIncrement",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/internal/chat/eventstream.LiveMessageIncrement"
       },
+      "GithubComJieWaZiNeuxBotServerInternalChatMessageviewExecutionTrace": {
+        "type": "object",
+        "properties": {
+          "coverage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerConstantsTraceCoverage"
+              },
+              {
+                "description": "覆盖范围",
+                "x-go-field-name": "Coverage"
+              }
+            ]
+          },
+          "endedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "结束时间",
+            "x-go-field-name": "EndedAt",
+            "x-tag-json": "endedAt,omitempty"
+          },
+          "executionId": {
+            "type": "string",
+            "description": "执行标识",
+            "x-go-field-name": "ExecutionID"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "日志版本",
+            "x-go-field-name": "Revision"
+          },
+          "spans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerInternalChatMessageviewTraceSpan"
+            },
+            "description": "阶段列表",
+            "x-go-field-name": "Spans"
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "开始时间",
+            "x-go-field-name": "StartedAt"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerConstantsTraceStatus"
+              },
+              {
+                "description": "执行状态",
+                "x-go-field-name": "Status"
+              }
+            ]
+          },
+          "tokenUsage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerInternalChatMessageviewMessageTokenUsage"
+              },
+              {
+                "description": "原生用量",
+                "x-go-field-name": "TokenUsage",
+                "x-go-star-level": 1,
+                "x-tag-json": "tokenUsage,omitempty"
+              }
+            ]
+          }
+        },
+        "description": "执行轨迹",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerInternalChatMessageviewExecutionTrace",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/internal/chat/messageview.ExecutionTrace"
+      },
       "GithubComJieWaZiNeuxBotServerInternalChatMessageviewMessage": {
         "type": "object",
         "properties": {
@@ -91621,7 +91913,7 @@
           },
           "domain": {
             "type": "string",
-            "description": "Domain 是合法 HTTP 或 HTTPS URL 的域名。",
+            "description": "来源域名",
             "x-go-field-name": "Domain",
             "x-tag-json": "domain,omitempty"
           },
@@ -91639,11 +91931,97 @@
             "description": "Path 是位于锁定工作目录内的项目相对路径。",
             "x-go-field-name": "Path",
             "x-tag-json": "path,omitempty"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "安全来源链接",
+            "x-go-field-name": "Sources",
+            "x-tag-json": "sources,omitempty"
           }
         },
         "description": "ToolSafeSummary 是聊天接口允许展示的受限工具摘要。",
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerInternalChatMessageviewToolSafeSummary",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/internal/chat/messageview.ToolSafeSummary"
+      },
+      "GithubComJieWaZiNeuxBotServerInternalChatMessageviewTraceSpan": {
+        "type": "object",
+        "properties": {
+          "endedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "结束时间",
+            "x-go-field-name": "EndedAt",
+            "x-tag-json": "endedAt,omitempty"
+          },
+          "id": {
+            "type": "string",
+            "description": "阶段标识",
+            "x-go-field-name": "ID"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerConstantsTraceSpanKind"
+              },
+              {
+                "description": "阶段类型",
+                "x-go-field-name": "Kind"
+              }
+            ]
+          },
+          "parentId": {
+            "type": "string",
+            "description": "上级阶段",
+            "x-go-field-name": "ParentID",
+            "x-tag-json": "parentId,omitempty"
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "开始时间",
+            "x-go-field-name": "StartedAt"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerConstantsTraceStatus"
+              },
+              {
+                "description": "阶段状态",
+                "x-go-field-name": "Status"
+              }
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "description": "安全摘要",
+            "x-go-field-name": "Summary",
+            "x-tag-json": "summary,omitempty"
+          },
+          "title": {
+            "type": "string",
+            "description": "阶段标题",
+            "x-go-field-name": "Title"
+          },
+          "toolInput": {
+            "type": "string",
+            "description": "工具输入预览",
+            "x-go-field-name": "ToolInput",
+            "x-tag-json": "toolInput,omitempty"
+          },
+          "toolOutput": {
+            "type": "string",
+            "description": "工具输出预览",
+            "x-go-field-name": "ToolOutput",
+            "x-tag-json": "toolOutput,omitempty"
+          }
+        },
+        "description": "执行轨迹阶段",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerInternalChatMessageviewTraceSpan",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/internal/chat/messageview.TraceSpan"
       },
       "GithubComJieWaZiNeuxBotServerInternalEventsourceConfig": {
         "type": "object",

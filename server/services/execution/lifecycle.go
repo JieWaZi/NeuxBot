@@ -491,6 +491,7 @@ func (m *service) finishExecution(
 	} else if finished.Status == constants.ExecutionStatusCanceled {
 		eventType = constants.ChatEventTypeExecutionCanceled
 	}
+	finished.RuntimeEndedAt = result.PromptReturnedAt
 	terminalData := marshalData(finished)
 	fact := chatservice.TerminalFact{
 		Execution: execution,

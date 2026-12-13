@@ -466,8 +466,16 @@ type RuntimeMessageData struct {
 	MessageRevision int64 `json:"messageRevision"`
 }
 
+// ExecutionStartedData 保存本轮准备结束时的原生接纳边界。
+type ExecutionStartedData struct {
+	// StartedAt 是执行进入原生提交前的 Unix 毫秒时间。
+	StartedAt int64 `json:"startedAt"`
+}
+
 // ExecutionFinishedData 保存执行终态和失败诊断。
 type ExecutionFinishedData struct {
+	// RuntimeEndedAt 是原生调用返回时的 Unix 毫秒时间，先于持久化收尾和交付。
+	RuntimeEndedAt int64 `json:"runtimeEndedAt,omitempty"`
 	// Status 是执行最终生命周期状态。
 	Status constants.ExecutionStatus `json:"status"`
 	// ErrorCode 是失败时供前端映射的稳定错误码。

@@ -2691,6 +2691,66 @@ describe("ChatPage", () => {
     client.clear();
   });
 
+  it("连接应用按草稿切换同 ID 的插件与连接器，显式发送才提交所选引用", async () => {
+    const id = "connector-browser";
+    wakerPlugins.current = [
+      {
+        plugin: { id, name: "办公插件" },
+        versions: [{ id: "pv1", version: "1.0.0" }],
+        installations: [
+          { wakerId: "waker-1", versionId: "pv1", enabled: true },
+        ],
+      },
+    ];
+    wakerConnectors.current = [
+      { enabled: true, connector: { id, name: "浏览器工具" } },
+      { enabled: false, connector: { id: "off", name: "已停用" } },
+      {
+        enabled: true,
+        connector: {
+          id: "internal",
+          name: "团队协作",
+          activationPolicy: "team_context",
+        },
+      },
+    ];
+    const user = userEvent.setup();
+    const { client, view } = renderConnectorPromptDraft();
+    const input = await screen.findByRole("textbox", { name: "输入消息" });
+    const apps = await screen.findByRole("button", { name: "连接应用" });
+    await waitFor(() => expect(input).toHaveTextContent("浏览器工具"));
+    expect(apps.closest(".ui-ccc__foot")).not.toBeNull();
+    await user.click(apps);
+    const connector = await screen.findByRole("menuitemcheckbox", {
+      name: "浏览器工具",
+    });
+    expect(connector).toBeChecked();
+    expect(screen.getAllByRole("menuitemcheckbox")).toHaveLength(2);
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "办公插件" }),
+    );
+    await waitFor(() => expect(input).toHaveTextContent("办公插件"));
+    await user.click(screen.getByRole("button", { name: "添加附件" }));
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "办公插件" }),
+    ).toBeChecked();
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "浏览器工具" }),
+    );
+    await waitFor(() => expect(input).not.toHaveTextContent("浏览器工具"));
+    expect(input).toHaveTextContent("帮我使用这个连接器。");
+    expect(input).toHaveTextContent("办公插件");
+    expect(createChat).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "发送消息" }));
+    await waitFor(() => expect(createChat).toHaveBeenCalledOnce());
+    expect(createChat.mock.calls[0]?.[0]).toMatchObject({
+      body: { pluginIds: [id], connectorIds: [] },
+    });
+    view.unmount();
+    client.clear();
+  });
+
   it("连接器示例只填独立草稿并选中真实已启用连接器，发送由用户显式触发", async () => {
     wakerConnectors.current = [
       {
@@ -3244,7 +3304,7 @@ describe("ChatPage", () => {
     expect(alert).toHaveTextContent("团队历史读取失败");
     expect(within(alert).getByRole("button", { name: "重试" })).toBeEnabled();
     await waitFor(() => expect(permission).toBeEnabled());
-    expect(permission.nextElementSibling).toBe(
+    expect(permission.closest(".ui-ccc__tools")).toContainElement(
       screen.getByTestId("composer-model-control"),
     );
     fireEvent.click(
@@ -3690,7 +3750,11 @@ describe("ChatPage", () => {
     );
 
     expect(await screen.findByText("负责人最终汇总")).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent("团队仍在执行");
+    const teamStatus = screen
+      .getByText("团队仍在执行")
+      .closest<HTMLElement>('[role="status"]');
+    if (!teamStatus) throw new Error("缺少团队运行状态");
+    expect(teamStatus).toBeVisible();
     expect(
       screen.queryByText("执行成员正在处理“汇总科技动态”"),
     ).not.toBeInTheDocument();
@@ -3703,6 +3767,7 @@ describe("ChatPage", () => {
       screen.getByRole("button", { name: "展开 执行成员 的消息" }),
     );
     expect(screen.getByText("成员结构化报告")).toBeVisible();
+    expect(screen.getByText("成员结构化报告").closest(".ui-ansc")).toBeNull();
     expect(screen.getByText("成员直接答复")).toBeVisible();
     for (const [content, author] of [
       ["负责人最终汇总", "团队负责人"],
@@ -3712,19 +3777,14 @@ describe("ChatPage", () => {
         .getByText(content)
         .closest<HTMLElement>("[data-message-id]");
       expect(
-        row?.querySelector("svg[data-companion-avatar]"),
-      ).toBeInTheDocument();
+        row?.querySelector("[data-companion-avatar], [data-chat-message-card]"),
+      ).toBeNull();
+      expect(row).not.toHaveClass("grid");
       expect(row).toHaveTextContent(author);
+      expect(row?.querySelector(".ui-ansc__answer")).toHaveTextContent(content);
       expect(row?.querySelectorAll("time")).toHaveLength(1);
       expect(row?.querySelector("time")?.closest("footer")).not.toBeNull();
-      if (!row) throw new Error("missing team message row");
-      expect(
-        within(row).getByRole("button", { name: `与 ${author} 互动` }),
-      ).toBeVisible();
     }
-    expect(
-      screen.getByText("成员直接答复").closest("[data-chat-message-card]"),
-    ).not.toBeNull();
     expect(screen.getAllByText("委派给")).toHaveLength(1);
     const delegationRow = screen.getByText("委派给").parentElement;
     if (!delegationRow) throw new Error("missing delegation row");
@@ -3760,12 +3820,9 @@ describe("ChatPage", () => {
     ).not.toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: "输入消息" });
     await user.type(input, "负责人未发送草稿");
-    const workingMember = within(screen.getByRole("status")).getByRole(
-      "button",
-      {
-        name: "打开 执行成员 的对话",
-      },
-    );
+    const workingMember = within(teamStatus).getByRole("button", {
+      name: "打开 执行成员 的对话",
+    });
     expect(
       workingMember.querySelector("svg[data-companion-avatar]"),
     ).toBeInTheDocument();
@@ -3775,7 +3832,7 @@ describe("ChatPage", () => {
     );
     await user.unhover(workingMember);
     expect(
-      within(screen.getByRole("status")).queryByRole("button", {
+      within(teamStatus).queryByRole("button", {
         name: "打开 空闲成员 的对话",
       }),
     ).not.toBeInTheDocument();
@@ -4451,7 +4508,7 @@ describe("ChatPage", () => {
       await user.click(
         screen.getByRole("button", { name: "执行权限：自动审批" }),
       );
-      await user.click(screen.getByRole("menuitemradio", { name: /完全访问/ }));
+      await user.click(screen.getByRole("option", { name: /完全访问/ }));
       await user.click(screen.getByRole("tab", { name: "团队负责人" }));
       await user.type(
         screen.getByRole("textbox", { name: "输入消息" }),
@@ -4463,9 +4520,9 @@ describe("ChatPage", () => {
       expect(screen.getByText("开始工作")).toBeVisible();
       expect(
         document.querySelector(
-          '[data-chat-scroll-viewport] [data-role="assistant"] svg[data-companion-avatar]',
+          '[data-chat-scroll-viewport] [data-role="assistant"] [role="status"]',
         ),
-      ).toHaveAttribute("data-activity", "thinking");
+      ).toHaveTextContent(/正在建立会话|正在等待回复/);
       expect(
         document.querySelector('[data-chat-primary-action="stop"]'),
       ).toBeVisible();
@@ -4569,7 +4626,7 @@ describe("ChatPage", () => {
           ),
         );
         await user.click(workspace);
-        await user.click(screen.getByRole("menuitem", { name: "默认" }));
+        await user.click(screen.getByRole("option", { name: "默认" }));
         expect(workspace).toHaveTextContent("默认");
       }
       await user.type(
@@ -4884,7 +4941,7 @@ describe("ChatPage", () => {
         message: boolean;
         establishing: boolean;
         loading: boolean;
-        avatar: Element | null;
+        waitStatus: Element | null;
       }> = [];
       const root: { current?: HTMLElement } = {};
       chatActiveExecutionID.current = "execution-2";
@@ -4942,8 +4999,8 @@ describe("ChatPage", () => {
               loading: Boolean(
                 root.current.querySelector('[role="status"][aria-busy="true"]'),
               ),
-              avatar: root.current.querySelector(
-                "[data-chat-scroll-viewport] svg[data-companion-avatar]",
+              waitStatus: root.current.querySelector(
+                '[data-chat-scroll-viewport] [data-role="assistant"] [role="status"]',
               ),
             });
           }}
@@ -4975,9 +5032,21 @@ describe("ChatPage", () => {
       const initialPermission = await screen.findByTestId(
         "composer-permission-control",
       );
-      expect(
-        container.querySelector("[data-chat-composer-context-strip]"),
-      ).toContainElement(initialPermission);
+      expect(container.querySelector(".ui-ccc__tools")).toContainElement(
+        initialPermission,
+      );
+      const tray = container.querySelector(".ui-ccc__foot");
+      const field = input.closest(".ui-ccc__field");
+      const workspace = screen.getByTestId("composer-workspace-control");
+      expect(tray).toContainElement(workspace);
+      expect(tray).toContainElement(
+        screen.getByRole("button", { name: "连接应用" }),
+      );
+      expect(tray?.nextElementSibling).toBe(
+        input.closest("[data-chat-composer-surface]"),
+      );
+      expect(field).toHaveAttribute("data-ordinary-input");
+      expect(field).not.toHaveAttribute("data-composer-compact");
       expect(initialPermission).toHaveTextContent(/\S/);
       expect(
         screen.getByTestId("composer-model-control").querySelector("span"),
@@ -5000,7 +5069,7 @@ describe("ChatPage", () => {
             ?.getAttribute("data-chat-primary-action") ?? null,
         working: Boolean(
           container.querySelector(
-            '[data-chat-scroll-viewport] svg[data-companion-avatar][data-activity]:not([data-activity="idle"])',
+            '[data-chat-scroll-viewport] [data-role="assistant"] [role="status"]',
           ),
         ),
       }));
@@ -5010,10 +5079,16 @@ describe("ChatPage", () => {
         expect(screen.getByText("修复首条消息闪屏")).toBeVisible(),
       );
       expect(
+        screen
+          .getByText("修复首条消息闪屏")
+          .closest("[data-ordinary-conversation] .ui-th-user__bubble"),
+      ).toBeTruthy();
+      expect(container.querySelector(".ui-ccc")).toBeTruthy();
+      expect(
         container.querySelector(
-          "[data-chat-scroll-viewport] svg[data-companion-avatar]",
+          '[data-chat-scroll-viewport] [data-role="assistant"] [role="status"]',
         ),
-      ).toHaveAttribute("data-activity", "thinking");
+      ).toHaveTextContent(/正在建立会话|正在等待回复/);
       expect(
         screen.queryByRole("heading", { name: "今天想一起完成什么？" }),
       ).not.toBeInTheDocument();
@@ -5021,19 +5096,35 @@ describe("ChatPage", () => {
         expect(queryClient.getQueryData(["chat", "chat-1"])).toBeTruthy(),
       );
       await waitFor(() =>
-        expect(screen.queryByText("正在建立会话")).not.toBeInTheDocument(),
+        expect(
+          screen.queryByText("正在建立会话", {
+            selector: '*:not([aria-hidden="true"])',
+          }),
+        ).not.toBeInTheDocument(),
       );
-      const compactPermission = screen.getByTestId(
+      const acceptedPermission = screen.getByTestId(
         "composer-permission-control",
       );
-      const compactModel = screen.getByTestId("composer-model-control");
+      const acceptedModel = screen.getByTestId("composer-model-control");
       expect(
         container.querySelector("[data-chat-composer-context-strip]"),
       ).toBeNull();
-      expect(compactPermission.nextElementSibling).toBe(compactModel);
-      expect(compactPermission).toHaveTextContent(/^$/);
-      expect(compactModel.childNodes).toHaveLength(1);
-      expect(compactModel.firstElementChild?.matches("svg, img")).toBe(true);
+      expect(container.querySelector(".ui-ccc__foot")).toBeNull();
+      expect(workspace).not.toBeInTheDocument();
+      expect(input.closest(".ui-ccc__field")).toBe(field);
+      expect(field).toHaveAttribute("data-composer-compact");
+      expect(input.closest(".ui-ccc")).toHaveAttribute("data-tray", "off");
+      expect(input.closest("[data-ordinary-column]")).toHaveClass("max-w-5xl");
+      expect(acceptedPermission).toBe(initialPermission);
+      expect(
+        acceptedPermission.querySelector(".ui-ccc__approval-icon svg"),
+      ).toBeTruthy();
+      expect(
+        acceptedModel.querySelector(".ui-ccc__model-name"),
+      ).toHaveTextContent(/\S/);
+      expect(acceptedModel.closest(".ui-ccc__tools")).toContainElement(
+        acceptedPermission,
+      );
       expect(createChat.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({
           body: expect.objectContaining({
@@ -5046,9 +5137,9 @@ describe("ChatPage", () => {
       await waitFor(() =>
         expect(
           container.querySelector(
-            "[data-chat-scroll-viewport] svg[data-companion-avatar]",
+            '[data-chat-scroll-viewport] [data-role="assistant"] [role="status"]',
           ),
-        ).toHaveAttribute("data-activity", "thinking"),
+        ).toHaveTextContent("正在等待回复"),
       );
       expect(
         container.querySelector('[role="status"][aria-busy="true"]'),
@@ -5074,12 +5165,12 @@ describe("ChatPage", () => {
           .slice(firstVisibleCommit)
           .filter((state) => !state.message || state.loading),
       ).toEqual([]);
-      const avatar = commits[firstVisibleCommit]?.avatar;
-      expect(avatar).toBeTruthy();
+      const waitStatus = commits[firstVisibleCommit]?.waitStatus;
+      expect(waitStatus).toBeTruthy();
       expect(
         commits
           .slice(firstVisibleCommit)
-          .every((state) => state.avatar === avatar),
+          .every((state) => state.waitStatus === waitStatus),
       ).toBe(true);
       const firstStop = states.samples.findIndex(
         (state) => state.primaryAction === "stop",
@@ -6018,6 +6109,9 @@ describe("ChatPage", () => {
 
     const allow = await screen.findByRole("button", { name: /允许本次/ });
     const card = allow.closest("[data-chat-approval-card]");
+    expect(card?.closest("[data-chat-scroll-viewport]")).toBeTruthy();
+    expect(card?.closest("[data-chat-composer], .ui-ccc")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toBeVisible();
     expect(card).toBeVisible();
     expect(card).toHaveTextContent("等待审批");
     expect(card).toHaveTextContent("允许执行命令吗？");
@@ -8017,13 +8111,13 @@ describe("ChatPage", () => {
     expect(screen.getByRole("textbox", { name: "输入消息" })).toBeVisible();
     const permission = screen.getByTestId("composer-permission-control");
     expect(permission).toBeEnabled();
-    expect(permission.nextElementSibling).toBe(
+    expect(permission.closest(".ui-ccc__tools")).toContainElement(
       screen.getByTestId("composer-model-control"),
     );
     await waitFor(() => {
-      const skeleton = loading.querySelector('[data-state="delayed-open"]');
-      expect(skeleton).toBeVisible();
-      expect(skeleton?.children).toHaveLength(4);
+      const rows = loading.querySelectorAll(".ui-shm");
+      expect(rows).toHaveLength(4);
+      for (const row of rows) expect(row).toBeVisible();
     });
     await act(async () => releaseMessages());
     const targetMessage = await screen.findByText("历史消息：chat-2");

@@ -59,6 +59,8 @@ type TurnAdmission struct {
 
 // TurnPorts contains the business operations supplied for one turn.
 type TurnPorts struct {
+	// TraceExecution keeps phase observations on the existing Chat checkpoints.
+	TraceExecution bool
 	// AcquireResources materializes selected execution resources during cold startup.
 	AcquireResources func(context.Context, ResourceSelection) (ResourceLease, error)
 	// ResolveHandoffSource reads authorized handoff material from the previous binding.
@@ -93,6 +95,8 @@ type TurnPorts struct {
 
 // TurnResult keeps admission, native outcome and local delivery faults separate.
 type TurnResult struct {
+	// PromptReturnedAt captures the adapter return before draining and settlement.
+	PromptReturnedAt int64
 	// timing records adapter and settlement boundaries for detached callers.
 	timing TextTimings
 	// BusinessAdmitted is true once the durable BeforeSubmit batch was written.
@@ -302,6 +306,9 @@ func (t *Turn) runPrompt() TurnResult {
 		}
 	}
 	returnedAt := time.Now()
+	if t.ports.TraceExecution {
+		res.PromptReturnedAt = returnedAt.UnixMilli()
+	}
 	if t.ports.PromptReturned != nil {
 		t.ports.PromptReturned()
 	}
@@ -798,6 +805,9 @@ func (l *ThreadLifecycle) callbacks(state *threadState, generation uint64) Agent
 				l.rejectHandoffTool(state, generation, scope)
 			}
 			if t := l.matchingTurn(state, generation, scope); t != nil {
+				if t.ports.TraceExecution {
+					event.observedAt = time.Now().UnixMilli()
+				}
 				if t.observations != nil {
 					return t.observations.offer(scope, event)
 				}

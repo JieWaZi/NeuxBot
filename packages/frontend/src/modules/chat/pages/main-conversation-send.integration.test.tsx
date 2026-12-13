@@ -3058,18 +3058,33 @@ it.each([
     expect(workspace).toHaveTextContent("默认");
     if (chooseProject) {
       await user.click(workspace);
-      const projects = view.getByRole("menuitem", { name: "项目" });
-      projects.focus();
-      await user.keyboard("{ArrowRight}");
       await user.click(
-        await view.findByRole("menuitemradio", { name: /团队交付项目/ }),
+        await view.findByRole("option", { name: /团队交付项目/ }),
       );
       expect(workspace).toHaveTextContent("团队交付项目");
     }
-    await user.click(
-      await view.findByRole("button", { name: "执行权限：自动审批" }),
+    const permission = await view.findByRole("button", {
+      name: "执行权限：自动审批",
+    });
+    if (chooseProject) {
+      await user.click(permission);
+      await user.click(view.getByRole("option", { name: /完全访问/ }));
+    } else {
+      // 等待本次打开会话时 TipTap 完成首次自动聚焦，再从编辑器移到权限模式。
+      await waitFor(() =>
+        expect(view.getByRole("textbox", { name: "输入消息" })).toHaveFocus(),
+      );
+      permission.focus();
+      await user.keyboard("{ArrowDown}");
+      expect(
+        await view.findByRole("listbox", { name: "执行权限：自动审批" }),
+      ).toHaveFocus();
+      await user.keyboard("{End}{Enter}");
+      expect(permission).toHaveFocus();
+    }
+    expect(permission.querySelector(".ui-ccc__approval-face")).toHaveAttribute(
+      "data-morph",
     );
-    await user.click(view.getByRole("menuitemradio", { name: /完全访问/ }));
     expect(
       view.getByRole("button", { name: "执行权限：完全访问" }),
     ).toBeEnabled();

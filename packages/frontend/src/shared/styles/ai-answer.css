@@ -1,0 +1,78 @@
+/* 正文沿用会话的 type-chat 字阶，段落和列表间距由 AI Answer 提供。 */
+.ui-ansc__answer .chat-markdown hr {
+  margin-block: 12px;
+  border-top-color: var(--ui-ansc-line);
+}
+.ui-ansc__answer .chat-markdown :is(p, li, blockquote) {
+  max-width: none;
+}
+.ui-ansc__answer .chat-markdown strong {
+  font-weight: 500;
+  color: var(--ui-ansc-strong);
+}
+.ui-ansc__answer .chat-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 16px 0 8px;
+  font-size: 1.08em;
+  line-height: 1.5;
+}
+.ui-ansc__answer .chat-markdown h1 {
+  font-size: 1.3em;
+}
+.ui-ansc__answer .chat-markdown h2 {
+  font-size: 1.16em;
+}
+.ui-ansc__answer .chat-markdown ol {
+  margin: 0 0 8px;
+  padding-left: 1.5em;
+}
+/* 标题本身已分节，保留标题间距和原始 Markdown，只隐藏紧邻标题之前的线。 */
+.ui-ansc__answer .chat-markdown hr:has(+ :is(h1, h2, h3, h4, h5, h6)) {
+  display: none;
+}
+.ui-ansc__answer .chat-markdown > :has(+ hr) {
+  margin-bottom: 0;
+}
+.ui-ansc__answer .chat-markdown > hr + :not(h1, h2, h3, h4, h5, h6) {
+  margin-top: 0;
+}
+.ui-ansc__answer .chat-markdown > hr:first-child + :is(h1, h2, h3, h4, h5, h6),
+.ui-ansc__answer .chat-markdown > :first-child {
+  margin-top: 0;
+}
+.ui-ansc__answer .chat-markdown :is(p, ul, ol, li):last-child {
+  margin-bottom: 0;
+}
+.ui-ansc__answer > [data-chat-node-id] + [data-chat-node-id] {
+  margin-top: 8px;
+}
+
+/* 宿主 Markdown 是块级容器。正文末尾把同款光标放在行内，代码和表格沿用组件的块后光标。 */
+.ui-ansc__answer:has(> .ui-ansc__caret) {
+  &
+    > :nth-last-child(2)
+    .chat-markdown
+    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  &
+    > :nth-last-child(2)
+    .chat-markdown
+    > :is(ul, ol):last-child
+    > li:last-child::after {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 4px;
+    border-radius: 1.5px;
+    background: var(--ui-ansc-accent);
+    vertical-align: 0.1em;
+    animation: ui-ansc-pulse 1s ease-in-out infinite;
+  }
+  &:has(
+      > :nth-last-child(2)
+        .chat-markdown
+        > :is(p, h1, h2, h3, h4, h5, h6, ul, ol):last-child
+    )
+    > .ui-ansc__caret {
+    display: none;
+  }
+}

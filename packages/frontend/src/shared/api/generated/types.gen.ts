@@ -3904,6 +3904,10 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationTi
      * 可读发言
      */
     readable?: boolean;
+    /**
+     * 轨迹回合
+     */
+    traceExecutionId?: string;
 };
 
 /**
@@ -9211,6 +9215,42 @@ export type GithubComJieWaZiNeuxBotServerConstantsTeamMemberActivityState = 'idl
 
 /**
  * >
+ * * `complete` - TraceCoverageComplete 表示已覆盖本轮可观测阶段。
+ * * `none` - TraceCoverageNone 表示未采集。
+ * * `partial` - TraceCoveragePartial 表示部分阶段有记录。
+ *
+ */
+export type GithubComJieWaZiNeuxBotServerConstantsTraceCoverage = 'complete' | 'none' | 'partial';
+
+/**
+ * >
+ * * `answer` - TraceSpanKindAnswer 表示答复输出。
+ * * `approval` - TraceSpanKindApproval 表示等待审批。
+ * * `commentary` - TraceSpanKindCommentary 表示过程说明。
+ * * `preparation` - TraceSpanKindPreparation 表示准备执行。
+ * * `question` - TraceSpanKindQuestion 表示等待回答。
+ * * `runtime` - TraceSpanKindRuntime 表示原生运行。
+ * * `subagent` - TraceSpanKindSubagent 表示已验证的委派成员执行。
+ * * `thinking` - TraceSpanKindThinking 表示思考输出。
+ * * `tool` - TraceSpanKindTool 表示工具调用。
+ *
+ */
+export type GithubComJieWaZiNeuxBotServerConstantsTraceSpanKind = 'answer' | 'approval' | 'commentary' | 'preparation' | 'question' | 'runtime' | 'subagent' | 'thinking' | 'tool';
+
+/**
+ * >
+ * * `canceled` - TraceStatusCanceled 表示已取消。
+ * * `completed` - TraceStatusCompleted 表示正常完成。
+ * * `failed` - TraceStatusFailed 表示执行失败。
+ * * `interrupted` - TraceStatusInterrupted 表示结束时未收到完成证据。
+ * * `running` - TraceStatusRunning 表示仍在运行。
+ * * `waiting` - TraceStatusWaiting 表示等待交互。
+ *
+ */
+export type GithubComJieWaZiNeuxBotServerConstantsTraceStatus = 'canceled' | 'completed' | 'failed' | 'interrupted' | 'running' | 'waiting';
+
+/**
+ * >
  * * `idle` - WakerActivityStateIdle 表示伙伴没有运行工作或待用户处理事项。
  * * `running` - WakerActivityStateRunning 表示伙伴至少有一个 Chat 正在运行。
  * * `waiting` - WakerActivityStateWaiting 表示伙伴至少有一个 Chat 等待审批或输入。
@@ -9772,6 +9812,35 @@ export type GithubComJieWaZiNeuxBotServerInternalChatEventstreamLiveMessageIncre
 };
 
 /**
+ * 执行轨迹
+ */
+export type GithubComJieWaZiNeuxBotServerInternalChatMessageviewExecutionTrace = {
+    coverage?: GithubComJieWaZiNeuxBotServerConstantsTraceCoverage & unknown;
+    /**
+     * 结束时间
+     */
+    endedAt?: number;
+    /**
+     * 执行标识
+     */
+    executionId?: string;
+    /**
+     * 日志版本
+     */
+    revision?: number;
+    /**
+     * 阶段列表
+     */
+    spans?: Array<GithubComJieWaZiNeuxBotServerInternalChatMessageviewTraceSpan>;
+    /**
+     * 开始时间
+     */
+    startedAt?: number;
+    status?: GithubComJieWaZiNeuxBotServerConstantsTraceStatus & unknown;
+    tokenUsage?: GithubComJieWaZiNeuxBotServerInternalChatMessageviewMessageTokenUsage & unknown;
+};
+
+/**
  * Message 是从权威事件重放出的聊天消息视图。
  */
 export type GithubComJieWaZiNeuxBotServerInternalChatMessageviewMessage = {
@@ -10164,7 +10233,7 @@ export type GithubComJieWaZiNeuxBotServerInternalChatMessageviewToolSafeSummary 
      */
     deletedLines?: number;
     /**
-     * Domain 是合法 HTTP 或 HTTPS URL 的域名。
+     * 来源域名
      */
     domain?: string;
     /**
@@ -10175,6 +10244,50 @@ export type GithubComJieWaZiNeuxBotServerInternalChatMessageviewToolSafeSummary 
      * Path 是位于锁定工作目录内的项目相对路径。
      */
     path?: string;
+    /**
+     * 安全来源链接
+     */
+    sources?: Array<string>;
+};
+
+/**
+ * 执行轨迹阶段
+ */
+export type GithubComJieWaZiNeuxBotServerInternalChatMessageviewTraceSpan = {
+    /**
+     * 结束时间
+     */
+    endedAt?: number;
+    /**
+     * 阶段标识
+     */
+    id?: string;
+    kind?: GithubComJieWaZiNeuxBotServerConstantsTraceSpanKind & unknown;
+    /**
+     * 上级阶段
+     */
+    parentId?: string;
+    /**
+     * 开始时间
+     */
+    startedAt?: number;
+    status?: GithubComJieWaZiNeuxBotServerConstantsTraceStatus & unknown;
+    /**
+     * 安全摘要
+     */
+    summary?: string;
+    /**
+     * 阶段标题
+     */
+    title?: string;
+    /**
+     * 工具输入预览
+     */
+    toolInput?: string;
+    /**
+     * 工具输出预览
+     */
+    toolOutput?: string;
 };
 
 /**
@@ -22356,6 +22469,77 @@ export type ListChatEventsResponses = {
 };
 
 export type ListChatEventsResponse = ListChatEventsResponses[keyof ListChatEventsResponses];
+
+export type GetChatExecutionTraceData = {
+    body?: never;
+    path: {
+        /**
+         * 对话标识
+         */
+        chatId: string;
+        /**
+         * 执行标识
+         */
+        executionId: string;
+    };
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
+    url: '/api/v1/chats/{chatId}/executions/{executionId}/trace';
+};
+
+export type GetChatExecutionTraceErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AgentOperationForbidden][40300009001]`
+     *
+     */
+    403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatNotFound][40400000005]`
+     * * `[ExecutionNotFound][40400000004]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseOperationCancelled][40800001001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatLogCorrupted][50000000014]`
+     * * `[ChatLogError][50000000004]`
+     * * `[DatabaseError][50000000002]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseBusy][50300001001]`
+     *
+     */
+    503: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type GetChatExecutionTraceError = GetChatExecutionTraceErrors[keyof GetChatExecutionTraceErrors];
+
+export type GetChatExecutionTraceResponses = {
+    200: GithubComJieWaZiNeuxBotServerInternalChatMessageviewExecutionTrace;
+};
+
+export type GetChatExecutionTraceResponse = GetChatExecutionTraceResponses[keyof GetChatExecutionTraceResponses];
 
 export type ForkChatData = {
     body: GithubComJieWaZiNeuxBotServerApisChatsForkChatRequest & unknown;

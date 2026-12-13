@@ -670,8 +670,10 @@ function TeamChatView({
                 (item.message.actor === "team_lead" ||
                   item.message.actor === "team_member"),
               kind:
-                item.message.actor === "team_member" && !item.directDelivered
-                  ? ("member-report" as const)
+                item.message.actor === "team_member"
+                  ? item.directDelivered
+                    ? ("member-answer" as const)
+                    : ("member-report" as const)
                   : undefined,
               truncated: item.message.truncated,
             },
@@ -1685,6 +1687,8 @@ function TeamChatView({
 
   return (
     <ChatWorkspaceSurface
+      ordinaryConversation
+      teamThreadId={teamContext.threadId}
       chatOwner={{ kind: "team", id: teamContext.channelId }}
       activeRightPanel={chatRightPanel}
       adapter={chatAdapter}

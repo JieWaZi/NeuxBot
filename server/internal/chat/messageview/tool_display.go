@@ -168,7 +168,7 @@ func displayToolAction(data map[string]interface{}) constants.MessageToolAction 
 	if itemType == "fileschange" || itemType == "filechange" {
 		return constants.MessageToolActionModifyFile
 	}
-	if itemType == "websearch" {
+	if itemType == "websearch" || (strings.EqualFold(firstDisplayString(data, "kind"), "search") && webSearchActionObject(data) != nil) {
 		return constants.MessageToolActionSearchWeb
 	}
 	kind := strings.ToLower(firstDisplayString(data, "kind"))

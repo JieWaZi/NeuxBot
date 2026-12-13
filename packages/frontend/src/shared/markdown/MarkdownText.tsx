@@ -44,6 +44,7 @@ export type {
   MarkdownImageProps,
   MarkdownInlineCodeProps,
   MarkdownLinkProps,
+  MarkdownLinkSummary,
 } from "./render";
 const defaultLabels: MarkdownLabels = {
   code: { copyLabel: "Copy", copiedLabel: "Copied" },
@@ -56,12 +57,13 @@ function renderSettled(
   labels: MarkdownLabels,
   components: MarkdownComponents,
   omitHtml: boolean,
-): ReactNode[] {
+) {
   const root = parseGfmWithMath(text);
   const targets = createReferenceTargets();
   collectReferenceTargets(root.children, targets);
   const context: MarkdownRenderContext = {
     streaming: false,
+    links: components.linkSummary ? [] : undefined,
     labels,
     components,
     omitHtml,
@@ -81,7 +83,10 @@ function renderSettled(
     false,
   );
   const section = renderFootnoteSection(context);
-  return section === null ? blocks : [...blocks, "\n", section];
+  return {
+    children: section === null ? blocks : [...blocks, "\n", section],
+    links: context.links,
+  };
 }
 
 /**
@@ -208,13 +213,14 @@ export const MarkdownText = memo(function MarkdownText({
     () => new StreamingRenderer(labels, false, components, streaming),
     [labels, components, streaming],
   );
-  const children = useMemo(
+  const { children, links } = useMemo(
     () =>
       streaming
-        ? renderer.render(text)
+        ? { children: renderer.render(text), links: undefined }
         : renderSettled(text, labels, components, false),
     [text, streaming, renderer, labels, components],
   );
+  const LinkSummary = components.linkSummary;
   let blocks = children;
   if (leadingText) {
     // 段落内直接排署名，标题、列表等块之前单独显示署名。
@@ -240,6 +246,7 @@ export const MarkdownText = memo(function MarkdownText({
       )}
       {...props}
     >
+      {LinkSummary && links?.length ? <LinkSummary links={links} /> : null}
       {blocks}
     </div>
   );

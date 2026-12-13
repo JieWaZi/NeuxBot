@@ -11,6 +11,7 @@ func init() {
 	Router.Register(&CreateChat{})
 	Router.Register(&SendMessage{})
 	Router.Register(&GetChat{})
+	Router.Register(&GetChatExecutionTrace{})
 	Router.Register(&ListChatMessages{})
 	Router.Register(&ListChatWorkflowRuns{})
 	Router.Register(&RetryChatWorkflowDelivery{})

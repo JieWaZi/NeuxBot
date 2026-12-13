@@ -22,6 +22,7 @@ pnpm-debug.log*
 .superpowers/
 .openbitfun/
 .claude/settings.local.json
+.claude
 .codex/sessions/
 .codex/log/
 prototypes/

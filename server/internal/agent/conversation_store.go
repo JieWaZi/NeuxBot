@@ -121,8 +121,28 @@ const (
 	MessageClassify MessageChangeKind = "classify"
 )
 
+// FragmentObservation captures arrival times before batching, without copying native bodies.
+type FragmentObservation struct {
+	// StartedAt is the first observed frame in Unix milliseconds.
+	StartedAt int64 `json:"startedAt"`
+	// LastAt is the last frame covered by this checkpoint.
+	LastAt int64 `json:"lastAt"`
+	// ContentType identifies the observed phase or tool update.
+	ContentType constants.RuntimeEventType `json:"contentType"`
+	// Complete marks an explicitly completed native message.
+	Complete bool `json:"complete,omitempty"`
+	// ToolCallID scopes incremental updates to the original native call.
+	ToolCallID string `json:"toolCallId,omitempty"`
+	// ToolKind preserves the native category, never the title, paths or arguments.
+	ToolKind string `json:"toolKind,omitempty"`
+	// ToolStatus is the lifecycle evidence supplied by the native client.
+	ToolStatus string `json:"toolStatus,omitempty"`
+}
+
 // MessageChange stores a bounded fragment, complete replacement, or canonical reference.
 type MessageChange struct {
+	// Observation timestamps the native segment referenced by this public checkpoint.
+	Observation *FragmentObservation `json:"observation,omitempty"`
 	// MessageID is stable from the first fragment through completion.
 	MessageID string `json:"messageId"`
 	// ExecutionID identifies the business execution that owns the message.

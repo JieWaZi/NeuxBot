@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingApproval as PendingApproval } from "@/shared/api/generated/types.gen";
+import type { ApprovalResolution } from "../ordinary-conversation/controls/use-approval-presentation";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { cn } from "@/shared/lib/cn";
 import type {
   BotChatMessage,
@@ -22,6 +24,7 @@ import type { ChatTimelineEvent } from "./chat-thread";
 type ApprovalQueueProps = {
   pendingApprovals: readonly PendingApproval[];
   approvalSubmissionState?: ApprovalSubmissionState;
+  approvalResolution?: ApprovalResolution;
   requestedInteractionId?: string;
   onResolveApproval: (approvalId: string, optionId: string) => void;
   approvalHotkeys?: boolean;
@@ -49,6 +52,7 @@ export function ChatQuestionRow({
   embedded?: boolean;
   interactionId?: string;
 }) {
+  const ordinary = useOrdinaryConversation();
   if (embedded) {
     return (
       <div data-chat-interaction-id={interactionId} className="min-w-0">
@@ -59,9 +63,12 @@ export function ChatQuestionRow({
   return (
     <div
       data-chat-interaction-id={interactionId}
-      className={cn("py-2", compact ? "px-6" : assistantMessageRowClassName)}
+      className={cn(
+        "py-2",
+        compact || ordinary ? "px-6" : assistantMessageRowClassName,
+      )}
     >
-      <div className={compact ? undefined : "col-start-2 min-w-0"}>
+      <div className={compact || ordinary ? undefined : "col-start-2 min-w-0"}>
         {children}
       </div>
     </div>
@@ -98,6 +105,7 @@ function TimelineInteractionErrors({
 export function ChatApprovalQueue({
   pendingApprovals,
   approvalSubmissionState = "idle",
+  approvalResolution,
   requestedInteractionId,
   onResolveApproval,
   approvalHotkeys,
@@ -124,6 +132,7 @@ export function ChatApprovalQueue({
   return (
     <ChatApprovalCard
       approval={currentApproval}
+      resolution={approvalResolution}
       {...approvalQueuePosition(currentApproval.approvalId, seen.ids)}
       queuedApproval={queuedApproval}
       submissionState={approvalSubmissionState}
@@ -150,6 +159,7 @@ export function ChatTimelineInteractions({
     embedded?: boolean;
     interactionErrorScope?: string;
   }) {
+  const ordinary = useOrdinaryConversation();
   const approval = approvalProps.pendingApprovals[0];
   const locatedApproval = approvalProps.pendingApprovals.find(
     (item) => item.approvalId === approvalProps.requestedInteractionId,
@@ -162,7 +172,11 @@ export function ChatTimelineInteractions({
           embedded={embedded}
           interactionId={locatedApproval?.approvalId ?? approval.approvalId}
         >
-          <div className="bg-message-card-background rounded-xl">
+          <div
+            className={
+              ordinary ? undefined : "bg-message-card-background rounded-xl"
+            }
+          >
             <ChatApprovalQueue
               {...approvalProps}
               approvalHotkeys={approvalHotkeys}

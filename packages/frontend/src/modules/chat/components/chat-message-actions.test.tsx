@@ -1,10 +1,15 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Activity, StrictMode } from "react";
 import { useTranslation } from "react-i18next";
 import { expect, it, vi } from "vitest";
 import { i18n } from "@/shared/i18n";
-import { ChatMessageActions } from "./chat-message-actions";
+import {
+  ChatMessageActions,
+  ChatMessageActionBar,
+} from "./chat-message-actions";
+import { ChatForkContext, MessageForkAction } from "./chat-fork";
+import { OrdinaryConversationContext } from "../ordinary-conversation/context";
 
 it.each([false, true])(
   "打开消息菜单后才翻译菜单项并保留键盘焦点（按需 %s）",
@@ -152,3 +157,78 @@ it("隐藏主会话会关闭打开的历史菜单，返回后可用原按钮重�
   await user.keyboard("{ArrowDown}");
   expect(screen.getByRole("menuitem", { name: "删除" })).toHaveFocus();
 });
+
+it.each([true, false])(
+  "普通会话的单条原生操作栏保留复制、回复、分叉与菜单交互（按需 %s）",
+  async (deferMenu) => {
+    const user = userEvent.setup();
+    const reply = vi.fn();
+    const fork = vi.fn().mockResolvedValue(undefined);
+    const mark = vi.fn();
+    const target = { executionId: "exec", available: true, latest: true };
+    render(
+      <OrdinaryConversationContext value={{ chatId: "chat" }}>
+        <ChatForkContext
+          value={{
+            targets: new Map([["exec", target]]),
+            busy: false,
+            pending: false,
+            fork,
+          }}
+        >
+          <div data-ui-message="">
+            <ChatMessageActionBar
+              copy={{ label: "复制", getText: () => "正文" }}
+              onReply={reply}
+            >
+              <MessageForkAction
+                message={{
+                  id: "message",
+                  status: "completed",
+                  executionId: "exec",
+                }}
+              />
+              <ChatMessageActions
+                deferMenu={deferMenu}
+                getLabel={() => "更多操作"}
+                onMarkUnread={mark}
+              />
+            </ChatMessageActionBar>
+          </div>
+        </ChatForkContext>
+      </OrdinaryConversationContext>,
+    );
+    const bar = screen.getByRole("group", { name: "消息操作" });
+    expect(bar).toHaveClass("ui-mac__bar");
+    const buttons = within(bar).getAllByRole("button");
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "复制",
+      "回复",
+      "分支到新聊天",
+      "更多操作",
+    ]);
+    for (const button of buttons) {
+      expect(button.parentElement?.parentElement).toBe(bar);
+      expect(button).toHaveClass("ui-mac__btn");
+      expect(button.querySelector("svg")).toHaveClass("ui-mac__glyph");
+      expect(button.nextElementSibling).toHaveClass("ui-mac__tip");
+    }
+    const copy = within(bar).getByRole("button", { name: "复制" });
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe("正文");
+    expect(copy).toHaveAccessibleName("已复制");
+    expect(copy).toHaveAttribute("data-done");
+    await user.click(within(bar).getByRole("button", { name: "回复" }));
+    expect(reply).toHaveBeenCalledOnce();
+    await user.click(within(bar).getByRole("button", { name: "分支到新聊天" }));
+    expect(fork).toHaveBeenCalledExactlyOnceWith("exec");
+    const trigger = within(bar).getByRole("button", { name: "更多操作" });
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+    await user.click(
+      await screen.findByRole("menuitem", { name: "从此处标为未读" }),
+    );
+    expect(mark).toHaveBeenCalledOnce();
+    await waitFor(() => expect(trigger).toHaveFocus());
+  },
+);

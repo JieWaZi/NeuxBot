@@ -5,6 +5,7 @@ import (
 	agent "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent/installation"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/conversation"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/messageview"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
@@ -165,6 +166,8 @@ var (
 	RuntimeEnvironmentService runtimeenvironment.Service
 	// UsageService reads the rebuildable projection of canonical native consumption.
 	UsageService *usage.Service
+	// ConversationReader 复用原生与聊天共用的只读执行索引。
+	ConversationReader messageview.ExecutionTraceReader
 	// ChatService 提供 Chat 的全部稳定业务能力。
 	ChatService chat.Module
 	// ExecutionService 提供所有产品入口共用的工作准备与执行能力。
@@ -710,6 +713,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		return mapCoreError("initialize_chat_service", status_error.CoreChatInitializationFailed, err)
 	}
 	ChatService = chatModule
+	ConversationReader = conversations
 	WorkspaceAttention = &workspaceattention.Query{
 		Board:        WorkBoardControllerManager,
 		Transactions: TransactionControllerManager, Incomplete: ChatService.ReadingIncompleteReason,
@@ -1151,6 +1155,7 @@ func Close() error {
 	if ChatService != nil {
 		ChatService.Close()
 		ChatService = nil
+		ConversationReader = nil
 	}
 	if RuntimeEnvironmentService != nil {
 		RuntimeEnvironmentService.Close()

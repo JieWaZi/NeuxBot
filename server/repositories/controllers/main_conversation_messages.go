@@ -713,3 +713,16 @@ func (c *MainConversationController) UnansweredFailures(ctx context.Context, con
 	}
 	return result, nil
 }
+
+// HasPublicExecution 按已接纳且未移除的公开来源核验独立团队会话中的轨迹访问。
+func (c *MainConversationController) HasPublicExecution(ctx context.Context, conversationID, chatID, executionID string) (bool, error) {
+	var row models.MainConversationMessage
+	result := controllerDB(ctx, c.db).Table("main_conversation_messages INDEXED BY idx_main_conversation_messages_source_execution_id").
+		Select("id").Where("source_execution_id = ? AND conversation_id = ? AND source_chat_id = ?", executionID, conversationID, chatID).
+		Where("removed_at = 0 AND admission_pending = 0 AND default_conversation = 0 AND source_read_only = 0").
+		Limit(1).Find(&row)
+	if result.Error != nil {
+		return false, databaseError("check_public_execution", executionID, result.Error)
+	}
+	return row.ID != "", nil
+}

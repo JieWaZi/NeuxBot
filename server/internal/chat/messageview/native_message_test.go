@@ -382,3 +382,39 @@ func TestNativeResultPreservesExplicitFailureSource(t *testing.T) {
 		}
 	}
 }
+
+// TestNativeApprovalReceipt 验证原生命令的实时决定和检查点回放都保留同一条受限摘要。
+func TestNativeApprovalReceipt(t *testing.T) {
+	const execution = "execution"
+	builder := NewPublicMessageViewBuilder()
+	builder.SeedNativeLiveMessage(execution, 1)
+	part := agent.MessagePart{Type: constants.RuntimeEventTypeToolUse, ToolCallID: "call", Data: json.RawMessage(`{"id":"call","kind":"execute","status":"in_progress"}`)}
+	if _, err := builder.ApplyNativeIncrement(execution, agent.MessageChange{ContentType: part.Type, ToolCallID: part.ToolCallID, Data: part.Data, Revision: 2}, 100); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := eventlog.MarshalData(eventlog.ApprovalRequestedData{ApprovalID: "request", ToolCallID: "call", Kind: "execute", Title: "pnpm test --token sensitive"})
+	request := eventlog.Record{Sequence: 3, Type: constants.ChatEventTypeApprovalRequested, ExecutionID: execution, InvocationID: execution, Data: data}
+	resolved := approvalResolvedRecord(4, execution, eventlog.ApprovalResolvedData{ApprovalID: "request", ToolCallID: "call", OptionKind: "reject_once", Result: constants.ApprovalResultSelected})
+	resolved.InvocationID = execution
+	for _, r := range []eventlog.Record{request, resolved} {
+		if _, err := builder.Apply(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := builder.PublicMessage(execution).DisplayParts[0].ToolApprovalResult
+	if live == nil || live.OptionKind != "reject_once" || !strings.HasPrefix(live.Command, "pnpm test") || strings.Contains(live.Command, "sensitive") {
+		t.Fatalf("live receipt: %+v", live)
+	}
+	replay := NewPublicMessageViewBuilder()
+	for _, r := range []eventlog.Record{chatCreatedRecord(1, "/workspace"), executionCreatedRecord(2, execution), request, resolved} {
+		if _, err := replay.Apply(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := replay.ReplaceStoredContent(agent.StoredMessage{ID: execution, Parts: []agent.MessagePart{part}}, 5, 500); err != nil {
+		t.Fatal(err)
+	}
+	if got := replay.PublicMessage(execution).DisplayParts[0].ToolApprovalResult; !reflect.DeepEqual(got, live) {
+		t.Fatalf("replayed receipt: %+v", got)
+	}
+}

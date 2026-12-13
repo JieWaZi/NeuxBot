@@ -9,6 +9,8 @@ import {
 } from "../model/use-main-conversation-interactions";
 import { ChatElicitationCard } from "./chat-elicitation-card";
 import { useChatErrorNotices } from "./chat-error-card";
+import { useOrdinaryConversation } from "../ordinary-conversation/context";
+import { SourceName } from "../ordinary-conversation/controls/source-name";
 import { ChatReplyMessage } from "./chat-thread";
 import {
   MainConversationAvatar,
@@ -29,6 +31,7 @@ export function MainConversationQuestion({
   openSource: OpenMainConversationSource;
 }) {
   const { t } = useTranslation("chat");
+  const ordinary = useOrdinaryConversation();
   const { workChatId, executionId, sourceWakerId, elicitationId } = question;
   const author = useQuery({
     ...getWakerOptions({ path: { wakerId: sourceWakerId ?? "" } }),
@@ -55,16 +58,29 @@ export function MainConversationQuestion({
   return (
     <ChatReplyMessage
       message={{ role: "assistant" }}
-      name={name}
+      variant={ordinary ? "answer" : "question"}
+      name={
+        ordinary ? (
+          <SourceName
+            name={name}
+            workChatId={workChatId}
+            openSource={openSource}
+          />
+        ) : (
+          name
+        )
+      }
       identity={
-        <MainConversationAvatar
-          name={name}
-          src={author.data?.avatar}
-          identityReady={Boolean(author.data)}
-          workChatId={workChatId}
-          activity={pending ? "input" : undefined}
-          openSource={openSource}
-        />
+        !ordinary && (
+          <MainConversationAvatar
+            name={name}
+            src={author.data?.avatar}
+            identityReady={Boolean(author.data)}
+            workChatId={workChatId}
+            activity={pending ? "input" : undefined}
+            openSource={openSource}
+          />
+        )
       }
       status={
         <div
