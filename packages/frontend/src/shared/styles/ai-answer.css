@@ -1,7 +1,8 @@
-/* 正文沿用会话的 type-chat 字阶，段落和列表间距由 AI Answer 提供。 */
-.ui-ansc__answer .chat-markdown hr {
+/* 主会话伙伴气泡与普通回答共用标题和分隔线排版。 */
+.ui-ansc__answer .chat-markdown hr,
+[data-main-conversation] [data-chat-markdown="assistant"] hr {
   margin-block: 12px;
-  border-top-color: var(--ui-ansc-line);
+  border-top-color: var(--ui-ansc-line, var(--border));
 }
 .ui-ansc__answer .chat-markdown :is(p, li, blockquote) {
   max-width: none;
@@ -10,15 +11,20 @@
   font-weight: 500;
   color: var(--ui-ansc-strong);
 }
-.ui-ansc__answer .chat-markdown :is(h1, h2, h3, h4, h5, h6) {
+.ui-ansc__answer .chat-markdown :is(h1, h2, h3, h4, h5, h6),
+[data-main-conversation]
+  [data-chat-markdown="assistant"]
+  :is(h1, h2, h3, h4, h5, h6) {
   margin: 16px 0 8px;
   font-size: 1.08em;
   line-height: 1.5;
 }
-.ui-ansc__answer .chat-markdown h1 {
+.ui-ansc__answer .chat-markdown h1,
+[data-main-conversation] [data-chat-markdown="assistant"] h1 {
   font-size: 1.3em;
 }
-.ui-ansc__answer .chat-markdown h2 {
+.ui-ansc__answer .chat-markdown h2,
+[data-main-conversation] [data-chat-markdown="assistant"] h2 {
   font-size: 1.16em;
 }
 .ui-ansc__answer .chat-markdown ol {
@@ -26,17 +32,30 @@
   padding-left: 1.5em;
 }
 /* 标题本身已分节，保留标题间距和原始 Markdown，只隐藏紧邻标题之前的线。 */
-.ui-ansc__answer .chat-markdown hr:has(+ :is(h1, h2, h3, h4, h5, h6)) {
+.ui-ansc__answer .chat-markdown hr:has(+ :is(h1, h2, h3, h4, h5, h6)),
+[data-main-conversation]
+  [data-chat-markdown="assistant"]
+  hr:has(+ :is(h1, h2, h3, h4, h5, h6)) {
   display: none;
 }
-.ui-ansc__answer .chat-markdown > :has(+ hr) {
+.ui-ansc__answer .chat-markdown > :has(+ hr),
+[data-main-conversation] [data-chat-markdown="assistant"] > :has(+ hr) {
   margin-bottom: 0;
 }
-.ui-ansc__answer .chat-markdown > hr + :not(h1, h2, h3, h4, h5, h6) {
+.ui-ansc__answer .chat-markdown > hr + :not(h1, h2, h3, h4, h5, h6),
+[data-main-conversation]
+  [data-chat-markdown="assistant"]
+  > hr
+  + :not(h1, h2, h3, h4, h5, h6) {
   margin-top: 0;
 }
 .ui-ansc__answer .chat-markdown > hr:first-child + :is(h1, h2, h3, h4, h5, h6),
-.ui-ansc__answer .chat-markdown > :first-child {
+[data-main-conversation]
+  [data-chat-markdown="assistant"]
+  > hr:first-child
+  + :is(h1, h2, h3, h4, h5, h6),
+.ui-ansc__answer .chat-markdown > :first-child,
+[data-main-conversation] [data-chat-markdown="assistant"] > :first-child {
   margin-top: 0;
 }
 .ui-ansc__answer .chat-markdown :is(p, ul, ol, li):last-child {

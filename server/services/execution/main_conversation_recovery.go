@@ -85,7 +85,11 @@ func (r SourceRecovery) recoverDefaultMainSource(ctx context.Context, source mod
 		}
 	}
 	finished := eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCompleted}
-	if err := deliverDefaultMainAnswer(ctx, r.MainMessages, source.ID, executionID, replyID, func(context.Context) (string, error) { return answer, nil }); err != nil {
+	var fallback func(context.Context) (string, error)
+	if origin.ID == "" || origin.DefaultConversation {
+		fallback = func(context.Context) (string, error) { return answer, nil }
+	}
+	if err := deliverDefaultMainAnswer(ctx, r.MainMessages, source.ID, executionID, replyID, fallback); err != nil {
 		if ctx.Err() != nil || isRetryableExecutionSettlement(err) {
 			return nil, true, err
 		}

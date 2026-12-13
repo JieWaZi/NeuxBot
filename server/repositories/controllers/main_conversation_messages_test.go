@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/shrewx/ginx/pkg/dbhelper"
 	"gorm.io/gorm"
@@ -259,7 +260,7 @@ func TestDispatchHistoryKeepsHandoffIdentityAndFindsOtherUnansweredInput(t *test
 	rows := []models.MainConversationMessage{
 		{ID: "first", Sequence: 1, Role: "user", ConversationID: "main", SourceChatID: "default", SourceExecutionID: "execution"},
 		{ID: "second", Sequence: 2, Role: "user", ConversationID: "main", SourceChatID: "default", SourceExecutionID: "execution"},
-		{ID: "assignment", Sequence: 3, Role: "assistant", ConversationID: "main", ReplyToMessageID: "first", ProgressOnly: true, AdmissionSubmissionID: "request", Content: "internal brief"},
+		{ID: "assignment", Sequence: 3, Role: "assistant", ConversationID: "main", SourceChatID: "worker", SourceExecutionID: "worker-run", ReplyToMessageID: "first", ProgressOnly: true, AdmissionSubmissionID: "request", Content: "internal brief"},
 	}
 	if err := db.Create(&rows).Error; err != nil {
 		t.Fatal(err)
@@ -276,6 +277,27 @@ func TestDispatchHistoryKeepsHandoffIdentityAndFindsOtherUnansweredInput(t *test
 	}
 	if body, err := store.VisibleMessageContent(ctx, "main", "assignment", 0, 100); err != nil || body != "" {
 		t.Fatalf("read handoff body: %q, %v", body, err)
+	}
+	if accepted, err := store.HasDispatchResponse(ctx, "main", "default", "execution", true); err != nil || accepted {
+		t.Fatalf("assignment without a queue receipt counted as accepted: %t, %v", accepted, err)
+	}
+	queued := models.MainConversationInput{ConversationID: "main", PublicMessageID: "assignment", PublicReplyID: "first", WorkChatID: "worker", ExecutionID: "worker-run", Status: constants.MainConversationInputQueued}
+	if err := db.Create(&queued).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []constants.MainConversationInputStatus{
+		constants.MainConversationInputFailed, constants.MainConversationInputUncertain, constants.MainConversationInputQueued,
+		constants.MainConversationInputDispatching, constants.MainConversationInputAccepted,
+	} {
+		if err := db.Model(&queued).Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		want := status != constants.MainConversationInputFailed && status != constants.MainConversationInputUncertain
+		for _, acceptedOnly := range []bool{true, false} {
+			if accepted, err := store.HasDispatchResponse(ctx, "main", "default", "execution", acceptedOnly); err != nil || accepted != want {
+				t.Fatalf("queue status %s accepted=%t, err=%v", status, accepted, err)
+			}
+		}
 	}
 	if accepted, err := store.HasDispatchResponse(ctx, "main", "default", "execution", true); err != nil || !accepted {
 		t.Fatalf("the first input's dispatch is missing: accepted=%t, %v", accepted, err)

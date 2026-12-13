@@ -75,9 +75,16 @@ func EnqueueMainDispatchFailure(ctx context.Context, input models.WorkTicketInpu
 
 // MainConversationDefaultTools 让当前公开默认回合接纳独立 Worker 的输入。
 func MainConversationDefaultTools(work models.MainConversationWork, executionID, publicID string, publicInput bool, options execution.WorkOptions) []execution.ToolCapability {
+	bind := func(dispatch ...capability.Binding) []execution.ToolCapability {
+		tools := execution.MainConversationTools(work.WorkChatID, executionID, publicID, MainConversationService, dispatch...)
+		if len(tools) > 0 {
+			tools[0].RequireMainReceipt = publicInput
+		}
+		return tools
+	}
 	queue := MainConversationInputQueue
 	if queue == nil || work.ScopeKey != mainconversation.DefaultWorkScope {
-		return execution.MainConversationTools(work.WorkChatID, executionID, publicID, MainConversationService)
+		return bind()
 	}
 	// 默认 Chat 的不同入口保持同一套工具形状，私有输入没有可授权的公开派工来源。
 	dispatchOriginID := publicID
@@ -86,12 +93,6 @@ func MainConversationDefaultTools(work models.MainConversationWork, executionID,
 	}
 	submission := func(key string) string {
 		return (requestidempotency.Identity{ID: executionID}).ResourceID(constants.ConversationWorkDispatchOperation, key)
-	}
-	reply := func(receipt models.MainConversationInputReceipt, ticketID string) capability.Result {
-		if ticketID == "" {
-			ticketID = receipt.PublicMessageID
-		}
-		return capability.Result{CommandID: receipt.PublicMessageID, Data: map[string]any{"ticketId": ticketID}}
 	}
 	dispatch := capability.Binding{
 		Operation: constants.ConversationWorkDispatchOperation,
@@ -124,10 +125,11 @@ func MainConversationDefaultTools(work models.MainConversationWork, executionID,
 				if err := identity.ValidateReplay(receipt.SubmissionID, receipt.RequestHash, true); err != nil {
 					return capability.Result{}, err
 				}
-				queue.WakeReceipt(receipt)
-				result := reply(receipt, receipt.TicketReplyID)
-				result.Replayed = true
-				return result, nil
+				result, err := mainDispatchReceipt(ctx, receipt, true)
+				if err == nil && receipt.Status == constants.MainConversationInputQueued {
+					queue.WakeReceipt(receipt)
+				}
+				return result, err
 			} else if !util.HasStatusCode(err, status_error.ChatMessageNotFound) {
 				return capability.Result{}, err
 			}
@@ -203,7 +205,7 @@ func MainConversationDefaultTools(work models.MainConversationWork, executionID,
 			if err != nil {
 				return withScopeQuestion(err)
 			}
-			return reply(receipt, ticketID), nil
+			return mainDispatchReceipt(ctx, receipt, false)
 		},
 		Receipt: func(ctx context.Context, key string) (capability.Result, error) {
 			conv, _, err := MainConversationService.DefaultDispatchOrigin(ctx, work.WorkChatID, executionID, dispatchOriginID)
@@ -217,16 +219,44 @@ func MainConversationDefaultTools(work models.MainConversationWork, executionID,
 			if err != nil {
 				return capability.Result{}, err
 			}
-			result := reply(receipt, receipt.TicketReplyID)
-			result.Replayed = true
-			return result, nil
+			return mainDispatchReceipt(ctx, receipt, true)
 		},
 	}
-	tools := execution.MainConversationTools(work.WorkChatID, executionID, publicID, MainConversationService, dispatch)
-	if len(tools) > 0 {
-		tools[0].StreamMainAnswer = publicInput
+	return bind(dispatch)
+}
+
+// mainDispatchReceipt 首次调用、重投和回执查询都按持久队列的真实交接状态返回。
+func mainDispatchReceipt(ctx context.Context, receipt models.MainConversationInputReceipt, replayed bool) (capability.Result, error) {
+	if receipt.PublicMessageID == "" || receipt.WorkChatID == "" || receipt.HistoryRemoved {
+		return capability.Result{}, status_error.AgentReceiptNotFound
 	}
-	return tools
+	ticketID := receipt.TicketReplyID
+	switch receipt.Status {
+	case constants.MainConversationInputQueued:
+		if !receipt.AssistantDispatch {
+			return capability.Result{}, status_error.AgentReceiptNotFound
+		}
+		if ticketID == "" {
+			ticketID = receipt.PublicMessageID
+		}
+	case constants.MainConversationInputAccepted:
+		// 交接完成后队列会清理路由与续办参数，实际工单以原交办的绑定为准。
+		ticket, found, err := WorkTicketService.ForMessage(ctx, workticket.Address{Kind: constants.WorkTicketOriginMain, ID: receipt.ConversationID}, receipt.PublicMessageID)
+		if err != nil {
+			return capability.Result{}, err
+		}
+		if !found || ticket.ID == "" {
+			return capability.Result{}, status_error.AgentReceiptNotFound
+		}
+		ticketID = ticket.ID
+	case constants.MainConversationInputFailed:
+		return capability.Result{}, capability.Reject(status_error.WorkTicketCannotContinue, "The worker rejected this assignment. Report the failure to the user.")
+	default:
+		return capability.Result{}, status_error.ConversationInputUnconfirmed
+	}
+	return capability.Result{CommandID: receipt.PublicMessageID, Replayed: replayed, Data: map[string]any{
+		"ticketId": ticketID, "status": string(receipt.Status),
+	}}, nil
 }
 
 func mainConversationWorkerTarget(ctx context.Context, conv models.MainConversation, actor string, origin models.MainConversationMessage, project, directory, ticketID string, options execution.WorkOptions) (models.MainConversationWork, models.MainConversationRoutedSource, models.MainConversationInputOptions, error) {

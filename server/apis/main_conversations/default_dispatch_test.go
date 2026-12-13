@@ -30,11 +30,13 @@ import (
 )
 
 const (
-	fixturePartnerInvitation = "让 fixture-c 打个招呼"
-	fixturePartnerHandoff    = "fixture coordinate delegated reply"
-	fixturePartnerBrief      = "fixture guest report to coordinator"
-	fixturePartnerGreeting   = "你好，我是受托伙伴。"
-	fixtureCoordinatorReply  = "收到 fixture-c 的回复。\n\n> " + fixturePartnerGreeting
+	fixtureSplitRequest       = "分两个任务，一个处理今日新闻 一个帮我看下什么是superagent"
+	fixtureUnverifiedDispatch = "两项任务已分别派发。"
+	fixturePartnerInvitation  = "让 fixture-c 打个招呼"
+	fixturePartnerHandoff     = "fixture coordinate delegated reply"
+	fixturePartnerBrief       = "fixture guest report to coordinator"
+	fixturePartnerGreeting    = "你好，我是受托伙伴。"
+	fixtureCoordinatorReply   = "收到 fixture-c 的回复。\n\n> " + fixturePartnerGreeting
 )
 
 func TestDefaultMainPublishesDelegatedReplyAsTheConversationPartner(t *testing.T) {
@@ -345,6 +347,54 @@ func TestDefaultMainModelReportsDispatchedWorkerFailure(t *testing.T) {
 	})
 }
 
+func TestDefaultMainRejectsNativeDispatchWithoutReceipt(t *testing.T) {
+	root := t.TempDir()
+	configureNativeMainConversationAt(t, root, "", true)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	queue := newNativeMainQueueFixture(t, root)
+	if err := queue.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const partner = "native-main-partner"
+	sub := global.EventHub.Subscribe(constants.MainConversationEventTopic, events.Resource{Kind: "waker", ID: partner})
+	defer sub.Close()
+	request, _ := gin.CreateTestContext(httptest.NewRecorder())
+	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+	raw, err := (&SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
+		Body: MainConversationInput{SubmissionID: "split-request", Content: fixtureSplitRequest}}).Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := raw.(MainConversationAcceptance).QueuedInput
+	waitMainQueueFixture(t, ctx, func() bool {
+		_, err := global.ChatService.ReadExecutionOutcome(ctx, input.WorkChatID, input.ID)
+		return err == nil && !global.ExecutionService.IsExecutionActive(input.WorkChatID, input.ID)
+	})
+	outcome, err := global.ChatService.ReadExecutionOutcome(ctx, input.WorkChatID, input.ID)
+	if err != nil || outcome.Execution.Status != constants.ExecutionStatusFailed || outcome.Execution.ErrorCode != status_error.ConversationReplyDeliveryFailed.Key() {
+		t.Fatalf("unconfirmed dispatch passed settlement: %+v, %v", outcome.Execution, err)
+	}
+	raw, err = (&GetMainConversation{SubjectType: "waker", SubjectID: partner}).Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := raw.(MainConversationResponse)
+	if len(page.Messages) != 1 || page.Messages[0].Content != fixtureSplitRequest || page.Messages[0].FailureCode != status_error.ConversationReplyDeliveryFailed.Key() {
+		t.Fatalf("unexpected public delivery: %+v", page.Messages)
+	}
+	for {
+		select {
+		case event := <-sub.Events:
+			if event.Type == "main-conversations.answer" {
+				t.Fatalf("unconfirmed handoff leaked into preview: %s", event.Payload)
+			}
+		default:
+			return
+		}
+	}
+}
+
 func TestDefaultMainSingleTurnStreamsAndDispatchesIndependentWorkers(t *testing.T) {
 	root := t.TempDir()
 	configureNativeMainConversationAt(t, root, "", true)
@@ -422,27 +472,15 @@ func TestDefaultMainSingleTurnStreamsAndDispatchesIndependentWorkers(t *testing.
 		}
 	}
 	answer := send("combined-answer", "fixture combined answer")
-	for found := false; !found; {
-		select {
-		case event := <-sub.Events:
-			if event.Type != "main-conversations.answer" {
-				continue
-			}
-			var payload map[string]string
-			if !event.Transient || json.Unmarshal(event.Payload, &payload) != nil ||
-				payload["content"] != "Hello from one turn." || payload["inputMessageId"] != answer.ID || payload["conversationId"] != read().ID {
-				t.Fatalf("unexpected public preview: %+v %s", event, event.Payload)
-			}
-			found = true
-		case <-ctx.Done():
-			t.Fatal("no preview was delivered before the native turn completed")
-		}
-	}
-	if page := read(); len(page.Messages) != 1 {
-		t.Fatalf("preview must remain transient until settlement: %+v", page.Messages)
-	}
+	waitMainQueueFixture(t, ctx, func() bool {
+		page := read()
+		return len(page.Messages) == 2 && page.Messages[1].Content == "Hello from one turn." &&
+			page.Messages[1].SourceExecutionID == answer.ID && global.ExecutionService.IsExecutionActive(answer.WorkChatID, answer.ID)
+	})
 	writeGate("finish-answer")
-	waitMainQueueFixture(t, ctx, func() bool { return len(read().Messages) == 2 })
+	waitMainQueueFixture(t, ctx, func() bool {
+		return len(read().Messages) == 2 && !global.ExecutionService.IsExecutionActive(answer.WorkChatID, answer.ID)
+	})
 	selectModel := SetMainConversationSourceModel{SubjectType: "waker", SubjectID: partner,
 		WorkChatID: answer.WorkChatID, Body: MainConversationSourceModelInput{Model: "fixture-alternate"}}
 	if _, err := selectModel.Output(request); err != nil {
@@ -514,6 +552,12 @@ func TestDefaultMainSingleTurnStreamsAndDispatchesIndependentWorkers(t *testing.
 	}
 	writeGate("finish-dispatch")
 	waitMainQueueFixture(t, ctx, func() bool { return !global.ExecutionService.IsExecutionActive(dispatch.WorkChatID, dispatch.ID) })
+	if failure, err := os.ReadFile(filepath.Join(root, "dispatch-error")); err == nil {
+		t.Fatalf("receipt lookup failed: %s", failure)
+	}
+	if run, err := global.ChatService.ReadExecution(ctx, dispatch.WorkChatID, dispatch.ID); err != nil || run.Status != constants.ExecutionStatusCompleted {
+		t.Fatalf("confirmed dispatch did not settle: %+v, %v", run, err)
+	}
 	if len(read().Messages) != 9 {
 		t.Fatalf("internal handoff wrap-up appeared in the public conversation: %+v", read().Messages)
 	}

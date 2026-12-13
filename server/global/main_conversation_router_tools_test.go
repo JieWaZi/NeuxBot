@@ -165,3 +165,27 @@ func assertRouterToolError(t *testing.T, response capability.Response, expected 
 		t.Fatalf("expected %s with detail %q, got %+v", expected.Key(), detail, response.Error)
 	}
 }
+
+func TestMainDispatchReceiptRequiresConfirmedQueueState(t *testing.T) {
+	row := models.MainConversationInputReceipt{PublicMessageID: "assignment", WorkChatID: "worker", AssistantDispatch: true}
+	for _, status := range []constants.MainConversationInputStatus{constants.MainConversationInputFailed, constants.MainConversationInputUncertain, ""} {
+		row.Status = status
+		if result, err := mainDispatchReceipt(t.Context(), row, true); err == nil || result.Data != nil {
+			t.Fatalf("unexpected receipt for %s: %+v, %v", status, result, err)
+		}
+	}
+	row.Status = constants.MainConversationInputQueued
+	result, err := mainDispatchReceipt(t.Context(), row, true)
+	if err != nil || !result.Replayed || result.CommandID != row.PublicMessageID {
+		t.Fatalf("missing replay: %+v, %v", result, err)
+	}
+	data := result.Data.(map[string]any)
+	if data["status"] != string(row.Status) || data["ticketId"] != row.PublicMessageID {
+		t.Fatalf("wrong dispatch receipt: %v", data)
+	}
+	row.TicketReplyID = "existing"
+	result, err = mainDispatchReceipt(t.Context(), row, false)
+	if err != nil || result.Data.(map[string]any)["ticketId"] != "existing" {
+		t.Fatalf("wrong follow-up: %+v, %v", result, err)
+	}
+}

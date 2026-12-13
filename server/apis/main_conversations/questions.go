@@ -96,6 +96,26 @@ func readMainQuestions(ctx context.Context, conversationID string, rows []models
 	return turns, nil
 }
 
+// resolveEarlierInputs 在分页截断同一轮输入时，沿用旧页的原交办，避免补充消息重复展示问答。
+func (turns mainQuestionTurns) resolveEarlierInputs(ctx context.Context, conversationID string, rows []models.MainConversationMessage, defaultConversation bool) error {
+	candidates := make(mainQuestionTurns)
+	for _, row := range rows {
+		if row.Role != string(constants.MessageRoleUser) {
+			continue
+		}
+		id := publicInputExecution(row)
+		turn := turns[row.SourceChatID][id]
+		if turn.inputID != row.ID || len(turn.messages) == 0 {
+			continue
+		}
+		if candidates[row.SourceChatID] == nil {
+			candidates[row.SourceChatID] = make(map[string]mainQuestionTurn)
+		}
+		candidates[row.SourceChatID][id] = turn
+	}
+	return turns.attachQuestionInputs(ctx, conversationID, defaultConversation, candidates)
+}
+
 // readRecentTeamQuestions 补齐请求时间已进入最新窗口、原交办在旧页的已处理问答。
 func readRecentTeamQuestions(ctx context.Context, conversationID string, rows []models.MainConversationMessage, defaultConversation bool, turns mainQuestionTurns) error {
 	since := int64(math.MaxInt64)
@@ -112,7 +132,6 @@ func readRecentTeamQuestions(ctx context.Context, conversationID string, rows []
 		return err
 	}
 	recent := make(mainQuestionTurns)
-	executions := make(map[string]struct{})
 	for _, source := range sources {
 		messages, err := global.ChatService.ReadQuestionMessagesSince(ctx, source.WorkChatID, since)
 		if isUnavailableSourceHistory(err) {
@@ -133,6 +152,19 @@ func readRecentTeamQuestions(ctx context.Context, conversationID string, rows []
 				recent[source.WorkChatID] = make(map[string]mainQuestionTurn)
 			}
 			recent[source.WorkChatID][id] = mainQuestionTurn{wakerID: source.WakerID, messages: settled}
+		}
+	}
+	return turns.attachQuestionInputs(ctx, conversationID, defaultConversation, recent)
+}
+
+// attachQuestionInputs 按来源和执行匹配最早的可见交办，避免同轮补充输入改变问答归属。
+func (turns mainQuestionTurns) attachQuestionInputs(ctx context.Context, conversationID string, defaultConversation bool, candidates mainQuestionTurns) error {
+	if len(candidates) == 0 {
+		return nil
+	}
+	executions := make(map[string]struct{})
+	for _, byExecution := range candidates {
+		for id := range byExecution {
 			executions[id] = struct{}{}
 		}
 	}
@@ -145,11 +177,11 @@ func readRecentTeamQuestions(ctx context.Context, conversationID string, rows []
 		if id == "" && row.Role == string(constants.MessageRoleUser) {
 			id = row.ID
 		}
-		turn, found := recent[row.SourceChatID][id]
+		turn, found := candidates[row.SourceChatID][id]
 		if !found {
 			continue
 		}
-		delete(recent[row.SourceChatID], id)
+		delete(candidates[row.SourceChatID], id)
 		turn.inputID = row.ID
 		if turns[row.SourceChatID] == nil {
 			turns[row.SourceChatID] = make(map[string]mainQuestionTurn)

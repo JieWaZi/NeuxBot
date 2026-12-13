@@ -255,6 +255,8 @@ func TestMainConversationSteersActiveDefaultTurn(t *testing.T) {
 			var workspace string
 			if scenario == "dispatch from steered input" {
 				workspace = t.TempDir()
+			}
+			if fault == "" {
 				t.Setenv("NEUX_MAIN_COMBINED_FIXTURE", root)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
@@ -379,6 +381,15 @@ func TestMainConversationSteersActiveDefaultTurn(t *testing.T) {
 				})
 				return
 			}
+			if fault == "" {
+				waitMainQueueFixture(t, ctx, func() bool {
+					row, err := global.MainConversationService.Message(ctx, conv.ID, second)
+					return err == nil && !row.AdmissionPending && row.SourceExecutionID == first
+				})
+				if err := os.WriteFile(filepath.Join(root, "steered-answer"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			waitMainQueueFixture(t, ctx, func() bool {
 				status, err := queue.Receipt(ctx, conv.ID, "identity")
 				if err != nil || status.Status == constants.MainConversationInputFailed {
@@ -388,11 +399,18 @@ func TestMainConversationSteersActiveDefaultTurn(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return len(publication) == 3 && status.Status == constants.MainConversationInputAccepted
+				if status.Status != constants.MainConversationInputAccepted {
+					return false
+				}
+				if fault != "" {
+					run, err := global.ChatService.ReadExecutionOutcome(ctx, sourceID, first)
+					return len(publication) == 2 && err == nil && run.Execution.ErrorCode == status_error.ConversationReplyDeliveryFailed.Key()
+				}
+				return len(publication) == 3
 			})
 			if publication[0].ID != first || publication[1].ID != second || publication[1].SourceExecutionID != first ||
 				publication[0].MemberWakerID != memberID || publication[1].MemberWakerID != memberID ||
-				publication[2].Content != "Hello, I am your fixture partner." || publication[2].SourceExecutionID != first {
+				fault == "" && (publication[2].Content != "Hello, I am your fixture partner." || publication[2].SourceExecutionID != first) {
 				t.Fatalf("steering did not persist both inputs and the answer in one turn: %+v", publication)
 			}
 			if receipt, err := global.ChatService.ReadSubmission(ctx, sourceID, "identity"); err != nil || receipt != nil {

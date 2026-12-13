@@ -758,12 +758,8 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 			}
 			return revoke, err
 		}
-		preview := work.mainAnswerPreview(m.events)
-		ports.Observe = func(ctx context.Context, _ agent.AgentScope, event agent.AgentEvent) error {
+		ports.Observe = func(context.Context, agent.AgentScope, agent.AgentEvent) error {
 			m.executions.observeWatchdog(chatID, executionID)
-			if preview != nil {
-				preview(ctx, event)
-			}
 			return nil
 		}
 		ports.PromptReturned = func() { m.executions.finishWatchdog(chatID, executionID) }

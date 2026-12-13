@@ -443,9 +443,6 @@
   & blockquote {
     border-inline-start-color: var(--content-muted);
   }
-  & hr {
-    border-top-color: var(--border-strong);
-  }
 }
 
 /* 工作流与窗口底色连成完整画布，不再包在独立的圆角底板内。 */

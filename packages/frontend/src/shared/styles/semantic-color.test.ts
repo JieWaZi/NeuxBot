@@ -118,10 +118,10 @@ describe("语义主题", () => {
     },
   );
 
-  it("浅色窗口、工作台和资源库共用中性灰外框与暖白内容底色", () => {
+  it("浅色窗口、工作台和资源库共用中性灰外框与纯白内容底色", () => {
     const tokens = themeTokens("light");
     const frame = { r: 237, g: 236, b: 237, a: 1 };
-    const sheet = { r: 252, g: 251, b: 249, a: 1 };
+    const sheet = { r: 255, g: 255, b: 255, a: 1 };
     expect(
       resolveColor("--main-conversation-message-background", tokens),
     ).toEqual({ r: 237, g: 235, b: 233, a: 1 });
@@ -146,6 +146,7 @@ describe("语义主题", () => {
     for (const surface of [
       "--shell-surface-canvas",
       "--surface-canvas",
+      "--surface-panel",
       "--surface-scene",
       "--surface-workbench",
       "--resource-canvas",

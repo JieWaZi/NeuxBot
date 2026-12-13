@@ -472,6 +472,9 @@ func (m *service) finishExecution(
 				}
 			}
 			if err := retryExecutionSettlement(ctx, deliveryAttempts, func(ctx context.Context) error {
+				if tool.RequireMainReceipt {
+					return tool.publishFinal(ctx, nil)
+				}
 				return tool.publishFinal(ctx, func(ctx context.Context) (string, error) {
 					return m.threads.DirectAnswer(ctx, chat.ID, execution.ID, result)
 				})

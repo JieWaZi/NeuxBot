@@ -132,9 +132,9 @@
   --file-link-lime: var(--ref-file-lime-light);
   --user-file-link-lime: var(--ref-file-lime-dark);
 
-  /* 不透明窗口用中性灰模拟侧栏材质，内容区与各模块共用暖白底。 */
+  /* 不透明窗口用中性灰模拟侧栏材质，内容区与各模块共用纯白底。 */
   --shell-surface-frame: #edeced;
-  --shell-surface-canvas: #fcfbf9;
+  --shell-surface-canvas: var(--ref-neutral-0);
   --shell-border-edge: rgba(28, 26, 23, 0.07);
   --shell-separator: var(--shell-border-edge);
   --shell-separator-strong: rgba(28, 26, 23, 0.1);

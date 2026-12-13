@@ -262,6 +262,10 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 			}
 		}
 		page.TeamQuestions = questions.teamTimeline()
+	} else if page.HasMore {
+		if err := questions.resolveEarlierInputs(request, conversation.ID, messages, g.DefaultConversation); err != nil {
+			return nil, ginx.WithStack(err)
+		}
 	}
 	for _, row := range messages {
 		message, err := timelineMessage(request, row)
@@ -272,8 +276,8 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 			!row.SourceReadOnly && !row.AdmissionPending && row.SourceChatID != "" && row.RemovedAt == 0 {
 			message.TraceExecutionID = row.SourceExecutionID
 		}
-		if !isTeam {
-			for _, question := range questions[row.SourceChatID][publicInputExecution(row)].messages {
+		if turn := questions[row.SourceChatID][publicInputExecution(row)]; !isTeam && turn.inputID == row.ID {
+			for _, question := range turn.messages {
 				if question.Question.Result != "" {
 					message.Questions = append(message.Questions, *question.Question)
 				}

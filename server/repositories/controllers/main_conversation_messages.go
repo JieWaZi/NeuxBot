@@ -228,6 +228,17 @@ func (c *MainConversationController) HasAutomaticTaskReceipt(ctx context.Context
 	return row.ID != "", nil
 }
 
+// mainDispatchReceipt 以交办标识查唯一队列记录，校验原输入和实际来源。已排队不代表 Worker 已启动。
+func mainDispatchReceipt(db *gorm.DB) *gorm.DB {
+	return db.Model(&models.MainConversationInput{}).Select("1").
+		Where("public_message_id = main_conversation_messages.id AND conversation_id = main_conversation_messages.conversation_id").
+		Where("work_chat_id = main_conversation_messages.source_chat_id AND execution_id = main_conversation_messages.source_execution_id").
+		Where("public_reply_id = main_conversation_messages.reply_to_message_id AND history_removed = 0").
+		Where("status IN ?", []constants.MainConversationInputStatus{
+			constants.MainConversationInputQueued, constants.MainConversationInputDispatching, constants.MainConversationInputAccepted,
+		})
+}
+
 // HasDispatchResponse 核对本轮公开输入是否已有持久派工回执或范围问题。
 func (c *MainConversationController) HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string, acceptedOnly bool) (bool, error) {
 	db := controllerDB(ctx, c.db)
@@ -237,9 +248,9 @@ func (c *MainConversationController) HasDispatchResponse(ctx context.Context, co
 		Where("conversation_id = ? AND reply_to_message_id IN (?) AND role = ? AND admission_pending = 0",
 			conversationID, inputs, constants.MessageRoleAssistant)
 	if acceptedOnly {
-		response = response.Where(models.MainConversationDispatchAssignmentPredicate)
+		response = response.Where(models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?)", mainDispatchReceipt(db))
 	} else {
-		response = response.Where("(" + models.MainConversationDispatchAssignmentPredicate + ") OR (source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id)")
+		response = response.Where("("+models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?)) OR (source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id)", mainDispatchReceipt(db))
 	}
 	err := response.Limit(1).Find(&row).Error
 	if err != nil {
@@ -253,9 +264,9 @@ func (c *MainConversationController) UndeliveredDispatchInput(ctx context.Contex
 	db := controllerDB(ctx, c.db)
 	covered := db.Model(&models.MainConversationMessage{}).Select("reply_to_message_id").
 		Where("conversation_id = ? AND role = ? AND reply_to_message_id <> '' AND admission_pending = 0", conversationID, constants.MessageRoleAssistant).
-		Where("("+models.MainConversationDispatchAssignmentPredicate+") OR "+
+		Where("("+models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?)) OR "+
 			"(source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id) OR "+
-			"(source_chat_id = ? AND source_execution_id = ? AND progress_only = 0)", chatID, executionID)
+			"(source_chat_id = ? AND source_execution_id = ? AND progress_only = 0)", mainDispatchReceipt(db), chatID, executionID)
 	var row models.MainConversationMessage
 	err := mainPublicExecutionInputs(db, conversationID, chatID, executionID).
 		Select("id").Where("id NOT IN (?)", covered).Order("sequence DESC").Limit(1).Find(&row).Error

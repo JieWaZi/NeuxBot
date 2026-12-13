@@ -104,23 +104,37 @@ it("普通文本和复杂语法共用 Markdown，未关联的编号保留原文"
   expect(screen.getByText("a.js").tagName).toBe("CODE");
 });
 
-it("流式和完成态只隐藏标题前的分割线，保留段落分隔和代码原文", () => {
-  const text =
-    "前言\n\n---\n\n## 标题\n\n第一段\n\n---\n\n第二段\n\n```\n---\n```";
-  const view = (streaming: boolean) => (
-    <>
-      <style>{answerStyles}</style>
-      {body(text, streaming)}
-    </>
-  );
-  const { container, rerender } = render(view(true));
-  for (const streaming of [true, false]) {
-    if (!streaming) rerender(view(false));
-    const lines = container.querySelectorAll("hr");
-    expect(lines).toHaveLength(2);
-    expect(lines[0]).not.toBeVisible();
-    expect(lines[1]).toBeVisible();
-    expect(screen.getByRole("heading")).toHaveStyle({ marginTop: "16px" });
-    expect(container.querySelector("pre code")).toHaveTextContent("---");
-  }
-});
+it.each(["普通回答", "主会话气泡"])(
+  "%s 流式和完成态只隐藏标题前的分割线，保留段落分隔和代码原文",
+  (kind) => {
+    const text =
+      "前言\n\n---\n\n## 标题\n\n第一段\n\n---\n\n第二段\n\n```\n---\n```";
+    const view = (streaming: boolean) => (
+      <>
+        <style>{answerStyles}</style>
+        {kind === "普通回答" ? (
+          body(text, streaming)
+        ) : (
+          <div data-main-conversation>
+            <MarkdownText
+              className="chat-markdown"
+              data-chat-markdown="assistant"
+              text={text}
+              streaming={streaming}
+            />
+          </div>
+        )}
+      </>
+    );
+    const { container, rerender } = render(view(true));
+    for (const streaming of [true, false]) {
+      if (!streaming) rerender(view(false));
+      const lines = container.querySelectorAll("hr");
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).not.toBeVisible();
+      expect(lines[1]).toBeVisible();
+      expect(screen.getByRole("heading")).toHaveStyle({ marginTop: "16px" });
+      expect(container.querySelector("pre code")).toHaveTextContent("---");
+    }
+  },
+);

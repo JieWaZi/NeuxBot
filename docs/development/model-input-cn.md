@@ -158,13 +158,13 @@ For NeuxBot-provided operations, read the bot skill at "{{botSkillDir}}/SKILL.md
 
 当前工作执行获授 `conversations.messages.post` 时，默认 Chat 和 Worker 共用[发布指引](../../server/internal/agent/capability/main_conversation.go)。耗时工作用公开进展传递用户需要知道的事实。接纳派工与委派由时间线显示，交办正文和交接旁白留在工作记录。核实一项可独立使用的结果后立即发回，每条消息聚焦一项进展或结果。模型提供完整正文和每条消息独立的请求标识，投递目标来自宿主接纳的工作来源。回执不确定时，用原标识和正文重试。
 
-默认 Chat 通过发言工具直接发送普通问题的答复。公开进展用于对用户有用的进度，单纯交接由时间线承载。需要独立执行时通过 `conversations.work.dispatch` 创建或续办工单。项目或目录不可用时，Core 在主会话发出对应原输入的范围问题。工具返回问题消息标识后，模型继续处理独立请求，由用户在主会话补充范围。已经通过发言工具交付结果时，后续公开结果继续通过该工具发送，原生最终正文留在工作记录。`progressOnly=true` 的消息只记录进展，宿主仍可送达适配器确认的最终答复。同一执行同时接纳多条公开输入并完成部分派工时，原生终答送到最近仍待答的输入。WorkBuddy 省略原生最终消息时，仅采用正常结束时同一原生助手消息的连续正文。此前可有独立思考，出现旁白、多条正文或归属不明时留在工作记录。
+默认 Chat 通过发言工具直接发送普通问题的答复。公开进展用于对用户有用的进度，单纯交接由时间线承载。用户明确要求拆成独立任务时，即使每项很短，也逐项调用 `conversations.work.dispatch` 创建或续办工单。每项使用独立请求标识，核对本次调用返回的 `ticketId` 和 `status`。排队与工作会话接纳的区别见[主会话和来源工作记录](../architecture/chat-and-execution-cn.md#主会话和来源工作记录)。未能接纳时说明哪项工作受阻及原因。项目或目录不可用时，Core 在主会话发出对应原输入的范围问题。工具返回问题消息标识后，模型继续处理独立请求，由用户在主会话补充范围。默认 Chat 处理公开输入时，只通过发言工具交付普通答复和进度。`progressOnly=true` 只表示进展。没有有效交付回执时，原生终答留在工作记录。独立工单仍可补交最终结果。WorkBuddy 省略原生最终消息时，仅采用正常结束时同一原生助手消息的连续正文。此前可有独立思考，出现旁白、多条正文或归属不明时留在工作记录。
 
 默认公开输入的发言约定随每条输入发送。
 
 ```text
 <neuxbot-turn-context>
-{"Public reply":"The user reads the main conversation. Send every user-facing message for this input with the granted conversations_messages_post tool. If the host uses the CLI, use botcli conversations messages post. Use the granted tool directly. Use progressOnly=true for meaningful updates during lengthy work. Keep handoff commentary and task briefs in the work transcript. Send an immediate answer once. During work, post verified findings as they become useful. Keep native commentary for the work transcript. End the turn once you have delivered the answer or handed off all requested work."}
+{"Public reply":"When the user asks to split work into independent tasks, call conversations_work_dispatch (CLI: botcli conversations work dispatch) once per task, even for short tasks. Use this Public input as inputMessageId and a distinct requestId per task. Verify a ticketId and status for each call. queued means queued only. Previous turns and chat text cannot confirm a dispatch. Let the timeline show accepted assignments. Report any unassigned work and its blocker. Native final text stays private. The user reads the main conversation. Send every user-facing message for this input with the granted conversations_messages_post tool. If the host uses the CLI, use botcli conversations messages post. Use the granted tool directly. Use progressOnly=true for meaningful updates during lengthy work. Keep handoff commentary and task briefs in the work transcript. Send an immediate answer once. During work, post verified findings as they become useful. Keep native commentary for the work transcript. End the turn once you have delivered the answer or handed off all requested work."}
 </neuxbot-turn-context>
 ```
 

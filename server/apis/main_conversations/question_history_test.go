@@ -241,6 +241,27 @@ func testMainAndSourceQuestionHistory(t *testing.T, kind string, onboarding bool
 		projected.Result != constants.ElicitationResultInvalidated || projected.URL != "" {
 		t.Fatalf("interrupted question did not preserve its original safe display: %+v", projected)
 	}
+	if kind == "waker" && !onboarding {
+		followup, err := main.AdmitUser(ctx, kind, subjectID, "followup", "同轮补充", "", work.WorkChatID, executionID, "second-input", "", "", func(context.Context) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, limit := range []int{2, 1} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("GET", "/", nil).WithContext(ctx)
+			response, err := (&GetMainConversation{SubjectType: kind, SubjectID: subjectID, Limit: limit}).Output(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := response.(MainConversationResponse).Messages
+			if len(rows) != limit || rows[limit-1].ID != followup.ID || len(rows[limit-1].Questions) != 0 {
+				t.Errorf("limit %d: same-turn follow-up repeated the question: %+v", limit, rows)
+			}
+			if limit == 2 && (len(rows) != 2 || rows[0].ID != input.ID || len(rows[0].Questions) != 1 || rows[0].Questions[0].ElicitationID != questionID) {
+				t.Errorf("original input lost its question: %+v", rows)
+			}
+		}
+	}
 	for _, message := range sourcePage.Resources {
 		if message.Question != nil && message.Question.ElicitationID == questionID {
 			if message.Question.Result != projected.Result || message.Question.URL != "" {

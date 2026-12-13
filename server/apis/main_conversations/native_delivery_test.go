@@ -958,7 +958,7 @@ func (p *blockedRecoveryReport) PublishReportWithReceipt(ctx context.Context, ch
 	return p.MainConversationMessages.PublishReportWithReceipt(ctx, chatID, executionID, receiptID, content, replyID, progressOnly)
 }
 
-func TestMainConversationSharedNativeTurnPublishesInputsBeforeRecoveredAnswer(t *testing.T) {
+func TestMainConversationSharedNativeTurnRecoversInputsWithoutUnconfirmedAnswer(t *testing.T) {
 	t.Run("startup", func(t *testing.T) { assertRecoveredMainSteeringOrder(t, false) })
 	t.Run("temporary-publication-error", func(t *testing.T) { assertRecoveredMainSteeringOrder(t, true) })
 }
@@ -986,18 +986,21 @@ func assertRecoveredMainSteeringOrder(t *testing.T, failPublication bool) {
 		t.Fatal(err)
 	}
 	if failPublication {
-		// 核对 Core 已启动，原执行可独立补交，无需重开输入队列或重发。
+		// 核对 Core 已启动，原执行可独立补齐输入，无需重开输入队列或重发。
 		waitMainQueueFixture(t, ctx, func() bool {
 			messages, _, err := global.MainConversationService.Messages(ctx, conv.ID, 0, 10)
-			return err == nil && len(messages) >= 3
+			return err == nil && len(messages) >= 2
 		})
 	}
 	messages, _, err := global.MainConversationService.Messages(ctx, conv.ID, 0, 10)
-	if err != nil || len(messages) != 3 || messages[0].Content != "fixture steer greeting" || messages[1].Content != "fixture steer identity" ||
-		messages[2].Content != "Hello, I am your fixture partner." || messages[1].SourceExecutionID != messages[0].SourceExecutionID ||
-		messages[2].SourceExecutionID != messages[0].SourceExecutionID {
+	if err != nil || len(messages) != 2 || messages[0].Content != "fixture steer greeting" || messages[1].Content != "fixture steer identity" ||
+		messages[1].SourceExecutionID != messages[0].SourceExecutionID {
 		t.Fatalf("recovery misordered or lost the shared public turn: %+v, %v", messages, err)
 	}
+	waitMainQueueFixture(t, ctx, func() bool {
+		outcome, err := global.ChatService.ReadExecutionOutcome(ctx, messages[0].SourceChatID, messages[0].SourceExecutionID)
+		return err == nil && outcome.Execution.ErrorCode == status_error.ConversationReplyDeliveryFailed.Key()
+	})
 	queue := newNativeMainQueueFixture(t, root)
 	if err := queue.Open(ctx); err != nil {
 		t.Fatal(err)
@@ -1485,6 +1488,23 @@ func waitCombinedFixture(t *testing.T, gate string) {
 	})
 }
 
+func postDefaultFixtureAnswer(t *testing.T, content string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+	if err != nil || len(paths) == 0 {
+		t.Fatal("missing fixture connection")
+	}
+	// 续接测试会留下已退役的默认来源，只有当前来源持有发言授权。
+	var output strings.Builder
+	for _, path := range paths {
+		t.Setenv(constants.AgentCLIContextEnvironment, path)
+		if cli.Execute(t.Context(), []string{"conversations", "messages", "post", "--request-id", "direct-answer", "--content", content}, cli.IO{Out: &output, Err: &output}) == 0 {
+			return
+		}
+	}
+	t.Fatalf("default publication failed: %s", output.String())
+}
+
 func TestMainConversationDeliveryNativeChild(t *testing.T) {
 	if os.Getenv("NEUX_MAIN_DELIVERY_NATIVE_CHILD") == "" {
 		return
@@ -1559,12 +1579,18 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 			turn := func(status string) map[string]any {
 				return map[string]any{"threadId": threadID, "turn": map[string]any{"id": turnID, "status": status}}
 			}
+			body := string(call.Params)
 			item := func(fields map[string]any) {
 				emit("item/completed", map[string]any{"threadId": threadID, "turnId": turnID, "item": fields})
 			}
 			respond(turn("inProgress"))
 			emit("turn/started", turn("inProgress"))
-			body := string(call.Params)
+			reply := func(text string) {
+				if strings.Contains(body, constants.ConversationPublicReplyContextName) {
+					postDefaultFixtureAnswer(t, text)
+				}
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": text})
+			}
 			if root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"); root != "" && !routerEphemeral {
 				label := "worker"
 				if router {
@@ -1636,18 +1662,20 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 					emit("turn/completed", turn("failed"))
 					continue
 				}
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Handoff received by the new default source."})
+				reply("Handoff received by the new default source.")
 			case !router && strings.Contains(body, "fixture default renewal first"):
 				tokens := map[string]any{"inputTokens": 84, "outputTokens": 6, "totalTokens": 90}
 				emit("thread/tokenUsage/updated", map[string]any{"threadId": threadID, "turnId": turnID,
 					"tokenUsage": map[string]any{"last": tokens, "total": tokens, "modelContextWindow": 100}})
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "The fixture question remains open."})
+				reply("The fixture question remains open.")
 			case !router && strings.Contains(body, "fixture combined answer"):
 				emit("item/agentMessage/delta", map[string]any{"threadId": threadID, "turnId": turnID, "itemId": turnID + "-private", "delta": "unclassified process text"})
 				item(map[string]any{"id": turnID + "-private", "type": "agentMessage", "phase": "commentary", "text": "unclassified process text"})
 				emit("item/agentMessage/delta", map[string]any{"threadId": threadID, "turnId": turnID, "itemId": turnID + "-answer", "delta": "Hello from "})
 				if strings.Contains(body, "wait for preview authorization") {
 					waitCombinedFixture(t, "allow-preview")
+				} else {
+					postDefaultFixtureAnswer(t, "Hello from one turn.")
 				}
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Hello from one turn."})
 				waitCombinedFixture(t, "finish-answer")
@@ -1679,13 +1707,15 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 					questionID = id
 				}
 				waitCombinedFixture(t, "finish-missing")
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "The other check is complete."})
+				reply("The other check is complete.")
 			case router && string(routerInput["previousRequest"]) == `"fixture feedback missing Gateway 排查"`:
 				if string(routerInput["directoryCandidate"]) != "true" {
 					emit("turn/completed", turn("failed"))
 					continue
 				}
 				item(map[string]any{"id": turnID + "-route", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"dispatch","scope":"directory","continuePrevious":true}`})
+			case !router && strings.Contains(body, fixtureSplitRequest):
+				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": fixtureUnverifiedDispatch})
 			case !router && strings.Contains(body, "fixture combined publication"):
 				root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE")
 				if !strings.Contains(body, constants.ConversationPublicReplyContextName) || !strings.Contains(body, capability.PublicConversationReplyGuidance) {
@@ -1734,6 +1764,9 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 					os.Exit(3)
 				}
 				t.Setenv(constants.AgentCLIContextEnvironment, paths[0])
+				if !strings.Contains(body, capability.PublicConversationReplyGuidance) {
+					t.Fatal("missing current input dispatch contract")
+				}
 				for _, project := range []string{"Alpha", "Beta", "Alpha"} {
 					var failure strings.Builder
 					if cli.Execute(t.Context(), []string{"conversations", "work", "dispatch", "--request-id", "combined-" + project, "--project", project, "--content", "fixture Worker " + project},
@@ -1743,6 +1776,20 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 					}
 				}
 				waitCombinedFixture(t, "finish-dispatch")
+				for _, project := range []string{"Alpha", "Beta"} {
+					var out strings.Builder
+					code := cli.Execute(t.Context(), []string{"receipts", "get", "--operation", constants.ConversationWorkDispatchOperation, "--request-id", "combined-" + project}, cli.IO{Out: &out, Err: &out})
+					var receipt capability.Response
+					if code != 0 || json.Unmarshal([]byte(out.String()), &receipt) != nil || !receipt.OK || !receipt.Replayed {
+						_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte(out.String()), 0600)
+						os.Exit(3)
+					}
+					data, ok := receipt.Data.(map[string]any)
+					if !ok || data["ticketId"] != receipt.CommandID || data["status"] != "accepted" {
+						_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte(out.String()), 0600)
+						os.Exit(3)
+					}
+				}
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Both tasks were accepted."})
 			case !router && strings.Contains(body, "fixture combined pending dispatch"):
 				root := os.Getenv("NEUX_MAIN_COMBINED_FIXTURE")
@@ -1836,7 +1883,7 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 			case routerContent == "提醒我明天上午九点看新闻":
 				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"rules"}`})
 			case !router && strings.Contains(body, "提醒我明天上午九点看新闻"):
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "主会话目前还不能设置定时提醒。"})
+				reply("主会话目前还不能设置定时提醒。")
 			case routerContent == "9点前都行":
 				if string(routerInput["previousRequest"]) != `"明天提醒我 看下新闻"` ||
 					string(routerInput["pendingQuestion"]) != `"明天几点提醒你看新闻？"` {
@@ -1858,13 +1905,13 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 					}
 					answer = `{"action":"dispatch","scope":"managed","continuePrevious":true,"acknowledgment":"我先查询成都的天气。"}`
 				}
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": answer})
+				reply(answer)
 			case !router && strings.Contains(body, "成都"):
 				if !strings.Contains(body, "fixture 查一下今天的天气") {
 					emit("turn/completed", turn("failed"))
 					continue
 				}
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "已查询成都的天气。"})
+				reply("已查询成都的天气。")
 			case routerContent == "fixture 财经新闻":
 				if string(routerInput["previousRequest"]) != `"fixture 再安排他处理下"` ||
 					!strings.Contains(string(routerInput["recentWork"]), `{"choice":2,"request":"fixture 采集财经新闻"`) {
@@ -1895,13 +1942,13 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 			case routerContent == "fixture persistent default first":
 				item(map[string]any{"id": turnID + "-route", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"default"}`})
 			case !router && strings.Contains(body, "fixture persistent default first"):
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "First default answer."})
+				reply("First default answer.")
 			case !router && strings.Contains(body, "fixture persistent default second"):
 				answer := "Default session changed."
 				if ordinal == 2 {
 					answer = "Same default session."
 				}
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": answer})
+				reply(answer)
 			case routerContent == "fixture 别另开一个任务":
 				if strings.Contains(body, `\"workRequested\":true`) {
 					emit("turn/completed", turn("failed"))
@@ -1913,15 +1960,15 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 			case routerContent == "fixture 別件は作らないで":
 				item(map[string]any{"id": turnID + "-route", "type": "agentMessage", "phase": "final_answer", "text": `{"action":"default"}`})
 			case !router && strings.Contains(body, "fixture 别另开一个任务"):
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "不新开任务。"})
+				reply("不新开任务。")
 			case !router && strings.Contains(body, "fixture 日本語の挨拶"):
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "こんにちは。"})
+				reply("こんにちは。")
 			case !router && strings.Contains(body, "fixture 別件は作らないで"):
 				message := "引き続き同じ会話です。"
 				if ordinal != 2 {
 					message = "既定の会話が変わりました。"
 				}
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": message})
+				reply(message)
 			case routerContent == "router fixture second":
 				message := "New native session."
 				if ordinal == 2 {
@@ -1940,7 +1987,7 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				result := fmt.Sprintf("Old history: %t. Prior switch input: %t.",
 					strings.Contains(body, "Hello, please say hi."),
 					strings.Contains(body, "fixture scoped handoff scope-mismatch"))
-				item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": result})
+				reply(result)
 			case strings.Contains(body, "fixture provider failure"):
 				emit("turn/completed", turn("failed"))
 				continue
@@ -2092,7 +2139,7 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				item(map[string]any{"id": turnID + "-inspect", "type": "commandExecution", "status": "completed",
 					"command": "pwd", "cwd": ".", "exitCode": 0, "aggregatedOutput": "private tool output"})
 				if !strings.Contains(body, "fixture without final") {
-					item(map[string]any{"id": turnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Two harmless fixture results."})
+					reply("Two harmless fixture results.")
 				}
 			}
 			emit("turn/completed", turn("completed"))
@@ -2126,6 +2173,7 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 					_ = os.WriteFile(filepath.Join(root, "dispatch-error"), []byte("ambiguous dispatch was not rejected: "+ambiguous.String()), 0600)
 					os.Exit(3)
 				}
+				postDefaultFixtureAnswer(t, "Hello!")
 				args := []string{"conversations", "work", "dispatch", "--request-id", "steered-dispatch", "--input-message-id", inputID, "--working-directory", workspace, "--content", "fixture steered task"}
 				var failure strings.Builder
 				if cli.Execute(t.Context(), args, cli.IO{Out: &failure, Err: &failure}) != 0 {
@@ -2135,6 +2183,10 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				emit("turn/completed", map[string]any{"threadId": threadID, "turn": map[string]any{"id": steerTurnID, "status": "completed"}})
 				steerTurnID = ""
 				continue
+			}
+			if os.Getenv("NEUX_MAIN_COMBINED_FIXTURE") != "" {
+				waitCombinedFixture(t, "steered-answer")
+				postDefaultFixtureAnswer(t, "Hello, I am your fixture partner.")
 			}
 			emit("item/completed", map[string]any{"threadId": threadID, "turnId": steerTurnID,
 				"item": map[string]any{"id": steerTurnID + "-answer", "type": "agentMessage", "phase": "final_answer", "text": "Hello, I am your fixture partner."}})

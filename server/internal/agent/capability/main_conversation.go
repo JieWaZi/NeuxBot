@@ -21,7 +21,10 @@ const (
 		"Keep private reasoning and tool output in the work transcript. Use quoteReply when a quote helps identify the assigned input. " +
 		"Use a distinct requestId for each post and reuse its requestId and content if delivery is uncertain."
 	// PublicConversationReplyGuidance gives each public default input its own delivery route, including steered inputs.
-	PublicConversationReplyGuidance = "The user reads the main conversation. Send every user-facing message for this input with the granted conversations_messages_post tool. " +
+	PublicConversationReplyGuidance = "When the user asks to split work into independent tasks, call conversations_work_dispatch (CLI: botcli conversations work dispatch) once per task, even for short tasks. " +
+		"Use this Public input as inputMessageId and a distinct requestId per task. Verify a ticketId and status for each call. queued means queued only. Previous turns and chat text cannot confirm a dispatch. " +
+		"Let the timeline show accepted assignments. Report any unassigned work and its blocker. " +
+		"Native final text stays private. The user reads the main conversation. Send every user-facing message for this input with the granted conversations_messages_post tool. " +
 		"If the host uses the CLI, use botcli conversations messages post. Use the granted tool directly. " +
 		"Use progressOnly=true for meaningful updates during lengthy work. Keep handoff commentary and task briefs in the work transcript. " +
 		"Send an immediate answer once. During work, post verified findings as they become useful. Keep native commentary for the work transcript. End the turn once you have delivered the answer or handed off all requested work."
@@ -71,7 +74,7 @@ func mainConversationOperations() []Operation {
 		"properties": map[string]any{"messageId": map[string]any{"type": "string"}},
 	}
 	dispatch := operation(constants.ConversationWorkDispatchOperation,
-		"Run one independent task in a separate work conversation, or continue one using its ticket or public reply. The receipt confirms acceptance. The worker reports progress and completion separately. If the conversation is at capacity, tell the user which requested work is still unassigned.",
+		"Run one independent task in a separate work conversation, or continue one using its ticket or public reply. Check the receipt status. queued confirms durable queueing only. accepted confirms worker admission. The worker reports progress and completion separately. If the conversation is at capacity, tell the user which requested work is still unassigned.",
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionAccepted, "",
 		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000, "pattern": `\S`, "description": "Self-contained brief with the goal, relevant context and limits, and what a complete result should include."}},
 		Field{Name: "project", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 500, "description": "Configured project name the user selects for this task in the current message."}},
@@ -80,8 +83,11 @@ func mainConversationOperations() []Operation {
 		Field{Name: "replyToMessageId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "Public assignment or result of the work to continue. Omit ticketId and both workspace fields."}},
 		Field{Name: "inputMessageId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "Public input that requests this task, from the host's " + constants.ConversationDispatchInputContextName + " context. Required for a user message added to an already running turn."}})
 	dispatch.OutputSchema = map[string]any{
-		"type": "object", "additionalProperties": false, "required": []string{"ticketId"},
-		"properties": map[string]any{"ticketId": map[string]any{"type": "string"}},
+		"type": "object", "additionalProperties": false, "required": []string{"ticketId", "status"},
+		"properties": map[string]any{
+			"ticketId": map[string]any{"type": "string"},
+			"status":   map[string]any{"type": "string", "enum": []string{string(constants.MainConversationInputQueued), string(constants.MainConversationInputAccepted)}},
+		},
 	}
 	return []Operation{list, get, post, dispatch}
 }
