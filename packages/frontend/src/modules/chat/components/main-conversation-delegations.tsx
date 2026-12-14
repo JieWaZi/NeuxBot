@@ -176,11 +176,15 @@ function DelegationMessageMarker({
   const activity = executing ? "working" : undefined;
   const incoming = direction === "incoming";
   const receipt = personal && incoming;
+  const workChatId = destination?.workChatId;
   const sourceLabel = t(
-    receipt ? "partnerMessageOpenSource" : "team.openDelegationChat",
+    receipt
+      ? workChatId
+        ? "partnerMessageOpenSource"
+        : "partnerMessageOpenMain"
+      : "team.openDelegationChat",
     { name },
   );
-  const workChatId = destination?.workChatId;
   const source = destination && (
     <TeamPartnerButton
       name={name}
@@ -266,10 +270,15 @@ function DelegationMessageMarker({
             aria-live="polite"
             className={cn(
               "shrink-0",
-              state === "failed" && "text-status-danger-content",
+              (state === "failed" || state === "replyFailed") &&
+                "text-status-danger-content",
             )}
           >
-            {t(stateLabel(state))}
+            {t(
+              state === "replyFailed"
+                ? "partnerReplyFailed"
+                : stateLabel(state),
+            )}
           </span>
         )}
         {!incoming && detail && (
@@ -308,6 +317,35 @@ function DelegationText({ children }: { children: string }) {
     <p className="text-content-primary bg-surface-subtle rounded-lg px-4 py-3 text-start wrap-anywhere whitespace-pre-wrap">
       {children}
     </p>
+  );
+}
+
+/** 两侧都只定位对方公开的对应消息，发件正文已随时间线加载。 */
+export function PartnerInboxMarker({
+  subject,
+  row,
+  partner,
+}: {
+  subject: ConversationSubject;
+  row: PublicMessage;
+  partner?: DelegationPartner;
+}) {
+  const id = row.partnerWakerId ?? partnerReplyAuthorId(subject, row);
+  if (!id) return null;
+  const sent = row.role === "partnerSent";
+  return (
+    <DelegationMessageMarker
+      subject={subject}
+      direction={sent ? "outgoing" : "incoming"}
+      personal
+      partner={partner}
+      destination={{ kind: "waker", id, messageId: row.partnerMessageId }}
+      state={sent && row.failureCode ? "replyFailed" : undefined}
+      createdAt={row.createdAt}
+      detail={
+        sent && row.content && <DelegationText>{row.content}</DelegationText>
+      }
+    />
   );
 }
 
@@ -350,13 +388,13 @@ function delegationDestination(
   item: WorkTicketActivity,
 ): ConversationDestination | undefined {
   const kind = item.workSubjectType;
-  return item.workChatId &&
-    item.workSubjectId &&
-    (kind === "waker" || kind === "team")
+  if (kind === "waker" && item.workSubjectId)
+    return { kind, id: item.workSubjectId };
+  return item.workChatId && item.workSubjectId && kind === "team"
     ? {
         kind,
         id: item.workSubjectId,
-        conversationId: kind === "team" ? item.workConversationId : undefined,
+        conversationId: item.workConversationId,
         workChatId: item.workChatId,
       }
     : undefined;
@@ -376,7 +414,7 @@ function SentDelegation({
   const destination = delegationDestination(item);
   const personal = subject.subjectType === "waker";
   const detail =
-    destination && item.ticketId ? (
+    destination && item.workChatId && item.ticketId ? (
       <DelegationRequestBody
         subject={subject}
         ticketId={item.ticketId}
@@ -471,6 +509,8 @@ export function PublishedPartnerMessageReceipt({
   row: PublicMessage;
   partner?: DelegationPartner;
 }) {
+  if (partnerReplyAuthorId(subject, row))
+    return <PartnerInboxMarker subject={subject} row={row} partner={partner} />;
   const destination: ConversationDestination | undefined =
     row.sourceChatId && row.id
       ? {
@@ -538,7 +578,8 @@ export function partnerRepliesByMessage({
     if (!groupEnd || !nextContinues) groupEnd = row.id;
     nextContinues = continued && !timeDivider;
     const author = partnerReplyAuthorId(subject, row);
-    if (!author) continue;
+    // 主会话直接收到的回信与收件行一起渲染，跨页时也跟随这条回信。
+    if (!author || row.partnerMessageId) continue;
     const origin = published.get(replyTo);
     // 旧回件可以引用独立派工行，发件仍跟随最初的用户消息。
     const input =
@@ -612,10 +653,14 @@ export const MainConversationDelegations = memo(
           <span>
             {t(personal ? "partnerMessageGroup" : "delegationGroup", { count })}
           </span>
-          {commonPartner?.name && (
-            <TeamPartnerIdentity
+          {commonPartner?.name && partnerId && (
+            <TeamPartnerButton
               name={commonPartner.name}
               avatar={commonPartner.avatar}
+              to={mainConversationHref({ kind: "waker", id: partnerId })}
+              aria-label={t("team.openDelegationChat", {
+                name: commonPartner.name,
+              })}
             />
           )}
           <DelegationTime createdAt={sorted.at(-1)?.createdAt} />

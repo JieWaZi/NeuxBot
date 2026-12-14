@@ -15,6 +15,14 @@ const (
 	ConversationMessageGetOperation = "conversations.messages.get"
 	// ConversationMessagePostOperation 将完整正文发到本次工作的已绑定主会话。
 	ConversationMessagePostOperation = "conversations.messages.post"
+	// ConversationPartnersListOperation 按需查找可收信的本地伙伴。
+	ConversationPartnersListOperation = "conversations.partners.list"
+	// ConversationMessageSendOperation 将当前伙伴的消息交给指定伙伴的主会话。
+	ConversationMessageSendOperation = "conversations.messages.send"
+	// MainConversationPartnerSentRole 标识原主会话中的发件记录。
+	MainConversationPartnerSentRole = "partnerSent"
+	// MainConversationPartnerActor 区分伙伴来信和本地用户的直接输入。
+	MainConversationPartnerActor = "partner-inbox"
 	// ConversationWorkDispatchOperation 接纳当前公开交办的一项独立工作。
 	ConversationWorkDispatchOperation = "conversations.work.dispatch"
 	// MainConversationDispatchLimit 是一次自动派工允许的同主会话未结束根工单数。

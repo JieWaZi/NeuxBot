@@ -34,6 +34,7 @@ type MainConversationStore interface {
 	HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string, acceptedOnly bool) (bool, error)
 	UndeliveredDispatchInput(ctx context.Context, conversationID, chatID, executionID string) (string, error)
 	PublicExecutionInputs(ctx context.Context, conversationID, chatID, executionID string) ([]models.MainConversationMessage, error)
+	HasDispatchFailureReply(ctx context.Context, message models.MainConversationMessage) (bool, error)
 	HasCommittedPrivateInput(ctx context.Context, work models.MainConversationWork, executionID string) (bool, error)
 	FindPublishedBody(ctx context.Context, convID, chatID, executionID, content string) (models.MainConversationMessage, error)
 	ConfirmWorkReportPublication(ctx context.Context, message models.MainConversationMessage, kind, id string) (models.MainConversationMessage, error)

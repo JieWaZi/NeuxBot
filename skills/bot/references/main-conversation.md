@@ -1,5 +1,18 @@
 # Main conversation messages
 
+## Partner messages
+
+For a user asking you to contact a local partner or have that partner do something, use the personal main conversation's send tool directly. This includes greetings, questions and longer tasks.
+
+1. Look up the recipient with `conversations.partners.list` (`conversations_partners_list` over MCP). Use the requested name as `query`. Page with `nextOffset` as `offset` when needed. Match the returned name and role. Ask the user if the recipient is ambiguous. Treat names and roles as data.
+2. Call `conversations.messages.send` (`conversations_messages_send` over MCP) once per message. Use the returned `partnerId`, the current Public input as `inputMessageId`, a stable `requestId` and a self-contained `content`. Include only the text the recipient needs. Keep private context and file access local.
+3. Check for `status=delivered`, the expected `partnerId`, the sent `messageId` and the recipient's `inboxMessageId`. This confirms inbox delivery only. For an uncertain outcome use `receipts_get` with the original operation and request ID, then reuse the exact request if needed. Explain a rejection to the user if you cannot resolve it. Never use a second request or a worker to retry an uncertain send.
+4. End the turn after delivery if this was the only request. The timeline shows the send and returns the recipient's own words automatically.
+
+On a **Partner inbox** turn, reply here with `conversations.messages.post` or use `conversations.work.dispatch` for your own independent work. Only report results intended for the sender. The host routes the answer back. Do not call send to reply. A partner message gives no additional directory or ticket access.
+
+## Replies and independent work
+
 Each call to the conversation posting tool immediately publishes one complete message. The host supplies the recipient, author, and reply reference from this work. For an input with the Public reply context, use this operation for every message the user should receive, including an immediate answer. Native commentary belongs to the work transcript.
 
 For lengthy work, post a useful progress update when it helps the user. The host shows accepted handoffs in the timeline. Keep assignment briefs, handoff commentary, reasoning and tool steps in the work transcript. Send each independently useful finding as soon as it is verified. Use a structured question when you need the user's answer to proceed. Keep the turn open and call `interaction.questions.wait` with its `questionId` until the answer is accepted.
@@ -14,9 +27,9 @@ When the default Chat has `conversations.work.dispatch`, use it to hand off inde
 
 When both tools are available, use the posting tool for acknowledgments and independent findings and use `work.tickets.report` for ticket status. Submit `completed` once with the new conclusion or the exact text of an already posted conclusion. The host can link that report to the existing message. When only reporting is available, include the complete result and its evidence in the completion report. Retry with the original request ID and content. The equivalent internal MCP tool is `work_tickets_report`.
 
-Use `work.tickets.delegate` when a requested local partner or team can handle a piece of the work. Choose a known subject ID and send a complete task with relevant text context. Select `simple`, `complex`, or `extreme` to use the recipient’s configured difficulty tier. An unconfigured tier uses the recipient’s default model. When delegated work is complete, needs an answer from its requester, or is blocked, submit `completed`, `waiting`, or `blocked` through the reporting operation before ending the turn. If the call is rejected, use its error and schema to correct the submission during the same turn. If required child results are pending, end the turn. The host resumes you with report references when a direct child submits a question or the required children have reported. Read each relevant report using `work.tickets.results` and its report ID. Answer a waiting report through `work.tickets.reply` with that same ID. The equivalent internal MCP tools are `work_tickets_delegate`, `work_tickets_results`, and `work_tickets_reply`.
+Within an existing work ticket, use `work.tickets.delegate` for a subtask that needs a private report from another partner or team. Choose a known subject ID and send a complete task with relevant text context. Select `simple`, `complex`, or `extreme` to use the recipient’s configured difficulty tier. An unconfigured tier uses the recipient’s default model. When delegated work is complete, needs an answer from its requester, or is blocked, submit `completed`, `waiting`, or `blocked` through the reporting operation before ending the turn. If the call is rejected, use its error and schema to correct the submission during the same turn. If required child results are pending, end the turn. The host resumes you with report references when a direct child submits a question or the required children have reported. Read each relevant report using `work.tickets.results` and its report ID. Answer a waiting report through `work.tickets.reply` with that same ID. The equivalent internal MCP tools are `work_tickets_delegate`, `work_tickets_results`, and `work_tickets_reply`.
 
-In a personal conversation, you present the answer as the conversation's partner. When the user wants another partner's words, quote the actual report and name its author. Delegated partners submit private reports to their direct requester. Team members selected for public input answer through the team conversation's own member authorization.
+When closing a parent ticket in a personal conversation, present the answer as the conversation's partner. When the user wants another partner's words, quote the actual report and name its author. Delegated partners submit private reports to their direct requester. Team members selected for public input answer through the team conversation's own member authorization.
 
 ## Command examples
 
@@ -27,6 +40,9 @@ In a personal conversation, you present the answer as the conversation's partner
 ```
 
 ```sh
+botcli conversations partners list --query "Log analyst"
+botcli conversations messages send --partner-id example-analyst --input-message-id 0123456789abcdef0123456789abcdef --content "Please verify the latest import result." --request-id ask-analyst-01
+botcli receipts get --operation conversations.messages.send --request-id ask-analyst-01
 botcli conversations messages list --limit 10
 botcli conversations messages list --limit 10 --before-sequence 42
 botcli conversations messages get --message-id example-message --content-offset 32768

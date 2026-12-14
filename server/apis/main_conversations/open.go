@@ -424,6 +424,10 @@ func isUnavailableSourceHistory(err error) bool {
 
 // addUnansweredFailure 核验原执行及交办身份后才公开失败码与来源头像。
 func (m *MainConversationTimelineMessage) addUnansweredFailure(ctx context.Context, failure controllers.MainConversationFailureCandidate) error {
+	if m.Role == constants.MainConversationPartnerSentRole && failure.Rejected {
+		m.FailureCode = status_error.ConversationReplyDeliveryFailed.Key()
+		return nil
+	}
 	outcome, err := global.ChatService.ReadExecutionOutcome(ctx, failure.ChatID, failure.ExecutionID)
 	if err != nil {
 		// 来源缺失或损坏时，主会话仍可读取已经保存的公开正文。
@@ -433,8 +437,17 @@ func (m *MainConversationTimelineMessage) addUnansweredFailure(ctx context.Conte
 		return err
 	}
 	execution := outcome.Execution
-	if execution.Status == constants.ExecutionStatusFailed && execution.ChatID == failure.ChatID && execution.ID == failure.ExecutionID &&
-		execution.SubmissionID != "" && m.ID == mainconversation.UserMessageID(m.ConversationID, execution.SubmissionID) {
+	if execution.Status != constants.ExecutionStatusFailed || execution.ChatID != failure.ChatID || execution.ID != failure.ExecutionID {
+		return nil
+	}
+	if m.Role == constants.MainConversationPartnerSentRole {
+		// 对端的错误详情和模型配置保留在收件方，只标明本次消息未能取得回复。
+		if execution.SubmissionID == m.ID && execution.ID == mainconversation.UserMessageID(m.PartnerConversationID, m.ID) {
+			m.FailureCode = status_error.ConversationReplyDeliveryFailed.Key()
+		}
+		return nil
+	}
+	if execution.SubmissionID != "" && m.ID == mainconversation.UserMessageID(m.ConversationID, execution.SubmissionID) {
 		m.FailureCode = publicFailureCode(outcome)
 		m.SourceWakerID = failure.WakerID
 	}
@@ -451,7 +464,7 @@ func timelineMessage(ctx context.Context, row models.MainConversationMessage) (M
 	if result.Readable && !row.SourceReadOnly {
 		result.ForkExecutionID = row.SourceExecutionID
 	}
-	if row.Role != string(constants.MessageRoleUser) || row.SourceChatID == "" || row.SourceMessageID == "" {
+	if row.Role != string(constants.MessageRoleUser) || row.PartnerWakerID != "" || row.SourceChatID == "" || row.SourceMessageID == "" {
 		return result, nil
 	}
 	input, err := global.ChatService.PublicReadingMessage(ctx, row.SourceChatID, row.SourceMessageID)

@@ -275,7 +275,7 @@ func (s *Service) PlanInput(ctx context.Context, projectsStore controllers.Proje
 		}
 	}
 	route, err := RouteProject(ctx, model, ProjectRoutingInput{
-		Content: content, Partner: partner, History: history, Quote: quote, QuoteInput: quoteInput,
+		Content: content, Partner: partner, Team: conv.SubjectType == "team", History: history, Quote: quote, QuoteInput: quoteInput,
 		PreviousRequest: pending.Request, PendingQuestion: pending.Question,
 		Projects: projects, WorkRequested: workRequested, RecentWork: recentWork,
 	})

@@ -342,6 +342,7 @@ function PublicConversationMessageView({
         openRecord={
           active &&
           !workChatId &&
+          !row.sourceReadOnly &&
           (row.replyToMessageId || originalWork) &&
           openRecord
             ? () => openRecord(id, defaultRecord)

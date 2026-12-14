@@ -208,6 +208,19 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 	}
 	target := execution.ChatTarget{ChatID: item.WorkChatID}
 	dispatched := item.RoutedSource != nil && item.RoutedSource.DispatchOriginID != ""
+	inbox := item.Input.Actor == constants.MainConversationPartnerActor
+	if inbox {
+		origin, err := MainConversationService.Message(ctx, conv.ID, item.PublicMessageID)
+		if err != nil {
+			return models.Execution{}, err
+		}
+		if conv.SubjectType != "waker" || work.ScopeKey != mainconversation.DefaultWorkScope || origin.PartnerWakerID == "" ||
+			origin.Role != string(constants.MessageRoleUser) || origin.PartnerConversationID == "" || origin.AdmissionPending || origin.DefaultConversation ||
+			origin.PartnerMessageID != item.Input.SubmissionID || origin.SourceExecutionID != item.ExecutionID || origin.SourceChatID != work.WorkChatID ||
+			origin.InputDigest != item.RequestHash || origin.RemovedAt != 0 || origin.Content != item.Input.Content || item.StartWork || item.PrivateSource || item.DefaultConversation {
+			return models.Execution{}, status_error.AgentOperationForbidden
+		}
+	}
 	digest := item.RequestHash
 	if item.RoutedSource != nil {
 		digest = item.InputDigest
@@ -293,16 +306,17 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 	}
 	options.ToolCapabilities = execution.MainConversationTools(item.WorkChatID, item.ExecutionID, publicID, MainConversationService)
 	if work.ScopeKey == mainconversation.DefaultWorkScope && !item.StartWork {
-		publicInput := !item.PrivateSource && !item.DefaultConversation
-		options.ToolCapabilities = MainConversationDefaultTools(work, item.ExecutionID, publicID, publicInput, options)
-		if publicInput {
+		options.ToolCapabilities = MainConversationDefaultTools(conv, work, item, publicID, options)
+		if !item.PrivateSource && !item.DefaultConversation {
+			if !inbox {
+				item.Input.ContextInstructions = append(item.Input.ContextInstructions,
+					workinput.Instruction{Name: constants.ConversationPublicReplyContextName, Content: capability.PublicConversationReplyGuidance})
+			}
 			item.Input.ContextInstructions = append(item.Input.ContextInstructions,
-				workinput.Instruction{Name: constants.ConversationPublicReplyContextName, Content: capability.PublicConversationReplyGuidance},
-				workinput.Instruction{Name: constants.ConversationDispatchInputContextName, Content: publicID},
-			)
+				workinput.Instruction{Name: constants.ConversationDispatchInputContextName, Content: publicID})
 		}
 	}
-	steerable := item.Options.BusyInputMode != "queue" && work.ScopeKey == mainconversation.DefaultWorkScope && item.EntryPoint == execution.MainConversationEntryPoint &&
+	steerable := !inbox && item.Options.BusyInputMode != "queue" && work.ScopeKey == mainconversation.DefaultWorkScope && item.EntryPoint == execution.MainConversationEntryPoint &&
 		!item.StartWork && !item.DefaultConversation && !item.PrivateSource && item.TicketReplyID == "" && !mainconversation.HasWorkResources(item.Input)
 	intent := execution.WorkIntent{
 		ExecutionID: item.ExecutionID, UserMessageID: item.SourceMessageID, Chat: target,
@@ -316,7 +330,7 @@ func dispatchMainConversationInput(ctx context.Context, item models.MainConversa
 		// Router 已在持久派工事务中核对当时的负责人。原伙伴仍在任即可履行该派工。
 		AdmissionBoundary: MainConversationService.WorkAdmission(conv.SubjectType, conv.SubjectID, work, false,
 			func(ctx context.Context, commit func(context.Context) error) error {
-				if item.PrivateSource {
+				if item.PrivateSource || inbox {
 					return commit(ctx)
 				}
 				if resumed.ID != "" {
@@ -406,7 +420,7 @@ func dispatchMainFailureReply(ctx context.Context, conv models.MainConversation,
 	}
 	options := mainConversationExecutionOptions(previous)
 	options.EntryPoint = execution.MainConversationSourceEntryPoint
-	options.ToolCapabilities = MainConversationDefaultTools(work, item.ExecutionID, item.PublicReplyID, false, options)
+	options.ToolCapabilities = MainConversationDefaultTools(conv, work, item, item.PublicReplyID, options)
 	result, err := ExecutionService.Start(ctx, execution.WorkIntent{
 		ExecutionID: item.ExecutionID, UserMessageID: item.SourceMessageID, Chat: execution.ChatTarget{ChatID: work.WorkChatID},
 		Input: item.Input, Options: options, Admission: constants.ExecutionAdmissionCommitAtQueuedNativeGate, BeforeQueuedNativeCommit: mark,

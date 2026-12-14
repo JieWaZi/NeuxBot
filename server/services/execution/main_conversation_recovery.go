@@ -86,7 +86,7 @@ func (r SourceRecovery) recoverDefaultMainSource(ctx context.Context, source mod
 	}
 	finished := eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusCompleted}
 	var fallback func(context.Context) (string, error)
-	if origin.ID == "" || origin.DefaultConversation {
+	if origin.ID == "" || origin.DefaultConversation || origin.PartnerWakerID != "" {
 		fallback = func(context.Context) (string, error) { return answer, nil }
 	}
 	if err := deliverDefaultMainAnswer(ctx, r.MainMessages, source.ID, executionID, replyID, fallback); err != nil {

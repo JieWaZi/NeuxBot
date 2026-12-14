@@ -98686,6 +98686,18 @@
               }
             ]
           },
+          "partnerMessageId": {
+            "type": "string",
+            "description": "对端消息",
+            "x-go-field-name": "PartnerMessageID",
+            "x-tag-json": "partnerMessageId,omitempty"
+          },
+          "partnerWakerId": {
+            "type": "string",
+            "description": "往来伙伴",
+            "x-go-field-name": "PartnerWakerID",
+            "x-tag-json": "partnerWakerId,omitempty"
+          },
           "quoteReply": {
             "type": "boolean",
             "description": "QuoteReply 记录首次发布时的引用展示决定。",

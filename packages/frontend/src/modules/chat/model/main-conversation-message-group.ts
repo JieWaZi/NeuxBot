@@ -77,7 +77,9 @@ export function mainConversationMessageGroups(
       if (!turn.execution) lastLegacyReplyByInput.set(turn.input, row);
     }
     if (
-      (row.role === "assistant" || (!personal && row.role === "assignment")) &&
+      (row.role === "assistant" ||
+        row.role === "partnerSent" ||
+        (!personal && row.role === "assignment")) &&
       replyTo
     ) {
       handledInputs.add(replyTo);

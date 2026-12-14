@@ -72,7 +72,14 @@ func publicReplyInstruction(quoted models.MainConversationMessage) (workinput.In
 	if truncated && strings.TrimSpace(excerpt) == "" {
 		excerpt, _ = quotePrefix(strings.TrimLeftFunc(quoted.Content, unicode.IsSpace))
 	}
-	reference, err := json.Marshal(map[string]any{"messageId": quoted.ID, "role": quoted.Role, "text": excerpt, "truncated": truncated})
+	data := map[string]any{"messageId": quoted.ID, "role": quoted.Role, "text": excerpt, "truncated": truncated}
+	if quoted.PartnerWakerID != "" {
+		data["partnerId"] = quoted.PartnerWakerID
+		if quoted.Role == string(constants.MessageRoleUser) {
+			data["role"] = "partner"
+		}
+	}
+	reference, err := json.Marshal(data)
 	if err != nil {
 		return workinput.Instruction{}, err
 	}

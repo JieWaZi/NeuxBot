@@ -124,6 +124,7 @@ export function isDefaultConversationReply(row: PublicMessage | undefined) {
   return Boolean(
     row?.role === "assistant" &&
     !row.sourceChatId &&
+    !row.sourceReadOnly &&
     row.replyToMessageId &&
     !row.originalWork &&
     !row.workflowRun,
@@ -171,6 +172,7 @@ export function usePublicConversationMessageData(
         continued && !(inTimeline && timeDivider),
       );
       if (partnerId) wakerIds.add(partnerId);
+      if (row.partnerWakerId) wakerIds.add(row.partnerWakerId);
       const replyAuthorId = partnerReplyAuthorId(subject, row);
       if (replyAuthorId) wakerIds.add(replyAuthorId);
       const scopeId = publicMessageFileScopeId(row);

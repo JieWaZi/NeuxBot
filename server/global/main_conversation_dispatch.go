@@ -73,12 +73,16 @@ func EnqueueMainDispatchFailure(ctx context.Context, input models.WorkTicketInpu
 	return err
 }
 
-// MainConversationDefaultTools 让当前公开默认回合接纳独立 Worker 的输入。
-func MainConversationDefaultTools(work models.MainConversationWork, executionID, publicID string, publicInput bool, options execution.WorkOptions) []execution.ToolCapability {
+// MainConversationDefaultTools 按已接纳输入授予当前默认回合发言、联系伙伴和派工能力。
+func MainConversationDefaultTools(conv models.MainConversation, work models.MainConversationWork, input models.MainConversationInput, publicID string, options execution.WorkOptions) []execution.ToolCapability {
+	executionID := input.ExecutionID
+	publicInput := !input.PrivateSource && !input.DefaultConversation
+	inbox := input.Input.Actor == constants.MainConversationPartnerActor
 	bind := func(dispatch ...capability.Binding) []execution.ToolCapability {
 		tools := execution.MainConversationTools(work.WorkChatID, executionID, publicID, MainConversationService, dispatch...)
 		if len(tools) > 0 {
-			tools[0].RequireMainReceipt = publicInput
+			// 来信独占一次回合，允许经过核验的原生终答。公开用户输入仍要求领域回执。
+			tools[0].RequireMainReceipt = publicInput && !inbox
 		}
 		return tools
 	}
@@ -112,6 +116,10 @@ func MainConversationDefaultTools(work models.MainConversationWork, executionID,
 			replyToID, _ := req.Params["replyToMessageId"].(string)
 			if replyToID != "" && (ticketID != "" || project != "" || directory != "") {
 				return capability.Result{}, status_error.BadRequest
+			}
+			// 伙伴来信可以开自己的新工作，不能凭来信接管旧工单或授予额外目录。
+			if origin.PartnerWakerID != "" && (ticketID != "" || replyToID != "" || directory != "") {
+				return capability.Result{}, status_error.AgentOperationForbidden
 			}
 			params := []string{content, project, directory, ticketID}
 			if inputMessageID != "" || replyToID != "" {
@@ -221,6 +229,14 @@ func MainConversationDefaultTools(work models.MainConversationWork, executionID,
 			}
 			return mainDispatchReceipt(ctx, receipt, true)
 		},
+	}
+	if conv.SubjectType == "waker" && conv.SubjectID == work.WakerID {
+		sendOriginID := dispatchOriginID
+		if inbox {
+			// 不改变常驻会话的工具目录，来信只能回复或派工。
+			sendOriginID = ""
+		}
+		return bind(dispatch, partnerDirectoryBinding(work, executionID, sendOriginID), partnerMessageBinding(queue, work, executionID, sendOriginID))
 	}
 	return bind(dispatch)
 }

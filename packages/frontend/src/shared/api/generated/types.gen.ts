@@ -14018,6 +14018,14 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationMessa
     memberWakerId?: string;
     originalWork?: GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationOriginalWork & unknown;
     /**
+     * 对端消息
+     */
+    partnerMessageId?: string;
+    /**
+     * 往来伙伴
+     */
+    partnerWakerId?: string;
+    /**
      * QuoteReply 记录首次发布时的引用展示决定。
      */
     quoteReply?: boolean;

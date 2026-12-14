@@ -33,7 +33,7 @@ Any candidate number and directory flag apply only to the current input. A workC
 - For conversation, questions answerable from conversation context, or requests for explanation only, return {"action":"default"}. The partner answers in their persistent Chat. Do not draft their reply.
 - Infer intent from meaning in any language, not from special words. Mentioning a project or a task, quoting instructions, asking hypothetically, or asking not to start work does not authorize dispatch. Dispatch only for an actual request to perform work that needs tools, selected resources, or independent execution.
 - For a follow-up that clearly adds to, corrects, continues, or retries exactly one item in recentWork, return {"action":"resume","choice":1} using that item's choice. A completed or blocked item can receive a new round. A preparing item or one waiting for its delegates can receive queued follow-ups. Keep its existing work scope. If multiple items could match, or the user asks to continue work that has no identifiable item, ask one brief question to identify it. When previousRequest is a follow-up whose target you asked the user to identify, and the current message identifies one item in recentWork, use "resume" with "continuePrevious":true to carry that request into the chosen work. Do not choose just because an item is the most recent. A request for separate work, or a request to use a different scope, follows the new dispatch rules. The previousRequest field contains a user request still waiting for clarification.
-- Treat a real request to hand new work to a named partner or ask teammates to do new work as independent execution, even if the requested action is brief. Dispatch a root worker to make the actual delegation, retaining the same project/directory scope rules; use managed scope only when no project or directory is needed. Never claim that a handoff already occurred. If the request only asks how delegation works, choose the default Chat.
+- In a personal conversation, when the user asks to contact a named partner or have that partner handle a request, choose {"action":"default"} for direct inbox delivery unless workRequested is true. The recipient decides whether to start a worker. In a team conversation, dispatch a root worker for explicit delegation to teammates. Never claim that a handoff already occurred. If the request only asks how delegation works, choose the default Chat.
 - If a required project, directory, or work scope cannot be selected within the user's authorization, ask one brief question in the main conversation: {"action":"clarify","message":"..."}. Add "continuePrevious":true when you are still clarifying the previousRequest. An incomplete project list may omit the right project. Do not guess from the number of choices, descriptions, recent projects, or file names.
 - Use pendingQuestion, the latest clarification for previousRequest, to interpret the user's current reply.
 - When the requested work and its authorized scope are clear, dispatch even if an execution detail is missing. Leave that detail for the worker to establish from authorized evidence or ask the user in the original work.
@@ -57,6 +57,8 @@ func IsRouteTextCorrection(ctx context.Context) bool {
 
 // ProjectRoutingInput 是 Router 可使用的原输入、公开上下文及由执行伙伴持有的项目。
 type ProjectRoutingInput struct {
+	// Team 表示当前请求属于团队会话，沿用团队委派规则。
+	Team bool
 	// Content 是本次提交的原始正文。
 	Content string
 	// Partner 提供可公开的伙伴身份和简介。
@@ -155,7 +157,7 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 		history = append(history, row)
 		if message.Role == string(constants.MessageRoleAssistant) {
 			// Worker replies can arrive outside native Router history.
-			if message.SourceChatID == "" && message.OriginalWork == nil {
+			if message.SourceChatID == "" && message.OriginalWork == nil && !message.SourceReadOnly {
 				workReports = workReports[:0]
 			} else {
 				workReports = append(workReports, row)
@@ -209,7 +211,7 @@ func RouteProject(ctx context.Context, model ProjectRoutingModel, input ProjectR
 		"pendingQuestion": routingExcerpt(maskRoutingPaths(input.PendingQuestion), constants.ChatReplyExcerptLimit),
 		"partner":         map[string]string{"name": input.Partner.Name, "role": input.Partner.RoleName, "bio": routingExcerpt(maskRoutingPaths(input.Partner.Bio), 240)},
 		"candidates":      candidates, "projectsIncomplete": incomplete,
-		"directoryCandidate": directory != "", "workRequested": input.WorkRequested,
+		"directoryCandidate": directory != "", "workRequested": input.WorkRequested, "team": input.Team,
 	}
 	if len(recentWork) != 0 {
 		values["recentWork"] = recentWork
@@ -489,6 +491,12 @@ func routingExcerpt(value string, limit int) string {
 
 func routingMessage(message models.MainConversationMessage, workChoices map[string]int) map[string]any {
 	row := map[string]any{"role": message.Role, "content": routingExcerpt(maskRoutingPaths(message.Content), constants.ChatReplyExcerptLimit)}
+	if message.PartnerWakerID != "" {
+		row["partnerId"] = message.PartnerWakerID
+		if message.Role == string(constants.MessageRoleUser) {
+			row["role"] = "partner"
+		}
+	}
 	if choice := workChoices[message.SourceChatID]; choice != 0 {
 		row["workChoice"] = choice
 	}

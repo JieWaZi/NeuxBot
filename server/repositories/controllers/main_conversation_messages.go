@@ -141,6 +141,7 @@ func (c *MainConversationController) FindAppendReceipt(ctx context.Context, msg 
 	if prev.Content != msg.Content || prev.Role != msg.Role ||
 		(prev.Role == string(constants.MessageRoleUser) && prev.DefaultConversation != msg.DefaultConversation) ||
 		(prev.MemberWakerID != "" && prev.MemberWakerID != msg.MemberWakerID) ||
+		prev.PartnerMessageID != msg.PartnerMessageID || prev.PartnerWakerID != msg.PartnerWakerID || prev.PartnerConversationID != msg.PartnerConversationID ||
 		prev.SourceWakerID != msg.SourceWakerID || prev.SourceChatID != msg.SourceChatID || prev.SourceMessageID != msg.SourceMessageID || prev.SourceReadOnly != msg.SourceReadOnly ||
 		(prev.SourceExecutionID != "" && prev.SourceExecutionID != msg.SourceExecutionID) || prev.ReplyToMessageID != msg.ReplyToMessageID || prev.RequestedQuote() != msg.RequestedQuote() ||
 		prev.ClarificationQuestionID != msg.ClarificationQuestionID || prev.RouterClarificationOriginID != msg.RouterClarificationOriginID ||
@@ -239,19 +240,19 @@ func mainDispatchReceipt(db *gorm.DB) *gorm.DB {
 		})
 }
 
-// HasDispatchResponse 核对本轮公开输入是否已有持久派工回执或范围问题。
+// HasDispatchResponse 核对本轮公开输入是否已有发件、持久派工回执或范围问题。
 func (c *MainConversationController) HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string, acceptedOnly bool) (bool, error) {
 	db := controllerDB(ctx, c.db)
 	inputs := mainPublicExecutionInputs(db, conversationID, chatID, executionID).Select("id")
 	var row models.MainConversationMessage
 	response := db.Select("id").
-		Where("conversation_id = ? AND reply_to_message_id IN (?) AND role = ? AND admission_pending = 0",
-			conversationID, inputs, constants.MessageRoleAssistant)
-	if acceptedOnly {
-		response = response.Where(models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?)", mainDispatchReceipt(db))
-	} else {
-		response = response.Where("("+models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?)) OR (source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id)", mainDispatchReceipt(db))
+		Where("conversation_id = ? AND reply_to_message_id IN (?) AND admission_pending = 0", conversationID, inputs)
+	covered := db.Where("role = ? AND source_chat_id = ? AND source_execution_id = ?", constants.MainConversationPartnerSentRole, chatID, executionID).
+		Or("("+models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?))", mainDispatchReceipt(db))
+	if !acceptedOnly {
+		covered = covered.Or("role = ? AND source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id", constants.MessageRoleAssistant)
 	}
+	response = response.Where(covered)
 	err := response.Limit(1).Find(&row).Error
 	if err != nil {
 		return false, databaseError("find_main_dispatch_response", executionID, err)
@@ -263,7 +264,7 @@ func (c *MainConversationController) HasDispatchResponse(ctx context.Context, co
 func (c *MainConversationController) UndeliveredDispatchInput(ctx context.Context, conversationID, chatID, executionID string) (string, error) {
 	db := controllerDB(ctx, c.db)
 	covered := db.Model(&models.MainConversationMessage{}).Select("reply_to_message_id").
-		Where("conversation_id = ? AND role = ? AND reply_to_message_id <> '' AND admission_pending = 0", conversationID, constants.MessageRoleAssistant).
+		Where("conversation_id = ? AND role IN ? AND reply_to_message_id <> '' AND admission_pending = 0", conversationID, []string{string(constants.MessageRoleAssistant), constants.MainConversationPartnerSentRole}).
 		Where("("+models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?)) OR "+
 			"(source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id) OR "+
 			"(source_chat_id = ? AND source_execution_id = ? AND progress_only = 0)", mainDispatchReceipt(db), chatID, executionID)
@@ -536,7 +537,7 @@ func mainToolMessages(query *gorm.DB) *gorm.DB {
 }
 
 // Router 答复直接关联原输入，具有工作来源的报告属于各自原记录。
-const routerPublicReply = "source_chat_id = '' AND original_work IS NULL AND workflow_run IS NULL AND reply_to_message_id <> ''"
+const routerPublicReply = "source_chat_id = '' AND source_read_only = 0 AND original_work IS NULL AND workflow_run IS NULL AND reply_to_message_id <> ''"
 
 func (c *MainConversationController) messages(ctx context.Context, id string, before int64, limit int, defaultConversation bool, contentBytes int) ([]models.MainConversationMessage, bool, error) {
 	query := mainConversationMessagesQuery(controllerDB(ctx, c.db), id, defaultConversation, contentBytes > 0)
@@ -545,7 +546,7 @@ func (c *MainConversationController) messages(ctx context.Context, id string, be
 	}
 	if contentBytes > 0 {
 		assignment := models.MainConversationDispatchAssignmentPredicate
-		query = query.Select("id, CASE WHEN "+assignment+" THEN ? ELSE role END AS role, created_at, reply_to_message_id, sequence, "+
+		query = query.Select("id, CASE WHEN "+assignment+" THEN ? WHEN role = 'user' AND partner_waker_id <> '' THEN 'partner' ELSE role END AS role, partner_waker_id, created_at, reply_to_message_id, sequence, "+
 			"CASE WHEN "+assignment+" THEN '' ELSE CAST(substr(CAST(content AS BLOB), 1, ?) AS TEXT) END AS content",
 			models.MainConversationAssignmentRole, contentBytes)
 	}
@@ -643,6 +644,8 @@ func (c *MainConversationController) WorkPublications(ctx context.Context, work 
 
 // MainConversationFailureCandidate 定位尚未公开答复的交办及待核验的权威终态。
 type MainConversationFailureCandidate struct {
+	// Rejected 表示对方收件后队列已明确拒绝执行，尚无原生执行日志。
+	Rejected bool
 	// ChatID 是实际工作的来源会话。
 	ChatID string
 	// ExecutionID 是本轮交办对应的执行身份。
@@ -651,8 +654,61 @@ type MainConversationFailureCandidate struct {
 	WakerID string
 }
 
-// UnansweredFailures 只对本页未获公开答复的用户交办批量匹配来源失败索引及归属。
+// UnansweredFailures 只对本页未获公开答复的用户交办和伙伴发件批量匹配失败索引及归属。
 func (c *MainConversationController) UnansweredFailures(ctx context.Context, conversationID string, page []models.MainConversationMessage) (map[string]MainConversationFailureCandidate, error) {
+	result, err := c.unansweredUserFailures(ctx, conversationID, page)
+	if err != nil {
+		return nil, err
+	}
+	// 只按本页发件绑定的收件标识查看处理结果。已回信的发件不受收件方后续错误影响。
+	sent := make(map[string]models.MainConversationMessage)
+	var ids []string
+	for _, row := range page {
+		if row.Role == constants.MainConversationPartnerSentRole && row.ConversationID == conversationID && row.PartnerMessageID != "" {
+			sent[row.PartnerMessageID] = row
+			ids = append(ids, row.PartnerMessageID)
+		}
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	db := controllerDB(ctx, c.db)
+	var inputs []models.MainConversationInput
+	err = db.Select("public_message_id", "work_chat_id", "conversation_id", "execution_id", "status", "request_hash").
+		Where("public_message_id IN ? AND execution_id = public_message_id AND history_removed = 0", ids).
+		Where("status = ? OR EXISTS (?)", constants.MainConversationInputFailed,
+			db.Model(&models.ChatReadableMessage{}).Select("1").Where("kind = 'failure' AND chat_id = main_conversation_inputs.work_chat_id AND message_id = main_conversation_inputs.execution_id AND execution_id = message_id")).
+		Find(&inputs).Error
+	if err != nil {
+		return nil, databaseError("find_partner_inbox_failure", conversationID, err)
+	}
+	if len(inputs) == 0 {
+		return result, nil
+	}
+	var failed []string
+	for _, input := range inputs {
+		failed = append(failed, sent[input.PublicMessageID].ID)
+	}
+	var answers []string
+	if err := db.Model(&models.MainConversationMessage{}).Where("conversation_id = ? AND reply_to_message_id IN ? AND role = ? AND source_read_only = 1 AND partner_message_id <> ''",
+		conversationID, failed, constants.MessageRoleAssistant).Pluck("reply_to_message_id", &answers).Error; err != nil {
+		return nil, databaseError("find_partner_inbox_answers", conversationID, err)
+	}
+	if result == nil {
+		result = make(map[string]MainConversationFailureCandidate)
+	}
+	for _, input := range inputs {
+		row := sent[input.PublicMessageID]
+		if row.PartnerConversationID == input.ConversationID && row.InputDigest == input.RequestHash && !slices.Contains(answers, row.ID) {
+			result[row.ID] = MainConversationFailureCandidate{
+				ChatID: input.WorkChatID, ExecutionID: input.ExecutionID, Rejected: input.Status == constants.MainConversationInputFailed,
+			}
+		}
+	}
+	return result, nil
+}
+
+func (c *MainConversationController) unansweredUserFailures(ctx context.Context, conversationID string, page []models.MainConversationMessage) (map[string]MainConversationFailureCandidate, error) {
 	var inputIDs []string
 	var replyKeys [][]any
 	inputs := make(map[string]models.MainConversationMessage, len(page))
@@ -675,7 +731,8 @@ func (c *MainConversationController) UnansweredFailures(ctx context.Context, con
 	var answered []string
 	// SQLite 否则可能沿会话时间线扫描全部旧消息，而当前页的回复目标已有索引。
 	if err := db.Table("main_conversation_messages INDEXED BY idx_main_conversation_messages_reply_to_message_id").Distinct("reply_to_message_id").
-		Where("conversation_id = ? AND role = ? AND reply_to_message_id IN ?", conversationID, constants.MessageRoleAssistant, inputIDs).
+		Where("conversation_id = ? AND role IN ? AND reply_to_message_id IN ?", conversationID,
+			[]string{string(constants.MessageRoleAssistant), constants.MainConversationPartnerSentRole}, inputIDs).
 		Where("progress_only = 0").
 		Where("(reply_to_message_id, source_chat_id, source_execution_id) IN ?", replyKeys).Find(&answered).Error; err != nil {
 		return nil, databaseError("find_main_conversation_replies", conversationID, err)

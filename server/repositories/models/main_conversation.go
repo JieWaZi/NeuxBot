@@ -126,6 +126,12 @@ type MainConversationMessage struct {
 	SourceReadOnly bool `gorm:"not null;default:false" json:"sourceReadOnly,omitempty"`
 	// 发言伙伴
 	SourceWakerID string `gorm:"size:32;not null" json:"sourceWakerId,omitempty"`
+	// 往来伙伴
+	PartnerWakerID string `gorm:"size:32;not null;default:''" json:"partnerWakerId,omitempty"`
+	// 对端消息
+	PartnerMessageID string `gorm:"size:32;not null;default:''" json:"partnerMessageId,omitempty"`
+	// PartnerConversationID 固定来信的回址，回复时不能按最近打开的会话重新选址。
+	PartnerConversationID string `gorm:"size:32;not null;default:''" json:"-"`
 	// 点名成员
 	MemberWakerID string `gorm:"size:32;not null;default:''" json:"memberWakerId,omitempty"`
 	// ReplyToMessageID 关联原输入，即使相邻发言省略引用也保留。

@@ -46,11 +46,13 @@ func teamMembersBinding(chat models.Chat, teamID string, conversation MainConver
 
 // mainConversationInstruction 仅在本轮拥有公开发言能力时提供对应的模型指引。
 func mainConversationInstruction(bindings []capability.Binding) (agentapi.Instruction, bool) {
-	var hasPost, hasDispatch, hasQuestionCreate, hasQuestionWait bool
+	var hasPost, hasDispatch, hasSend, hasQuestionCreate, hasQuestionWait bool
 	for _, binding := range bindings {
 		switch binding.Operation {
 		case constants.ConversationMessagePostOperation:
 			hasPost = true
+		case constants.ConversationMessageSendOperation:
+			hasSend = true
 		case constants.ConversationWorkDispatchOperation:
 			hasDispatch = true
 		case "interaction.questions.create":
@@ -66,11 +68,16 @@ func mainConversationInstruction(bindings []capability.Binding) (agentapi.Instru
 	if hasDispatch {
 		content = "For a public main conversation input, follow the " + constants.ConversationPublicReplyContextName + " instruction. Use the post tool for all user-facing messages, including ordinary answers. " +
 			"Follow the stated reply destination for a private input and keep its original text private. Only dispatch from a public main conversation input. " +
-			"Call conversations.work.dispatch (conversations_work_dispatch over MCP) when the user requests separate tasks, asks for a worker, explicitly asks for another local partner, or when substantial independent work can run while the user keeps chatting. For another partner, have the worker delegate the job to that partner. The accepted handoff has its own timeline entry. Handle short or tightly coupled work here unless the user requests independent execution. Keep concurrent edits to the same files in one work conversation unless their write scopes are separate. " +
+			"Call conversations.work.dispatch (conversations_work_dispatch over MCP) when the user requests separate tasks, asks for a worker, or when substantial independent work can run while the user keeps chatting. The accepted handoff has its own timeline entry. Handle short or tightly coupled work here unless the user requests independent execution. Keep concurrent edits to the same files in one work conversation unless their write scopes are separate. " +
 			"Make one call per independent task. Keep dependent steps and results that share the same analysis together in one worker, even when the user asks for separate messages. One worker can post each result from its task as it becomes ready. Give the worker a self-contained brief with the goal, relevant context and limits, and a clear completion condition. Use a stable requestId per task and reuse it with the same parameters on retries. Take inputMessageId from the host's " + constants.ConversationDispatchInputContextName + " context for the user message that requests the task. " +
 			"For new work, set project to the exact configured project name the user selected, or workingDirectory to the absolute path they designate as this task's workspace in the current message. Interpret meaning in the user's language, including answers to your scope questions. Examples, exclusions, output destinations, and paths from prior messages or tools do not authorize a workspace. Use the assigned worker workspace for self-contained work and leave both fields empty. Ask a targeted question if a required scope is ambiguous. If dispatch reports that the host already asked for a project or folder, do not repeat the question or the failed command. Handle independent requests and let the user reply in the main conversation. " +
 			"For a follow-up that keeps the same workspace, pass the existing ticketId or the replyToMessageId of its public assignment or result. Find public messages with conversations.messages.list or conversations.messages.get. Treat acceptance as a handoff. Workers publish their own results, so continue your part or end the turn. " +
 			"After posting the answer or handing off all requested work, end the turn. Keep any native wrap-up in the work transcript. "
+	}
+	if hasSend {
+		content += "When the user addresses a message, greeting, question or task to another local partner, use conversations.messages.send (conversations_messages_send over MCP, botcli conversations messages send over CLI) directly from this conversation, even for complex tasks. Look up the partnerId with conversations.partners.list (conversations_partners_list over MCP, botcli conversations partners list over CLI). Clarify ambiguous identities. Use the Public input as inputMessageId and a stable requestId. Only status=delivered confirms inbox delivery. Do not dispatch a worker to contact a partner. The recipient owns execution. After a confirmed send, the timeline shows delivery and returns their answer automatically. Do not echo the handoff or wait for the reply. Follow the Partner inbox instruction for incoming messages. "
+	} else if hasDispatch {
+		content += "In a team conversation, dispatch independent work to a worker for team delegation. "
 	}
 	content += "Use conversations.messages.post (conversations_messages_post over MCP) to publish to the bound conversation. " +
 		capability.ConversationMessageDeliveryGuidance + " Read earlier posts via conversations.messages.list."
@@ -131,7 +138,9 @@ func MainConversationTools(workChatID, executionID, originalPublicMessageID stri
 	}
 	bindings := []capability.Binding{publicHistoryBinding(workChatID, conversation), post, publicMessageBinding(workChatID, conversation)}
 	for _, binding := range dispatch {
-		binding.Attempt = markAttempt
+		if binding.Operation != constants.ConversationPartnersListOperation {
+			binding.Attempt = markAttempt
+		}
 		bindings = append(bindings, binding)
 	}
 	return []ToolCapability{{
@@ -226,7 +235,7 @@ func publicHistoryBinding(workChatID string, conversation MainConversationMessag
 		for _, row := range rows {
 			messages = append(messages, capability.PublicHistoryMessage{
 				ID: row.ID, Role: row.Role, Content: row.Content, CreatedAt: row.CreatedAt,
-				ReplyToMessageID: row.ReplyToMessageID, Sequence: row.Sequence,
+				ReplyToMessageID: row.ReplyToMessageID, PartnerID: row.PartnerWakerID, Sequence: row.Sequence,
 			})
 		}
 		return capability.PublicHistoryPage(messages, more)

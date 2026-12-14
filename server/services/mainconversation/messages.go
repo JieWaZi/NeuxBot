@@ -327,7 +327,7 @@ func (s *Service) HasWorkReply(ctx context.Context, chatID, executionID string) 
 	return
 }
 
-// HasDispatchResponse 核对默认回合是否已交付派工回执或范围问题。
+// HasDispatchResponse 核对默认回合是否已交付发件、派工回执或范围问题。
 func (s *Service) HasDispatchResponse(ctx context.Context, chatID, executionID string, acceptedOnly bool) (bool, error) {
 	work, conv, err := s.authorizedWork(ctx, chatID)
 	if err != nil || work.ScopeKey != DefaultWorkScope {
@@ -367,6 +367,15 @@ func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, con
 			msg, e = s.store.FindPublishedBody(tx, conv.ID, chatID, executionID, content)
 			if e == nil && msg.ProgressOnly && !progressOnly {
 				msg, e = s.store.ConfirmWorkReportPublication(tx, msg, conv.SubjectType, conv.SubjectID)
+				if e == nil && msg.ReplyToMessageID != "" {
+					origin, found, err := s.store.FindMessage(tx, conv.ID, msg.ReplyToMessageID)
+					if err != nil {
+						return err
+					}
+					if found {
+						e = s.returnPartnerReply(tx, origin, msg)
+					}
+				}
 			}
 			if e != nil || msg.ID != "" {
 				replay = msg.ID != ""
@@ -405,9 +414,11 @@ func (s *Service) publish(ctx context.Context, chatID, executionID, callKey, con
 }
 
 func (s *Service) append(ctx context.Context, msg models.MainConversationMessage, kind, id string) (models.MainConversationMessage, bool, error) {
+	var origin models.MainConversationMessage
 	if msg.IsReadablePublication() && msg.ReplyToMessageID != "" {
 		// 原执行发言前先补齐对应交办，同一事务内保持提问先于答复。
-		origin, err := s.validateReply(ctx, msg, msg.ReplyToMessageID)
+		var err error
+		origin, err = s.validateReply(ctx, msg, msg.ReplyToMessageID)
 		if err != nil {
 			return models.MainConversationMessage{}, false, err
 		}
@@ -420,6 +431,9 @@ func (s *Service) append(ctx context.Context, msg models.MainConversationMessage
 		}
 	}
 	saved, replay, err := s.store.Append(ctx, msg, kind, id)
+	if err == nil && !replay && (origin.PartnerMessageID != "" || origin.IsDispatchAssignment()) {
+		err = s.returnPartnerReply(ctx, origin, saved)
+	}
 	targetID := cmp.Or(saved.ClarificationQuestionID, saved.ReplyToMessageID)
 	if err != nil || replay || saved.IsReadablePublication() || targetID == "" {
 		return saved, replay, err

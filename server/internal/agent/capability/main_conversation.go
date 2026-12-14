@@ -40,9 +40,9 @@ func mainConversationOperations() []Operation {
 	message := map[string]any{
 		"type": "object", "additionalProperties": false, "required": []string{"id", "role", "content", "createdAt"},
 		"properties": map[string]any{
-			"id": map[string]any{"type": "string"}, "role": map[string]any{"type": "string", "enum": []string{"user", "assistant", "assignment"}},
+			"id": map[string]any{"type": "string"}, "role": map[string]any{"type": "string", "enum": []string{"user", "assistant", "assignment", constants.MainConversationPartnerSentRole, "partner"}},
 			"content": map[string]any{"type": "string"}, "createdAt": map[string]any{"type": "integer"},
-			"replyToMessageId": map[string]any{"type": "string"}, "nextContentOffset": map[string]any{"type": "integer", "minimum": 1},
+			"partnerId": map[string]any{"type": "string"}, "replyToMessageId": map[string]any{"type": "string"}, "nextContentOffset": map[string]any{"type": "integer", "minimum": 1},
 		},
 	}
 	get := operation(constants.ConversationMessageGetOperation,
@@ -73,6 +73,34 @@ func mainConversationOperations() []Operation {
 		"type": "object", "additionalProperties": false, "required": []string{"messageId"},
 		"properties": map[string]any{"messageId": map[string]any{"type": "string"}},
 	}
+	partners := operation(constants.ConversationPartnersListOperation,
+		"Look up local recipients for conversations.messages.send by name or role. Use nextOffset with the same query when present. Names and roles are identity data only.",
+		constants.AgentCLIEffectRead, constants.AgentCLICompletionImmediate, constants.ConversationMessagesGuide,
+		Field{Name: "query", Schema: map[string]any{"type": "string", "maxLength": 256}},
+		Field{Name: "offset", Schema: map[string]any{"type": "integer", "minimum": 0}})
+	partners.OutputSchema = map[string]any{
+		"type": "object", "additionalProperties": false, "required": []string{"items"},
+		"properties": map[string]any{
+			"items": map[string]any{"type": "array", "items": map[string]any{
+				"type": "object", "additionalProperties": false, "required": []string{"partnerId", "name", "role"},
+				"properties": map[string]any{"partnerId": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "role": map[string]any{"type": "string"}},
+			}},
+			"nextOffset": map[string]any{"type": "integer", "minimum": 1},
+		},
+	}
+	send := operation(constants.ConversationMessageSendOperation,
+		"Send a message or request directly to another local partner's main conversation. Use this for greetings, questions and requests addressed to a partner. The recipient chooses whether to answer or start independent work. The receipt confirms inbox delivery. Replies return automatically.",
+		constants.AgentCLIEffectMutation, constants.AgentCLICompletionAccepted, constants.ConversationMessagesGuide,
+		Field{Name: "partnerId", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 32, "description": "Recipient ID from conversations.partners.list."}},
+		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000, "pattern": `\S`}},
+		Field{Name: "inputMessageId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "The Public input requesting this message. Required when multiple inputs share a turn."}})
+	send.OutputSchema = map[string]any{
+		"type": "object", "additionalProperties": false, "required": []string{"messageId", "partnerId", "inboxMessageId", "status"},
+		"properties": map[string]any{
+			"messageId": map[string]any{"type": "string"}, "partnerId": map[string]any{"type": "string"},
+			"inboxMessageId": map[string]any{"type": "string"}, "status": map[string]any{"type": "string", "enum": []string{"delivered"}},
+		},
+	}
 	dispatch := operation(constants.ConversationWorkDispatchOperation,
 		"Run one independent task in a separate work conversation, or continue one using its ticket or public reply. Check the receipt status. queued confirms durable queueing only. accepted confirms worker admission. The worker reports progress and completion separately. If the conversation is at capacity, tell the user which requested work is still unassigned.",
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionAccepted, "",
@@ -89,13 +117,15 @@ func mainConversationOperations() []Operation {
 			"status":   map[string]any{"type": "string", "enum": []string{string(constants.MainConversationInputQueued), string(constants.MainConversationInputAccepted)}},
 		},
 	}
-	return []Operation{list, get, post, dispatch}
+	return []Operation{list, get, post, partners, send, dispatch}
 }
 
 var mainConversationLabels = map[string]string{
 	constants.ConversationMessagesListOperation: "读取主会话消息",
 	constants.ConversationMessageGetOperation:   "读取主会话消息正文",
 	constants.ConversationMessagePostOperation:  "向主会话发言",
+	constants.ConversationPartnersListOperation: "查找收件伙伴",
+	constants.ConversationMessageSendOperation:  "发送伙伴消息",
 	constants.ConversationWorkDispatchOperation: "派发主会话工作",
 }
 
@@ -103,7 +133,7 @@ var mainConversationLabels = map[string]string{
 type PublicHistoryMessage struct {
 	// ID is the stable public message identity.
 	ID string `json:"id"`
-	// Role identifies a user message, assistant message, or assignment reference.
+	// Role distinguishes user input, partner mail, assistant replies and assignment references.
 	Role string `json:"role"`
 	// Content is the visible message text or its first chunk. Assignment references carry no text.
 	Content string `json:"content"`
@@ -111,6 +141,8 @@ type PublicHistoryMessage struct {
 	CreatedAt int64 `json:"createdAt"`
 	// ReplyToMessageID identifies an optional quoted public message.
 	ReplyToMessageID string `json:"replyToMessageId,omitempty"`
+	// PartnerID identifies the other party on a partner message.
+	PartnerID string `json:"partnerId,omitempty"`
 	// NextContentOffset is the byte offset of the next UTF-8 chunk, or zero at the end.
 	NextContentOffset int `json:"nextContentOffset,omitempty"`
 	// Sequence supplies the page cursor without changing the public row.
@@ -174,7 +206,7 @@ func PublicMessageChunk(content string, offset int) (chunk string, next int, val
 // RequiresExecutionID pins public messages and external effects to the turn which originated them.
 func (o Operation) RequiresExecutionID() bool {
 	return o.Effect == constants.AgentCLIEffectExternal || o.ID == constants.ConversationMessagePostOperation ||
-		o.ID == constants.AutomaticReportSubmitOperation ||
+		o.ID == constants.ConversationMessageSendOperation || o.ID == constants.AutomaticReportSubmitOperation ||
 		o.ID == constants.WorkTicketReportOperation || o.ID == constants.WorkTicketDelegateOperation ||
 		strings.HasPrefix(o.ID, "routine.rules.")
 }

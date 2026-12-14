@@ -67,6 +67,7 @@ import {
 import { useMainConversationDelegations } from "../api/work-ticket-activity";
 import {
   MainConversationDelegations,
+  PartnerInboxMarker,
   partnerRepliesByMessage,
   useDelegationPartners,
 } from "../components/main-conversation-delegations";
@@ -1090,11 +1091,28 @@ function Conversation({
       continued && !showTime,
     );
     const replyAuthorId = partnerReplyAuthorId(subject, row);
+    const peerId = row.partnerWakerId ?? replyAuthorId;
+    const marker = row.partnerMessageId && peerId && (
+      <PartnerInboxMarker
+        key={`inbox:${rowId}`}
+        subject={subject}
+        row={row}
+        partner={profiles.get(peerId)}
+      />
+    );
+    if (row.role === "partnerSent" && rowId)
+      return [
+        divider,
+        <div key={`message:${rowId}`} data-message-id={rowId}>
+          {marker}
+        </div>,
+      ];
     const fileScope = row.sourceChatId
       ? fileScopes.get(row.sourceChatId)
       : undefined;
     return [
       divider,
+      marker,
       <PublicConversationMessage
         key={`message:${row.id}`}
         subject={subject}

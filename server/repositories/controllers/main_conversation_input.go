@@ -69,6 +69,17 @@ func (c *MainConversationInputController) Get(ctx context.Context, conversationI
 	return row, result.RowsAffected == 1, mainInputDatabaseError("read_main_input_receipt", messageID, result.Error)
 }
 
+// HasDispatchFailureReply 只有宿主给原交办排入的失败答复可以跨执行回信。
+func (c *MainConversationController) HasDispatchFailureReply(ctx context.Context, message models.MainConversationMessage) (bool, error) {
+	var input models.MainConversationInput
+	result := controllerDB(ctx, c.db).Select("sequence").
+		Where("public_message_id = ? AND execution_id = ? AND work_chat_id = ? AND conversation_id = ? AND public_reply_id = ?",
+			message.SourceExecutionID, message.SourceExecutionID, message.SourceChatID, message.ConversationID, message.ReplyToMessageID).
+		Where("entry_point = ? AND private_source = 1 AND commit_started = 1 AND history_removed = 0 AND status <> ?",
+			models.MainConversationDispatchFailure, constants.MainConversationInputFailed).Limit(1).Find(&input)
+	return result.RowsAffected == 1, mainInputDatabaseError("find_dispatch_failure_reply", message.SourceExecutionID, result.Error)
+}
+
 // HasCommittedPrivateInput 核对这次来源执行确实从私有输入队列经过原生提交门。
 func (c *MainConversationController) HasCommittedPrivateInput(ctx context.Context, work models.MainConversationWork, executionID string) (bool, error) {
 	var row models.MainConversationInput
@@ -527,6 +538,9 @@ func (c *MainConversationInputController) settle(ctx context.Context, row models
 					return err
 				}
 			}
+			if status == constants.MainConversationInputFailed && row.Input.Actor == constants.MainConversationPartnerActor {
+				publishInboxFailure(ctx, c.db, row.WorkChatID, row.ExecutionID)
+			}
 			return c.publishChange(ctx, row.ConversationID)
 		}
 		return nil
@@ -537,6 +551,22 @@ func (c *MainConversationInputController) settle(ctx context.Context, row models
 	}
 	err := c.tx.Transaction(ctx, update)
 	return applied, err
+}
+
+// publishInboxFailure 仅使原发件人的主会话重新读取状态，事件不携带收件方的执行细节。
+func publishInboxFailure(ctx context.Context, db *gorm.DB, chatID, executionID string) {
+	if _, enabled := db.Get(eventPublisherSetting); !enabled || executionID == "" {
+		return
+	}
+	var origin models.MainConversationMessage
+	err := controllerDB(ctx, db).Select("partner_waker_id").
+		Where("id = ? AND source_chat_id = ? AND role = ? AND partner_waker_id <> '' AND removed_at = 0",
+			executionID, chatID, constants.MessageRoleUser).Limit(1).Find(&origin).Error
+	if err != nil {
+		_ = databaseError("find_failed_inbox_sender", executionID, err)
+	} else if origin.PartnerWakerID != "" {
+		publishCommittedChange(ctx, db, constants.MainConversationEventTopic, eventsResource("waker", origin.PartnerWakerID))
+	}
 }
 
 func (c *MainConversationInputController) publishChange(ctx context.Context, conversationID string) error {
