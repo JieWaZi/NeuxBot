@@ -2,10 +2,8 @@ import { useContext, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { AIAnswer } from "@/shared/ui/ai-answer";
-import {
-  ThinkingState,
-  type ThinkingStep,
-} from "@/shared/ui/thinking-state-clean";
+import { ThinkingState } from "@/shared/ui/thinking-state-clean";
+import { createToolSummary } from "./tool-summary";
 import {
   isTerminalMessage,
   type ChatMessageSegment,
@@ -22,42 +20,27 @@ function summarize(
   t: TFunction<"chat">,
   terminal: boolean,
 ) {
-  const steps: ThinkingStep[] = [];
+  const summary = createToolSummary(t);
   for (const { part, key } of nodes) {
     if (part.type === "tool") {
-      const category = part.toolCategory ?? "other";
-      const failed = part.toolStatus === "failed";
-      const active = !terminal && part.toolStatus !== "completed" && !failed;
-      const interrupted =
-        terminal && !failed && part.toolStatus !== "completed";
-      const label = interrupted
-        ? t("ordinary.interrupted", { action: t(`toolCategory.${category}`) })
-        : t(
-            `toolPhrase.${failed ? "failed" : active ? "running" : "completed"}.${category}`,
-          );
-      const previous = steps.at(-1);
-      const summary = part.toolSafeSummary;
-      const network =
-        category === "network" ||
-        part.toolAction === "search_web" ||
-        part.toolAction === "fetch_web" ||
-        Boolean(summary?.sources?.length);
-      const step: ThinkingStep =
-        previous?.label === label && previous.network === network
-          ? previous
-          : { id: key, label, failed, network };
-      if (step === previous) step.count = (step.count ?? 1) + 1;
-      else steps.push(step);
-      if (network) {
-        if (summary?.domain) (step.domains ??= []).push(summary.domain);
-        if (summary?.sources?.length)
-          (step.sources ??= []).push(...summary.sources);
-      }
+      const status =
+        part.toolStatus === "failed" || part.toolStatus === "completed"
+          ? part.toolStatus
+          : terminal
+            ? "interrupted"
+            : "running";
+      summary.addTool({
+        id: key,
+        status,
+        category: part.toolCategory,
+        action: part.toolAction,
+        summary: part.toolSafeSummary,
+      });
     } else if (part.text?.trim()) {
-      steps.push({ id: key, label: part.text });
+      summary.addStep({ id: key, label: part.text });
     }
   }
-  return steps;
+  return summary.finish();
 }
 
 export function TraceAction({
@@ -156,7 +139,7 @@ export function OrdinaryMessage({
         </div>,
       );
   }
-  const steps = summarize(process, t, terminal);
+  const { steps, currentLabel } = summarize(process, t, terminal);
   const waiting = !terminal && !!interaction;
   const streamingAnswer = !terminal && !waiting && answer.length > 0;
   const phase =
@@ -181,11 +164,7 @@ export function OrdinaryMessage({
             ? interaction === "stopping"
               ? t("ordinary.stopping")
               : t("ordinary.waiting")
-            : (!open &&
-                !streamingAnswer &&
-                process.at(-1)?.part.type === "tool" &&
-                steps.at(-1)?.label) ||
-              t("workProcess");
+            : (!open && !streamingAnswer && currentLabel) || t("workProcess");
   return (
     <div className="min-w-0 space-y-2" data-ordinary-message="">
       {(steps.length > 0 || waiting || phase === "stopped") && (

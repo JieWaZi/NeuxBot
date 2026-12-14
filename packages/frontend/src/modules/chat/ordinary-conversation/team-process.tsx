@@ -1,18 +1,26 @@
 import { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  ThinkingState,
-  ThinkingSteps,
-  type ThinkingStep,
-} from "@/shared/ui/thinking-state-clean";
+import { ThinkingState, ThinkingSteps } from "@/shared/ui/thinking-state-clean";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { OrdinaryConversationContext } from "./context";
+import type { ToolAction } from "../runtime/chat-projection";
+import { createToolSummary } from "./tool-summary";
 import {
   stepName,
   useExecutionTrace,
   type TraceSource,
 } from "./trace/execution-trace";
 import { useExecutionTraceLabels } from "./trace/labels";
+
+// 团队轨迹只提供规范化的工具标题，不从参数或返回内容猜测动作。
+const traceActions = new Map<string, ToolAction>([
+  ["Read file", "read_file"],
+  ["Edit file", "modify_file"],
+  ["Search", "search_files"],
+  ["Run command", "execute_command"],
+  ["Fetch web page", "fetch_web"],
+  ["Use tool", "other"],
+]);
 
 // 公开消息只含来源标识。仅在展开期间订阅同一份轨迹，消息内不回显工具参数和结果。
 function TeamSteps({
@@ -24,6 +32,7 @@ function TeamSteps({
 }) {
   const { query } = useExecutionTrace(source, teamId);
   const labels = useExecutionTraceLabels();
+  const { t } = useTranslation("chat");
   if (query.isPending) return <Skeleton className="my-2 h-4 w-1/3" />;
   if (query.isError)
     return (
@@ -36,7 +45,8 @@ function TeamSteps({
       </button>
     );
   if (!query.data) return <span>{labels.unavailable}</span>;
-  const steps: ThinkingStep[] = [];
+  const summary = createToolSummary(t);
+  let lastStage: string | undefined;
   for (const span of query.data.spans ?? []) {
     if (
       !span.id ||
@@ -44,13 +54,34 @@ function TeamSteps({
       span.parentId?.startsWith("member:")
     )
       continue;
+    const action = span.kind === "tool" && traceActions.get(span.title ?? "");
+    if (action) {
+      const status = span.status;
+      if (
+        status === "completed" ||
+        status === "failed" ||
+        status === "running" ||
+        status === "interrupted" ||
+        status === "canceled"
+      ) {
+        summary.addTool({
+          id: span.id,
+          action,
+          status:
+            status === "canceled" ||
+            (status === "running" && query.data.endedAt)
+              ? "interrupted"
+              : status,
+        });
+        lastStage = undefined;
+        continue;
+      }
+    }
     const label = stepName(span, labels);
-    const last = steps.at(-1);
-    if (last && last.label === label) {
-      last.count = (last.count ?? 1) + 1;
-      last.failed ||= span.status === "failed";
-    } else steps.push({ id: span.id, label, failed: span.status === "failed" });
+    if (label !== lastStage) summary.addStep({ id: span.id, label });
+    lastStage = label;
   }
+  const { steps } = summary.finish();
   return steps.length ? (
     <ThinkingSteps steps={steps} running={query.data.status === "running"} />
   ) : (

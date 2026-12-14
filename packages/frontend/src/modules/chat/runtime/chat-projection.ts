@@ -160,7 +160,7 @@ const toolActionKeys = new Set<ToolAction>([
   "other",
 ]);
 
-function toolCategoryOf(value?: string): ToolCategory {
+export function toolCategoryOf(value?: string): ToolCategory {
   return toolCategoryKeys.has(value as ToolCategory)
     ? (value as ToolCategory)
     : "other";
@@ -171,7 +171,7 @@ function toolStatusOf(value?: string): ChatToolArgs["status"] {
   return "running";
 }
 
-function toolActionOf(value?: string): ToolAction {
+export function toolActionOf(value?: string): ToolAction {
   return toolActionKeys.has(value as ToolAction)
     ? (value as ToolAction)
     : "other";

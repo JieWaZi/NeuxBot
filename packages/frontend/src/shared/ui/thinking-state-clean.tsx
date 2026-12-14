@@ -29,8 +29,6 @@ export function ThinkingLoader({
 export type ThinkingStep = {
   id: string;
   label: string;
-  count?: number;
-  failed?: boolean;
   network?: boolean;
   domains?: string[];
   sources?: string[];
@@ -82,10 +80,7 @@ function nativeSteps(
   open: boolean,
 ): NativeStep[] {
   return steps.map((step) => {
-    const label =
-      step.count && step.count > 1
-        ? `${step.label} × ${step.count}`
-        : step.label;
+    const { label } = step;
     if (!step.network) return { kind: "step", label };
     const sources = searchSources(step, open);
     return {
