@@ -200,7 +200,7 @@ type Turn struct {
 	summary *Turn
 	// buffer owns pending native message changes for this invocation.
 	buffer DeltaBuffer
-	// observations drains stream-only adapter frames before native settlement.
+	// observations drains queued adapter frames before native settlement.
 	observations *turnObservations
 	// live owns ordered transient observation and its delivery failure.
 	live liveTurnObserver
@@ -282,7 +282,7 @@ func (t *Turn) runPrompt() TurnResult {
 		return res
 	}
 	t.live.start(t.ctx, t.ports.Observe)
-	if adapter, ok := client.(*directAgentClient); ok && adapter.usesACPDeliveryDeadline() {
+	if adapter, ok := client.(*directAgentClient); ok && adapter.needsObservationQueue() {
 		t.observations = startTurnObservations(t.ctx, t.persistObservation)
 	}
 	prompt, coreMemory := t.promptRequest()

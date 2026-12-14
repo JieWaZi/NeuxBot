@@ -847,10 +847,10 @@ func acpDirectoryArguments(launch ProviderLaunch, provider string) []string {
 	return args
 }
 
-// usesACPDeliveryDeadline identifies adapters sharing acpclient's short callback drain.
-func (c *directAgentClient) usesACPDeliveryDeadline() bool {
+// needsObservationQueue keeps journal I/O out of bounded native delivery queues.
+func (c *directAgentClient) needsObservationQueue() bool {
 	switch c.native.(type) {
-	case *acpclient.Client, *cursor.Client, *qoder.Client, *workbuddy.Client:
+	case *codex.Client, *acpclient.Client, *cursor.Client, *qoder.Client, *workbuddy.Client:
 		return true
 	default:
 		return false
@@ -1057,11 +1057,13 @@ func nativeLaunchEnvironment(provider string, launch ProviderLaunch, lease Accou
 }
 
 func (c *directAgentClient) Initialize(ctx context.Context) error {
+	// Codex otherwise queues the entire command output again for every chunk.
+	_, isCodex := c.native.(*codex.Client)
 	response, err := c.native.Initialize(ctx, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		ClientInfo:      &acp.Implementation{Name: "neuxbot", Version: "unknown"},
 		ClientCapabilities: acp.ClientCapabilities{
-			Meta:        map[string]any{acpmeta.NativeTurnReceiptsCapability: true, "terminal_output": true},
+			Meta:        map[string]any{acpmeta.NativeTurnReceiptsCapability: true, "terminal_output": !isCodex},
 			Elicitation: c.supportsElicitation,
 		},
 	})
@@ -1696,6 +1698,13 @@ func nativeHostCallbacks(callbacks AgentClientCallbacks, isCodex bool) native.Ho
 	}
 	if callbacks.Observe != nil {
 		host.Observe = func(ctx context.Context, scope native.Scope, update acp.SessionNotification) error {
+			if call := update.Update.ToolCallUpdate; isCodex && codexTerminalEcho(call) {
+				// Keep the independent terminal stream. Treating its ACP mirror
+				// as a snapshot would replace the previous output on every delta.
+				delta := *call
+				delta.Content = nil
+				update.Update.ToolCallUpdate = &delta
+			}
 			event, ok := agentEvent(update)
 			if !ok {
 				return nil
@@ -1770,6 +1779,19 @@ func codexWorkTicketReportApproval(meta map[string]any, scope native.Scope, sche
 		name = meta["tool_title"]
 	}
 	return name == strings.ReplaceAll(constants.WorkTicketReportOperation, ".", "_")
+}
+
+func codexTerminalEcho(call *acp.SessionToolCallUpdate) bool {
+	if call == nil || call.Status != nil || call.RawOutput != nil || len(call.Content) != 1 {
+		return false
+	}
+	delta, _ := call.Meta["terminal_output_delta"].(map[string]any)
+	content := call.Content[0].Content
+	if delta["terminal_id"] != string(call.ToolCallId) || content == nil || content.Meta != nil {
+		return false
+	}
+	text := content.Content.Text
+	return text != nil && text.Meta == nil && text.Annotations == nil && text.Text != "" && text.Text == delta["data"]
 }
 
 func agentEvent(notification acp.SessionNotification) (AgentEvent, bool) {

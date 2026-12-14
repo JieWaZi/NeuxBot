@@ -23,7 +23,7 @@ type turnObservationBatch struct {
 	size int
 }
 
-// turnObservations gives a stream-only adapter a bounded handoff before journal I/O.
+// turnObservations gives the adapter a bounded handoff before journal I/O.
 type turnObservations struct {
 	// mu protects admission, retained bytes and the first failure.
 	mu sync.Mutex
@@ -76,6 +76,21 @@ func startTurnObservations(ctx context.Context, persist func(context.Context, Ag
 	return queue
 }
 
+func sameDeltaStream(first, next AgentEvent) bool {
+	if first.Kind != next.Kind || first.MessageID != next.MessageID {
+		return false
+	}
+	switch first.Kind {
+	case "text", "reasoning":
+		return first.Content == nil && next.Content == nil
+	case "tool":
+		a, b := first.Tool, next.Tool
+		return a != nil && b != nil && a.ID == b.ID && a.TerminalDelta != "" && b.TerminalDelta != "" &&
+			a.Status == nil && b.Status == nil
+	}
+	return false
+}
+
 func (q *turnObservations) offer(scope AgentScope, event AgentEvent) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -87,8 +102,7 @@ func (q *turnObservations) offer(scope AgentScope, event AgentEvent) error {
 	// Share a pending slot without waiting for a batch or merging native events.
 	tail := q.tail
 	appendDelta := tail != nil && tail.scope == scope && len(tail.events) < turnObservationBatchLimit &&
-		(event.Kind == "text" || event.Kind == "reasoning") && event.Content == nil &&
-		tail.events[0].Kind == event.Kind && tail.events[0].MessageID == event.MessageID && tail.events[0].Content == nil
+		sameDeltaStream(tail.events[0], event)
 	if size > turnObservationBytes-q.retained || (!appendDelta && len(q.pending) == cap(q.pending)) {
 		q.err = status_error.RuntimeEventQueueOverflow
 		return q.err

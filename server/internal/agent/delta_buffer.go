@@ -16,7 +16,10 @@ import (
 )
 
 const (
-	deltaBudget        = 8 << 10
+	deltaBudget = 8 << 10
+	// The store splits terminal output into separate 8 KiB records. Commit
+	// several together so a full-sized command chunk does not force a sync.
+	terminalBatchBytes = 64 << 10
 	deltaDelay         = 2 * time.Second
 	liveQueueSize      = 64
 	maxObservedBytes   = 32 << 10
@@ -176,18 +179,20 @@ func (b *DeltaBuffer) observeLocked(observation context.Context, target deltaTar
 			if err != nil {
 				return err
 			}
-			if len(data)+len(b.pending.Text)+len(change.Text) > deltaBudget {
+			if len(data) > deltaBudget || b.text.Len()+len(change.Text) > terminalBatchBytes {
 				if err := b.flush(ctx, target); err != nil {
 					return err
 				}
 			} else {
-				change.Data, change.Text = data, b.pending.Text+change.Text
+				change.Data = data
 			}
 		}
+		b.text.WriteString(change.Text)
+		change.Text = b.text.String()
 		change.Observation = observeFragment(event, change, observedAt, b.pending.Observation)
 		b.pending, b.key = change, key
 		// Announcements and lifecycle changes remain immediate boundaries.
-		if !event.Tool.Update || event.Tool.Status != nil || len(change.Data)+len(change.Text) >= deltaBudget {
+		if !event.Tool.Update || event.Tool.Status != nil || len(change.Data) >= deltaBudget || b.text.Len() >= terminalBatchBytes {
 			return b.flush(ctx, target)
 		}
 		b.armTimer(observation, target)
