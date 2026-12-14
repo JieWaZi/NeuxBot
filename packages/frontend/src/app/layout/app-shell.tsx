@@ -507,8 +507,9 @@ function AppShellContent({
   }, [teamChatScope]);
   const isWakerOverview =
     /^\/wakers\/(?!new(?:\/|$))[^/]+(?:\/overview)?$/.test(location.pathname);
-  const isChatSurface =
-    isChat || isTeamChat || Boolean(mainOwner) || isWakerOverview;
+  // 概览复用聊天页签栏，只有会话页面挂载右侧工作台。
+  const isConversation = isChat || isTeamChat || Boolean(mainOwner);
+  const isChatSurface = isConversation || isWakerOverview;
   const activeRightPanel = chatRightPanel;
   const isWakerCreate = location.pathname === "/wakers/new";
   const isWakerDetail =
@@ -534,7 +535,7 @@ function AppShellContent({
     : "app-shell-partner";
   const partnerWorkspace = useSceneWorkspace(partnerWorkspaceScopeKey);
   const chatWorkspace = isTeamChat ? teamWorkspace : partnerWorkspace;
-  const activeChatWorkspaceTab = isChatSurface
+  const activeChatWorkspaceTab = isConversation
     ? chatWorkspace.snapshot.tabs.find(
         (tab) => tab.id === chatWorkspace.snapshot.activeTabId,
       )
@@ -542,7 +543,7 @@ function AppShellContent({
   const hasOpenSceneTabs = appScenes.snapshot.tabs.length > 0;
   const showChatChromeActions =
     hasOpenSceneTabs &&
-    isChatSurface &&
+    isConversation &&
     (Boolean(mainOwner) ||
       !activeChatWorkspaceTab ||
       activeChatWorkspaceTab.kind === "chat" ||

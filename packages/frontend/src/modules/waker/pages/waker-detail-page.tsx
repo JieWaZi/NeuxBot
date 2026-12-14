@@ -36,6 +36,8 @@ import { Skeleton } from "@/shared/ui/skeleton";
 export function WakerDetailPage() {
   const { wakerId = "" } = useParams();
   const appScenes = useOptionalAppSceneWorkspace();
+  // 壳内概览使用伙伴页签栏，额外的面包屑顶栏会抢占会话操作与工作台挂载点。
+  const showBreadcrumbs = !appScenes;
   const { t } = useTranslation("waker");
   const [editing, setEditing] = useState(false);
   const navigate = useNavigate();
@@ -77,7 +79,7 @@ export function WakerDetailPage() {
 
   if (query.isPending) {
     return (
-      <WakerDetailLayout active="overview">
+      <WakerDetailLayout active="overview" showBreadcrumbs={showBreadcrumbs}>
         <ResourcePageSurface
           contentWidth="reading"
           aria-busy="true"
@@ -111,7 +113,7 @@ export function WakerDetailPage() {
   }
   if (!waker || query.isError) {
     return (
-      <WakerDetailLayout active="overview">
+      <WakerDetailLayout active="overview" showBreadcrumbs={showBreadcrumbs}>
         <div className="type-body grid h-full place-items-center" role="alert">
           {t("detail.notFound")}
         </div>
@@ -134,7 +136,7 @@ export function WakerDetailPage() {
     : null;
   return (
     <>
-      <WakerDetailLayout active="overview">
+      <WakerDetailLayout active="overview" showBreadcrumbs={showBreadcrumbs}>
         <ResourcePageSurface contentWidth="reading">
           <div className="w-full">
             <WakerPatternPanel
