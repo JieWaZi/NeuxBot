@@ -1,10 +1,40 @@
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import type { ComponentProps } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 
 import { cn } from "@/shared/lib/cn";
 import { NativeOverlayPresence } from "@/shared/ui/native-overlay";
+import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 
-export const Popover = PopoverPrimitive.Root;
+export function Popover({
+  open,
+  defaultOpen = false,
+  onOpenChange,
+  ...props
+}: ComponentProps<typeof PopoverPrimitive.Root>) {
+  const active = useRouteSceneActive();
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  if (!active && localOpen) setLocalOpen(false);
+  const expanded = active && (open ?? localOpen);
+  const wasOpen = useRef(false);
+
+  // 保活页面切走时未必发生外部点击，沿用正常关闭回调清理选择器的临时状态。
+  useLayoutEffect(() => {
+    if (!active && wasOpen.current) onOpenChange?.(false);
+    wasOpen.current = expanded;
+  }, [active, expanded, onOpenChange]);
+
+  return (
+    <PopoverPrimitive.Root
+      {...props}
+      open={expanded}
+      onOpenChange={(next) => {
+        if (open === undefined) setLocalOpen(next);
+        onOpenChange?.(next);
+      }}
+    />
+  );
+}
+
 export const PopoverTrigger = PopoverPrimitive.Trigger;
 export const PopoverAnchor = PopoverPrimitive.Anchor;
 export const PopoverClose = PopoverPrimitive.Close;
@@ -24,6 +54,8 @@ export function PopoverContent({
   width = "default",
   ...props
 }: PopoverContentProps) {
+  // Portal 位于页面容器外，切页时跳过退出动画，避免锚点隐藏后浮层移到窗口角落。
+  if (!useRouteSceneActive()) return null;
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
