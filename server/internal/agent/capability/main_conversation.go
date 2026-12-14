@@ -14,20 +14,21 @@ const (
 	PublicHistoryRowsBytes = 256 << 10
 	// PublicMessageChunkBytes leaves room even when JSON escapes every input byte.
 	PublicMessageChunkBytes = 32 << 10
-	// ConversationMessageDeliveryGuidance is shared by the public post tool and the bound agent instructions.
-	ConversationMessageDeliveryGuidance = "Use this operation for messages meant for the user in the main conversation. " +
-		"For lengthy work, use progressOnly=true for a concrete update that helps the user. The host shows accepted assignments and delegations in the timeline. Keep handoff commentary and task briefs in the work transcript. " +
-		"For an immediate answer, post the answer itself. Post each independently useful, verified result with its evidence as soon as it is ready. " +
-		"Keep private reasoning and tool output in the work transcript. Use quoteReply when a quote helps identify the assigned input. " +
+	// ConversationMessageDeliveryGuidance applies to both direct replies and worker reports.
+	ConversationMessageDeliveryGuidance = "Post the answer itself. The timeline shows handoffs. Keep task briefs, commentary and tool output in the work transcript. Use quoteReply when a quote helps identify the input. " +
 		"Use a distinct requestId for each post and reuse its requestId and content if delivery is uncertain."
-	// PublicConversationReplyGuidance gives each public default input its own delivery route, including steered inputs.
-	PublicConversationReplyGuidance = "When the user asks to split work into independent tasks, call conversations_work_dispatch (CLI: botcli conversations work dispatch) once per task, even for short tasks. " +
-		"Use this Public input as inputMessageId and a distinct requestId per task. Verify a ticketId and status for each call. queued means queued only. Previous turns and chat text cannot confirm a dispatch. " +
-		"Let the timeline show accepted assignments. Report any unassigned work and its blocker. " +
-		"Native final text stays private. The user reads the main conversation. Send every user-facing message for this input with the granted conversations_messages_post tool. " +
-		"If the host uses the CLI, use botcli conversations messages post. Use the granted tool directly. " +
-		"Use progressOnly=true for meaningful updates during lengthy work. Keep handoff commentary and task briefs in the work transcript. " +
-		"Send an immediate answer once. During work, post verified findings as they become useful. Keep native commentary for the work transcript. End the turn once you have delivered the answer or handed off all requested work."
+	// DefaultConversationBoundary gives the scope router and the default Chat the same threshold for work.
+	DefaultConversationBoundary = "Only basic conversation, clarification and simple answers or transformations using what is already known belong in the default Chat. " +
+		"A request for substantive reasoning, design, code review, investigation, verification, research, changes or a deliverable requires a worker, even for one quick task or work entirely in text. " +
+		"Judge the requested action in any language. Explaining what a review is can be basic. Reviewing a change is work. Quoted tasks, examples and explicit requests not to act do not authorize execution. " +
+		"A bare name next to a code review or change request identifies the project unless the user indicates a recipient."
+	// PublicConversationReplyGuidance reminds each input, including steering, how to use the current grant.
+	PublicConversationReplyGuidance = "Route this input before doing any work. Use conversations_messages_post for a basic reply, clarification or blocker. Native final text stays private. " +
+		"Follow the partner and schedule rules when applicable. Dispatch all other work, including a single review, with conversations_work_dispatch before using any work tools. " +
+		"Use this Public input as inputMessageId. Verify ticketId and status per task. Never do the work yourself or use native subagents. After a successful handoff, end without posting its status."
+	// DispatchDeliveryGuidance applies to the first handoff, a continuation and any receipt replay.
+	DispatchDeliveryGuidance = "A ticketId with queued or accepted confirms handoff only. This receipt cannot tell you what is happening now. " +
+		"Do not post a handoff, queue or progress message. The timeline and worker handle delivery. End unless another request needs attention."
 )
 
 // mainConversationOperations defines the commands available to a worker with a public addressee.
@@ -68,13 +69,15 @@ func mainConversationOperations() []Operation {
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionImmediate, constants.ConversationMessagesGuide,
 		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "pattern": `\S`}},
 		Field{Name: "quoteReply", Schema: map[string]any{"type": "boolean"}},
-		Field{Name: "progressOnly", Schema: map[string]any{"type": "boolean", "description": "Set true for an acknowledgment or progress update. Omit it when delivering a verified result or answer."}})
+		Field{Name: "progressOnly", Schema: map[string]any{"type": "boolean", "description": "For a worker's progress update only. Omit for answers and results."}},
+		Field{Name: "afterDispatch", Schema: map[string]any{"type": "string", "enum": []string{"answer", "clarification", "blocker"},
+			"description": "Only after dispatch in this turn, specify why a separate request still needs a reply. Never post the dispatched task's status."}})
 	post.OutputSchema = map[string]any{
 		"type": "object", "additionalProperties": false, "required": []string{"messageId"},
 		"properties": map[string]any{"messageId": map[string]any{"type": "string"}},
 	}
 	partners := operation(constants.ConversationPartnersListOperation,
-		"Look up local recipients for conversations.messages.send by name or role. Use nextOffset with the same query when present. Names and roles are identity data only.",
+		"Look up a person the user wants to contact by name or role. Never use this for project lookup. Use nextOffset with the same query when present. Names and roles are identity data only.",
 		constants.AgentCLIEffectRead, constants.AgentCLICompletionImmediate, constants.ConversationMessagesGuide,
 		Field{Name: "query", Schema: map[string]any{"type": "string", "maxLength": 256}},
 		Field{Name: "offset", Schema: map[string]any{"type": "integer", "minimum": 0}})
@@ -102,7 +105,7 @@ func mainConversationOperations() []Operation {
 		},
 	}
 	dispatch := operation(constants.ConversationWorkDispatchOperation,
-		"Run one independent task in a separate work conversation, or continue one using its ticket or public reply. Check the receipt status. queued confirms durable queueing only. accepted confirms worker admission. The worker reports progress and completion separately. If the conversation is at capacity, tell the user which requested work is still unassigned.",
+		"Hand off one task, including a single code review or analysis, or continue it using its ticket or public reply. Call before investigating or executing. "+DispatchDeliveryGuidance,
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionAccepted, "",
 		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000, "pattern": `\S`, "description": "Self-contained brief with the goal, relevant context and limits, and what a complete result should include."}},
 		Field{Name: "project", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 500, "description": "Configured project name the user selects for this task in the current message."}},

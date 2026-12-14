@@ -101,7 +101,11 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 			teamMemoryOwner, bindings = "", nil
 		}
 	}
-	if m.agentBindings != nil && (request.allowedAgentDomains == nil || len(*request.allowedAgentDomains) > 0) {
+	coordinator := request.mainConversationCoordinator()
+	if coordinator {
+		// 团队核心记忆仍按原归属提供，读写普通记忆、知识与外部交付交给工单。
+		bindings = nil
+	} else if m.agentBindings != nil && (request.allowedAgentDomains == nil || len(*request.allowedAgentDomains) > 0) {
 		for _, binding := range m.agentBindings(chat, executionID, roots, automaticRunID, request.imReplyLinkID) {
 			// 自动来源首发已经由业务入口签发同一整理能力；恢复时由默认绑定重建，不能重复登记。
 			duplicate := false
@@ -190,7 +194,7 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 			*instructions = append(*instructions, agentapi.Instruction{Name: "Profile editor rules", Content: agentapi.ProfileEditInstructions})
 		}
 	}
-	if request.allowedAgentDomains == nil || slices.Contains(*request.allowedAgentDomains, "interaction") {
+	if !coordinator && (request.allowedAgentDomains == nil || slices.Contains(*request.allowedAgentDomains, "interaction")) {
 		for _, question := range m.questionBindings(chat.ID, executionID) {
 			// 建档使用专用选项卡；保留同一问答读取与等待能力。
 			if len(onboardingBindings) > 0 && question.Operation == "interaction.questions.create" {
@@ -245,7 +249,11 @@ func (m *service) prepareAgent(ctx, executionContext context.Context, environmen
 		*instructions = append(*instructions, publicGuidance)
 	}
 	if hasRoutineRules {
-		*instructions = append(*instructions, agentapi.Instruction{Name: "Automatic task rules", Content: "Use routine.rules for requested schedules. Read the " + capability.AutomaticTasksGuide + " guide for recurring checks. For a complex subscription, reuse or create and save a workflow, then schedule its confirmed revision. Set changes_only when the user wants alerts only for changes. When confirmation is automatic, the app shows the saved schedule. Otherwise include the confirmed task href. Saving a schedule must not start a run."})
+		workflowRule := "For a complex subscription, reuse or create and save a workflow, then schedule its confirmed revision. "
+		if coordinator {
+			workflowRule = "Use routine.rules directly for simple schedule management. If a new workflow is needed, dispatch its preparation only. Schedule a confirmed revision only from an authorized user request. "
+		}
+		*instructions = append(*instructions, agentapi.Instruction{Name: "Automatic task rules", Content: "Use routine.rules for requested schedules. Read the " + capability.AutomaticTasksGuide + " guide for recurring checks. " + workflowRule + "Set changes_only when the user wants alerts only for changes. When confirmation is automatic, the app shows the saved schedule. Otherwise include the confirmed task href. Saving a schedule must not start a run."})
 	}
 	if hasTicketReport {
 		*instructions = append(*instructions, workTicketReportInstruction(useMCP, hasPublicPost))

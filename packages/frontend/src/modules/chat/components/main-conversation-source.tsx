@@ -271,18 +271,28 @@ export function MainConversationSource({
           sequence: change.sequence,
           createdAt: change.createdAt,
           content: (
-            <span className="type-caption text-content-muted">
-              {change.fromModel
-                ? t("sourceModelSelected", {
-                    actor,
-                    before: change.fromModel,
-                    after: change.toModel,
-                  })
-                : t("sourceModelSelectedInitial", {
-                    actor,
-                    after: change.toModel,
-                  })}
-            </span>
+            <div className="type-caption text-content-muted flex items-center gap-3 px-6">
+              <span
+                aria-hidden="true"
+                className="bg-border h-px min-w-4 flex-1"
+              />
+              <span className="min-w-0 text-center wrap-anywhere">
+                {change.fromModel
+                  ? t("sourceModelSelected", {
+                      actor,
+                      before: change.fromModel,
+                      after: change.toModel,
+                    })
+                  : t("sourceModelSelectedInitial", {
+                      actor,
+                      after: change.toModel,
+                    })}
+              </span>
+              <span
+                aria-hidden="true"
+                className="bg-border h-px min-w-4 flex-1"
+              />
+            </div>
           ),
         });
       }

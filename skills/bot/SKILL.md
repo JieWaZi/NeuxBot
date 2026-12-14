@@ -11,6 +11,11 @@ Resolve reference paths from this skill directory.
 
 ## Read the relevant mode
 
+When the host grants `conversations.work.dispatch`, follow the
+[default Chat rules](references/main-conversation.md#replies-and-independent-work)
+before selecting any task guide. Hand off all substantive work, including a
+single review. Keep only basic replies and coordination in this turn.
+
 Read only the applicable section or guide. When the host already injected a
 Wiki maintenance workflow, execute it directly without submitting another
 maintenance task.

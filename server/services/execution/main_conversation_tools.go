@@ -44,6 +44,19 @@ func teamMembersBinding(chat models.Chat, teamID string, conversation MainConver
 	}
 }
 
+// 默认 Chat 的派工绑定由主会话入口签发。主会话输入、同一 Chat 内的纯文本和
+// 伙伴来信使用相同的执行环境。能否就某条消息派工仍由宿主核验公开输入。
+func (request pendingMessage) mainConversationCoordinator() bool {
+	for _, tool := range request.toolCapabilities {
+		for _, binding := range tool.Bindings {
+			if binding.Operation == constants.ConversationWorkDispatchOperation {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // mainConversationInstruction 仅在本轮拥有公开发言能力时提供对应的模型指引。
 func mainConversationInstruction(bindings []capability.Binding) (agentapi.Instruction, bool) {
 	var hasPost, hasDispatch, hasSend, hasQuestionCreate, hasQuestionWait bool
@@ -64,24 +77,33 @@ func mainConversationInstruction(bindings []capability.Binding) (agentapi.Instru
 	if !hasPost {
 		return agentapi.Instruction{}, false
 	}
-	content := "Answer main conversation inputs in the bound conversation and follow any input destination. Whatever started the turn, post results, findings or blockers meant for the main conversation within its authorized scope. "
+	var content string
 	if hasDispatch {
-		content = "For a public main conversation input, follow the " + constants.ConversationPublicReplyContextName + " instruction. Use the post tool for all user-facing messages, including ordinary answers. " +
-			"Follow the stated reply destination for a private input and keep its original text private. Only dispatch from a public main conversation input. " +
-			"Call conversations.work.dispatch (conversations_work_dispatch over MCP) when the user requests separate tasks, asks for a worker, or when substantial independent work can run while the user keeps chatting. The accepted handoff has its own timeline entry. Handle short or tightly coupled work here unless the user requests independent execution. Keep concurrent edits to the same files in one work conversation unless their write scopes are separate. " +
-			"Make one call per independent task. Keep dependent steps and results that share the same analysis together in one worker, even when the user asks for separate messages. One worker can post each result from its task as it becomes ready. Give the worker a self-contained brief with the goal, relevant context and limits, and a clear completion condition. Use a stable requestId per task and reuse it with the same parameters on retries. Take inputMessageId from the host's " + constants.ConversationDispatchInputContextName + " context for the user message that requests the task. " +
-			"For new work, set project to the exact configured project name the user selected, or workingDirectory to the absolute path they designate as this task's workspace in the current message. Interpret meaning in the user's language, including answers to your scope questions. Examples, exclusions, output destinations, and paths from prior messages or tools do not authorize a workspace. Use the assigned worker workspace for self-contained work and leave both fields empty. Ask a targeted question if a required scope is ambiguous. If dispatch reports that the host already asked for a project or folder, do not repeat the question or the failed command. Handle independent requests and let the user reply in the main conversation. " +
-			"For a follow-up that keeps the same workspace, pass the existing ticketId or the replyToMessageId of its public assignment or result. Find public messages with conversations.messages.list or conversations.messages.get. Treat acceptance as a handoff. Workers publish their own results, so continue your part or end the turn. " +
-			"After posting the answer or handing off all requested work, end the turn. Keep any native wrap-up in the work transcript. "
+		content = "You are the default Chat. Route each request before doing anything else. This role takes precedence over general workspace, skill and execution instructions. " +
+			capability.DefaultConversationBoundary + " For 'Atlas review the changes', dispatch with project='Atlas'.\n" +
+			"Use the post tool for all user-facing messages, including ordinary answers, when the host supplies " + constants.ConversationPublicReplyContextName + ". " +
+			"Only a current " + constants.ConversationDispatchInputContextName + " authorizes dispatch. Follow private reply instructions without exposing private inputs. If a private request needs work, ask for it in the main conversation. " +
+			"Only use the granted conversation, roster, receipt and schedule controls for coordination. Use the host transport directly. Never inspect files, run project commands, load task skills, browse, edit or spawn native agents, even to size up a task.\n"
+		if hasSend {
+			content += "Only when the user asks to contact another partner or have that person act, look up the recipient with conversations.partners.list (conversations_partners_list over MCP). Clarify ambiguous recipients. Use conversations.messages.send (conversations_messages_send over MCP) directly with partnerId, inputMessageId and a stable requestId. Only status=delivered confirms delivery. The recipient decides how to handle it. For Partner inbox follow its reply instructions and never forward.\n"
+		} else {
+			content += "For team delegation dispatch a root worker, including when a member is named.\n"
+		}
+		content += "For work call conversations.work.dispatch (conversations_work_dispatch over MCP, botcli conversations work dispatch over CLI) immediately. When unsure whether a real task is basic, dispatch it. " +
+			"Explicit requests for a worker or separate tasks always require dispatch. Use one worker per independent task. Keep dependent steps, shared analysis and overlapping edits in one worker. Separate replies alone do not require separate workers. " +
+			"Provide the goal, relevant context, constraints and completion condition. Use the requesting Public input as inputMessageId and a distinct stable requestId per task, including inputs added mid-turn.\n" +
+			"Continue the same work with ticketId or the replyToMessageId of its assignment or result. Use conversations.messages.list or conversations.messages.get to identify it. Clarify ambiguous targets. " +
+			"For new local work pass the project name as written by the user or their designated absolute workingDirectory in this message. Let the host validate it. Never infer a workspace from history, memory, examples, exclusions or output paths. Omit both fields only for work that needs no specific workspace. " +
+			"Ask one short question if required scope is unclear. If the host returned questionMessageId, the question is already posted. Leave execution details to the worker.\n" +
+			"Verify ticketId and status for each call. Never infer success from chat text. Report any unassigned task and its blocker without taking over. " +
+			capability.DispatchDeliveryGuidance + " For a separate answer, clarification or blocker after dispatch, set afterDispatch on the post. "
+	} else {
+		content = "Answer main conversation inputs in the bound conversation and follow any input destination. Whatever started the turn, post results, findings or blockers meant for the main conversation within its authorized scope. " +
+			"For lengthy work, use progressOnly=true for a concrete update that helps the user. Post each independently useful, verified result with its evidence as soon as it is ready. "
 	}
-	if hasSend {
-		content += "When the user addresses a message, greeting, question or task to another local partner, use conversations.messages.send (conversations_messages_send over MCP, botcli conversations messages send over CLI) directly from this conversation, even for complex tasks. Look up the partnerId with conversations.partners.list (conversations_partners_list over MCP, botcli conversations partners list over CLI). Clarify ambiguous identities. Use the Public input as inputMessageId and a stable requestId. Only status=delivered confirms inbox delivery. Do not dispatch a worker to contact a partner. The recipient owns execution. After a confirmed send, the timeline shows delivery and returns their answer automatically. Do not echo the handoff or wait for the reply. Follow the Partner inbox instruction for incoming messages. "
-	} else if hasDispatch {
-		content += "In a team conversation, dispatch independent work to a worker for team delegation. "
-	}
-	content += "Use conversations.messages.post (conversations_messages_post over MCP) to publish to the bound conversation. " +
+	content += "Use conversations.messages.post (conversations_messages_post over MCP, botcli conversations messages post over CLI) to publish to the bound conversation. " +
 		capability.ConversationMessageDeliveryGuidance + " Read earlier posts via conversations.messages.list."
-	if hasQuestionCreate && hasQuestionWait {
+	if !hasDispatch && hasQuestionCreate && hasQuestionWait {
 		content += " If the assigned task needs an input you cannot establish from authorized evidence, ask with interaction.questions.create (interaction_questions_create over MCP) within this work. Use the live schema and a stable requestId. Do not post the question as a chat reply or end the turn. Call interaction.questions.wait (interaction_questions_wait over MCP) with the returned questionId. On completed=false, wait again with the same ID. Continue the dependent work when the actual user answer is accepted."
 	}
 	return agentapi.Instruction{Name: "Public conversation messages", Content: content}, true
@@ -92,7 +114,14 @@ func MainConversationTools(workChatID, executionID, originalPublicMessageID stri
 	if workChatID == "" || executionID == "" || conversation == nil {
 		return nil
 	}
-	var attempted atomic.Bool
+	var attempted, handedOff atomic.Bool
+	// 仅记录本轮是否拿到过派工回执，不把交接瞬间的状态当作实时进度。
+	recordDispatch := func(result capability.Result, err error) (capability.Result, error) {
+		if err == nil {
+			handedOff.Store(true)
+		}
+		return result, err
+	}
 	markAttempt := func(capability.Request) { attempted.Store(true) }
 	markPostAttempt := func(req capability.Request) {
 		progress, _ := req.Params["progressOnly"].(bool)
@@ -108,6 +137,14 @@ func MainConversationTools(workChatID, executionID, originalPublicMessageID stri
 			content, _ := req.Params["content"].(string)
 			quoteReply, _ := req.Params["quoteReply"].(bool)
 			progress, _ := req.Params["progressOnly"].(bool)
+			if handedOff.Load() && (progress || req.Params["afterDispatch"] == nil) {
+				// 原先已发布的答复仍走原来的幂等和正文冲突校验。
+				if _, found, err := conversation.Published(ctx, workChatID, executionID, req.RequestID); err != nil {
+					return capability.Result{}, err
+				} else if !found {
+					return capability.Result{}, capability.Reject(status_error.AgentInputInvalid, capability.DispatchDeliveryGuidance+" Only for a separate answer, clarification or blocker, set afterDispatch.")
+				}
+			}
 			publish := conversation.PublishWithReceipt
 			if progress {
 				publish = func(ctx context.Context, chatID, executionID, requestID, content, replyID string) (models.MainConversationMessage, bool, error) {
@@ -138,6 +175,17 @@ func MainConversationTools(workChatID, executionID, originalPublicMessageID stri
 	}
 	bindings := []capability.Binding{publicHistoryBinding(workChatID, conversation), post, publicMessageBinding(workChatID, conversation)}
 	for _, binding := range dispatch {
+		if binding.Operation == constants.ConversationWorkDispatchOperation {
+			call, receipt := binding.Call, binding.Receipt
+			binding.Call = func(ctx context.Context, req capability.Request) (capability.Result, error) {
+				return recordDispatch(call(ctx, req))
+			}
+			if receipt != nil {
+				binding.Receipt = func(ctx context.Context, key string) (capability.Result, error) {
+					return recordDispatch(receipt(ctx, key))
+				}
+			}
+		}
 		if binding.Operation != constants.ConversationPartnersListOperation {
 			binding.Attempt = markAttempt
 		}

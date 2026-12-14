@@ -452,7 +452,7 @@ func (s *Service) validateReply(ctx context.Context, message models.MainConversa
 	if err != nil {
 		return origin, err
 	}
-	// 已退出的默认来源保留公开引用，当前可见的发言可作为新输入的引用。
+	// 只允许引用当前仍可见的发言。跨来源引用不能让新执行继承原工作权限。
 	userReply := message.Role == string(constants.MessageRoleUser)
 	transferredReply := userReply && message.SourceReadOnly
 	if userReply && !message.DefaultConversation && origin.Role == string(constants.MessageRoleUser) && origin.DefaultConversation {
@@ -466,7 +466,7 @@ func (s *Service) validateReply(ctx context.Context, message models.MainConversa
 		if !userReply || message.ReplyToMessageID != targetID || origin.AdmissionPending {
 			return origin, status_error.ChatReplyTargetUnavailable
 		}
-		allowed, err := s.retiredDefaultReply(ctx, message, origin)
+		allowed, err := s.defaultSourceQuote(ctx, message, origin)
 		if err != nil {
 			return origin, err
 		}
@@ -484,11 +484,19 @@ func (s *Service) validateReply(ctx context.Context, message models.MainConversa
 	return s.store.ConfirmUserAdmission(ctx, origin.ConversationID, origin.ID)
 }
 
-func (s *Service) retiredDefaultReply(ctx context.Context, message, origin models.MainConversationMessage) (bool, error) {
+func (s *Service) defaultSourceQuote(ctx context.Context, message, origin models.MainConversationMessage) (bool, error) {
 	previous, found, err := s.store.FindWork(ctx, origin.SourceChatID)
-	if err != nil || !found || previous.ConversationID != message.ConversationID || !previous.IsRetiredDefaultSource() {
+	if err != nil || !found || previous.ConversationID != message.ConversationID || !previous.IsDefaultSource() {
 		return false, err
 	}
 	current, found, err := s.store.FindWork(ctx, message.SourceChatID)
-	return found && current.ConversationID == message.ConversationID && current.IsDefaultSource(), err
+	if err != nil || !found || current.ConversationID != message.ConversationID {
+		return false, err
+	}
+	if current.IsDefaultSource() {
+		return previous.IsRetiredDefaultSource(), nil
+	}
+	// 公开输入携带资源时可由同一个伙伴的新工单接收引用，不能转给其他伙伴或旧工单。
+	return !message.DefaultConversation && previous.WakerID == current.WakerID &&
+		message.SourceExecutionID == message.ID && RoutedWorkTicketID(current.ScopeKey) == message.ID, nil
 }

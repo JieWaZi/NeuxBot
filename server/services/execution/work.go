@@ -622,7 +622,8 @@ func (m *service) startMessage(
 			return AcceptedExecution{}, status_error.WakerOnboardingStateChanged
 		}
 	}
-	if request.message.Actor == string(constants.ChannelMessageActorUser) && request.imReplyLinkID == "" {
+	coordinator := request.mainConversationCoordinator()
+	if !coordinator && request.message.Actor == string(constants.ChannelMessageActorUser) && request.imReplyLinkID == "" {
 		var binding WorkflowTurnBinding
 		var err error
 		mainAuthoring := (request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint) &&
@@ -711,6 +712,11 @@ func (m *service) startMessage(
 
 	if m.threads == nil {
 		return AcceptedExecution{}, status_error.RuntimeUnavailable
+	}
+	// 默认会话只接入内部协调能力，伙伴执行资源由实际接单的 Worker 准备。
+	if coordinator {
+		return m.startNativeExecution(ctx, executionContext, state, request, executionID, userMessageID,
+			files, nil, false, nil, runtimeEnvironment, frozenPluginResources{}, &releaseReservation)
 	}
 	enabledSkills, skillCatalogUnavailable := m.enabledChatSkills(ctx, state.chat.WakerID)
 	enabledConnectors := []models.MCPConnector{}
@@ -1710,6 +1716,11 @@ func nativeMessage(request pendingMessage, files *preparedMessageFiles) agent.Me
 // nativeInstructionInputs 分开会话持续使用的规则与本轮事实。
 func nativeInstructionInputs(request pendingMessage, files *preparedMessageFiles) ([]agent.Instruction, []agent.Instruction) {
 	instructions := append([]agent.Instruction(nil), files.instructions...)
+	if request.mainConversationCoordinator() {
+		instructions = slices.DeleteFunc(instructions, func(item agent.Instruction) bool {
+			return item.Name == "Workspace directories" && item.Content == agent.WorkspaceInstructions
+		})
+	}
 	contextInstructions := slices.Clone(request.contextInstructions)
 	if request.ticket.ResumeDelegation {
 		contextInstructions = append(contextInstructions, delegationWakeContext(request.ticket))

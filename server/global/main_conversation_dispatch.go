@@ -87,10 +87,10 @@ func MainConversationDefaultTools(conv models.MainConversation, work models.Main
 		return tools
 	}
 	queue := MainConversationInputQueue
-	if queue == nil || work.ScopeKey != mainconversation.DefaultWorkScope {
+	if queue == nil || work.ScopeKey != mainconversation.DefaultWorkScope || !publicInput && mainconversation.HasWorkResources(input.Input) {
 		return bind()
 	}
-	// 默认 Chat 的不同入口保持同一套工具形状，私有输入没有可授权的公开派工来源。
+	// 纯文本入口保持同一套工具形状，私有输入没有可授权的公开派工来源。
 	dispatchOriginID := publicID
 	if !publicInput {
 		dispatchOriginID = ""

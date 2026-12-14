@@ -152,7 +152,9 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		body.ProjectID != "" || body.WorkingDirectory != "") {
 		return result, status_error.BadRequest
 	}
-	defaultInput := (body.DefaultConversation || directed) && !body.StartWork && body.ProjectID == "" && body.WorkingDirectory == "" && input.Workflow == nil
+	hasWorkResources := mainconversation.HasWorkResources(input)
+	resourceWork := hasWorkResources && !body.DefaultConversation && !hasExplicitScope && (input.Workflow == nil || body.ReplyToMessageID != "")
+	defaultInput := (body.DefaultConversation || directed && !hasWorkResources) && !body.StartWork && body.ProjectID == "" && body.WorkingDirectory == "" && input.Workflow == nil
 	if defaultInput {
 		scope = mainconversation.DefaultWorkScope
 	}
@@ -232,6 +234,8 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 			originalScope := work.ScopeKey
 			if shared {
 				originalScope = mainconversation.DefaultWorkScope
+			} else if resourceWork {
+				scope = mainconversation.RoutedWorkScopeKey(publicID, scope)
 			}
 			if i := strings.LastIndexByte(originalScope, '@'); body.ProjectID != "" && i >= 0 {
 				originalScope = originalScope[:i]
@@ -271,7 +275,10 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		if err != nil {
 			return result, err
 		}
-		if quotedWork.WorkChatID != "" && (!directed || quotedWork.WakerID == body.MemberWakerID) {
+		// 带资源的公开输入引用默认发言时只带走引用正文，附件和所选能力交给独立来源。
+		if resourceWork && quotedWork.IsDefaultSource() {
+			ticketReplyID = ""
+		} else if quotedWork.WorkChatID != "" && (!directed || quotedWork.WakerID == body.MemberWakerID) {
 			quotedDefault := quotedWork.IsDefaultSource()
 			if body.DefaultConversation && defaultInput && !quotedDefault {
 				return result, status_error.ChatReplyTargetUnavailable
@@ -335,7 +342,6 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		}
 	}
 	newAssignment := work.WorkChatID == ""
-	hasWorkResources := mainconversation.HasWorkResources(input)
 	if canRoute && newAssignment && global.MainConversationInputQueue != nil && receipt.ID == "" && !body.StartWork && !hasWorkResources {
 		pending, err := service.HasPendingRouterClarification(ctx, conv.ID, referenced)
 		if err != nil {
@@ -456,6 +462,9 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 		}
 		work, actor, ticketReplyID, newAssignment = original, original.WakerID, ticket.ID, false
 	}
+	// 点名成员时无需另选执行者，显式资源也必须在专属工单内执行。
+	resourceTicket := resourceWork && (newAssignment || mainconversation.RoutedWorkTicketID(work.ScopeKey) == publicID)
+	startTicket := resumeTicketID == "" && (body.StartWork || routed && !shared || resourceTicket)
 	if newAssignment {
 		source, frozenScope, err := global.FreezeMainConversationWorkScope(ctx, actor, resolved.ProjectID, resolved.WorkingDirectory)
 		if err == nil && routed && source.ProjectScope != nil {
@@ -469,7 +478,7 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 			}
 			return result, err
 		}
-		if shared || routed || body.StartWork {
+		if shared || startTicket {
 			frozenScope = mainconversation.SourceScopeKey(publicID, frozenScope, shared)
 		}
 		if shared && global.ChatService != nil {
@@ -490,7 +499,6 @@ func (op *SendMainConversationMessage) send(ctx context.Context, httpCtx *gin.Co
 	if work.WakerID != actor {
 		return result, status_error.ChatReplyTargetUnavailable
 	}
-	startTicket := resumeTicketID == "" && (body.StartWork || routed && !shared)
 	// 旧版已预留的接纳沿用原摘要；新提交进入来源的同一持久入口。
 	queue := global.MainConversationInputQueue
 	queueSource := queue != nil && receipt.ID == "" && !(newAssignment && routed)

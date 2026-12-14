@@ -69,10 +69,16 @@ func nativeThreadRequest(chatID string, workspace agent.Workspace, instructions 
 			env[name] = value
 		}
 	}
+	// 默认 Chat 的原生权限独立于交给 Worker 的执行选项。
+	coordinator := request.mainConversationCoordinator()
+	permission := request.runtime.PermissionLevel
+	if coordinator {
+		permission = constants.PermissionLevelDefault
+	}
 	mode := "agent"
-	if request.runtime.WorkspaceReadOnly || request.runtime.PermissionLevel == constants.PermissionLevelDefault {
+	if request.runtime.WorkspaceReadOnly || permission == constants.PermissionLevelDefault {
 		mode = "read-only"
-	} else if request.runtime.PermissionLevel == constants.PermissionLevelFullAccess {
+	} else if permission == constants.PermissionLevelFullAccess {
 		mode = "agent-full-access"
 	}
 	digest := sha256.Sum256([]byte(key))
@@ -83,7 +89,7 @@ func nativeThreadRequest(chatID string, workspace agent.Workspace, instructions 
 			additional = append(additional, directory)
 		}
 	}
-	if supported, known := agent.AdditionalDirectorySupport(environment.Detection); known && !supported {
+	if supported, known := agent.AdditionalDirectorySupport(environment.Detection); coordinator || known && !supported {
 		additional = nil
 	}
 	thread := agent.ThreadRequest{
@@ -116,10 +122,10 @@ func nativeThreadRequest(chatID string, workspace agent.Workspace, instructions 
 	switch thread.Connection.Account.Provider {
 	case constants.RuntimeIDClaude, constants.RuntimeIDWorkBuddy, constants.RuntimeIDQoder:
 		thread.Mode = "default"
-		if request.runtime.PermissionLevel == constants.PermissionLevelAuto {
+		if permission == constants.PermissionLevelAuto {
 			thread.Mode = "auto"
 		}
-		if request.runtime.PermissionLevel == constants.PermissionLevelFullAccess {
+		if permission == constants.PermissionLevelFullAccess {
 			thread.Mode = "bypassPermissions"
 			if thread.Connection.Account.Provider == constants.RuntimeIDQoder {
 				thread.Mode = "yolo"
@@ -129,17 +135,31 @@ func nativeThreadRequest(chatID string, workspace agent.Workspace, instructions 
 		// Cursor's ACP policy is process-scoped; it is not a session task mode.
 		thread.Mode = ""
 		thread.Connection.Launch.CursorPermissionMode = "default"
-		if request.runtime.PermissionLevel == constants.PermissionLevelAuto {
+		if permission == constants.PermissionLevelAuto {
 			thread.Connection.Launch.CursorPermissionMode = "auto"
 		}
-		if request.runtime.PermissionLevel == constants.PermissionLevelFullAccess {
+		if permission == constants.PermissionLevelFullAccess {
 			thread.Connection.Launch.CursorPermissionMode = "full-access"
 		}
 	case constants.RuntimeIDKimi, constants.RuntimeIDGemini, constants.RuntimeIDGrok, constants.RuntimeIDOpenCode, constants.RuntimeIDPi:
 		thread.Mode = ""
-		thread.Connection.Launch.ProcessPermissionMode = string(request.runtime.PermissionLevel)
+		thread.Connection.Launch.ProcessPermissionMode = string(permission)
 	}
 	provider := thread.Connection.Account.Provider
+	if coordinator {
+		// 只限制默认 Chat 的原生连接。用户选定的工单权限仍由接单方使用。
+		launch := &thread.Connection.Launch
+		switch provider {
+		case constants.RuntimeIDCodex:
+			launch.CodexConfig["features.skip_host_skill_discovery"] = json.RawMessage("true")
+			launch.CodexConfig["web_search"] = json.RawMessage(`"disabled"`)
+			for _, feature := range []string{"shell_tool", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "in_app_browser", "computer_use", "image_generation", "view_image"} {
+				launch.CodexConfig["features."+feature] = json.RawMessage("false")
+			}
+		case constants.RuntimeIDClaude:
+			launch.Claude = agent.ClaudeLaunch{Tools: []string{}, SettingSources: []string{}}
+		}
+	}
 	if accountID != agent.SystemAccountID && (provider == constants.RuntimeIDOpenCode || provider == constants.RuntimeIDPi) {
 		// The native provider namespace is transport detail; account validation and
 		// public choices continue to use the user's configured model IDs.
@@ -328,14 +348,17 @@ func (m *service) startNativeExecution(
 		selection.ConnectorIDs = append(selection.ConnectorIDs, connector.ID)
 	}
 	slices.Sort(selection.ConnectorIDs)
-	pluginSkills, err := m.selectNativePluginSkills(ctx, frozen, skills...)
-	if err != nil {
-		return AcceptedExecution{}, err
-	}
-	selectedSkills := mergePluginSkills(skills, pluginSkills)
-	selection.Skills, err = agent.FreezeOptionalSkills(environment.Detection, workspace, selectedSkills, selection.Plugins, state.chat.WakerID, skillCatalogUnavailable)
-	if err != nil {
-		return AcceptedExecution{}, err
+	// 默认会话不占用或改写与 Worker 共享的技能发现目录。
+	if !request.mainConversationCoordinator() {
+		pluginSkills, err := m.selectNativePluginSkills(ctx, frozen, skills...)
+		if err != nil {
+			return AcceptedExecution{}, err
+		}
+		selectedSkills := mergePluginSkills(skills, pluginSkills)
+		selection.Skills, err = agent.FreezeOptionalSkills(environment.Detection, workspace, selectedSkills, selection.Plugins, state.chat.WakerID, skillCatalogUnavailable)
+		if err != nil {
+			return AcceptedExecution{}, err
+		}
 	}
 
 	// 内部 MCP 的启动参数由宿主冷连接交付，只有公开工具集合参与历史兼容。
@@ -381,6 +404,10 @@ func (m *service) startNativeExecution(
 		work.cliContextFile = ""
 	}
 	ports := work.ports(m)
+	// Codex 的会话 MCP 授权经 Input 交付，协调回合不接受原生命令提权。
+	if request.mainConversationCoordinator() && thread.Connection.Account.Provider == constants.RuntimeIDCodex {
+		ports.Approve = nil
+	}
 	ports.AcquireResources = func(ctx context.Context, selection agent.ResourceSelection) (agent.ResourceLease, error) {
 		return m.acquireNativeResources(ctx, state.chat.ID, state.chat.WakerID, workspace, environment.Detection, skills, skillCatalogUnavailable, connectors, enabledConnectors, frozen, selection)
 	}
@@ -510,7 +537,12 @@ func (m *service) acquireNativeResources(
 	ctx context.Context, chatID, wakerID string, workspace agent.Workspace, detection agent.DetectionResult, skills []agent.Skill, skillCatalogUnavailable bool, connectors []agent.ConnectorDeclaration,
 	baseConnectors []models.MCPConnector, frozen frozenPluginResources, selection agent.ResourceSelection,
 ) (agent.ResourceLease, error) {
-	materialized, err := m.acquirePluginResources(ctx, frozen)
+	var materialized preparedPlugins
+	var err error
+	// 未申请插件快照的协调回合只投影内部 MCP，不能去读取伙伴的插件配置。
+	if frozen.key != "" {
+		materialized, err = m.acquirePluginResources(ctx, frozen)
+	}
 	projection := &nativeResourceProjection{}
 	var closeViews func(context.Context) error
 	lease := agent.ResourceLease{Close: func(context.Context) error {
@@ -542,7 +574,7 @@ func (m *service) acquireNativeResources(
 	skills = mergePluginSkills(skills, materialized.skills)
 
 	// 实际插件租约取得后再次确认精确内容；ProviderRuntime 持有目标预约并负责发布。
-	if selection.Skills.Retained() {
+	if frozen.key == "" || selection.Skills.Retained() {
 		lease.Skills = selection.Skills
 	} else {
 		lease.Skills, err = agent.FreezeOptionalSkills(detection, workspace, skills, selection.Plugins, wakerID, skillCatalogUnavailable)
@@ -782,7 +814,7 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			if work.input.runtime.PermissionLevel == constants.PermissionLevelFullAccess {
+			if work.input.runtime.PermissionLevel == constants.PermissionLevelFullAccess && !work.input.mainConversationCoordinator() {
 				// Prefer a single-use native approval so this turn's full access
 				// does not persist a broader permission into subsequent turns.
 				for _, kind := range []string{"allow_once", "allow_always"} {
