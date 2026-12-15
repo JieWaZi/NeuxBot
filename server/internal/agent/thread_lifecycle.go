@@ -897,7 +897,12 @@ func threadProcessConfiguration(request ThreadRequest) string {
 }
 
 func freezeThreadSettings(request *ThreadRequest) (json.RawMessage, error) {
-	request.Session.AdditionalDirectories = slices.Clone(request.Session.AdditionalDirectories)
+	// An empty workspace extension has the same native meaning as an omitted one.
+	// Normalize before computing both the process key and the history identity.
+	request.Session.AdditionalDirectories = append([]string(nil), request.Session.AdditionalDirectories...)
+	if len(request.Connection.Launch.ACPAdditionalDirectories) == 0 {
+		request.Connection.Launch.ACPAdditionalDirectories = nil
+	}
 	request.Settings = slices.Clone(request.Settings)
 	if request.Fork != nil {
 		fork := *request.Fork

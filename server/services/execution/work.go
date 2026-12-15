@@ -1782,9 +1782,10 @@ func (m *service) nativeSkills(enabledSkills []models.SkillWithState) []agent.Sk
 
 // nativeWorkspace 将已接纳的目录授权交给现有原生资源边界。
 func nativeWorkspace(state messageChat, request pendingMessage, files *preparedMessageFiles) agent.Workspace {
-	directories := slices.Clone(state.additionalDirectories)
-	if request.runtime.WorkspaceReadOnly {
-		directories = nil
+	// 工作区也参与资源摘要，空目录列表与未指定目录必须得到同一份声明。
+	var directories []string
+	if !request.runtime.WorkspaceReadOnly && len(state.additionalDirectories) > 0 {
+		directories = slices.Clone(state.additionalDirectories)
 	}
 	return agent.Workspace{Path: files.executionWorkspaceDirectory, Managed: true, AdditionalWritableDirectories: directories, ProjectDirectories: runtimeProjectDirectories(state.additionalDirectories, state.projectSources)}
 }
