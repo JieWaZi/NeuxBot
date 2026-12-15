@@ -77,8 +77,25 @@ export function FloatingChat({
     node.className = "h-full min-h-0 min-w-0";
     return node;
   });
+  const [contentReady, setContentReady] = useState(false);
   const normalHost = useRef<HTMLDivElement>(null);
-  const floatingHost = useRef<HTMLDivElement>(null);
+  // React 按 Portal 容器所在的根提升样式。先接入文档，避免首个会话卸载时带走共享样式。
+  const attachNormal = useCallback(
+    (host: HTMLDivElement | null) => {
+      normalHost.current = host;
+      if (!host) return;
+      if (contentNode.parentNode !== host) host.appendChild(contentNode);
+      setContentReady(true);
+    },
+    [contentNode],
+  );
+  // 浮窗卸载前把内容移回主区，保证同一次更新里新出现的组件也能找到文档。
+  const attachFloating = useCallback(
+    (host: HTMLDivElement | null) => {
+      (host ?? normalHost.current)?.appendChild(contentNode);
+    },
+    [contentNode],
+  );
   const floatingPanel = useRef<HTMLDivElement>(null);
   const floatingLayer = useRef<HTMLDivElement>(null);
   const dragCleanup = useRef<(() => void) | undefined>(undefined);
@@ -130,11 +147,6 @@ export function FloatingChat({
     ],
   );
   useRegisterFloatingChatLauncher(launcherEntry);
-
-  useLayoutEffect(() => {
-    const host = active ? floatingHost.current : normalHost.current;
-    host?.appendChild(contentNode);
-  }, [active, contentNode]);
 
   useLayoutEffect(() => {
     const panel = floatingPanel.current;
@@ -217,7 +229,7 @@ export function FloatingChat({
   return (
     <>
       <div
-        ref={normalHost}
+        ref={attachNormal}
         className={cn(
           "h-full min-h-0",
           fullView && "pointer-events-none invisible",
@@ -226,7 +238,7 @@ export function FloatingChat({
         inert={fullView}
         data-floating-chat-normal-host
       />
-      {createPortal(children, contentNode)}
+      {contentReady && createPortal(children, contentNode)}
       {active
         ? createPortal(
             <div
@@ -285,7 +297,7 @@ export function FloatingChat({
                     <Minus />
                   </Button>
                 </header>
-                <div ref={floatingHost} className="min-h-0 flex-1" />
+                <div ref={attachFloating} className="min-h-0 flex-1" />
               </div>
             </div>,
             document.body,
