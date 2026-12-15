@@ -1,3 +1,4 @@
+import { ThinkingLoader } from "#affectui/thinking-loader-clean";
 import {
   ChevronDown,
   ChevronLeft,
@@ -128,23 +129,37 @@ function NotificationCard({
       className="text-foreground relative flex flex-col gap-2 p-4"
     >
       <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2 pr-5">
-        <span
-          aria-hidden="true"
-          className="size-icon-lg flex items-center justify-center"
-        >
-          {notice.icon ?? icons[notice.kind]}
-        </span>
-        <div
-          role={notice.kind === "error" ? "alert" : "status"}
-          className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]"
-        >
-          <div className="type-body font-medium">{notice.title}</div>
-          {notice.description && (
-            <div className="text-muted-foreground type-body">
-              {notice.description}
+        {notice.pendingLabel && typeof notice.title === "string" ? (
+          <div className="col-span-2 min-w-0">
+            <ThinkingLoader
+              variant="plain"
+              phases={[notice.pendingLabel]}
+              phase={0}
+              done={notice.kind === "success"}
+              doneLabel={notice.title}
+            />
+          </div>
+        ) : (
+          <>
+            <span
+              aria-hidden="true"
+              className="size-icon-lg flex items-center justify-center"
+            >
+              {notice.icon ?? icons[notice.kind]}
+            </span>
+            <div
+              role={notice.kind === "error" ? "alert" : "status"}
+              className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]"
+            >
+              <div className="type-body font-medium">{notice.title}</div>
+              {notice.description && (
+                <div className="text-muted-foreground type-body">
+                  {notice.description}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
       <Button
         data-notification-close=""

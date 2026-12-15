@@ -213,6 +213,8 @@ var _ Module = (*service)(nil)
 
 // Config 声明构造 Chat Service 所需的稳定外部依赖。
 type Config struct {
+	// ForkPublications 按来源授权读取分支所需的公开答复。
+	ForkPublications ForkPublicationReader
 	// ManagedCommands 读取并结算已提交的资源命令。
 	ManagedCommands controllers.AgentCommandController
 	// PublishAutomaticTaskReceipt 在实际发起的公开会话中保存同一命令快照。
@@ -298,7 +300,7 @@ func newService(config Config) (*service, error) {
 	} else if store.Root() != storage.Root() {
 		return nil, status_error.ChatLogError
 	}
-	logStore := &conversationJournal{Store: store}
+	logStore := &conversationJournal{Store: store, forkPublications: config.ForkPublications}
 	deletions, err := chatstorage.NewDeletionCoordinator(storage)
 	if err != nil {
 		return nil, err

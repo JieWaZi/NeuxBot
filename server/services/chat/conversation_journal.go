@@ -70,6 +70,8 @@ type chatJournalStorage interface {
 type conversationJournal struct {
 	// Store is the authority shared with the native Thread.
 	*conversation.Store
+	// forkPublications 仅用于冻结分支答复及补读旧分支。
+	forkPublications ForkPublicationReader
 }
 
 func factsToChanges(facts []eventlog.AppendInput) []agent.ConversationChange {
@@ -621,6 +623,9 @@ func (j *conversationJournal) nativeHistory(ctx context.Context, id string, befo
 	result := MessageHistoryPage{
 		Resources: builder.Messages(), LatestSequence: stored.Version, NextBeforeSequence: stored.Before,
 		HasMore: stored.Before > 0, ForkLatestExecutionID: builder.LatestForkExecutionID(),
+	}
+	if err := j.fillForkReplies(ctx, window.Records, result.Resources, false); err != nil {
+		return MessageHistoryPage{}, err
 	}
 	for _, question := range timeline.Questions {
 		message, err := messageview.ProjectQuestionMessage(factRecord(id, question.Request), factRecord(id, question.Outcome))

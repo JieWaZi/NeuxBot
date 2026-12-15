@@ -185,6 +185,8 @@ type Message struct {
 
 	// 分叉能力
 	Fork *MessageFork `json:"fork,omitempty"`
+	// InheritedSourceID 保留直接来源的消息身份，用于补读旧分支遗漏的公开答复。
+	InheritedSourceID string `json:"-"`
 	// Inherited 标记从来源会话复制的历史，不计作本会话的新执行。
 	Inherited bool `json:"inherited,omitempty"`
 	// ID 是消息的稳定标识。

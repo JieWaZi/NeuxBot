@@ -644,6 +644,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 	}
 	commands := controllers.NewAgentCommandController(DB)
 	chatModule, err := chat.New(chat.Config{
+		ForkPublications:            MainConversationService,
 		ManagedCommands:             commands,
 		PublishAutomaticTaskReceipt: MainConversationService.PublishAutomaticTaskReceipt,
 		FreezeReview: func(ctx context.Context, item models.Chat) *reviewstate.Admission {

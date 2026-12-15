@@ -131,6 +131,7 @@ func (p *MessageViewBuilder) Apply(record eventlog.Record) (string, error) {
 			return "", status_error.ChatLogCorrupted
 		}
 		message := inherited.Message
+		message.InheritedSourceID = inherited.SourceMessageID
 		if p.publicOnly && privateDelegationContinuation(message.Actor, message.Content) {
 			return "", nil
 		}

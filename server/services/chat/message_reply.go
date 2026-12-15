@@ -68,6 +68,13 @@ func (m *service) readReplyTarget(ctx context.Context, threadID, chatID, message
 	if err != nil {
 		return ReplyTarget{}, err
 	}
+	if message != nil && message.Inherited && message.Content == "" {
+		rows := []messageview.Message{*message}
+		if err := journal.fillForkReplies(ctx, created, rows, false); err != nil {
+			return ReplyTarget{}, err
+		}
+		message = &rows[0]
+	}
 	body := replyMessageBody(message, workTicket)
 	role := constants.MessageRoleUnspecified
 	author := ""

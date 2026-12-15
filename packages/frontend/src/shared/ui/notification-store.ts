@@ -15,6 +15,7 @@ type NotificationOptions = {
 type Notification = Omit<NotificationOptions, "id"> & {
   id: NotificationID;
   kind: NotificationKind;
+  pendingLabel?: string;
   title: ReactNode;
   expiresAt?: number;
   exiting?: boolean;
@@ -94,7 +95,8 @@ export function closeNotification(id: NotificationID) {
 
 function show(
   title: ReactNode,
-  options: NotificationOptions | undefined,
+  options:
+    (NotificationOptions & Pick<Notification, "pendingLabel">) | undefined,
   kind: NotificationKind,
   manual = false,
 ) {
@@ -113,7 +115,14 @@ function show(
       }, notificationDuration),
     );
   }
-  publish([notice, ...notifications.filter((current) => current.id !== id)]);
+  // 进度结束时保留原卡片位置，避免遮住随后到达的错误。
+  if (options?.pendingLabel && options.id !== undefined) {
+    publish(
+      notifications.map((current) => (current.id === id ? notice : current)),
+    );
+  } else {
+    publish([notice, ...notifications.filter((current) => current.id !== id)]);
+  }
   return id;
 }
 
@@ -129,3 +138,16 @@ export const toast = {
     show(title, options, "info", true),
   dismiss,
 };
+
+/** 菜单卸载后提示仍跟随操作。用户提前关闭时，完成回执不再重新打开提示。 */
+export function showPendingNotification(pendingLabel: string) {
+  const id = show(pendingLabel, { pendingLabel }, "info", true);
+  return (doneLabel?: string) => {
+    if (!doneLabel) {
+      dismiss(id);
+      return;
+    }
+    if (notifications.some((notice) => notice.id === id && !notice.exiting))
+      show(doneLabel, { id, pendingLabel }, "success");
+  };
+}

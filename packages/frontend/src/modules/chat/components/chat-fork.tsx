@@ -11,6 +11,7 @@ import {
 import { Shuffle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
+import { showPendingNotification } from "@/shared/ui/notification-store";
 import { toast } from "@/shared/ui/sonner";
 
 import { forkChatMutation } from "@/shared/api/generated/@tanstack/react-query.gen";
@@ -170,17 +171,22 @@ export function useChatFork({
         crypto.randomUUID();
       operation.requests.set(key, clientRequestId);
       saveRequestId(key, clientRequestId);
+      const finishNotice = showPendingNotification(t("forkPending"));
+      let doneLabel: string | undefined;
       try {
         const result = await mutateAsync({
           path: { chatId },
           body: { executionId, clientRequestId },
         });
-        await queryClient.invalidateQueries({ queryKey: ["chats", "list"] });
-        if (result.chatId) {
-          operation.requests.delete(key);
-          clearRequestId(key);
-          navigate(chatHref(result.chatId, wakerId ?? ""));
+        if (!result.chatId) {
+          toast.error(t("forkFailed"));
+          return;
         }
+        void queryClient.invalidateQueries({ queryKey: ["chats", "list"] });
+        operation.requests.delete(key);
+        clearRequestId(key);
+        navigate(chatHref(result.chatId, wakerId ?? ""));
+        doneLabel = t("forkCreated");
       } catch (error) {
         const failure = toApiError(error);
         toast.error(
@@ -188,6 +194,7 @@ export function useChatFork({
         );
       } finally {
         operation.pending.delete(chatId);
+        finishNotice(doneLabel);
       }
     },
     [busy, chatId, mutateAsync, navigate, operation, queryClient, t, wakerId],

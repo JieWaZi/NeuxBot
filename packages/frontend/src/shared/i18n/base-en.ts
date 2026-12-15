@@ -2006,6 +2006,8 @@ export const baseEn = {
       "Each turn contains your message and the agent's final reply. Default 5, maximum 20. History text is size limited.",
     sessionTransitionConfirm: "Confirm and continue",
     sessionTransitionAction: "Continue here",
+    forkPending: "Creating chat branch…",
+    forkCreated: "Chat branch created",
     forkHere: "Branch in new chat",
     forkCurrent: "Branch in new chat",
     forkHistoryBoundary: "Continued from chat",

@@ -278,6 +278,11 @@ func (m *service) prepareFork(ctx context.Context, input ForkInput) (chatstorage
 		}
 	}
 	messages := builder.Messages()
+	if journal, ok := m.logStore.(*conversationJournal); ok {
+		if err := journal.fillForkReplies(ctx, records[:selected.end], messages, true); err != nil {
+			return chatstorage.ForkOperation{}, err
+		}
+	}
 	// 晚到文件结果不属于后续对话轮次，按已包含消息身份补齐其当前不可变引用。
 	references := map[string]*eventlog.FileChangesData{}
 	for _, record := range records {

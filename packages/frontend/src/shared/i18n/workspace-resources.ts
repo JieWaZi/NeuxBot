@@ -1427,6 +1427,8 @@ export const workspaceResources = {
         "每轮包含你的消息和智能体的最终回复；默认 5 轮，最多 20 轮。较长的消息只会携带末尾内容。",
       sessionTransitionConfirm: "确认切换并继续",
       sessionTransitionAction: "在这里继续",
+      forkPending: "正在创建聊天分支…",
+      forkCreated: "已创建聊天分支",
       forkHere: "分支到新聊天",
       forkCurrent: "分支到新聊天",
       forkHistoryBoundary: "从聊天中继续",
