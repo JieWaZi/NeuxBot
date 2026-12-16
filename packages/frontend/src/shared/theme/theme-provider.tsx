@@ -159,7 +159,13 @@ export function ThemeProvider({ children }: PropsWithChildren) {
   );
 
   return (
-    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+    <ThemeContext.Provider value={value}>
+      {/* React 将组件样式插到主样式表之前，先声明 Tailwind 层序，避免 base 重置覆盖控件。 */}
+      <style href="neuxbot-layer-order" precedence="default">
+        {"@layer theme, base, components, utilities;"}
+      </style>
+      {children}
+    </ThemeContext.Provider>
   );
 }
 

@@ -162,6 +162,22 @@ function SceneChromePortalAttachment({
   target: HTMLDivElement;
 }) {
   useLayoutEffect(() => {
+    // 首次挂载或恢复时，React 会把样式提升到尚未接入文档的 Portal 根。
+    // 在挂回顶栏前移到 head，避免后续同优先级的共享样式也插入这里并随顶栏移除。
+    const { head } = container.ownerDocument;
+    for (const style of container.querySelectorAll<HTMLStyleElement>(
+      ":scope > style[data-precedence][data-href]",
+    )) {
+      const href = style.dataset.href;
+      if (
+        href &&
+        head.querySelector(`style[data-href~="${CSS.escape(href)}"]`)
+      ) {
+        style.remove();
+      } else {
+        head.appendChild(style);
+      }
+    }
     // Activity 会暂停旧 Scene 的渲染；顶栏位于其 DOM 外，必须随 Effect 同步退出宿主。
     target.appendChild(container);
     return () => container.remove();
