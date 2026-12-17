@@ -2,6 +2,7 @@ import {
   localizedDateTimeFormat,
   localizedNumberFormat,
 } from "@/shared/i18n/format";
+import { formatRunDuration } from "@/shared/lib/run-duration";
 import { messageCompanionActivity } from "../runtime/companion-activity";
 import { runtimeFailurePresentation } from "../model/runtime-failure-presentation";
 import { chatContinuations, type ChatContinuation } from "./chat-continuation";
@@ -1136,10 +1137,6 @@ function ChatMessageParts({
   );
 }
 
-const durationNumberFormat = localizedNumberFormat({
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-});
 const tokenNumberFormat = localizedNumberFormat();
 const messageTimeFormat = localizedDateTimeFormat({
   hour: "2-digit",
@@ -1179,14 +1176,6 @@ function MessageTimestamp({ timestamp }: { timestamp?: number }) {
       {formatMessageTime(createdAt)}
     </time>
   );
-}
-
-function formatRunDuration(durationMs: number) {
-  if (durationMs < 1000) return `${Math.max(0, Math.round(durationMs))}ms`;
-  const seconds = durationMs / 1000;
-  if (seconds < 60) return `${durationNumberFormat.format(seconds)}s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m ${durationNumberFormat.format(seconds % 60)}s`;
 }
 
 function RunMetricsTooltip({

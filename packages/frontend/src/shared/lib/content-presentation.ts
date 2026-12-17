@@ -1,4 +1,4 @@
-import { isElementVisible } from "./element-visibility";
+import { isElementInViewport, isElementVisible } from "./element-visibility";
 import { useEffect, useState, type RefObject } from "react";
 
 type PresentationObserver = {
@@ -277,19 +277,21 @@ export function observeContentPresentation({
   };
 }
 
-/** 可见资格只决定是否需要获取阅读凭据，本身不构成阅读或业务完成。 */
+/** 默认要求窗口聚焦。仅呈现动效与时间时可按视区判断。 */
 export function useContentVisibility(
   root: RefObject<HTMLElement | null>,
   enabled: boolean,
+  mode: "foreground" | "viewport" = "foreground",
 ) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const element = root.current;
     if (!enabled || !element) return;
+    const check = mode === "viewport" ? isElementInViewport : isElementVisible;
     return observeContentPresentation({
       root: element,
-      onChange: () => setVisible(isElementVisible(element)),
+      onChange: () => setVisible(check(element)),
     });
-  }, [root, enabled]);
+  }, [root, enabled, mode]);
   return enabled && visible;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ComponentType, type ComponentProps, type ReactNode } from "react";
+import { useMemo, useState, type ComponentType, type ComponentProps, type ReactNode } from "react";
 
 /*
  * Thinking State (Clean) – the "working…" panel of an AI chat, in a single self-contained file.
@@ -41,8 +41,7 @@ export type ThinkingStateProps = {
   running: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  startedAt?: number;
-  duration?: string;
+  duration?: ReactNode;
   details?: ReactNode;
   className?: string;
 };
@@ -50,7 +49,7 @@ export type ThinkingStateProps = {
 const CHIP_MS = 160;
 
 export function ThinkingState({
-  steps, label, doneLabel, running, open, onOpenChange, startedAt, duration, details, className,
+  steps, label, doneLabel, running, open, onOpenChange, duration, details, className,
 }: ThinkingStateProps) {
   const done = !running;
   const expandable = !!details || steps.length > 0;
@@ -70,19 +69,12 @@ export function ThinkingState({
           ))}
         </span>
         <span className="ui-thinkc__title" key={done ? "done" : "busy"}>
-          {done ? (
-            <>{label}{duration && <span className="ui-thinkc__time">{duration}</span>}</>
-          ) : (
-            <>
-              <span className="ui-thinkc__shimmer" data-text={label}>
-                {label}
-              </span>
-              <span className="ui-thinkc__time">
-                {/* Only the clock ticks – the steps below don't render again every quarter second */}
-                {startedAt != null && <Elapsed since={startedAt} />}
-              </span>
-            </>
+          {done ? label : (
+            <span className="ui-thinkc__shimmer" data-text={label}>
+              {label}
+            </span>
           )}
+          {duration != null && <span className="ui-thinkc__time">{duration}</span>}
         </span>
         {expandable && <span className="ui-thinkc__chevron" aria-hidden="true">
           <svg viewBox="0 0 16 16">
@@ -222,27 +214,6 @@ function Source({ source, delay }: { source: ThinkingSource; delay: number }) {
 
 /** Twinkle order of the 3×3 pixel mark – a diagonal wave */
 const PIXEL_DELAYS = [0, 120, 240, 120, 240, 360, 240, 360, 480];
-
-/** 9s, 1m 05s, 1h 04m, 3d 4h */
-const format = (secs: number) => {
-  const s = Number.isFinite(secs) ? Math.max(0, Math.floor(secs)) : 0;
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ${String(m % 60).padStart(2, "0")}m`;
-  return `${Math.floor(h / 24)}d ${h % 24}h`;
-};
-
-/** The live clock in the header – ticks on its own */
-function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
-  }, []);
-  return <>{format((now - since) / 1000)}</>;
-}
 
 /** Long source lists stop staggering after this many chips, so the last one doesn't wait for ages */
 const MAX_STAGGER = 12;

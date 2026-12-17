@@ -1,9 +1,13 @@
 /** 判断内容是否实际进入前台窗口及各级滚动/裁剪区域，不以路由或挂载代替呈现。 */
 export function isElementVisible(element: HTMLElement): boolean {
+  return document.hasFocus() && isElementInViewport(element);
+}
+
+/** 窗口失焦时仍可看见的内容可以继续播放动效，但不能据此提交已读。 */
+export function isElementInViewport(element: HTMLElement): boolean {
   if (
     !element.isConnected ||
     document.visibilityState !== "visible" ||
-    !document.hasFocus() ||
     element.closest("[inert], [hidden], [aria-hidden='true']")
   )
     return false;

@@ -1,4 +1,4 @@
-import { useContext, useRef, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import {
   WebReferenceLink,
@@ -14,6 +14,10 @@ import {
 } from "#affectui/thinking-state-clean";
 import { useContentVisibility } from "@/shared/lib/content-presentation";
 import { ContentVisibility } from "@/shared/lib/content-visibility";
+import {
+  formatRunDuration,
+  nextRunDurationDelay,
+} from "@/shared/lib/run-duration";
 
 export function ThinkingLoader({
   label,
@@ -109,6 +113,31 @@ export function ThinkingSteps({
   return <NativeSteps steps={nativeSteps(steps, t, true)} running={running} />;
 }
 
+function ThinkingElapsed({ startedAt }: { startedAt: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const visible = useContentVisibility(
+    ref,
+    useContext(ContentVisibility),
+    "viewport",
+  );
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!visible) return;
+    let timer: number;
+    function update() {
+      const current = Date.now();
+      setNow(current);
+      timer = window.setTimeout(
+        update,
+        nextRunDurationDelay(Math.max(0, current - startedAt)),
+      );
+    }
+    update();
+    return () => window.clearTimeout(timer);
+  }, [startedAt, visible]);
+  return <span ref={ref}>{formatRunDuration(now - startedAt, "running")}</span>;
+}
+
 export function ThinkingState({
   steps,
   phase,
@@ -116,7 +145,7 @@ export function ThinkingState({
   label,
   open,
   onOpenChange,
-  startedAt,
+  startedAt = 0,
   duration,
   details,
 }: {
@@ -131,12 +160,7 @@ export function ThinkingState({
   details?: ReactNode;
 }) {
   const { t } = useTranslation("chat");
-  const ref = useRef<HTMLDivElement>(null);
   const running = phase === "running";
-  const visible = useContentVisibility(
-    ref,
-    useContext(ContentVisibility) && running,
-  );
   if (
     !steps.length &&
     !details &&
@@ -154,7 +178,7 @@ export function ThinkingState({
       <NativeSteps steps={items} running={false} />
     ) : undefined;
   return (
-    <div ref={ref}>
+    <div>
       <NativeThinking
         steps={items}
         running={running}
@@ -166,8 +190,13 @@ export function ThinkingState({
         }
         open={open}
         onOpenChange={onOpenChange}
-        startedAt={visible ? startedAt : undefined}
-        duration={duration}
+        duration={
+          running && startedAt > 0 && Number.isFinite(startedAt) ? (
+            <ThinkingElapsed startedAt={startedAt} />
+          ) : (
+            duration
+          )
+        }
         details={details ?? history}
       />
     </div>
