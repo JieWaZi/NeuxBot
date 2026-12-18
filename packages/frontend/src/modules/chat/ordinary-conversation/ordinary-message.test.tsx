@@ -48,6 +48,7 @@ function thread(
   status: "running" | "completed" | "failed",
   text?: string,
   parts = tools,
+  timing: Pick<BotChatMessage, "runMetrics" | "createdAt"> = {},
 ) {
   return (
     <TooltipProvider>
@@ -61,6 +62,7 @@ function thread(
               role: "assistant",
               executionId: "exec",
               status,
+              ...timing,
               displayParts: [
                 ...parts,
                 ...(text
@@ -74,6 +76,7 @@ function thread(
     </TooltipProvider>
   );
 }
+
 it("普通会话只展示聚合步骤，折叠和独立的轨迹入口互不影响", () => {
   const view = render(thread("running"));
   expect(view.container.querySelector(".ui-ansc")).toBeNull();
@@ -92,15 +95,19 @@ it("普通会话只展示聚合步骤，折叠和独立的轨迹入口互不影�
   expect(screen.queryByText(/do-not-display/)).toBeNull();
   fireEvent.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(screen.queryByText("personal/exec")).toBeNull();
+  const trace = screen.getByText("personal/exec");
+  expect(trace.closest(".ui-thinkc__header")).toContainElement(toggle);
+  expect(toggle).not.toContainElement(trace);
   view.rerender(thread("running", "部分回答"));
-  expect(screen.queryByText("personal/exec")).toBeNull();
+  expect(screen.getByText("personal/exec")).toBe(trace);
   const answer = screen.getByText("部分回答").closest(".ui-ansc");
   expect(answer).toBeVisible();
   expect(answer).not.toHaveAttribute("data-framed");
   expect(answer).toHaveAttribute("data-phase", "writing");
   fireEvent.click(toggle);
   view.rerender(thread("completed", "完整回答"));
+  expect(screen.getByText("personal/exec").closest("footer")).toBeTruthy();
+  expect(toggle.querySelector(".ui-thinkc__chevron")).toBeVisible();
   fireEvent.click(screen.getByText("personal/exec"));
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByText("完整回答").closest(".ui-ansc")).toBe(answer);
@@ -145,9 +152,9 @@ it("流式文字持续更新，改判为过程后完整保留长段落和换行"
       ...tools,
     ]),
   );
-  expect(view.container.querySelector(".ui-thinkc__label")?.textContent).toBe(
-    text,
-  );
+  expect(
+    view.container.querySelector("[data-thinking-preview] p")?.textContent,
+  ).toBe(text);
   expect(view.container.querySelector(".ui-ansc")).toBeNull();
   view.rerender(thread("failed", "未完成的片段", []));
   expect(screen.getByText("未完成的片段")).toBeVisible();
@@ -177,7 +184,7 @@ it("纯正文首段直接流式展示，追加文字才渐显，定稿保留原�
   }
 });
 
-it("工具和尾部文字交替到达时保持同一展开过程，定稿后才自动收起", () => {
+it("思考流式跟随末尾，开始回答后展示开头，定稿保留思考预览", () => {
   const progress = {
     id: "progress",
     type: "text" as const,
@@ -195,6 +202,8 @@ it("工具和尾部文字交替到达时保持同一展开过程，定稿后才�
   const toggle = screen.getByRole("button", { expanded: true });
   const parts = [progress, ...tools];
   view.rerender(thread("running", "再核对", parts));
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(header).not.toHaveAttribute("data-done");
   expect(screen.getByText("再核对").closest(".ui-ansc")).toHaveAttribute(
@@ -214,12 +223,20 @@ it("工具和尾部文字交替到达时保持同一展开过程，定稿后才�
   expect(view.container.querySelector(".ui-thinkc")).toBe(header);
   expect(title?.textContent).toBe(label);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText(reasoning.text).parentElement).toHaveAttribute(
+    "data-thinking-preview",
+    "tail",
+  );
   view.rerender(thread("running", "最终结果", updated));
+  expect(screen.getByText(reasoning.text).parentElement).toHaveAttribute(
+    "data-thinking-preview",
+    "head",
+  );
   const markdown = screen.getByText("最终结果").closest("[data-chat-markdown]");
   expect(markdown).toBeVisible();
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   view.rerender(thread("completed", "最终结果", updated));
-  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByText("最终结果").closest("[data-chat-markdown]")).toBe(
     markdown,
   );
@@ -272,11 +289,14 @@ it("工具运行时的文字留在过程，工具结束后新正文立即流式�
   }
 });
 
-it("流式文字不提前结束思考，历史加载不播放执行动画", () => {
+it("开始回答时默认收起过程并保留运行轨迹入口，历史加载不播放执行动画", () => {
   const view = render(thread("running"));
   const toggle = screen.getByRole("button", { expanded: true });
+  const trace = screen.getByText("personal/exec");
   view.rerender(thread("running", "开始回答"));
-  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByText("personal/exec")).toBe(trace);
+  expect(trace).toBeVisible();
   expect(
     view.container.querySelector(".ui-thinkc__title .ui-thinkc__shimmer"),
   ).toBeTruthy();

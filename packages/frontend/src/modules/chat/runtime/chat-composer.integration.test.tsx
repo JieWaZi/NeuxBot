@@ -56,6 +56,8 @@ import { TeamWorkStatus } from "../components/team-work-status";
 import { conversationKeyOf } from "../model/conversation-identity";
 import { pathFile } from "./chat-attachment-adapter";
 
+const queueShortcut = "{Control>}{Enter}{/Control}";
+
 function render(ui: Parameters<typeof renderUI>[0]) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -772,9 +774,22 @@ function KeyedHistoryHarness(props: ComponentProps<typeof HistoryHarness>) {
   return <HistoryHarness key={props.chatId} {...props} />;
 }
 
+async function deleteQueuedMessage(
+  user: ReturnType<typeof userEvent.setup>,
+  trigger: HTMLElement,
+) {
+  await user.click(trigger);
+  await user.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "删除这条待发消息？",
+  });
+  await user.click(within(dialog).getByRole("button", { name: "删除" }));
+}
+
 function ChatThreadLayoutHarness({
   active,
   activeExecutionId,
+  allowSteering = true,
   activityStatus,
   isWorkRunning = false,
   isSendDisabled = false,
@@ -792,13 +807,14 @@ function ChatThreadLayoutHarness({
   onResolveApproval,
   onLoadEarlier,
   readingChatId,
-  queueSteeringOverride,
+  localQueueOverride,
   composerResources,
   send = vi.fn(),
   sendFailure = { kind: "none" },
 }: {
   active?: boolean;
   activeExecutionId?: string;
+  allowSteering?: boolean;
   activityStatus?: ComponentProps<typeof ChatThread>["activityStatus"];
   cancel?: () => Promise<void>;
   isWorkRunning?: boolean;
@@ -822,9 +838,10 @@ function ChatThreadLayoutHarness({
   onResolveApproval?: ComponentProps<typeof ChatThread>["onResolveApproval"];
   onLoadEarlier?: ComponentProps<typeof ChatThread>["onLoadEarlier"];
   readingChatId?: string;
-  queueSteeringOverride?: ComponentProps<typeof ChatThread>["queuedSteering"];
+  localQueueOverride?: ComponentProps<typeof ChatThread>["localQueue"];
   composerResources?: Pick<
     ComponentProps<typeof ChatThread>,
+    | "queuedMessages"
     | "composerSkills"
     | "composerConnectors"
     | "composerMembers"
@@ -848,8 +865,7 @@ function ChatThreadLayoutHarness({
     isRunning,
     runtime,
     messages: timeline,
-    deferredSteeringIds,
-    queuedSteering,
+    localQueue,
   } = useChatRuntime({
     conversationKey: conversationKeyOf("scope:chat-layout", "chat-layout"),
     queueKey: "chat-layout",
@@ -861,7 +877,7 @@ function ChatThreadLayoutHarness({
     isHistoryReady: true,
     isLoading: false,
     isSendDisabled,
-    supportsNativeSteering: true,
+    allowSteering,
     attachmentOnlyText: "请查看附件。",
     incompleteErrorText: "执行未完成",
     selection: {
@@ -870,7 +886,10 @@ function ChatThreadLayoutHarness({
       reasoning: "high",
       permissionLevel: "auto",
     },
-    prepareSubmission: (...args) => ({ accept: () => send(...args) }),
+    prepareSubmission: (...args) => ({
+      submissionId: args[3]?.steerExecutionId ? "layout-steer" : undefined,
+      accept: () => send(...args),
+    }),
     cancel,
     onMessageAccepted: clearComposer,
     onStarted: vi.fn(),
@@ -881,8 +900,7 @@ function ChatThreadLayoutHarness({
     <ChatThread
       active={active}
       runtime={runtime}
-      deferredSteeringIds={deferredSteeringIds}
-      queuedSteering={queueSteeringOverride ?? queuedSteering}
+      localQueue={localQueueOverride ?? localQueue}
       {...composerResources}
       messages={timeline}
       wakerName="测试伙伴"
@@ -896,13 +914,8 @@ function ChatThreadLayoutHarness({
           </div>
         ))
       }
-      renderComposerSettings={(simplified) => (
-        <>
-          {simplified ? (
-            <span data-testid="composer-permission-control" />
-          ) : null}
-          <span data-testid="composer-runtime-control" />
-        </>
+      renderComposerSettings={() => (
+        <span data-testid="composer-runtime-control" />
       )}
       composerClearRevision={clearRevision}
       composerDraft={composerDraft}
@@ -1184,8 +1197,12 @@ describe("chat composer", () => {
     const frame = container.querySelector("[data-chat-composer-frame]");
     expect(alert).toHaveTextContent("Free usage limit reached.");
     expect(alert).not.toHaveTextContent("Internal error:");
-    expect(alert.closest("[data-chat-composer-context-bar]")).not.toBeNull();
-    expect(frame).toHaveClass("bg-status-danger-surface");
+    const tray = alert.closest("[data-chat-composer-tray]");
+    expect(tray).toHaveClass("mx-3");
+    expect(frame).not.toHaveClass("mx-3");
+    expect(alert.closest("[data-chat-composer-context-bar]")).toHaveClass(
+      "bg-status-danger-surface",
+    );
     expect(alert).not.toHaveClass("border", "rounded-md", "mt-3");
     expect(
       screen.queryByTestId("composer-workspace-control"),
@@ -1199,8 +1216,10 @@ describe("chat composer", () => {
     expect(
       screen.getByTestId("composer-permission-control"),
     ).toBeInTheDocument();
-    expect(frame).toHaveClass("bg-composer-context");
-    expect(frame).not.toHaveClass("bg-status-danger-surface");
+    expect(tray).toHaveClass("bg-composer-context", "mx-3");
+    expect(
+      tray?.querySelector("[data-chat-composer-context-bar]"),
+    ).not.toHaveClass("bg-status-danger-surface");
     expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(editor);
     expect(editor).toHaveTextContent("保留这段草稿");
   });
@@ -2044,6 +2063,8 @@ describe("chat composer", () => {
     const submit = screen.getByRole("button", { name: "发送消息" });
     await waitFor(() => expect(submit).toBeEnabled());
     expect(submit).toHaveAttribute("data-run-action", "send");
+    const sendIcon = submit.querySelector("svg");
+    expect(sendIcon).toBeInTheDocument();
     await user.click(submit);
     await waitFor(() => expect(send).toHaveBeenCalledOnce());
     rerender(view("run-2"));
@@ -2051,9 +2072,10 @@ describe("chat composer", () => {
       await screen.findByRole("button", { name: "停止执行" }),
     ).toHaveAttribute("data-run-action", "stop");
     await user.type(input, "下一个");
-    expect(
-      screen.getByRole("button", { name: "加入发送队列" }),
-    ).toHaveAttribute("data-run-action", "queue");
+    const steer = screen.getByRole("button", { name: "引导当前任务" });
+    expect(steer).toHaveAttribute("data-run-action", "steer");
+    expect(steer.querySelector("svg")?.isEqualNode(sendIcon)).toBe(true);
+    expect(steer.title).toContain("Ctrl + Enter");
   });
 
   it("空输入时发送按钮保持禁用", () => {
@@ -2105,18 +2127,14 @@ describe("chat composer", () => {
       container.querySelector('[data-chat-primary-action="stop"]'),
     ).not.toBeInTheDocument();
 
-    const queueButton = container.querySelector<HTMLButtonElement>(
-      '[data-chat-primary-action="send"]',
-    );
-    if (!queueButton) throw new Error("入队按钮未渲染");
-    await user.click(queueButton);
+    await user.keyboard(queueShortcut);
     await waitFor(() =>
       expect(
         container.querySelector("[data-chat-queued-message]"),
       ).toHaveTextContent("排入下一项任务"),
     );
     await user.type(input, "另一条待发送消息");
-    await user.click(screen.getByRole("button", { name: "加入发送队列" }));
+    await user.keyboard(queueShortcut);
     await waitFor(() =>
       expect(
         container.querySelectorAll("[data-chat-queued-message]"),
@@ -2138,29 +2156,37 @@ describe("chat composer", () => {
       "[data-chat-composer-surface]",
     );
     expect(stack).toContainElement(screen.getByText("团队仍在执行"));
-    expect(stack).toContainElement(queueList as HTMLElement);
+    expect(stack?.previousElementSibling).toContainElement(
+      queueList as HTMLElement,
+    );
     expect(stack).toContainElement(composerSurface as HTMLElement);
     expect(composerSurface).not.toContainElement(queueList as HTMLElement);
     expect(queueList).toHaveClass("max-h-60", "overflow-y-auto");
     const layers = container.querySelector("[data-chat-composer-layer-stack]");
     const frame = container.querySelector("[data-chat-composer-frame]");
-    const workspaceRow = frame?.querySelector<HTMLElement>(
+    const contextTray = frame?.querySelector("[data-chat-composer-tray]");
+    const workspaceRow = contextTray?.querySelector<HTMLElement>(
       ":scope > [data-chat-composer-context-bar]",
     );
     if (!workspaceRow) throw new Error("工作范围顶栏未渲染");
     expect(stack).toBe(frame);
-    expect(frame).toHaveClass("bg-composer-context", "rounded-2xl");
-    expect(frame).toContainElement(queueList as HTMLElement);
+    expect(contextTray).toHaveClass(
+      "bg-composer-context",
+      "mx-3",
+      "rounded-t-xl",
+    );
+    expect(frame).not.toHaveClass("mx-3");
+    expect(frame).not.toContainElement(queueList as HTMLElement);
+    expect(layers).toHaveClass("bg-composer-context", "mx-3");
     expect(layers).not.toHaveClass("bg-surface-raised", "mx-2", "border");
     expect(layers).toContainElement(queueList as HTMLElement);
     expect(layers).not.toContainElement(
       container.querySelector("[data-chat-work-status]"),
     );
-    for (const row of queuedMessages) {
-      expect(row.className).toBe(workspaceRow.className);
-    }
     expect(
-      screen.getByRole("status").closest("[data-chat-composer-context-bar]"),
+      screen
+        .getByText("团队仍在执行")
+        .closest("[data-chat-composer-context-bar]"),
     ).toBe(workspaceRow);
     expect(screen.queryByTestId("composer-workspace-control")).toBeNull();
     expect(screen.queryByTestId("composer-permission-control")).toBeNull();
@@ -2169,15 +2195,11 @@ describe("chat composer", () => {
       Array.from(
         stack?.querySelectorAll("[data-chat-composer-context-bar]") ?? [],
       ),
-    ).toEqual([
-      ...queuedMessages,
-      container.querySelector(
-        "[data-chat-composer-frame] > [data-chat-composer-context-bar]",
-      ),
-    ]);
+    ).toEqual([workspaceRow]);
 
-    await user.click(
-      within(secondQueuedMessage).getByRole("button", { name: "移出队列" }),
+    await deleteQueuedMessage(
+      user,
+      within(secondQueuedMessage).getByRole("button", { name: "待发消息操作" }),
     );
     expect(queueList).not.toHaveTextContent("另一条待发送消息");
     expect(input).toHaveTextContent("正在编辑的草稿");
@@ -2193,7 +2215,6 @@ describe("chat composer", () => {
       "chat-layout",
       [],
       expect.objectContaining({
-        nativeSteer: true,
         steerExecutionId: "execution-1",
       }),
     );
@@ -2201,7 +2222,7 @@ describe("chat composer", () => {
       within(firstQueuedMessage).getByRole("button", { name: "正在引导" }),
     ).toBeDisabled();
     expect(
-      within(firstQueuedMessage).getByRole("button", { name: "移出队列" }),
+      within(firstQueuedMessage).getByRole("button", { name: "待发消息操作" }),
     ).toBeDisabled();
     await act(async () =>
       acceptSteering({
@@ -2215,12 +2236,13 @@ describe("chat composer", () => {
     expect(input).toHaveTextContent("正在编辑的草稿");
   });
 
-  it("引导不可用时在原队列项显示下一轮发送", async () => {
+  it("引导接纳后立即移出队列，执行标识变更也不显示下一轮发送", async () => {
     const user = userEvent.setup();
     const cancel = vi.fn(async () => undefined);
-    const send = vi
-      .fn<SendMessage>()
-      .mockRejectedValue(new ApiError("引导不可用", "42200007303", 422));
+    const send = vi.fn<SendMessage>().mockResolvedValue({
+      chat: { id: "chat-layout" },
+      execution: { id: "execution-2", submissionId: "layout-steer" },
+    });
     const { container } = render(
       <ChatQueueProvider>
         <ChatThreadLayoutHarness
@@ -2231,19 +2253,15 @@ describe("chat composer", () => {
       </ChatQueueProvider>,
     );
     await user.type(screen.getByRole("textbox"), "待引导的输入");
-    await user.click(screen.getByRole("button", { name: "加入发送队列" }));
+    await user.keyboard(queueShortcut);
     const row = container.querySelector<HTMLElement>(
       "[data-chat-queued-message]",
     );
     if (!row) throw new Error("待发送消息未渲染");
     expect(within(row).queryByText("下一轮发送")).toBeNull();
     await user.click(within(row).getByRole("button", { name: "引导" }));
-    expect(await within(row).findByRole("status")).toHaveTextContent(
-      "下一轮发送",
-    );
-    expect(within(row).queryByRole("button", { name: "引导" })).toBeNull();
-    expect(within(row).getByRole("button", { name: "移出队列" })).toBeEnabled();
-    expect(row).toHaveTextContent("待引导的输入");
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    expect(send).toHaveBeenCalledOnce();
     expect(cancel).not.toHaveBeenCalled();
   });
 
@@ -2256,16 +2274,25 @@ describe("chat composer", () => {
       </ChatQueueProvider>,
     );
     await user.type(screen.getByRole("textbox"), input);
-    await user.click(screen.getByRole("button", { name: "加入发送队列" }));
+    await user.keyboard(queueShortcut);
     expect(
       container.querySelector("[data-chat-queued-message]"),
     ).not.toBeNull();
 
+    expect(screen.queryByTestId("composer-workspace-control")).toBeNull();
     rerender(
       <ChatQueueProvider>
         <ChatThreadLayoutHarness
           activeExecutionId="execution-1"
-          queueSteeringOverride={new Map()}
+          localQueueOverride={{
+            items: [],
+            canSteerDraft: true,
+            steer: vi.fn(),
+            remove: vi.fn(),
+            editorRef: { current: null },
+            edit: vi.fn(),
+            move: vi.fn(),
+          }}
           messages={[
             {
               id: "steered-input",
@@ -2279,6 +2306,9 @@ describe("chat composer", () => {
     );
     expect(screen.getAllByText(input)).toHaveLength(1);
     expect(container.querySelector("[data-chat-queue-list]")).toBeNull();
+    expect(
+      screen.getByTestId("composer-workspace-control"),
+    ).toBeInTheDocument();
   });
 
   it("超过三条待发送消息自动收拢，展开与内滚动不影响草稿，减少后重新收拢", async () => {
@@ -2291,7 +2321,7 @@ describe("chat composer", () => {
     const input = screen.getByRole("textbox");
     const enqueue = async (text: string) => {
       await user.type(input, text);
-      await user.click(screen.getByRole("button", { name: "加入发送队列" }));
+      await user.keyboard(queueShortcut);
       await waitFor(() => expect(input.textContent).toBe(""));
     };
     for (let index = 1; index <= 4; index++) await enqueue(`待发送${index}`);
@@ -2325,10 +2355,10 @@ describe("chat composer", () => {
     await user.click(screen.getByRole("button", { name: "展开待发送消息" }));
 
     const removeButton = within(viewport).getAllByRole("button", {
-      name: "移出队列",
+      name: "待发消息操作",
     })[0];
     if (!removeButton) throw new Error("队列移除操作未渲染");
-    await user.click(removeButton);
+    await deleteQueuedMessage(user, removeButton);
     expect(
       screen.queryByRole("button", { name: "收起待发送消息" }),
     ).not.toBeInTheDocument();
@@ -2622,7 +2652,7 @@ describe("chat composer", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("首条消息接纳后才隐藏目录栏并切换权限位置，保留编辑器", async () => {
+  it("首条消息接纳后保持目录栏、权限位置和编辑器", async () => {
     const user = userEvent.setup();
     let acceptFirstMessage = () => {};
     const acceptance = new Promise<void>((resolve) => {
@@ -2656,18 +2686,14 @@ describe("chat composer", () => {
 
     await act(async () => acceptFirstMessage());
 
-    await waitFor(() =>
-      expect(screen.queryByTestId("composer-workspace-control")).toBeNull(),
+    expect(strip).toContainElement(
+      screen.getByTestId("composer-workspace-control"),
     );
-    expect(
-      container.querySelector("[data-chat-composer-context-strip]"),
-    ).toBeNull();
+    expect(strip).toContainElement(permission);
     expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(input);
     expect(screen.getByRole("button", { name: "添加附件" })).toBe(attachment);
-    expect(inputBody).toHaveAttribute("data-composer-compact");
-    expect(
-      screen.getByTestId("composer-permission-control").nextElementSibling,
-    ).toBe(model);
+    expect(inputBody).not.toHaveAttribute("data-composer-compact");
+    expect(screen.getByTestId("composer-runtime-control")).toBe(model);
   });
 
   it("旧待办链接直接恢复正常输入和发送，不显示失效提示", async () => {
@@ -3023,7 +3049,10 @@ describe("chat composer", () => {
       </ChatQueueProvider>,
     );
     expect(screen.getByText("先处理的审批")).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent("看板选择的审批");
+    expect(screen.getByText(/看板选择的审批/)).toHaveAttribute(
+      "role",
+      "status",
+    );
     await user.click(screen.getByRole("button", { name: /允许本次/ }));
     expect(resolve).toHaveBeenCalledExactlyOnceWith("first", "allow");
   });
@@ -3752,7 +3781,7 @@ describe("chat composer", () => {
     expect(screen.getByText("工作范围")).toBeVisible();
     const input = screen.getByRole("textbox", { name: "输入消息" });
     await user.type(input, "a");
-    expect(screen.getByRole("button", { name: "加入发送队列" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "引导当前任务" })).toBeEnabled();
     renderContext.mockClear();
     await user.type(input, "bcdef你好");
     fireEvent.compositionStart(input);
@@ -3779,7 +3808,7 @@ describe("chat composer", () => {
     });
     await screen.findByText("继续处理原消息", {}, { timeout: 5000 });
     expect(input).toHaveValue("abcdef你好");
-    expect(screen.getByRole("button", { name: "加入发送队列" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "引导当前任务" })).toBeEnabled();
   });
 
   it("does not send when Enter confirms an IME composition", () => {

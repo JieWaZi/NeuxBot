@@ -108,7 +108,7 @@ function show(message: PublicMessage, deferLayout = false) {
   };
 }
 
-it("历史来源按钮和正文即刻可用，首次进入视区只补装头像图形", async () => {
+it("历史来源菜单和正文即刻可用，首次进入视区只补装头像图形", async () => {
   const intersections = new Map<Element, () => void>();
   vi.stubGlobal(
     "IntersectionObserver",
@@ -134,27 +134,32 @@ it("历史来源按钮和正文即刻可用，首次进入视区只补装头像�
     { ...row, role: "assistant", content: "过去的工作结果", sequence: 12 },
     true,
   );
-  const button = screen.getByRole("button", { name: "打开工作会话" });
+  const button = screen.getByRole("button", { name: "更多操作" });
+  const slot = document.querySelector(".size-avatar-sm");
+  if (!slot) throw Error("缺少头像占位");
   const message = screen
     .getByText("过去的工作结果")
     .closest("[data-message-id]");
   expect(message).toHaveAttribute("data-message-id", row.id);
-  expect(button.querySelector("svg[data-companion-avatar]")).toBeNull();
-  expect(button.firstElementChild).toHaveClass("size-avatar-sm");
+  expect(slot.querySelector("svg[data-companion-avatar]")).toBeNull();
+  expect(slot.closest("button")).toBeNull();
 
-  const showAvatar = intersections.get(button);
+  const showAvatar = intersections.get(slot);
   if (!showAvatar) throw new Error("缺少历史头像的视区观察");
   act(showAvatar);
   await waitFor(() =>
     expect(
-      button.querySelector("svg[data-companion-avatar]"),
+      slot.querySelector("svg[data-companion-avatar]"),
     ).toBeInTheDocument(),
   );
-  expect(screen.getByRole("button", { name: "打开工作会话" })).toBe(button);
+  expect(screen.getByRole("button", { name: "更多操作" })).toBe(button);
   expect(screen.getByText("过去的工作结果").closest("[data-message-id]")).toBe(
     message,
   );
+  await userEvent.click(slot);
+  expect(openSource).not.toHaveBeenCalled();
   await userEvent.click(button);
+  await userEvent.click(screen.getByRole("menuitem", { name: "打开会话" }));
   expect(openSource).toHaveBeenCalledExactlyOnceWith(
     "work-a",
     row.id,
@@ -178,13 +183,14 @@ it("伙伴资料返回前保持头像留白，资料返回后才装配真实头�
       }),
   );
   show({ ...row, role: "assistant", content: "工作结果", sequence: 12 });
-  const button = screen.getByRole("button", { name: "打开工作会话" });
-  expect(button.querySelector("[data-companion-avatar]")).toBeNull();
-  expect(button.firstElementChild).toHaveClass("size-avatar-sm");
+  const messageRow = screen.getByText("工作结果").closest("[data-message-id]");
+  if (!messageRow) throw Error("缺少消息行");
+  expect(messageRow.querySelector("[data-companion-avatar]")).toBeNull();
+  expect(messageRow.firstElementChild).toHaveClass("size-avatar-sm");
 
   await act(async () => finish());
   await waitFor(() =>
-    expect(button.querySelector("[data-companion-avatar]")).toHaveAttribute(
+    expect(messageRow.querySelector("[data-companion-avatar]")).toHaveAttribute(
       "data-shape",
       "triangle",
     ),
@@ -253,7 +259,7 @@ it.each([undefined, { definitionId: "definition", runId: "scheduled-run" }])(
     });
     expect(screen.getByText("发现一项需要关注的变更。")).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: "打开工作会话" }),
+      screen.queryByRole("button", { name: "打开会话" }),
     ).not.toBeInTheDocument();
     if (workflowRun) {
       expect(screen.getByRole("link", { name: "查看运行" })).toHaveAttribute(
@@ -272,7 +278,8 @@ it("没有来源会话的直接答复仍可打开原问答记录", async () => {
     replyToMessageId: "original-question",
     content: "这里是直接答复。",
   });
-  await userEvent.click(screen.getByRole("button", { name: "打开默认会话" }));
+  await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "打开会话" }));
   expect(openRecord).toHaveBeenCalledOnce();
 });
 
@@ -298,7 +305,15 @@ it.each(["user", "assistant"])(
     await user.keyboard("{Enter}");
     expect(await navigator.clipboard.readText()).toBe(message.content);
     expect(copy).toHaveFocus();
-    expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
+    if (role === "assistant") {
+      await user.tab();
+      expect(screen.getByRole("button", { name: "更多操作" })).toHaveFocus();
+    } else {
+      expect(
+        screen.getByText("收到").closest("[data-chat-message-bubble]"),
+      ).toHaveClass("rounded-se-xs");
+      expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
+    }
   },
 );
 

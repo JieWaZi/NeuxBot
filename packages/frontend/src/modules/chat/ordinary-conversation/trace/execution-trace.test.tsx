@@ -2,6 +2,7 @@ import type * as ChatEvents from "@/shared/api/events";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -11,6 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
+import type { ConversationSubject } from "../../api/main-conversation";
 import type { BotChatMessage } from "../../runtime/chat-projection";
 import { ChatMessageList } from "../../components/chat-thread";
 import { ChatMessageProjection } from "../../components/chat-message-nodes";
@@ -59,18 +61,24 @@ beforeEach(async () => {
   teamListen.mockReturnValue(teamStop);
 });
 afterEach(() => {
+  cleanup();
   api.resetHandlers();
   vi.clearAllMocks();
 });
 afterAll(() => api.close());
 
-function mount(teamId?: string) {
+function mount(teamId?: string, defaultSubject?: ConversationSubject) {
   const client = new QueryClient();
   const view = (id: string) => (
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <ExecutionTraceProvider scopeId={id} teamId={teamId}>
-          <ExecutionTraceButton chatId="chat" executionId="first" />
+          <ExecutionTraceButton
+            chatId="chat"
+            executionId="first"
+            conversationId={defaultSubject ? "b".repeat(32) : undefined}
+            defaultSubject={defaultSubject}
+          />
           <ExecutionTraceButton
             chatId="work"
             executionId="second"
@@ -517,9 +525,9 @@ function footerTrace() {
   return trigger;
 }
 
-it("仅结束后在消息底部显示轨迹入口，继承、乐观和缺少执行标识的消息无入口", () => {
+function ordinaryPage() {
   const client = new QueryClient();
-  const page = (message: BotChatMessage) => (
+  return (message: BotChatMessage) => (
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <OrdinaryConversation enabled chatId="chat">
@@ -544,15 +552,37 @@ it("仅结束后在消息底部显示轨迹入口，继承、乐观和缺少执�
       </TooltipProvider>
     </QueryClientProvider>
   );
+}
+
+const runningMessage = {
+  status: "running",
+  createdAt: Date.now() - 5_520_000,
+  displayParts: [
+    {
+      type: "tool",
+      id: "read",
+      toolAction: "read_file",
+      toolStatus: "running",
+    },
+  ],
+} satisfies BotChatMessage;
+
+it("等待首个过程前不展示轨迹，继承、乐观和缺少执行标识的消息无入口", () => {
+  const page = ordinaryPage();
   const view = render(page({ status: "pending" }));
   expect(screen.queryByRole("button", { name: "查看执行轨迹" })).toBeNull();
   view.rerender(
     page({
       status: "running",
+      readable: true,
+      createdAt: runningMessage.createdAt,
       displayParts: [{ type: "text", text: "部分回答" }],
     }),
   );
   expect(screen.queryByRole("button", { name: "查看执行轨迹" })).toBeNull();
+  expect(
+    view.container.querySelector('[data-role="assistant"] time'),
+  ).toBeNull();
   for (const status of ["completed", "failed", "canceled"] as const) {
     view.rerender(page({ status }));
     expect(footerTrace().closest("[data-role]")).toHaveAttribute(
@@ -577,6 +607,8 @@ it("仅结束后在消息底部显示轨迹入口，继承、乐观和缺少执�
     { optimistic: true },
     { executionId: undefined },
   ]) {
+    view.rerender(page({ ...runningMessage, ...fields }));
+    expect(screen.queryByRole("button", { name: "查看执行轨迹" })).toBeNull();
     view.rerender(page({ status: "completed", ...fields }));
     expect(screen.queryByRole("button", { name: "查看执行轨迹" })).toBeNull();
   }
@@ -697,7 +729,9 @@ it("团队回答默认不读取明细，展开只列出摘要，轨迹弹窗独�
   );
   expect(read).not.toHaveBeenCalled();
   fireEvent.click(toggle);
-  expect(await screen.findByText("读取文件 × 2")).toBeVisible();
+  expect(await screen.findByText("读取了文件")).toBeVisible();
+  expect(screen.getByText("读取文件失败")).toBeVisible();
+  expect(screen.queryByText(/× \d/)).toBeNull();
   expect(read).toHaveBeenCalledWith("team");
   expect(screen.queryByText("未找到文件")).toBeNull();
   fireEvent.click(toggle);

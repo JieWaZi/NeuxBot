@@ -9,6 +9,7 @@ import {
   type ChatMessageSegment,
   type ChatPartNode,
 } from "../components/chat-message-nodes";
+import { ThinkingPreview } from "../components/thinking-preview";
 import { MessageApproval } from "./controls/approval-history";
 import { AssistantMarkdown } from "../components/chat-message-content";
 import type { BotChatMessage } from "../runtime/chat-projection";
@@ -19,6 +20,7 @@ function summarize(
   nodes: readonly ChatPartNode[],
   t: TFunction<"chat">,
   terminal: boolean,
+  liveKey?: string,
 ) {
   const summary = createToolSummary(t);
   for (const { part, key } of nodes) {
@@ -37,7 +39,17 @@ function summarize(
         summary: part.toolSafeSummary,
       });
     } else if (part.text?.trim()) {
-      summary.addStep({ id: key, label: part.text });
+      summary.addStep({
+        id: key,
+        label: part.text,
+        content: (
+          <ThinkingPreview
+            key={key}
+            text={part.text}
+            streaming={key === liveKey}
+          />
+        ),
+      });
     }
   }
   return summary.finish();
@@ -58,6 +70,7 @@ export function TraceAction({
       chatId={source}
       executionId={executionId}
       conversationId={scope.conversationId}
+      defaultSubject={scope.defaultSubject}
     />
   );
 }
@@ -93,6 +106,7 @@ export function OrdinaryMessage({
   leadingText,
   interaction,
   expansion,
+  headerAction,
   duration,
 }: {
   message: BotChatMessage;
@@ -100,6 +114,7 @@ export function OrdinaryMessage({
   leadingText?: string;
   interaction?: "waiting" | "stopping";
   expansion?: Map<string, boolean>;
+  headerAction?: ReactNode;
   duration?: string;
 }) {
   const { t } = useTranslation("chat");
@@ -139,9 +154,12 @@ export function OrdinaryMessage({
         </div>,
       );
   }
-  const { steps, currentLabel } = summarize(process, t, terminal);
   const waiting = !terminal && !!interaction;
   const streamingAnswer = !terminal && !waiting && answer.length > 0;
+  // 只有仍在追加的末段跟随尾部。工具或答案开始后，前一段立刻回到开头。
+  const liveKey =
+    !terminal && !waiting && !answer.length ? process.at(-1)?.key : undefined;
+  const { steps, currentLabel } = summarize(process, t, terminal, liveKey);
   const phase =
     message.status === "completed"
       ? "done"
@@ -152,7 +170,15 @@ export function OrdinaryMessage({
           : waiting
             ? "waiting"
             : "running";
-  const open = preference ?? (phase === "running" || phase === "waiting");
+  const open =
+    preference ??
+    ((phase === "running" && !streamingAnswer) ||
+      phase === "waiting" ||
+      (phase !== "done" &&
+        !streamingAnswer &&
+        process.some(
+          ({ part }) => part.type === "reasoning" && part.text?.trim(),
+        )));
   const label =
     phase === "done"
       ? t("ordinary.done")
@@ -173,6 +199,7 @@ export function OrdinaryMessage({
           phase={phase}
           streamingAnswer={streamingAnswer}
           label={label}
+          headerAction={headerAction}
           open={open}
           onOpenChange={(next) => {
             expansion?.set(key, next);

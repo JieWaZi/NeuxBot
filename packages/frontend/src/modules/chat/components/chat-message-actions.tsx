@@ -171,7 +171,7 @@ function ChatMessageMenuItems({
       {onOpenWorkRecord && (
         <DropdownMenuItem onSelect={() => handOff(onOpenWorkRecord)}>
           <History aria-hidden="true" />
-          {t("openWorkRecord")}
+          {t("openConversation")}
         </DropdownMenuItem>
       )}
       {forkItem}

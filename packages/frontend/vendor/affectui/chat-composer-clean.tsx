@@ -19,6 +19,8 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import * as ApprovalPopover from "@radix-ui/react-popover";
+import { menuFillFade, menuFillGlide } from "./menu-fill-motion";
 
 const Body = createContext<HTMLElement | null>(null);
 
@@ -225,72 +227,142 @@ export function ComposerApproval({
   mode,
   choices,
   label,
+  triggerLabel = label,
   note,
   disabled,
+  iconOnly,
+  comfortable,
+  triggerClassName,
+  align = "start",
+  overlay,
   onApprovalChange,
 }: {
-  mode: ApprovalChoice;
+  mode: { id?: ApprovalMode; label: string };
   choices: ApprovalChoice[];
   label: string;
+  triggerLabel?: string;
   note?: string;
   disabled?: boolean;
+  iconOnly?: boolean;
+  comfortable?: boolean;
+  triggerClassName?: string;
+  align?: "start" | "end";
+  overlay?: ReactNode;
   onApprovalChange: (id: ApprovalMode) => void;
 }) {
-  const { button, popup } = useMenu(disabled || !choices.length);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const [open, setOpen] = useState(false);
   const [approvalMorph, setApprovalMorph] = useState(false);
+  const unavailable = disabled || !choices.length;
+  if (open && unavailable) setOpen(false);
+  const expanded = open && !unavailable;
+  const close = (refocus: boolean) => {
+    if (refocus) anchor.current?.focus({ preventScroll: true });
+    setOpen(false);
+  };
   const approvalIcons = { ask: HandIcon, auto: AutoIcon, full: ShieldIcon };
-  const Icon = approvalIcons[mode.id];
+  const Icon = approvalIcons[mode.id ?? "ask"];
   return (
     <>
-      <button
-        type="button"
-        {...button}
-        className="ui-ccc__approval"
-        data-testid="composer-permission-control"
-        aria-label={label}
-        aria-description={note}
-        title={note || label}
-        data-tone={mode.id === "full" ? "alert" : undefined}
-        aria-haspopup="listbox"
-      >
-        <span
-          className="ui-ccc__approval-face"
-          key={mode.id}
-          data-morph={approvalMorph || undefined}
-        >
-          <span className="ui-ccc__approval-icon" aria-hidden="true">
-            <Icon />
-          </span>
-          <span className="ui-ccc__approval-text" aria-live="polite">
-            {mode.label}
-          </span>
-        </span>
-      </button>
-      {popup({
-        label,
-        head: <span>{note || label}</span>,
-        width: 468,
-        align: "start",
-        sections: [
-          {
-            rows: choices.map((m) => {
-              const Face = approvalIcons[m.id];
-              return {
-                ...m,
-                icon: <Face />,
-                tone: m.id === "full" ? "alert" : undefined,
-                checked: m.id === mode.id,
-              };
-            }),
-          },
-        ],
-        onPick: (id) => {
-          const choice = choices.find((item) => item.id === id);
-          if (!choice) return;
-          setApprovalMorph(true);
-          onApprovalChange(choice.id);
-        },
-      })}
+      <style href="ui-chat-composer-clean" precedence="default">
+        {css}
+      </style>
+      <ApprovalPopover.Root open={expanded} onOpenChange={setOpen}>
+        <ApprovalPopover.Trigger asChild>
+          <button
+            ref={anchor}
+            type="button"
+            className={
+              triggerClassName
+                ? `ui-ccc__approval ${triggerClassName}`
+                : "ui-ccc__approval"
+            }
+            data-testid="composer-permission-control"
+            disabled={unavailable}
+            aria-label={triggerLabel}
+            aria-description={note}
+            title={note || triggerLabel}
+            data-tone={mode.id === "full" ? "alert" : undefined}
+            data-icon-only={iconOnly || undefined}
+            data-comfortable={comfortable || undefined}
+            aria-haspopup="listbox"
+            aria-controls={expanded ? listId : undefined}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+              event.preventDefault();
+              setOpen(true);
+            }}
+          >
+            <span
+              className="ui-ccc__approval-face"
+              key={mode.id}
+              data-morph={approvalMorph || undefined}
+            >
+              <span className="ui-ccc__approval-icon" aria-hidden="true">
+                <Icon />
+              </span>
+              <span className="ui-ccc__approval-text" aria-live="polite">
+                {mode.label}
+              </span>
+            </span>
+          </button>
+        </ApprovalPopover.Trigger>
+        <ApprovalPopover.Portal>
+          <ApprovalPopover.Content
+            className="ui-ccc__approval-popup"
+            role="presentation"
+            side="top"
+            align={align}
+            collisionPadding={8}
+            sideOffset={4}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              if (event.target instanceof HTMLElement) {
+                event.target
+                  .querySelector<HTMLElement>("[role=listbox]")
+                  ?.focus({ preventScroll: true });
+              }
+            }}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+            onEscapeKeyDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              close(true);
+            }}
+          >
+            {expanded && overlay}
+            <PopMenu
+              open={expanded}
+              anchor={anchor}
+              listId={listId}
+              label={label}
+              head={<span>{note || label}</span>}
+              sections={[
+                {
+                  rows: choices.map((choice) => {
+                    const Face = approvalIcons[choice.id];
+                    return {
+                      ...choice,
+                      icon: <Face />,
+                      tone: choice.id === "full" ? "alert" : undefined,
+                      checked: choice.id === mode.id,
+                    };
+                  }),
+                },
+              ]}
+              onClose={close}
+              onPick={(id) => {
+                const choice = choices.find((item) => item.id === id);
+                if (!choice) return;
+                close(true);
+                setApprovalMorph(true);
+                onApprovalChange(choice.id);
+              }}
+            />
+          </ApprovalPopover.Content>
+        </ApprovalPopover.Portal>
+      </ApprovalPopover.Root>
     </>
   );
 }
@@ -311,22 +383,32 @@ export function ComposerFolder({
   onFolderChange: (id: string) => void;
 }) {
   const { button, popup } = useMenu(disabled);
+  const content = (
+    <>
+      <span className="ui-ccc__folder" aria-hidden="true">
+        <FolderIcon />
+      </span>
+      <span className="ui-ccc__row-label" aria-live="polite" dir="auto">
+        {folder}
+      </span>
+    </>
+  );
+  const row = {
+    className: "ui-ccc__row ui-ccc__row--folder",
+    "data-testid": "composer-workspace-control",
+    title,
+  };
+  if (disabled) {
+    return (
+      <span {...row} aria-label={folder}>
+        {content}
+      </span>
+    );
+  }
   return (
     <>
-      <button
-        type="button"
-        {...button}
-        className="ui-ccc__row ui-ccc__row--folder"
-        data-testid="composer-workspace-control"
-        title={title}
-        aria-haspopup="listbox"
-      >
-        <span className="ui-ccc__folder" aria-hidden="true">
-          <FolderIcon />
-        </span>
-        <span className="ui-ccc__row-label" aria-live="polite" dir="auto">
-          {folder}
-        </span>
+      <button type="button" {...button} {...row} aria-haspopup="listbox">
+        {content}
       </button>
       {popup({
         label,
@@ -469,6 +551,7 @@ type MenuRow = {
 function PopMenu({
   open,
   role = "listbox",
+  listId,
   label,
   head,
   sections,
@@ -484,12 +567,14 @@ function PopMenu({
   open: boolean;
   /** A listbox picks one row (with a check); a menu runs actions */
   role?: "listbox" | "menu";
+  listId?: string;
   label: string;
   /** A line on top, e.g. a question and a link */
   head?: ReactNode;
   sections: { title?: string; rows: MenuRow[] }[];
   anchor: RefObject<HTMLButtonElement | null>;
-  container: HTMLElement;
+  /** Portaled popovers handle placement and outside dismissal themselves. */
+  container?: HTMLElement;
   /** Which edge of the button the menu lines up with */
   align?: "start" | "end";
   width?: number;
@@ -508,7 +593,7 @@ function PopMenu({
     0,
     flat.findIndex((row) => row.checked),
   );
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(initiallyActive);
   const [place, setPlace] = useState({
     top: 0,
     left: 0,
@@ -525,7 +610,8 @@ function PopMenu({
 
   // The menu opens in two steps: first the closed shape moves to the button, then it morphs open.
   // In one step the very first opening had no start shape and just appeared.
-  const [visible, setVisible] = useState(false);
+  const [placed, setPlaced] = useState(false);
+  const visible = container ? placed : open;
   const [placing, setPlacing] = useState(false);
   // More rows below the visible ones: the list fades out at its lower edge
   const [more, setMore] = useState(false);
@@ -536,16 +622,17 @@ function PopMenu({
   // Closed and done animating, the menu leaves the layout – so it never makes the page around it scroll
   const [parked, setParked] = useState(true);
 
-  if (!open && visible) setVisible(false);
-  if (open && parked) setParked(false);
+  if (!open && placed) setPlaced(false);
+  if (container && open && parked) setParked(false);
 
   // Place the menu next to its button, always inside the visible frame (the nearest clipping ancestor, or the viewport), and focus it
   useLayoutEffect(() => {
+    if (!container) return;
     if (!open) {
       const park = window.setTimeout(() => setParked(true), 320);
       return () => clearTimeout(park);
     }
-    if (!anchor.current || !container || !panel.current) return;
+    if (!anchor.current || !panel.current) return;
     const button = anchor.current.getBoundingClientRect();
     const box = container.getBoundingClientRect();
     const frame = clippingFrame(container);
@@ -616,17 +703,17 @@ function PopMenu({
     if (!open || !placing || visible || !panel.current) return;
     void getComputedStyle(panel.current).clipPath;
     setPlacing(false);
-    setVisible(true);
+    setPlaced(true);
   }, [place, open, visible, placing]);
 
   useEffect(() => {
-    if (visible) {
+    if (visible && container) {
       panel.current?.focus({ preventScroll: true });
       // Opened from the keyboard: the active row shows right away, so it's clear where the arrows start
       if (panel.current?.matches(":focus-visible")) setShown(true);
     }
     checkMore();
-  }, [visible]);
+  }, [container, visible]);
 
   // One fill glides between rows; when it first appears it fades in on the spot
   useLayoutEffect(() => {
@@ -653,7 +740,7 @@ function PopMenu({
 
   // Click outside closes
   useEffect(() => {
-    if (!open) return;
+    if (!container || !open) return;
     const away = (event: globalThis.PointerEvent) => {
       const target = event.target as Node;
       if (panel.current?.contains(target) || anchor.current?.contains(target))
@@ -662,9 +749,10 @@ function PopMenu({
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
-  }, [open, onClose, anchor]);
+  }, [container, open, onClose, anchor]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) return;
     // A link in the head (e.g. Learn more) is the menu's one other stop: Tab reaches it from the list, Shift+Tab goes back
     const onList = event.target === panel.current;
     const link = panel.current?.querySelector<HTMLElement>(
@@ -703,39 +791,49 @@ function PopMenu({
     }
   };
 
-  if (parked) return null;
+  if (container && parked) return null;
   let index = -1;
   return (
     <div
       className="ui-ccc__menu"
       data-open={visible}
-      data-placing={placing}
-      data-up={place.up}
+      data-placing={container ? placing : undefined}
+      data-up={container ? place.up : undefined}
       data-inline={inline || undefined}
       data-above={(wide && place.up) || undefined}
       style={
-        {
-          display: parked ? "none" : undefined,
-          top: place.top,
-          left: place.left,
-          width: place.width,
-          "--from-top": `${place.fromTop}px`,
-          "--from-left": `${place.fromLeft}px`,
-          "--from-bottom": place.up
-            ? "0px"
-            : `calc(100% - ${place.fromRadius * 2}px)`,
-          "--from-radius": `${place.fromRadius}px`,
-        } as CSSProperties
+        container
+          ? ({
+              top: place.top,
+              left: place.left,
+              width: place.width,
+              "--from-top": `${place.fromTop}px`,
+              "--from-left": `${place.fromLeft}px`,
+              "--from-bottom": place.up
+                ? "0px"
+                : `calc(100% - ${place.fromRadius * 2}px)`,
+              "--from-radius": `${place.fromRadius}px`,
+            } as CSSProperties)
+          : undefined
       }
       inert={!visible}
     >
       <div
         ref={panel}
+        id={listId}
         className="ui-ccc__menu-panel"
         role={role}
         tabIndex={-1}
         aria-label={label}
         aria-activedescendant={`${id}-${active}`}
+        onFocus={
+          container
+            ? undefined
+            : (event) => {
+                if (event.currentTarget.matches(":focus-visible"))
+                  setShown(true);
+              }
+        }
         onKeyDown={onKeyDown}
         onPointerLeave={() => setShown(false)}
         onScroll={checkMore}
@@ -1002,8 +1100,8 @@ const TickIcon = () => (
 );
 
 const css = /* css */ `
-/* Colors and motion as variables – override them on .ui-ccc */
-.ui-ccc {
+/* Colors and motion as variables – include the approval control and its portaled panel. */
+:is(.ui-ccc, .ui-ccc__approval, .ui-ccc__approval-popup) {
   --ui-ccc-card: var(--aui-surface, #ffffff);
   --ui-ccc-strong: #000000;
   --ui-ccc-ink: var(--aui-ink, rgba(0, 0, 0, 0.88));
@@ -1030,6 +1128,8 @@ const css = /* css */ `
   --ui-ccc-focus: var(--aui-focus, rgba(0, 96, 226, 0.7));
   --ui-ccc-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ui-ccc-ease-pop: cubic-bezier(0.34, 1.5, 0.64, 1);
+}
+.ui-ccc {
   position: relative;
   container-type: inline-size;
   width: 100%;
@@ -1050,7 +1150,7 @@ const css = /* css */ `
   -webkit-tap-highlight-color: transparent;
 }
 .ui-ccc__body *, .ui-ccc__body *::before, .ui-ccc__body *::after { box-sizing: border-box; }
-:where(.ui-ccc__body) button {
+:where(.ui-ccc__body) button, :where(.ui-ccc__approval) {
   appearance: none;
   margin: 0;
   padding: 0;
@@ -1062,7 +1162,7 @@ const css = /* css */ `
   cursor: pointer;
 }
 .ui-ccc__body svg { display: block; flex: none; max-width: none; }
-.ui-ccc__body button:focus-visible { outline: 2px solid var(--ui-ccc-focus); outline-offset: 2px; }
+.ui-ccc__body button:focus-visible, .ui-ccc__approval:focus-visible { outline: 2px solid var(--ui-ccc-focus); outline-offset: 2px; }
 
 /* ---------- Writing area ---------- */
 /* The white writing area on the gray layer, rounded all round */
@@ -1134,23 +1234,27 @@ const css = /* css */ `
   padding: 0 10px 0 8px;
   overflow: clip;
   border-radius: 8px;
+  font-family: var(--aui-font, inherit);
+  font-size: 13px;
+  line-height: 20px;
   font-weight: 400;
   white-space: nowrap;
   color: var(--ui-ccc-muted);
   transition: background-color 200ms ease, color 160ms ease, transform 160ms var(--ui-ccc-ease);
 }
-.ui-ccc__approval:hover,
+.ui-ccc__approval:enabled:hover,
 .ui-ccc__approval[aria-expanded="true"] { background: var(--ui-ccc-wash); color: var(--ui-ccc-ink); }
-.ui-ccc__approval:active { transform: scale(0.97); }
+.ui-ccc__approval:enabled:active { transform: scale(0.97); }
+.ui-ccc__approval:disabled { cursor: default; opacity: 0.55; }
 .ui-ccc__approval-face { display: inline-flex; align-items: center; gap: 6px; }
 .ui-ccc__approval-face[data-morph] { animation: ui-ccc-model-in 460ms cubic-bezier(0.25, 1, 0.5, 1) both; }
 .ui-ccc__approval-face[data-morph] .ui-ccc__approval-icon { animation: ui-ccc-logo-in 520ms cubic-bezier(0.25, 1, 0.5, 1) both; }
 .ui-ccc__approval-icon { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ui-ccc-icon); }
-.ui-ccc__approval-icon svg { width: 100%; height: 100%; }
+.ui-ccc__approval-icon svg { display: block; width: 100%; height: 100%; }
 /* Full access warns in red */
 .ui-ccc__approval[data-tone="alert"],
 .ui-ccc__approval[data-tone="alert"] .ui-ccc__approval-icon { color: var(--ui-ccc-alert); }
-.ui-ccc__approval[data-tone="alert"]:is(:hover, [aria-expanded="true"]) { background: var(--ui-ccc-alert-wash); }
+.ui-ccc__approval[data-tone="alert"]:is(:enabled:hover, [aria-expanded="true"]) { background: var(--ui-ccc-alert-wash); }
 .ui-ccc__icon-btn[aria-expanded="true"] { background: var(--ui-ccc-wash); color: var(--ui-ccc-ink); }
 
 /* Model: a quiet button – logo, name and a small chevron */
@@ -1250,7 +1354,7 @@ const css = /* css */ `
   color: var(--ui-ccc-muted);
   transition: background-color 160ms ease, color 160ms ease, transform 160ms var(--ui-ccc-ease);
 }
-.ui-ccc__row:hover,
+.ui-ccc__row:not(span):hover,
 .ui-ccc__row[aria-expanded="true"] { background: var(--ui-ccc-tray-hover); color: var(--ui-ccc-ink); }
 .ui-ccc__row:active { transform: scale(0.97); }
 /* Narrow: the folder's name shortens first, the apps keep their size */
@@ -1301,6 +1405,35 @@ const css = /* css */ `
 .ui-ccc__menu[data-open="false"] .ui-ccc__option { transform: translateY(4px); }
 .ui-ccc__menu[data-open="false"][data-up="false"] .ui-ccc__option { transform: translateY(-4px); }
 .ui-ccc__menu-panel:focus-visible { outline: none; }
+/* Use the same menu in forms and dialogs, with collision bounds from the portal. */
+.ui-ccc__approval-popup {
+  z-index: 50;
+  width: min(468px, var(--radix-popover-content-available-width, calc(100vw - 16px)));
+  font-family: var(--aui-font, inherit);
+  --approval-morph-x: 0;
+  --approval-morph-top: 0;
+  --approval-morph-bottom: calc(100% - var(--radix-popover-trigger-height, 28px));
+}
+.ui-ccc__approval-popup[data-align="end"] {
+  --approval-morph-x: calc(100% - var(--radix-popover-trigger-width, 28px));
+}
+.ui-ccc__approval-popup[data-side="top"] {
+  --approval-morph-top: calc(100% - var(--radix-popover-trigger-height, 28px));
+  --approval-morph-bottom: 0;
+}
+.ui-ccc__approval-popup .ui-ccc__menu { position: relative; width: 100%; }
+.ui-ccc__approval-popup .ui-ccc__menu-panel {
+  max-height: min(340px, var(--radix-popover-content-available-height, 340px));
+  --approval-clip: inset(var(--approval-morph-top) 0 var(--approval-morph-bottom) var(--approval-morph-x) round 6px);
+  --from-top: var(--approval-morph-top);
+  --from-bottom: var(--approval-morph-bottom);
+  --from-left: var(--approval-morph-x);
+  --from-radius: 6px;
+}
+.ui-ccc__approval-popup[data-state="open"] .ui-ccc__menu-panel { animation: ui-ccc-approval-in var(--morph); }
+.ui-ccc__approval-popup[data-state="closed"] { animation: ui-ccc-approval-out 260ms ease both; }
+@keyframes ui-ccc-approval-in { from { clip-path: var(--approval-clip); } }
+@keyframes ui-ccc-approval-out { to { opacity: 0; } }
 /* The plus menu above the composer: as round as it, the composer's own hairline instead of a lifted shadow,
    and the list fades out toward its lower edge */
 .ui-ccc__menu[data-above] .ui-ccc__menu-panel { border-radius: 16px; box-shadow: var(--ui-ccc-shadow); }
@@ -1323,9 +1456,9 @@ const css = /* css */ `
   border-radius: 6px;
   background: var(--ui-ccc-fill);
   pointer-events: none;
-  transition: transform 190ms cubic-bezier(0.25, 1, 0.3, 1), height 190ms cubic-bezier(0.25, 1, 0.3, 1), opacity 160ms ease-out;
+  transition: ${menuFillGlide};
 }
-.ui-ccc__menu-fill[data-glide="false"] { transition: opacity 160ms ease-out; }
+.ui-ccc__menu-fill[data-glide="false"] { transition: ${menuFillFade}; }
 .ui-ccc__option { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
 .ui-ccc__option-logo { display: grid; place-items: center; flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--ui-ccc-icon); }
 .ui-ccc__option-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
@@ -1355,9 +1488,11 @@ const css = /* css */ `
 @keyframes ui-ccc-logo-in { from { opacity: 0; transform: scale(0.6) rotate(-12deg); } }
 
 /* Narrow containers: the approval button keeps just its icon */
+.ui-ccc__approval[data-icon-only] { padding: 0; width: 28px; justify-content: center; }
+.ui-ccc__approval[data-icon-only] .ui-ccc__approval-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @container (max-width: 400px) {
-  .ui-ccc__approval { padding: 0; width: 28px; justify-content: center; }
-  .ui-ccc__approval-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ui-ccc .ui-ccc__approval { padding: 0; width: 28px; justify-content: center; }
+  .ui-ccc .ui-ccc__approval-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 /* Touch screens: taller hit targets */
 @media (pointer: coarse) {
@@ -1367,17 +1502,20 @@ const css = /* css */ `
   .ui-ccc__row { height: 32px; }
 }
 @media (pointer: coarse) {
-  @container (max-width: 400px) { .ui-ccc__approval { width: 34px; } }
+  .ui-ccc__approval[data-icon-only] { width: 34px; }
+  @container (max-width: 400px) { .ui-ccc .ui-ccc__approval { width: 34px; } }
 }
+.ui-ccc__approval[data-comfortable] { height: 36px; }
+.ui-ccc__approval[data-comfortable][data-icon-only] { width: 36px; }
 @media (prefers-reduced-motion: reduce) {
-  .ui-ccc *, .ui-ccc *::after { animation: none !important; transition-duration: 1ms !important; transition-delay: 0ms !important; }
+  .ui-ccc *, .ui-ccc *::after, .ui-ccc__approval, .ui-ccc__approval *, .ui-ccc__approval-popup, .ui-ccc__approval-popup * { animation: none !important; transition-duration: 1ms !important; transition-delay: 0ms !important; }
 }
 
 /* Text fields: no focus box while typing – also against global :focus-visible rules of the host page */
 .ui-ccc textarea:focus-visible { outline: none; }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
-:where(.dark, [data-theme="dark"]) .ui-ccc {
+:where(.dark, [data-theme="dark"]) :is(.ui-ccc, .ui-ccc__approval, .ui-ccc__approval-popup) {
   --ui-ccc-card: var(--aui-surface, #1c1c1e);
   --ui-ccc-strong: #ffffff;
   --ui-ccc-ink: var(--aui-ink, rgba(255, 255, 255, 0.9));

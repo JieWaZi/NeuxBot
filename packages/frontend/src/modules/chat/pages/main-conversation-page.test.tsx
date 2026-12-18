@@ -70,6 +70,7 @@ type HistoryPage = Pick<
   | "defaultSource"
   | "historyDefaultSourceId"
   | "waitingReplyInputIds"
+  | "pendingPartnerMessages"
   | "teamQuestions"
 >;
 
@@ -84,6 +85,8 @@ const calls = vi.hoisted(() => ({
   sendSource: vi.fn(),
   approve: vi.fn(),
   ordinaryApprove: vi.fn(),
+  ordinaryAnswer: vi.fn(),
+  automaticAttention: vi.fn(),
   activity: vi.fn(),
   ticketActivity: vi.fn(),
   subscribe: vi.fn<typeof GlobalEvents.subscribeGlobalEvents>(),
@@ -155,6 +158,8 @@ vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
   sendMainConversationSourceMessage: calls.sendSource,
   resolveMainConversationSourceApproval: calls.approve,
   resolveApproval: calls.ordinaryApprove,
+  resolveElicitation: calls.ordinaryAnswer,
+  listAutomaticTaskAttention: calls.automaticAttention,
   resolveMainConversationSourceElicitation: calls.answer,
   getWaker: async () => ({ data: { id: "w", name: "伙伴 A" } }),
   getChannel: async () => ({
@@ -231,6 +236,10 @@ beforeEach(() => {
   calls.sendSource.mockReset();
   calls.approve.mockReset();
   calls.ordinaryApprove.mockReset();
+  calls.ordinaryAnswer.mockReset();
+  calls.automaticAttention
+    .mockReset()
+    .mockResolvedValue({ data: { activeChats: [], runs: [] } });
   calls.activity.mockReset();
   calls.ticketActivity.mockReset();
   mainSubscriptions.clear();
@@ -711,7 +720,7 @@ describe("公开主会话", () => {
       });
       expect(
         await screen.findByRole("link", { name: "打开接手伙伴的会话" }),
-      ).toHaveAttribute("href", "/chat/main/waker/receiver?source=child-work");
+      ).toHaveAttribute("href", "/chat/main/waker/receiver");
       expect(
         screen.getAllByText(kind === "waker" ? "发送消息给" : "委派给"),
       ).toHaveLength(1);
@@ -734,12 +743,9 @@ describe("公开主会话", () => {
       }
       if (!receipt) throw new Error("Missing partner reply");
       const avatar = within(receipt).getByRole("link", {
-        name: "查看接手伙伴的消息来源",
+        name: "打开接手伙伴的主会话",
       });
-      expect(avatar).toHaveAttribute(
-        "href",
-        "/chat/main/waker/receiver?source=child-work",
-      );
+      expect(avatar).toHaveAttribute("href", "/chat/main/waker/receiver");
       expect(avatar.querySelector("[data-companion-avatar]")).toBeVisible();
       expect(within(receipt).queryByRole("button")).toBeNull();
       expect(
@@ -766,7 +772,7 @@ describe("公开主会话", () => {
       await user.click(avatar);
       expect(router.state.location).toMatchObject({
         pathname: "/chat/main/waker/receiver",
-        search: "?source=child-work",
+        search: "",
       });
     },
   );
@@ -789,7 +795,7 @@ describe("公开主会话", () => {
       { resources: [{ id: "receiver", name: "接手伙伴" }] },
     );
     const waiting = await screen.findByText("正在等待回复");
-    expect(screen.queryByRole("button", { name: "打开工作会话" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开会话" })).toBeNull();
     expect(
       waiting
         .closest("[data-chat-message-column]")
@@ -813,10 +819,7 @@ describe("公开主会话", () => {
     const link = await screen.findByRole("link", {
       name: "打开接手伙伴的会话",
     });
-    expect(link).toHaveAttribute(
-      "href",
-      "/chat/main/waker/receiver?source=child-work",
-    );
+    expect(link).toHaveAttribute("href", "/chat/main/waker/receiver");
     expect(link.querySelector("[data-companion-avatar]")).toHaveAttribute(
       "data-motion",
       "thinking",
@@ -944,11 +947,8 @@ describe("公开主会话", () => {
           Node.DOCUMENT_POSITION_FOLLOWING,
         );
         expect(
-          within(receipt).getByRole("link", { name: "查看Lumi的消息来源" }),
-        ).toHaveAttribute(
-          "href",
-          `/chat/main/waker/w?source=receiver-work&publication=${reply.id}`,
-        );
+          within(receipt).getByRole("link", { name: "打开Lumi的主会话" }),
+        ).toHaveAttribute("href", "/chat/main/waker/receiver");
       } else {
         expect(screen.queryByText(/^收到\s+的消息$/)).toBeNull();
       }
@@ -1035,17 +1035,13 @@ describe("公开主会话", () => {
     mainConversationChanged(1, "team");
     await waitFor(() =>
       expect(waits()[0]?.closest("[data-role=assistant]")).toContainElement(
-        screen.getByRole("button", { name: "打开工作会话" }),
+        waitActions()[0] ?? null,
       ),
     );
     expect(waits()).toHaveLength(3);
     calls.timeline.mockReturnValue({ messages: inputs, activeWork });
     mainConversationChanged(2, "team");
-    await waitFor(() =>
-      expect(
-        screen.getAllByRole("button", { name: "打开工作会话" }),
-      ).toHaveLength(3),
-    );
+    await waitFor(() => expect(waitActions()).toHaveLength(3));
     expect(waits()).toHaveLength(3);
 
     const xiaodouActive = { ...activeWork[1], waitingElicitation: true };
@@ -1069,6 +1065,10 @@ describe("公开主会话", () => {
     await waitFor(() => expect(field).toBeEnabled());
     const card = field.closest<HTMLElement>("[data-chat-interaction-id]");
     if (!card) throw new Error("缺少结构化问答");
+    expect(card.parentElement).toHaveClass(
+      "grid",
+      "grid-cols-[minmax(0,1fr)_auto]",
+    );
     const questionRow = card.closest<HTMLElement>("[data-role=assistant]");
     if (!questionRow) throw new Error("缺少发起伙伴");
     expect(within(questionRow).getByText("小豆")).toBeVisible();
@@ -1080,7 +1080,18 @@ describe("公开主会话", () => {
       "[data-role=assistant]",
     );
     if (!waitingRow) throw new Error("缺少第三位伙伴的等待行");
-    expect(within(waitingRow).getByText("Nova")).toBeVisible();
+    const waitingName = within(waitingRow).getByText("Nova");
+    expect(waitingName).toBeVisible();
+    expect(waitingName).toHaveClass("truncate");
+    expect(waitingName).toHaveAttribute("title", "Nova");
+    expect(waitingName.parentElement).toHaveClass(
+      "grid",
+      "grid-cols-[minmax(0,1fr)_max-content]",
+      "items-center",
+    );
+    expect(waitingName.nextElementSibling).toContainElement(
+      within(waitingRow).getByRole("status"),
+    );
 
     calls.answer.mockImplementation(async () => {
       calls.timeline.mockReturnValue({
@@ -1228,7 +1239,7 @@ describe("公开主会话", () => {
       }),
     );
   });
-  it("交办已有公开答复时保留复制和回复，通过伙伴头像进入工作记录", async () => {
+  it("交办已有公开答复时保留复制和回复，通过消息菜单进入工作记录", async () => {
     calls.extra.mockReturnValue([
       {
         id: "my-message",
@@ -1251,18 +1262,15 @@ describe("公开主会话", () => {
     const menu = openMessageMenu(row);
     expect(within(row).getByRole("button", { name: "复制消息" })).toBeVisible();
     expect(
-      within(menu).queryByRole("menuitem", { name: "打开工作会话" }),
+      within(menu).queryByRole("menuitem", { name: "打开会话" }),
     ).toBeNull();
     fireEvent.keyDown(menu, { key: "Escape" });
-    expect(
-      within(timelineRow("公开结果")).getByRole("button", {
-        name: "打开工作会话",
-      }),
-    ).toBeVisible();
+    expect(sourceItem(timelineRow("公开结果"))).toBeVisible();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(
       within(
         openMessageMenu(timelineRow("另一个项目没有公开回复")),
-      ).queryByRole("menuitem", { name: "打开工作会话" }),
+      ).queryByRole("menuitem", { name: "打开会话" }),
     ).toBeNull();
   });
   it("冷读旧交办时，复制图标在更多菜单之前，菜单只提供删除", async () => {
@@ -1330,14 +1338,12 @@ describe("公开主会话", () => {
       const menu = openMessageMenu(timelineRow(input.id));
       expect(
         within(menu).queryByRole("menuitem", {
-          name: "打开工作会话",
+          name: "打开会话",
         }),
       ).toBeNull();
       fireEvent.keyDown(menu, { key: "Escape" });
     }
-    expect(
-      screen.getAllByRole("button", { name: "打开工作会话" }),
-    ).toHaveLength(1);
+    expect(sourceItem(timelineRow(replied.id))).toBeVisible();
   });
   it("首次公开发言前失败在输入框显示，打开原工作链接后可以续聊", async () => {
     const user = userEvent.setup();
@@ -1356,11 +1362,7 @@ describe("公开主会话", () => {
     const view = show();
     expect(await screen.findByText(input.content)).toBeVisible();
     expect(screen.getByText("正在等待回复")).toBeVisible();
-    expect(
-      screen.getByRole("button", {
-        name: "打开工作会话",
-      }),
-    ).toBeVisible();
+    expect(waitActions()).toHaveLength(1);
 
     calls.activity.mockReturnValue([]);
     calls.timeline.mockReturnValue({
@@ -1436,19 +1438,24 @@ describe("公开主会话", () => {
     });
     show();
     const result = await screen.findByRole("link", { name: "结果" });
-    expect(
-      await screen.findByRole("button", { name: "选择模型 · GPT-5" }),
-    ).toBeVisible();
-    expect(screen.getByRole("button", { name: "添加附件" })).toBeEnabled();
-    expect(
-      screen.getByRole("button", { name: "执行权限：完全访问" }),
-    ).toBeEnabled();
+    const model = await screen.findByRole("button", {
+      name: "选择模型 · GPT-5",
+    });
+    const add = screen.getByRole("button", { name: "添加附件" });
+    const permission = screen.getByRole("button", {
+      name: "执行权限：完全访问",
+    });
+    const sendButton = screen.getByRole("button", { name: "发送消息" });
+    expect(add).toBeEnabled();
+    expect(permission).toBeEnabled();
+    expect(add.closest(".ui-ccc__group")).toContainElement(permission);
+    expect(model.closest(".ui-ccc__group--end")).toContainElement(sendButton);
     expect(screen.queryByTestId("composer-workspace-control")).toBeNull();
+    expect(screen.queryByRole("button", { name: "连接应用" })).toBeNull();
     await user.type(
       screen.getByRole("textbox", { name: "输入消息" }),
       "检查同名文件",
     );
-    const sendButton = screen.getByRole("button", { name: "发送消息" });
     await waitFor(() => expect(sendButton).toBeEnabled());
     await user.click(sendButton);
     await waitFor(() => expect(calls.send).toHaveBeenCalledOnce());
@@ -1563,6 +1570,7 @@ describe("公开主会话", () => {
         name: "添加附件",
       });
       await user.click(attachment);
+      await user.click(screen.getByRole("menuitem", { name: "选择文件" }));
       expect(
         await screen.findByText("main-conversation-capture.png"),
       ).toBeVisible();
@@ -1623,6 +1631,7 @@ describe("公开主会话", () => {
       if (!(row instanceof HTMLElement)) throw Error("缺少可回复的消息");
       await user.click(within(row).getByRole("button", { name: "回复" }));
       await user.click(screen.getByRole("button", { name: "添加附件" }));
+      await user.click(screen.getByRole("menuitem", { name: "选择文件" }));
       expect(await screen.findByText("recover-composer.png")).toBeVisible();
       const editor = screen.getByRole("textbox", { name: "输入消息" });
       await user.type(editor, "继续核对这张图");
@@ -1647,7 +1656,7 @@ describe("公开主会话", () => {
         name: "执行权限：默认权限",
       });
       await user.click(permission);
-      await user.click(screen.getByRole("menuitemradio", { name: /完全访问/ }));
+      await user.click(screen.getByRole("option", { name: /完全访问/ }));
       await user.type(editor, "并记录结果");
       await waitFor(() => expect(send).toBeEnabled());
       await user.click(send);
@@ -1843,9 +1852,7 @@ describe("公开主会话", () => {
     await userEvent
       .setup()
       .type(screen.getByRole("textbox", { name: "输入消息" }), "继续查 B");
-    fireEvent.click(
-      within(first).getByRole("button", { name: "打开工作会话" }),
-    );
+    fireEvent.click(sourceItem(first));
     expect(await screen.findByText("第一轮交办")).toBeVisible();
     expect(await screen.findByText("第二轮交办")).toBeVisible();
     expect(calls.source.mock.calls.at(-1)?.[0].path.workChatId).toBe("work-a");
@@ -2241,15 +2248,13 @@ it("团队主题事件撤下已打开来源中被撤销成员的待处理请求"
   expect(client.getQueryState(otherSource)?.isInvalidated).toBe(false);
 });
 
-it("点击头像先进入工作记录，来源已不可用时可回到原公开发言", async () => {
+it("从消息菜单进入工作记录，来源已不可用时可回到原公开发言", async () => {
   calls.source.mockRejectedValue(
     new ApiError("工作会话不存在", "ChatNotFound", 404),
   );
   const { router } = show();
   await screen.findByText("发现 A");
-  await userEvent.click(
-    within(timelineRow("发现 A")).getByRole("button", { name: "打开工作会话" }),
-  );
+  fireEvent.click(sourceItem(timelineRow("发现 A")));
   expect(new URLSearchParams(router.state.location.search).get("source")).toBe(
     "work-a",
   );
@@ -2397,11 +2402,11 @@ it("公开时间线直接处理原工作的审批，处理后跟随执行直至�
   show();
 
   const card = await screen.findByRole("region", { name: "等待工具审批" });
+  expect(card.closest(".group\\/reply")).toHaveClass("w-full");
   const reply = timelineRow("等待前的公开发言");
   const later = timelineRow("后来的交办");
-  const sourceAction = { name: "打开工作会话" };
-  const avatar = within(reply).getByRole("button", sourceAction);
-  expect(screen.getAllByRole("button", sourceAction)).toEqual([avatar]);
+  const avatar = reply.firstElementChild;
+  expect(avatar).toHaveClass("size-avatar-sm");
   expect(reply.compareDocumentPosition(card)).toBe(
     Node.DOCUMENT_POSITION_FOLLOWING,
   );
@@ -2435,7 +2440,7 @@ it("公开时间线直接处理原工作的审批，处理后跟随执行直至�
     expect(screen.queryByText("正在等待回复")).toBeNull();
     expect(screen.queryByText("等待审批")).toBeNull();
     expect(screen.queryByRole("region", { name: "等待工具审批" })).toBeNull();
-    expect(screen.getByRole("button", sourceAction)).toBe(avatar);
+    expect(reply.firstElementChild).toBe(avatar);
     expect(avatar).not.toHaveAccessibleDescription("工作中");
     expect(reply.nextElementSibling).toBe(later);
   });
@@ -2494,14 +2499,11 @@ it("续跑工单的进展和报告共用身份，待审批跟随当前执行的�
 
   const card = await screen.findByRole("region", { name: "等待工具审批" });
   const reportRow = timelineRow(report.id);
-  const sourceAction = { name: "打开工作会话" };
-  expect(
-    within(timelineRow(progress.id)).getByRole("button", sourceAction),
-  ).toBeVisible();
-  expect(within(reportRow).queryByRole("button", sourceAction)).toBeNull();
-  expect(
-    within(timelineRow(another.id)).getByRole("button", sourceAction),
-  ).toBeVisible();
+  expect(timelineRow(progress.id).firstElementChild).toHaveClass(
+    "size-avatar-sm",
+  );
+  expect(reportRow.querySelector(".size-avatar-sm")).toBeNull();
+  expect(timelineRow(another.id).querySelector(".size-avatar-sm")).toBeNull();
   expect(reportRow.compareDocumentPosition(card)).toBe(
     Node.DOCUMENT_POSITION_FOLLOWING,
   );
@@ -2797,7 +2799,7 @@ it("创建伙伴后在启动回执到达前打开主会话并显示工作的头�
 
     admit();
     expect(await screen.findByText(question.message)).toBeVisible();
-    expect(screen.getByRole("button", { name: "整理资料" })).toBeVisible();
+    expect(screen.getByRole("option", { name: "整理资料" })).toBeVisible();
     await waitFor(() => expect(client.isMutating()).toBe(0));
     expect(
       timelineRow(notice.content).querySelector("[data-companion-avatar]"),
@@ -2889,15 +2891,15 @@ it("待建档伙伴的消息卡片可点击开始，失败后在卡片中重试"
   retry.focus();
   await user.keyboard("{Enter}");
   expect(await screen.findByText("正在设置伙伴")).toBeVisible();
-  const choice = await screen.findByRole("button", { name: /复核日志/ });
-  expect(screen.getByRole("button", { name: /整理资料/ })).toBeVisible();
+  const choice = await screen.findByRole("option", { name: /复核日志/ });
+  expect(screen.getByRole("option", { name: /整理资料/ })).toBeVisible();
   expect(screen.queryByRole("button", { name: "开始" })).toBeNull();
   expect(calls.startOnboarding).toHaveBeenCalledTimes(2);
   expect(calls.startOnboarding).toHaveBeenLastCalledWith(
     expect.objectContaining({ path: { wakerId: "w" } }),
   );
+  expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
   await user.click(choice);
-  await user.click(screen.getByRole("button", { name: "继续" }));
   await waitFor(() => expect(calls.answer).toHaveBeenCalledOnce());
   expect(calls.answer.mock.calls[0]?.[0]).toMatchObject({
     path: {
@@ -3642,10 +3644,13 @@ it("主会话连续发送按原发送时间显示，排队与派发交接只显�
     activeWork: [active(second)],
   });
   mainConversationChanged(1);
-  const waiting = await screen.findByRole(
-    "button",
-    { name: "打开工作会话" },
-    { timeout: 3_000 },
+  const waiting = await waitFor(
+    () => {
+      const [button] = waitActions();
+      if (!button) throw Error("缺少等待操作");
+      return button;
+    },
+    { timeout: 3000 },
   );
   expect(waiting.closest("[data-role=assistant]")?.previousElementSibling).toBe(
     secondBubble,
@@ -3677,6 +3682,21 @@ function timelineRow(id: string, selector?: string) {
     .closest<HTMLElement>("[data-message-id]");
   if (!row) throw new Error(`未找到主会话消息 ${id}`);
   return row;
+}
+
+function sourceItem(row: HTMLElement) {
+  return within(openMessageMenu(row)).getByRole("menuitem", {
+    name: "打开会话",
+  });
+}
+
+function waitActions() {
+  return screen.getAllByText("正在等待回复").flatMap((item) => {
+    const row = item.closest<HTMLElement>("[data-role=assistant]");
+    return row
+      ? within(row).queryAllByRole("button", { name: "更多操作" })
+      : [];
+  });
 }
 
 function openMessageMenu(row: HTMLElement) {
@@ -3740,8 +3760,9 @@ it("主会话显示首条、跨天和超过十五分钟的时间分隔，早页�
     const laterTime = screen.getByText("今天 00:33", { selector: "time" });
     expect(laterTime.nextElementSibling).toBe(timelineRow(afterGap.id));
     expect(
-      await within(timelineRow(afterGap.id)).findByText("伙伴 A"),
+      await within(timelineRow(first.id)).findByText("伙伴 A"),
     ).toBeVisible();
+    expect(within(timelineRow(afterGap.id)).queryByText("伙伴 A")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
     const previousTime = await screen.findByText("昨天 23:54", {
@@ -4079,7 +4100,7 @@ it("已删除的默认会话记录显示资源插画，并可返回主会话", a
   expect(await screen.findByText(question.content)).toBeVisible();
 });
 
-it("默认会话头像定位旧页，途经两个输入区时保留各自的草稿", async () => {
+it("消息菜单定位默认会话旧页，途经两个输入区时保留各自的草稿", async () => {
   const original = turnReply("上轮公开的交付问题", 1, undefined, "");
   const request = {
     ...turnInput("请对照上轮的问题", 2, ""),
@@ -4098,14 +4119,14 @@ it("默认会话头像定位旧页，途经两个输入区时保留各自的草�
   const user = userEvent.setup();
   const { router, back } = show();
   await screen.findByText(reply.content);
-  const avatar = within(timelineRow(reply.id)).getByRole("button", {
-    name: "打开默认会话",
+  const more = within(timelineRow(reply.id)).getByRole("button", {
+    name: "更多操作",
   });
 
   const editor = screen.getByRole("textbox", { name: "输入消息" });
   await user.type(editor, "沿用这份草稿");
-  avatar.focus();
-  await user.keyboard("{Enter}");
+  more.focus();
+  await user.keyboard("{Enter}{Enter}");
   expect(new URLSearchParams(router.state.location.search).get("record")).toBe(
     reply.id,
   );
@@ -4113,11 +4134,19 @@ it("默认会话头像定位旧页，途经两个输入区时保留各自的草�
   const record = within(
     await screen.findByRole("region", { name: "默认会话" }),
   );
-  expect(
-    await record.findByText(request.content, { selector: "p" }),
-  ).toBeVisible();
+  const defaultRequest = await record.findByText(request.content, {
+    selector: "p",
+  });
+  expect(defaultRequest).toBeVisible();
+  expect(defaultRequest.closest(".ui-th-user__bubble")).toHaveClass(
+    "bg-user-message-background",
+    "text-user-message-content",
+  );
   expect(record.getByText(reply.content)).toBeVisible();
   const defaultEditor = record.getByRole("textbox", { name: "输入消息" });
+  expect(
+    defaultEditor.closest(".ui-ccc")?.querySelector(".ui-ccc__foot"),
+  ).toBeVisible();
   expect(defaultEditor).not.toBe(editor);
   expect(defaultEditor).not.toHaveTextContent("沿用这份草稿");
   await user.type(defaultEditor, "默认会话草稿");
@@ -4132,11 +4161,7 @@ it("默认会话头像定位旧页，途经两个输入区时保留各自的草�
   await back();
   expect(screen.queryByRole("region", { name: "默认会话" })).toBeNull();
   expect(editor).toHaveTextContent("沿用这份草稿");
-  await user.click(
-    within(timelineRow(reply.id, "p")).getByRole("button", {
-      name: "打开默认会话",
-    }),
-  );
+  fireEvent.click(sourceItem(timelineRow(reply.id, "p")));
   expect(await screen.findByRole("region", { name: "默认会话" })).toBeVisible();
   expect(defaultEditor).toHaveTextContent("默认会话草稿");
   expect(earlierCursors()).toEqual([reply.sequence]);
@@ -4211,7 +4236,7 @@ it("默认会话在原交办后保持接纳后的等待，并就地处理来源�
   expect(calls.ordinaryApprove).not.toHaveBeenCalled();
 });
 
-it("伙伴答复头像打开固定默认 Chat", async () => {
+it("伙伴答复菜单打开固定默认 Chat", async () => {
   const defaultSource = { id: "default-chat" };
   const reply = turnReply(
     "固定默认 Chat 的答复",
@@ -4221,13 +4246,36 @@ it("伙伴答复头像打开固定默认 Chat", async () => {
   );
   serveMainHistory(() => ({ messages: [reply], defaultSource }));
   calls.source.mockResolvedValue({
-    data: { chat: { ...work, id: defaultSource.id }, resources: [] },
+    data: {
+      chat: { ...work, id: defaultSource.id },
+      executionTraceAvailable: true,
+      privateContinuation: true,
+      resources: [
+        {
+          id: "private-message",
+          executionId: "private-execution",
+          role: "assistant",
+          status: "completed",
+          displayParts: [
+            {
+              id: "step",
+              type: "reasoning",
+              text: "第一行\n第二行\n第三行\n第四行",
+            },
+            { id: "answer", type: "text", text: "默认会话的完整回复" },
+          ],
+          createdSequence: 1,
+        },
+      ],
+    },
   });
-  const { router } = show();
-
-  await userEvent.click(
-    await screen.findByRole("button", { name: "打开默认会话" }),
+  const { router, back } = show();
+  const publicCard = (await screen.findByText(reply.content)).closest(
+    "[data-chat-message-card]",
   );
+  expect(publicCard).toHaveClass("bg-message-card-background");
+
+  fireEvent.click(sourceItem(timelineRow(reply.id)));
   expect(new URLSearchParams(router.state.location.search).get("source")).toBe(
     defaultSource.id,
   );
@@ -4238,6 +4286,27 @@ it("伙伴答复头像打开固定默认 Chat", async () => {
       }),
     ),
   );
+  const answer = await screen.findByText("默认会话的完整回复");
+  const view = answer.closest<HTMLElement>("[data-ordinary-conversation]");
+  if (!view) throw new Error("默认会话没有使用普通会话布局");
+  expect(answer.closest(".ui-ansc")).toBeVisible();
+  expect(
+    view.querySelector('[data-thinking-preview="head"]'),
+  ).toHaveTextContent("第四行");
+  expect(
+    within(view).getByRole("button", { name: "查看执行轨迹" }),
+  ).toBeVisible();
+  await waitFor(() => expect(view.querySelector(".ui-ccc")).toBeVisible());
+  expect(
+    view.querySelector(".ui-ccc")?.closest("[data-ordinary-column].ui-th"),
+  ).toHaveClass("max-w-chat-thread");
+  await back();
+  expect(
+    (await screen.findByText(reply.content)).closest(
+      "[data-chat-message-card]",
+    ),
+  ).toHaveClass("bg-message-card-background");
+  expect(answer).not.toBeInTheDocument();
 });
 
 it("默认 Chat 的待办入口打开原始会话与审批", async () => {
@@ -4324,7 +4393,9 @@ it("默认会话合并同一伙伴的回复，并在历史回信正文中署名"
   );
   const last = record.getByText(result.content).closest("[data-message-id]");
   expect(first?.nextElementSibling).toBe(last);
-  expect(first?.querySelector("[data-avatar-hover]")).toBeVisible();
+  expect(first?.querySelector(".ui-ansc")).toBeVisible();
+  expect(last?.querySelector(".ui-ansc")).toBeVisible();
+  expect(first?.querySelector("[data-avatar-hover]")).toBeNull();
   expect(last?.querySelector("[data-avatar-hover]")).toBeNull();
   const body = await record.findByText(`Lumi: ${receipt.content}`);
   const reply = body.closest<HTMLElement>("[data-message-id]");
@@ -4332,11 +4403,8 @@ it("默认会话合并同一伙伴的回复，并在历史回信正文中署名"
   expect(body.closest("[data-chat-message-bubble]")).toBeVisible();
   expect(await within(reply).findByText("伙伴 A")).toBeVisible();
   expect(
-    record.getByRole("link", { name: "查看Lumi的消息来源" }),
-  ).toHaveAttribute(
-    "href",
-    `/chat/main/waker/w?source=lumi-work&publication=${receipt.id}`,
-  );
+    record.getByRole("link", { name: "打开Lumi的主会话" }),
+  ).toHaveAttribute("href", "/chat/main/waker/lumi");
 });
 
 it("团队默认记录定位早页，并保留负责人变更前后的问答", async () => {
@@ -4463,10 +4531,9 @@ it("默认会话发送只公开伙伴答复，显式点回复才带引用", asyn
   await screen.findByText(response.content);
   const publicViewport = conversationViewport(response.content);
   await user.click(
-    within(timelineRow(response.id)).getByRole("button", {
-      name: "打开默认会话",
-    }),
+    within(timelineRow(response.id)).getByRole("button", { name: "更多操作" }),
   );
+  await user.click(await screen.findByRole("menuitem", { name: "打开会话" }));
   const record = within(
     await screen.findByRole("region", { name: "默认会话" }),
   );
@@ -4652,8 +4719,11 @@ it.each([false, true])("工作会话深链定位原执行，冷打开=%s", async
       await screen.findByText(publication.content);
       await userEvent.click(
         within(timelineRow(publication.id)).getByRole("button", {
-          name: "打开工作会话",
+          name: "更多操作",
         }),
+      );
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: "打开会话" }),
       );
     }
     expect(
@@ -4750,8 +4820,11 @@ it("同一伙伴的两条简报打开完整的普通会话，续聊只出现在�
       await screen.findByText(report.content);
       await user.click(
         within(timelineRow(report.id)).getByRole("button", {
-          name: "打开工作会话",
+          name: "更多操作",
         }),
+      );
+      await user.click(
+        await screen.findByRole("menuitem", { name: "打开会话" }),
       );
       const params = new URLSearchParams(router.state.location.search);
       expect(params.get("source")).toBe(workChatId);
@@ -4805,7 +4878,7 @@ it("回投报告显示原会话来源并打开公开记录", async () => {
   const row = within(timelineRow(report.id));
   const origin = "来自已删除的会话「发布前检查」";
   expect(row.getByText(origin)).toBeVisible();
-  await userEvent.click(row.getByRole("button", { name: "打开工作会话" }));
+  fireEvent.click(sourceItem(timelineRow(report.id)));
   const target = new URLSearchParams(router.state.location.search);
   expect(target.get("record")).toBe(report.id);
   expect(target.get("source")).toBeNull();
@@ -4818,8 +4891,8 @@ it("回投报告显示原会话来源并打开公开记录", async () => {
   expect(calls.source).not.toHaveBeenCalled();
 });
 
-it.each(["收件头像", "正文头像"] as const)(
-  "%s打开实际发送者的只读工作记录",
+it.each(["收件头像", "正文菜单"] as const)(
+  "%s分别进入发送者主会话或只读工作记录",
   async (entry) => {
     const workChatId = "receiver-work";
     const executionId = "receiver-execution";
@@ -4868,13 +4941,18 @@ it.each(["收件头像", "正文头像"] as const)(
     });
     const visibleReport = `Lumi: ${report.content}`;
     await screen.findByText(visibleReport);
-    await userEvent.click(
-      entry === "收件头像"
-        ? await screen.findByRole("link", { name: "查看Lumi的消息来源" })
-        : within(timelineRow(visibleReport)).getByRole("button", {
-            name: "打开工作会话",
-          }),
-    );
+    if (entry === "收件头像") {
+      await userEvent.click(
+        await screen.findByRole("link", { name: "打开Lumi的主会话" }),
+      );
+      expect(router.state.location).toMatchObject({
+        pathname: "/chat/main/waker/receiver",
+        search: "",
+      });
+      expect(calls.source).not.toHaveBeenCalled();
+      return;
+    }
+    fireEvent.click(sourceItem(timelineRow(visibleReport)));
     const target = new URLSearchParams(router.state.location.search);
     expect(target.get("source")).toBe(workChatId);
     expect(target.get("publication")).toBe(report.id);
@@ -5475,16 +5553,16 @@ it("首条公开发言和委派续跑保留思考头像，工作结束后在原�
     },
   }));
   const { back } = show();
-  const sourceAction = { name: "打开工作会话" };
+  const sourceAction = { name: "打开会话" };
   await screen.findByRole("region", {
     name: "等待工具审批",
   });
   expect(screen.getAllByText("正在等待回复")).toHaveLength(1);
   expect(
-    within(timelineRow("之前的结果")).getByRole("button", sourceAction),
+    timelineRow("之前的结果").querySelector(".size-avatar-sm"),
   ).toBeVisible();
   expect(
-    within(timelineRow("并发工作的上次结果")).getByRole("button", sourceAction),
+    timelineRow("并发工作的上次结果").querySelector(".size-avatar-sm"),
   ).toBeVisible();
   const waitingRow = screen
     .getByText("正在等待回复")
@@ -5493,7 +5571,7 @@ it("首条公开发言和委派续跑保留思考头像，工作结束后在原�
   expect(waitingRow.previousElementSibling).toBe(
     timelineRow(active.inputMessageId),
   );
-  await userEvent.click(within(waitingRow).getByRole("button", sourceAction));
+  fireEvent.click(sourceItem(waitingRow));
   await waitFor(() =>
     expect(calls.source.mock.lastCall?.[0].path).toEqual({
       ...workPath,
@@ -5513,7 +5591,7 @@ it("首条公开发言和委派续跑保留思考头像，工作结束后在原�
   const firstRow = timelineRow(first.id);
   const head = within(firstRow);
   const partnerName = "伙伴 A";
-  const workingAvatar = head.getByRole("button", sourceAction);
+  const workingAvatar = head.getByRole("img", { name: "伙伴 A" });
   const avatar = workingAvatar.querySelector("[data-companion-avatar]");
   expect(workingAvatar).toBeVisible();
   expect(workingAvatar).toHaveAccessibleDescription("工作中");
@@ -5526,7 +5604,7 @@ it("首条公开发言和委派续跑保留思考头像，工作结束后在原�
   expect(name).toBeVisible();
   expect(firstRow.nextElementSibling).toBeNull();
   expect(currentApproval).toBeVisible();
-  await userEvent.click(workingAvatar);
+  fireEvent.click(sourceItem(firstRow));
   expect(await screen.findByText(sourceText)).toBeVisible();
   await back();
   const resumedApproval = await screen.findByRole("region", {
@@ -5541,13 +5619,13 @@ it("首条公开发言和委派续跑保留思考头像，工作结束后在原�
   mainConversationChanged(2);
   expect(await screen.findByText(second.content)).toBeVisible();
   expect(timelineRow(first.id)).toBe(firstRow);
-  expect(head.getByRole("button", sourceAction)).toBe(workingAvatar);
+  expect(firstRow.firstElementChild).toBe(workingAvatar);
   expect(avatar).toHaveAttribute("data-activity", "working");
   expect(head.getByText(partnerName)).toBe(name);
   expect(head.getByRole("button", { name: "回复" })).toBeInTheDocument();
   const secondRow = timelineRow(second.id);
   const tail = within(secondRow);
-  expect(tail.queryByRole("button", sourceAction)).toBeNull();
+  expect(secondRow.querySelector(".size-avatar-sm")).toBeNull();
   expect(tail.queryByText(partnerName)).toBeNull();
   expect(tail.queryByRole("button", { name: /定位原消息/ })).toBeNull();
   expect(tail.getByRole("button", { name: "回复" })).toBeInTheDocument();
@@ -5565,7 +5643,7 @@ it("首条公开发言和委派续跑保留思考头像，工作结束后在原�
   await waitFor(() => expect(avatar).toHaveAttribute("data-activity", "idle"));
   expect(avatar).toHaveAttribute("data-motion", "idle");
   expect(timelineRow(first.id)).toBe(firstRow);
-  expect(head.getByRole("button", sourceAction)).toBe(workingAvatar);
+  expect(firstRow.firstElementChild).toBe(workingAvatar);
   expect(workingAvatar.querySelector("[data-companion-avatar]")).toBe(avatar);
   expect(workingAvatar).not.toHaveAccessibleDescription("工作中");
   expect(head.getByText(partnerName)).toBe(name);
@@ -5579,7 +5657,7 @@ it("首条公开发言和委派续跑保留思考头像，工作结束后在原�
   expect(
     resumedApproval.compareDocumentPosition(timelineRow(active.inputMessageId)),
   ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-  expect(tail.queryByRole("button", sourceAction)).toBeNull();
+  expect(secondRow.querySelector(".size-avatar-sm")).toBeNull();
   expect(tail.queryByText(partnerName)).toBeNull();
 
   const next = turnInput("同一工作的下一轮交办", 9);
@@ -5593,7 +5671,7 @@ it("首条公开发言和委派续跑保留思考头像，工作结束后在原�
   mainConversationChanged(4);
   expect(await screen.findByText(next.content)).toBeVisible();
   expect(screen.getAllByText("正在等待回复")).toHaveLength(1);
-  expect(head.getByRole("button", sourceAction)).toBe(workingAvatar);
+  expect(firstRow.firstElementChild).toBe(workingAvatar);
   expect(head.getByText(partnerName)).toBeVisible();
   expect(avatar).toHaveAttribute("data-activity", "idle");
   const menu = openMessageMenu(secondRow);
@@ -5624,7 +5702,7 @@ it("已发布答复的工作在本页没有发言时不占用独立的活动行"
   );
   show();
   expect(await screen.findByText(later.content)).toBeVisible();
-  const sourceAction = { name: "打开工作会话" };
+  const sourceAction = { name: "打开会话" };
   expect(screen.queryByRole("button", sourceAction)).toBeNull();
   expect(timelineRow(later.id).nextElementSibling).toBeNull();
   expect(screen.queryByText(first.content)).toBeNull();
@@ -5633,7 +5711,8 @@ it("已发布答复的工作在本页没有发言时不占用独立的活动行"
   await userEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
   expect(await screen.findByText(first.content)).toBeVisible();
   const head = within(timelineRow(first.id));
-  const activeAvatar = head.getByRole("button", sourceAction);
+  const activeAvatar = timelineRow(first.id).firstElementChild;
+  if (!activeAvatar) throw Error("缺少头像");
   expect(activeAvatar).toBeVisible();
   expect(activeAvatar.querySelector("[data-companion-avatar]")).toHaveAttribute(
     "data-activity",
@@ -5643,7 +5722,7 @@ it("已发布答复的工作在本页没有发言时不占用独立的活动行"
   expect(timelineRow(later.id).nextElementSibling).toBeNull();
 });
 
-it("向前翻页后跨页合并连续身份，并保留其他回合和作者的头像", async () => {
+it("个人主会话翻页后按用户消息合并头像，保留每条答复的菜单", async () => {
   calls.timeline.mockImplementation((before?: number) =>
     before === 4
       ? {
@@ -5674,22 +5753,23 @@ it("向前翻页后跨页合并连续身份，并保留其他回合和作者的�
   show();
   await screen.findByText("当前页的同轮进展");
   const current = timelineRow("当前页的同轮进展");
-  const sourceAction = { name: "打开工作会话" };
-  expect(within(current).getByRole("button", sourceAction)).toBeVisible();
+  expect(current.firstElementChild).toHaveClass("size-avatar-sm");
   await userEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
   await screen.findByText("上一页的同轮进展");
   expect(timelineRow("当前页的同轮进展")).toBe(current);
-  expect(within(current).queryByRole("button", sourceAction)).toBeNull();
   for (const id of [
+    "当前页的同轮进展",
     "上一页的同轮进展",
-    "来源不明确的旧消息",
     "另一位伙伴的消息",
     "本轮最终消息",
-    "另一次交办的答复",
   ]) {
+    expect(timelineRow(id).querySelector(".size-avatar-sm")).toBeNull();
     expect(
-      within(timelineRow(id)).getByRole("button", sourceAction),
+      within(timelineRow(id)).getByRole("button", { name: "更多操作" }),
     ).toBeVisible();
+  }
+  for (const id of ["来源不明确的旧消息", "另一次交办的答复"]) {
+    expect(timelineRow(id).firstElementChild).toHaveClass("size-avatar-sm");
   }
 });
 
@@ -5891,7 +5971,7 @@ it("Core 粘贴上传超时后主会话可发送原文字，忽略迟到附件",
   }
 });
 
-it("独立团队页签启用普通会话，返回固定主会话后保留旧界面", async () => {
+it("固定团队主会话保留公开消息样式并使用紧凑的普通聊天输入框", async () => {
   calls.timeline.mockReturnValue({
     messages: [{ ...turnReply("独立成员答复", 1), traceExecutionId: "task" }],
   });
@@ -5900,11 +5980,13 @@ it("独立团队页签启用普通会话，返回固定主会话后保留旧界�
   expect(answer.closest("[data-ordinary-conversation] .ui-ansc")).toBeTruthy();
   expect(answer.closest("[data-main-conversation]")).toBeNull();
   expect(screen.getByRole("button", { name: "查看执行轨迹" })).toBeVisible();
-  expect(container.querySelector(".ui-ccc")).toHaveAttribute(
-    "data-tray",
-    "off",
+  const tray = container.querySelector(".ui-ccc__foot");
+  expect(tray).toContainElement(
+    screen.getByTestId("composer-workspace-control"),
   );
-  expect(container.querySelector(".ui-ccc__foot")).toBeNull();
+  expect(tray).toContainElement(
+    screen.getByRole("button", { name: "连接应用" }),
+  );
   await act(async () => {
     await router.navigate("/chat/main/team/w");
   });
@@ -5913,7 +5995,15 @@ it("独立团队页签启用普通会话，返回固定主会话后保留旧界�
       "[data-main-conversation] [data-chat-message-card]",
     ),
   ).toHaveClass("bg-message-card-background");
-  expect(
-    container.querySelector("[data-ordinary-conversation], .ui-ccc"),
-  ).toBeNull();
+  expect(container.querySelector("[data-ordinary-conversation]")).toBeNull();
+  const composer = container.querySelector(".ui-ccc");
+  expect(composer?.querySelector("[data-ordinary-input]")).toHaveAttribute(
+    "data-composer-compact",
+    "true",
+  );
+  expect(composer?.querySelector(".ui-ccc__foot")).toBeNull();
+  expect(screen.getByRole("button", { name: "发送消息" })).toHaveAttribute(
+    "data-run-action",
+    "send",
+  );
 });

@@ -11,6 +11,7 @@ export type ExecutionTraceLabels = NetworkLabels & {
   unavailable: string;
   offline: string;
   partial: string;
+  thinkingText: string;
   run: string;
   phases: Record<string, string>;
   toolNames: Record<string, string>;
@@ -26,6 +27,7 @@ const zh: ExecutionTraceLabels = {
   unavailable: "执行轨迹不可用",
   offline: "连接中断，轨迹可能未更新",
   partial: "部分记录",
+  thinkingText: "思考正文",
   run: "本轮执行",
   kind: {
     subagent: "成员执行",
@@ -101,6 +103,7 @@ const en: ExecutionTraceLabels = {
   unavailable: "Trace unavailable",
   offline: "Disconnected. The trace may be out of date.",
   partial: "Partial trace",
+  thinkingText: "Thinking text",
   run: "This turn",
   kind: {
     subagent: "Member run",

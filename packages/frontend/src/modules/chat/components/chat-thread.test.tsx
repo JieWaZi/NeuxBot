@@ -674,7 +674,17 @@ describe("chat work process", () => {
     expect(screen.queryByText("详细过程")).not.toBeInTheDocument();
   });
 
-  it("reasoning 长内容默认四行截断并支持键盘展开", () => {
+  it("reasoning 长内容默认三行截断并支持展开和收起", () => {
+    const height = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(100);
+    const style = vi
+      .spyOn(window, "getComputedStyle")
+      .mockReturnValueOnce({ lineHeight: "20px" } as CSSStyleDeclaration);
+    onTestFinished(() => {
+      height.mockRestore();
+      style.mockRestore();
+    });
     render(
       <ReasoningPart
         {...({
@@ -687,21 +697,17 @@ describe("chat work process", () => {
 
     const paragraph = screen.getByText(/思考内容/);
     expect(screen.getByText("思考过程")).toBeInTheDocument();
-    expect(paragraph).toHaveClass(
-      "line-clamp-4",
-      "type-chat",
-      "text-foreground",
-    );
-    expect(paragraph.parentElement).toHaveClass(
-      "border-dashed",
-      "bg-surface-tertiary",
-    );
-    fireEvent.keyDown(screen.getByRole("button", { name: "展开思考" }), {
-      key: "Enter",
-    });
+    expect(paragraph.parentElement).toHaveClass("max-h-[3lh]");
     fireEvent.click(screen.getByRole("button", { name: "展开思考" }));
-    expect(paragraph).not.toHaveClass("line-clamp-4");
-    expect(screen.getByRole("button", { name: "收起" })).toBeInTheDocument();
+    expect(paragraph.parentElement).toHaveAttribute(
+      "data-thinking-preview",
+      "expanded",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "收起" }));
+    expect(paragraph.parentElement).toHaveAttribute(
+      "data-thinking-preview",
+      "head",
+    );
   });
 
   it("思考过程只移除开头换行，保留正文中的空行和结尾换行", () => {
@@ -1321,10 +1327,14 @@ describe("execution file changes", () => {
         <PureAssistantMessage
           view={view}
           name="团队负责人"
-          avatar="bloub:plush:cercle:neutre:ef69bc"
           latest
           last
-          messageAuthors={{}}
+          messageAuthors={{
+            "latest-team-reply": {
+              name: "团队负责人",
+              avatar: "bloub:plush:cercle:neutre:ef69bc",
+            },
+          }}
         />,
       );
       expect(screen.getByText("团队负责人")).toBeVisible();

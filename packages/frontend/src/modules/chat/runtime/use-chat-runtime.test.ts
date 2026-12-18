@@ -3498,7 +3498,7 @@ it.each(["enqueue", "promote"] as const)(
   "%s 将追加引导送到原执行，保留队列身份和原助手消息",
   async (mode) => {
     const options = runtimeOptions("chat-steer");
-    options.supportsNativeSteering = true;
+    options.allowSteering = true;
     options.messages = [
       {
         id: "assistant-old",
@@ -3540,12 +3540,13 @@ it.each(["enqueue", "promote"] as const)(
       "chat-steer",
       [],
       expect.objectContaining({
-        nativeSteer: true,
         steerExecutionId: "execution-1",
       }),
     );
     expect(runtimeAdapter.current?.queue?.items).toEqual(queued);
-    expect([...result.current.queuedSteering]).toEqual([
+    expect(
+      result.current.localQueue.items.map(({ id, state }) => [id, state]),
+    ).toEqual([
       [queued[0]?.id, undefined],
       [queued[1]?.id, "sending"],
     ]);
@@ -3570,7 +3571,9 @@ it.each(["enqueue", "promote"] as const)(
       acceptSteer({ execution: { id: "execution-1", status: "running" } }),
     );
     expect(runtimeAdapter.current?.queue?.items).toEqual([queued[0]]);
-    expect([...result.current.queuedSteering.keys()]).toEqual([queued[0]?.id]);
+    expect(result.current.localQueue.items.map(({ id }) => id)).toEqual([
+      queued[0]?.id,
+    ]);
     expect(result.current.messages.map(({ id }) => id)).toEqual([
       "assistant-old",
       "steered-input",
@@ -3578,16 +3581,20 @@ it.each(["enqueue", "promote"] as const)(
   },
 );
 
-it("原生引导不支持时保留队列顺序，原回合结束后才正常发送", async () => {
-  const options = runtimeOptions("chat-steer-unsupported");
-  options.supportsNativeSteering = true;
-  options.send = vi
-    .fn()
-    .mockRejectedValueOnce(
-      new ApiError("不支持引导", "RuntimeSteeringUnsupported", 422),
-    )
-    .mockResolvedValue({ execution: { id: "execution-2", status: "running" } });
-  const { result, rerender } = renderHook(() => useChatRuntime(options), {
+it("引导按同一提交的接纳回执出队，保留其余输入，前端不取消或续发", async () => {
+  const options = runtimeOptions("chat-steer-accepted");
+  options.allowSteering = true;
+  options.onSettled = vi.fn();
+  const receipt = {
+    chat: { id: options.chatId, activeExecutionId: "execution-2" },
+    execution: {
+      id: "execution-2",
+      status: "running",
+      submissionId: "input:chat-steer-accepted",
+    },
+  };
+  options.send = vi.fn().mockResolvedValue(receipt);
+  const { result } = renderHook(() => useChatRuntime(options), {
     wrapper: TestProviders,
   });
   act(() => {
@@ -3597,38 +3604,27 @@ it("原生引导不支持时保留队列顺序，原回合结束后才正常发�
       { steer: true },
     );
   });
-  await waitFor(() => expect(options.send).toHaveBeenCalledTimes(1));
   await waitFor(() =>
-    expect(result.current.deferredSteeringIds).toEqual(
-      runtimeAdapter.current?.queue?.items?.map(({ id }) => id),
-    ),
+    expect(
+      runtimeAdapter.current?.queue?.items?.map((item) => item.prompt),
+    ).toEqual(["排队消息"]),
   );
-  act(() => {
-    runtimeAdapter.current?.queue?.enqueue(
-      { ...queuedMessage, content: [{ type: "text", text: "同一轮继续排队" }] },
-      { steer: true },
-    );
-  });
   expect(
-    runtimeAdapter.current?.queue?.items?.map((item) => item.prompt),
-  ).toEqual(["排队消息", "需要的新消息", "同一轮继续排队"]);
-  expect(options.send).toHaveBeenCalledTimes(1);
-  expect(options.cancel).not.toHaveBeenCalled();
-  options.activeExecutionId = undefined;
-  rerender();
-  await waitFor(() => expect(options.send).toHaveBeenCalledTimes(2));
-  expect(options.send).toHaveBeenNthCalledWith(
-    2,
-    "排队消息",
-    "chat-steer-unsupported",
-    [],
-    expect.not.objectContaining({ nativeSteer: true }),
+    result.current.messages
+      .filter((item) => item.role === "user")
+      .map((item) => item.content),
+  ).toEqual(["需要的新消息"]);
+  expect(options.onSettled).toHaveBeenCalledWith(
+    receipt,
+    expect.objectContaining({ current: true, chatId: options.chatId }),
   );
+  expect(options.send).toHaveBeenCalledOnce();
+  expect(options.cancel).not.toHaveBeenCalled();
 });
 
 it("恢复队列时已切换执行配置，让未发送的引导回到普通排队", async () => {
   const options = runtimeOptions("chat-steer-config-changed");
-  options.supportsNativeSteering = true;
+  options.allowSteering = true;
   options.queueActive = false;
   options.send = vi.fn().mockResolvedValue({
     execution: { id: "execution-2", status: "running" },
@@ -3640,7 +3636,7 @@ it("恢复队列时已切换执行配置，让未发送的引导回到普通排�
     runtimeAdapter.current?.queue?.enqueue(queuedMessage, { steer: true }),
   );
   expect(options.send).not.toHaveBeenCalled();
-  options.supportsNativeSteering = false;
+  options.allowSteering = false;
   options.queueActive = true;
   options.activeExecutionId = undefined;
   rerender();
@@ -3649,7 +3645,7 @@ it("恢复队列时已切换执行配置，让未发送的引导回到普通排�
     "排队消息",
     "chat-steer-config-changed",
     [],
-    expect.not.objectContaining({ nativeSteer: true }),
+    expect.not.objectContaining({ steerExecutionId: expect.any(String) }),
   );
   expect(options.cancel).not.toHaveBeenCalled();
 });
@@ -3669,7 +3665,7 @@ it.each(["NETWORK", "CreateRequestInProgress"])(
     });
     const prepareSubmission = vi.fn<ChatSubmissionPreparer>(
       (_prompt, _chatId, _attachments, selection) =>
-        selection?.nativeSteer
+        selection?.steerExecutionId
           ? { submissionId: "stable-steer", accept }
           : { submissionId: "next-submission", accept: nextAccept },
     );
@@ -3677,7 +3673,7 @@ it.each(["NETWORK", "CreateRequestInProgress"])(
       () =>
         useProductionChatRuntime({
           ...options,
-          supportsNativeSteering: true,
+          allowSteering: true,
           messageSource: chatMessageSource(queryClient, options.chatId, {
             messages: options.messages,
             latestSequence: options.latestSequence,
@@ -3724,7 +3720,7 @@ it.each(["enqueue", "promote", "stale-enqueue", "stale-promote"] as const)(
   "%s 在原输入取得执行 ID 前等它接纳",
   async (mode) => {
     const options = runtimeOptions("chat-steer-pending");
-    options.supportsNativeSteering = true;
+    options.allowSteering = true;
     options.activeExecutionId = mode.startsWith("stale")
       ? "stale-prior"
       : undefined;
@@ -3775,7 +3771,6 @@ it.each(["enqueue", "promote", "stale-enqueue", "stale-promote"] as const)(
       "chat-steer-pending",
       [],
       expect.objectContaining({
-        nativeSteer: true,
         steerExecutionId: "accepted-run",
       }),
     );

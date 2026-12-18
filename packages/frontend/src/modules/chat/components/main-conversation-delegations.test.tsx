@@ -75,7 +75,7 @@ it("keeps the same link as a sent delegation updates and reads its body only whe
   });
   const { rerender } = render(sent([item]));
   const link = screen.getByRole("link", { name: "打开小豆的会话" });
-  expect(link).toHaveAttribute("href", "/chat/main/waker/b?source=b-work");
+  expect(link).toHaveAttribute("href", "/chat/main/waker/b");
   expect(screen.getByText("发送消息给")).toBeVisible();
   expect(link.parentElement?.querySelector("time")).toHaveAttribute(
     "datetime",
@@ -121,9 +121,12 @@ it("groups outgoing messages from one request and keeps unavailable work unlinke
   render(sent([item, unavailable]));
   expect(screen.getByText("已发送 2 条消息")).toBeVisible();
   expect(screen.getByText("小豆")).toBeVisible();
-  expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  expect(screen.getByRole("link")).toHaveAttribute(
+    "href",
+    "/chat/main/waker/b",
+  );
   await user.click(screen.getByRole("button", { name: "展开已发送的消息" }));
-  expect(screen.getAllByRole("link")).toHaveLength(1);
+  expect(screen.getAllByRole("link")).toHaveLength(2);
   const blocked = screen.getByText("已阻塞");
   expect(blocked).toBeVisible();
   if (!blocked.parentElement) throw new Error("Missing delegation marker");

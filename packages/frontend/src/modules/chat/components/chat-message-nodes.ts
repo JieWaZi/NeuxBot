@@ -117,16 +117,6 @@ export function isTerminalMessage(message: BotChatMessage): boolean {
     message.status === "canceled"
   );
 }
-export function viewCompanionActivity(
-  view: ChatMessageView,
-  latest: boolean,
-  interaction?: "waiting" | "stopping",
-): CompanionActivity {
-  if (!latest) return "idle";
-  if (isTerminalMessage(view.message)) return view.activity;
-  if (interaction) return "idle";
-  return view.activity;
-}
 function equalEntries<T>(
   first: readonly T[] | undefined,
   second: readonly T[],

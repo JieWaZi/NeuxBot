@@ -19,6 +19,7 @@ import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { SourceName } from "../ordinary-conversation/controls/source-name";
 import { ChatReplyMessage } from "./chat-thread";
 import { ChatTimelineInteractions } from "./chat-timeline-interactions";
+import { ChatMessageActions } from "./chat-message-actions";
 import {
   MainConversationAvatar,
   type OpenMainConversationSource,
@@ -58,7 +59,7 @@ export function MainConversationRequests({
     <ChatReplyMessage
       message={{ role: "assistant" }}
       continued={continued}
-      variant={ordinary ? "answer" : undefined}
+      variant={ordinary ? "answer" : "interaction"}
       name={
         ordinary && !continued ? (
           <SourceName
@@ -76,9 +77,18 @@ export function MainConversationRequests({
             name={name}
             src={author.data?.avatar}
             identityReady={Boolean(author.data)}
-            workChatId={workChatId}
             activity={request}
-            openSource={openSource}
+          />
+        )
+      }
+      sideAction={
+        !ordinary &&
+        !continued &&
+        workChatId && (
+          <ChatMessageActions
+            getLabel={() => t("messageActions.more")}
+            deferMenu
+            onOpenWorkRecord={(trigger) => openSource(workChatId, trigger)}
           />
         )
       }

@@ -47,12 +47,15 @@ import {
   type BotPathFile,
 } from "./chat-attachment-adapter";
 import {
+  isQueuedDraft,
   useChatHandoff,
   useChatQueueEntries,
   useChatQueueStore,
   useScopedComposerSubmissions,
   type ChatSendSelection,
   type ChatSendSnapshot as SendSnapshot,
+  type ChatComposerQueue,
+  type QueueDraftEditor,
   type QueuedChatEntry,
   type QueuedChatSteering,
   type PreparedChatSubmission,
@@ -124,7 +127,7 @@ type ChatRuntimeOptions = {
   /** 新输入可在上一条的回执到达前直接提交。 */
   allowConcurrentSubmissions?: boolean;
   serverManagedQueue?: boolean;
-  supportsNativeSteering?: boolean;
+  allowSteering?: boolean;
   messageVisibility?: ChatMessageVisibility;
   attachmentOnlyText: string;
   referenceOnlyText?: string;
@@ -164,8 +167,7 @@ type ChatRuntimeResult = {
     edit?: () => void;
   }>;
   contextMetrics?: ChatRunMetrics;
-  deferredSteeringIds: readonly string[];
-  queuedSteering: ReadonlyMap<string, QueuedChatSteering["state"] | undefined>;
+  localQueue: ChatComposerQueue;
   pendingApprovals: PendingApproval[];
   pendingElicitations: ChatPendingElicitation[];
 };
@@ -239,13 +241,8 @@ function promptOf(message: AppendMessage): string {
   return names.join("、");
 }
 
-function canSteerQueuedMessage(
-  message: AppendMessage,
-  selection: ChatSendSelection,
-) {
-  return Boolean(
-    textOf(message) &&
-    !message.attachments?.length &&
+function canSteerSelection(selection: ChatSendSelection) {
+  return (
     !selection.deferReplySteering &&
     !selection.replyTo &&
     !selection.workflow &&
@@ -254,7 +251,18 @@ function canSteerQueuedMessage(
     !selection.skillIds?.length &&
     !selection.pluginIds?.length &&
     !selection.connectorIds?.length &&
-    !selection.codeReferences?.length,
+    !selection.codeReferences?.length
+  );
+}
+
+function canSteerQueuedMessage(
+  message: AppendMessage,
+  selection: ChatSendSelection,
+) {
+  return Boolean(
+    textOf(message) &&
+    !message.attachments?.length &&
+    canSteerSelection(selection),
   );
 }
 
@@ -306,6 +314,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
   }, [options.messageSource]);
   const queueKey = options.queueKey;
   const queueStore = useChatQueueStore();
+  const queueEditorRef = useRef<QueueDraftEditor | null>(null);
   const scopedSubmissions = options.scopedSubmissions;
   const scopedInputs = useScopedComposerSubmissions(queueKey);
   const serverManagedQueue = options.serverManagedQueue;
@@ -446,13 +455,25 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
       ),
     );
     if (pendingSteerInputs.size === 0) return merged;
-    // 原生确认前先展示原队列项，来源日志的已写入输入等回执接管显示。
-    return merged.filter(
-      (message) =>
-        message.role !== "user" ||
-        !message.submissionId ||
-        !pendingSteerInputs.has(message.submissionId),
-    );
+    // 收到回执前保留队列项，交接中的原回合暂不显示为单独的取消。
+    const pendingExecution = queuedEntries.find(
+      ({ steering }) => steering?.state === "sending",
+    )?.steering;
+    return merged
+      .filter(
+        (message) =>
+          message.role !== "user" ||
+          !message.submissionId ||
+          !pendingSteerInputs.has(message.submissionId),
+      )
+      .map((message) =>
+        pendingExecution?.state === "sending" &&
+        message.role === "assistant" &&
+        message.status === "canceled" &&
+        message.executionId === pendingExecution.executionId
+          ? { ...message, steerPending: true }
+          : message,
+      );
   }, [
     handoffMessages,
     options.chatId,
@@ -653,16 +674,7 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
   const cancelExecutionId =
     runningAssistant?.executionId ??
     (runningAssistant?.optimistic ? undefined : activeExecutionId);
-  const [unsupportedSteering, setUnsupportedSteering] = useState<{
-    queueKey: string;
-    executionId: string;
-  }>();
-  const canSteerActiveExecution =
-    options.supportsNativeSteering &&
-    !(
-      unsupportedSteering?.queueKey === queueKey &&
-      unsupportedSteering.executionId === cancelExecutionId
-    );
+  const canSteerActiveExecution = options.allowSteering;
   const cancelSubmissionId =
     runningAssistant?.submissionId ??
     pendingSubmission?.submission?.submissionId;
@@ -847,7 +859,6 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           content: "",
           status: "pending",
           preparingSession: !snapshot.chatId,
-          steerExecutionId: snapshot.selection.steerExecutionId,
           updatedAt: now,
           optimistic: true,
         },
@@ -1465,7 +1476,6 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
                 [],
                 {
                   ...entry.selection,
-                  nativeSteer: true,
                   steerExecutionId: executionId,
                 },
               );
@@ -1484,10 +1494,59 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           undefined,
           AbortSignal.timeout(30_000),
         );
-        if (result.execution?.id !== executionId)
+        const execution = result.execution;
+        const submissionId = prepared.submissionId;
+        if (
+          !execution?.id ||
+          (result.chat?.id && result.chat.id !== entry.chatId) ||
+          (execution.chatId && execution.chatId !== entry.chatId) ||
+          (execution.id !== executionId &&
+            (!submissionId || execution.submissionId !== submissionId))
+        )
           throw new Error("Missing steering receipt");
         prepared.confirmAccepted?.();
         entry.settleDraft?.(false);
+        if (submissionId) {
+          // 回执先于消息日志时，按提交身份接替队列项。已接纳的新执行也要占住队列。
+          const accepted: BotChatMessage[] = [
+            {
+              id: entry.id,
+              submissionId,
+              role: "user",
+              executionId: execution.id,
+              content: textOf(entry.message),
+              optimistic: true,
+            },
+          ];
+          if (
+            execution.submissionId === submissionId &&
+            execution.id !== executionId
+          ) {
+            accepted.push({
+              id: execution.id,
+              submissionId,
+              role: "assistant",
+              executionId: execution.id,
+              steerExecutionId: executionId,
+              status: execution.status ?? "pending",
+              optimistic: true,
+            });
+          }
+          queueStore.setHandoff(
+            entry.chatId,
+            mergeLocalMessages(queueStore.getHandoff(entry.chatId), accepted),
+          );
+        }
+        if (result.chat?.activeExecutionId === execution.id) {
+          onSettled?.(result, {
+            chatId: entry.chatId,
+            key: options.conversationKey,
+            queueKey,
+            current:
+              mountedRef.current &&
+              observedChatKeyRef.current === options.conversationKey,
+          });
+        }
         queueStore.remove(queueKey, entry.id);
         dismissErrorNotice(noticeId);
         void source.reconcile().catch(() => {});
@@ -1496,21 +1555,6 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           .getEntries(queueKey)
           .find((item) => item.steering === sending);
         if (!active) return;
-        const errorKey =
-          error instanceof ApiError
-            ? applicationErrorKey(error.code)
-            : undefined;
-        if (
-          errorKey === "RuntimeSteeringUnsupported" ||
-          errorKey === "RuntimePolicyUnsupported"
-        ) {
-          if (errorKey === "RuntimeSteeringUnsupported")
-            setUnsupportedSteering({ queueKey, executionId });
-          prepared.confirmRejected?.(error);
-          queueStore.setSteering(queueKey, active, { state: "unavailable" });
-          dismissErrorNotice(noticeId);
-          return;
-        }
         // 保留这一条原请求供对账，后续输入仍可继续出队。
         queueStore.setSteering(queueKey, active, {
           ...sending,
@@ -1544,7 +1588,13 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         );
       }
     },
-    [options.conversationKey, prepareSubmission, queueKey, queueStore],
+    [
+      onSettled,
+      options.conversationKey,
+      prepareSubmission,
+      queueKey,
+      queueStore,
+    ],
   );
 
   const advanceQueueSteering = useCallback(() => {
@@ -1602,7 +1652,6 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         !history.messages.some(
           (message) =>
             message.role === "user" &&
-            message.executionId === steering.executionId &&
             message.submissionId === steering.prepared.submissionId,
         )
       )
@@ -2082,13 +2131,15 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
           (options.singleSubmission && runningRef.current)
         )
           return;
-        const snapshot = clearOutgoingDraft(message);
         if (options.serverManagedQueue || options.allowConcurrentSubmissions) {
-          void submit(message, snapshot);
+          void submit(message, clearOutgoingDraft(message));
           return;
         }
+        const document = queueEditorRef.current?.capture();
+        const snapshot = clearOutgoingDraft(message);
         const entry: QueuedChatEntry = {
           id: crypto.randomUUID(),
+          document,
           prompt: [
             snapshot.selection.workflow?.name,
             snapshot.selection.workflowOnly ? "" : promptOf(message),
@@ -2139,12 +2190,16 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
         }
       },
       remove: (queueItemID) => {
-        const steering = queueStore
+        const entry = queueStore
           .getEntries(queueKey)
-          .find((entry) => entry.id === queueItemID)?.steering;
-        if (steering?.state === "sending") return;
+          .find((item) => item.id === queueItemID);
+        if (!entry) return;
+        const { steering } = entry;
+        if (steering?.state === "sending" || steering?.state === "waiting")
+          return;
         if (steering?.state === "uncertain")
           dismissErrorNotice(`steer:${queueKey}:${queueItemID}`);
+        entry.settleDraft?.(false);
         queueStore.remove(queueKey, queueItemID);
       },
       clear: (reason) => {
@@ -2242,6 +2297,32 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
     return recovery;
   };
 
+  function restoreComposerAttachments(
+    message: AppendMessage,
+    source: "queue" | "recovery",
+  ) {
+    const composer = runtime.thread.composer;
+    for (const attachment of message.attachments ?? []) {
+      const file = attachment.file as BotPathFile | undefined;
+      if (file?.botSourcePath) {
+        // 待发消息可直接取回原文件。失败提交的暂存路径仍用于对账。
+        void composer.addAttachment(
+          source === "queue" ? file : fileForFreshSubmission(file),
+        );
+        continue;
+      }
+      for (const part of attachment.content) {
+        if (part.type !== "file") continue;
+        void composer.addAttachment(
+          pathFile(part.data, {
+            name: attachment.name,
+            contentType: part.mimeType,
+          }),
+        );
+      }
+    }
+  }
+
   return {
     runtime,
     messages,
@@ -2326,39 +2407,54 @@ export function useChatRuntime(options: ChatRuntimeOptions): ChatRuntimeResult {
             setFirstSubmissionRecovery(undefined);
             setSendFailure({ chatId: snapshot.chatId, value: NO_SEND_FAILURE });
             messageRejectedRef.current?.(snapshot.selection, "edit");
-            for (const attachment of message.attachments ?? []) {
-              const file = attachment.file as BotPathFile | undefined;
-              const files = file?.botSourcePath
-                ? [fileForFreshSubmission(file)]
-                : attachment.content.flatMap((part) =>
-                    part.type === "file"
-                      ? [
-                          pathFile(part.data, {
-                            name: attachment.name,
-                            contentType: part.mimeType,
-                          }),
-                        ]
-                      : [],
-                  );
-              for (const file of files)
-                void runtime.thread.composer.addAttachment(file);
-            }
+            restoreComposerAttachments(message, "recovery");
           }
         : undefined,
     contextMetrics: latestContextMetrics(messages),
-    deferredSteeringIds: queuedEntries.flatMap(
-      ({ id, message, selection, steering }) =>
-        steering?.state === "uncertain" ||
-        (canSteerActiveExecution &&
-          isRunning &&
-          !steering &&
-          canSteerQueuedMessage(message, selection))
-          ? []
-          : [id],
-    ),
-    queuedSteering: new Map(
-      queuedEntries.map(({ id, steering }) => [id, steering?.state] as const),
-    ),
+    localQueue: {
+      editorRef: queueEditorRef,
+      canSteerDraft: Boolean(
+        !serverManagedQueue &&
+        !options.allowConcurrentSubmissions &&
+        canSteerActiveExecution &&
+        isRunning &&
+        (cancelExecutionId || cancelSubmissionId) &&
+        canSteerSelection(currentSnapshot.selection),
+      ),
+      items: options.serverManagedQueue
+        ? []
+        : queuedEntries.map(({ id, prompt, message, selection, steering }) => ({
+            id,
+            prompt,
+            state: steering?.state,
+            canSteer:
+              steering?.state === "uncertain" ||
+              Boolean(
+                canSteerActiveExecution &&
+                isRunning &&
+                !steering &&
+                canSteerQueuedMessage(message, selection),
+              ),
+          })),
+      steer: queue.steer,
+      move: (id, targetId) => queueStore.move(queueKey, id, targetId),
+      edit: (id, replace = false) => {
+        const entry = queueStore
+          .getEntries(queueKey)
+          .find((item) => item.id === id);
+        if (!entry?.document || !isQueuedDraft(entry.steering?.state)) return;
+        const result = queueEditorRef.current?.restore(
+          entry.document,
+          entry.selection.replyTo,
+          replace,
+        );
+        if (result !== "restored") return result;
+        queue.remove(id);
+        restoreComposerAttachments(entry.message, "queue");
+        return result;
+      },
+      remove: queue.remove,
+    },
     pendingApprovals,
     pendingElicitations,
   };

@@ -1,4 +1,8 @@
 import {
+  toast as notifications,
+  useNotifications,
+} from "@/shared/ui/notification-store";
+import {
   QueryClient,
   QueryClientProvider,
   useInfiniteQuery,
@@ -73,6 +77,7 @@ afterEach(() => {
   requests.clear();
   eventObservers.clear();
   cleanup();
+  notifications.dismiss();
   server.resetHandlers();
   vi.clearAllMocks();
 });
@@ -103,8 +108,14 @@ function Harness({
     busy,
   });
   const location = useLocation();
+  const notices = useNotifications();
   return (
     <>
+      {notices
+        .filter((n) => !n.exiting)
+        .map((n) => (
+          <span key={n.id}>{n.title}</span>
+        ))}
       <input aria-label="draft" defaultValue="保留草稿" />
       <output>{location.pathname + location.search}</output>
       <ChatForkContext value={enabled ? fork : undefined}>
@@ -411,6 +422,7 @@ describe("原生会话分叉入口", () => {
     await waitFor(() => expect(screen.getAllByRole("button")).toHaveLength(2));
     for (const button of screen.getAllByRole("button")) fireEvent.click(button);
     await waitFor(() => expect(calls).toBe(1));
+    expect(screen.getAllByText("正在创建聊天分支…")).toHaveLength(2);
     expect(
       screen
         .getAllByRole("button")
@@ -420,6 +432,8 @@ describe("原生会话分叉入口", () => {
     await waitFor(() =>
       expect(screen.getAllByRole("status")[0]?.textContent).toContain("child"),
     );
+    expect(screen.queryByText("正在创建聊天分支…")).toBeNull();
+    expect(screen.getAllByText("已创建聊天分支")).toHaveLength(2);
   });
   it("失败保留页面与草稿，重试复用 clientRequestId", async () => {
     targets();

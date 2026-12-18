@@ -46,13 +46,14 @@ const emptyTimeline = {
 };
 
 const server = setupServer(
+  http.get(`${api}/wakers/${subjectId}/automatic-tasks/attention`, () =>
+    HttpResponse.json({ runs: [], activeChats: [] }),
+  ),
   http.get(main, () => HttpResponse.json(emptyTimeline)),
   http.get(`${api}/wakers/${subjectId}`, () =>
     HttpResponse.json({ id: subjectId, name: "测试伙伴" }),
   ),
-  http.get(`${api}/projects`, () =>
-    HttpResponse.json({ resources: [] }),
-  ),
+  http.get(`${api}/projects`, () => HttpResponse.json({ resources: [] })),
   http.get(`${api}/ai-accounts`, () => HttpResponse.json({ resources: [] })),
   http.get(`${api}/work-tickets`, () => HttpResponse.json([])),
   http.get(`${api}/work-tickets/activity`, () => HttpResponse.json([])),
@@ -357,9 +358,8 @@ it("主会话来源记录按时间线展示公开回报，进入记录不读取�
     await screen.findByText(publication.content)
   ).closest<HTMLElement>("[data-message-id]");
   if (!report) throw Error("缺少公开回报");
-  await user.click(
-    within(report).getByRole("button", { name: "打开工作会话" }),
-  );
+  await user.click(within(report).getByRole("button", { name: "更多操作" }));
+  await user.click(screen.getByRole("menuitem", { name: "打开会话" }));
   expect(new URLSearchParams(router.state.location.search).get("source")).toBe(
     workChatId,
   );

@@ -23,7 +23,11 @@ const api = vi.hoisted(() => ({
   refreshOne: vi.fn(),
   update: vi.fn(),
 }));
+vi.mock("@/shared/hooks/use-execution-selection", () => ({
+  useExecutionSelection: () => ({ models: [] }),
+}));
 vi.mock("@/shared/api/runtime-queries", () => ({
+  usesNativeModelCatalog: () => false,
   isRuntimeConfigurationEvent: () => true,
   listRuntimesOptions: () => ({ queryKey: ["runtimes"], queryFn: api.read }),
 }));
@@ -656,6 +660,8 @@ it("超过十个模型复用搜索选择，保留已配置权限保存", async (
   const user = userEvent.setup();
   mount();
   await user.click(await screen.findByRole("button", { name: "模型" }));
+  expect(screen.getAllByRole("group", { name: "智能体" })).toHaveLength(1);
+  expect(screen.queryByRole("slider")).toBeNull();
   await user.type(
     screen.getByRole("searchbox", { name: "搜索模型" }),
     "模型 11",

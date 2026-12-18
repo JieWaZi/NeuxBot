@@ -51,8 +51,8 @@ import {
   type ChatCodeReference,
   type QueuedChatPreview,
 } from "../runtime/chat-queue-store";
+import { cn } from "@/shared/lib/cn";
 import { chatContentColumnClassName } from "./chat-layout";
-import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { ChatComposerPanel } from "./chat-composer-panel";
 import { dismissExecutionFailure } from "./chat-error-card";
 
@@ -98,7 +98,6 @@ export function MainConversationComposer({
   active,
   ready,
 }: Props) {
-  const ordinary = useOrdinaryConversation();
   const client = useQueryClient();
   const [editingSource, setEditingSource] = useState<string>();
   const resourceCatalogRequested = !workChatId || editingSource === workChatId;
@@ -478,12 +477,10 @@ export function MainConversationComposer({
   });
   return (
     <div
-      className={
-        ordinary
-          ? `ui-th mx-auto w-full shrink-0 px-6 pb-4 ${chatContentColumnClassName}`
-          : "shrink-0 px-6 pb-4"
-      }
-      data-ordinary-column={ordinary || undefined}
+      className={cn(
+        "mx-auto w-full shrink-0 px-6 pb-4",
+        chatContentColumnClassName,
+      )}
       onFocusCapture={beginEditing}
       onPointerDownCapture={beginEditing}
     >

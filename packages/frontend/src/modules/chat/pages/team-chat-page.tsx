@@ -120,10 +120,7 @@ import {
   clearStableCreateRequest,
   withStableCreateRequest,
 } from "@/shared/lib/create-request-idempotency";
-import {
-  runtimeMaySupportSteering,
-  selectableRuntimes,
-} from "../model/selectable-runtimes";
+import { selectableRuntimes } from "../model/selectable-runtimes";
 import { useWorkbench } from "../workbench/workbench-store";
 import { useSceneWorkspace } from "@/shared/workspace/workspace-context";
 import type { WorkspaceMemberTab } from "@/shared/workspace/workspace-tab";
@@ -951,9 +948,9 @@ function TeamChatView({
         !selectedDraftProject),
     ),
     serverManagedQueue: isTeamMainChat,
-    supportsNativeSteering:
+    allowSteering:
       Boolean(activeMemberTab?.chatId) &&
-      runtimeMaySupportSteering(selectedRuntime) &&
+      Boolean(selectedRuntime) &&
       (!detailQuery.data?.chat?.activeExecutionId ||
         historicalRuntime?.id === selectedRuntime?.id),
     messageVisibility: isTeamMainChat ? teamMainChatMessageVisible : undefined,
@@ -1043,7 +1040,7 @@ function TeamChatView({
       const memberChatId = activeMemberTab?.chatId;
       if (memberChatId) {
         const body = {
-          nativeSteer: selection?.nativeSteer,
+          nativeSteer: selection?.steerExecutionId ? true : undefined,
           steerExecutionId: selection?.steerExecutionId,
           text,
           ...(selection?.attachmentOnly ? { attachmentOnly: true } : {}),
@@ -1286,7 +1283,6 @@ function TeamChatView({
       (selectedWaker?.id === activeMemberWakerId ? selectedWaker : undefined))
     : (teamLeadMember ?? selectedWaker);
   const wakerName = avatarOwner?.name ?? t("wakerFallback");
-  const conversationAvatar = avatarOwner ? avatarOwner.avatar : null;
   const conversationWakerId = selectedWakerID;
   const teamReplyAuthorNames = useMemo(() => {
     const names = Object.fromEntries(
@@ -1544,15 +1540,13 @@ function TeamChatView({
     thread: {
       readingChatId: isTeamMainChat ? activeChatId : undefined,
       runtime: chatRuntime.runtime,
-      deferredSteeringIds: chatRuntime.deferredSteeringIds,
-      queuedSteering: chatRuntime.queuedSteering,
+      localQueue: chatRuntime.localQueue,
       messages: displayedTeamMessages,
       presentationScopeKey,
       fileScopeChatId: activeChatId,
       active: sceneActive,
       wakerName,
       wakerId: conversationWakerId,
-      wakerAvatar: conversationAvatar,
       messageAuthors: teamMessageAuthors,
       teamReplyAuthorNames,
       onReplyToChange: replyEnabled ? changeReplyTo : undefined,
@@ -1572,12 +1566,11 @@ function TeamChatView({
       onStopWork: stopTeamWork,
       emptyState: null,
       pinEmptyState: pinTeamEmptyState,
-      hasExistingConversation: teamMainChat && Boolean(teamContext.threadId),
       isHistoryLoading: historyIsLoading,
       historyError,
-      renderComposerSettings: (simplified) => (
+      renderComposerSettings: () => (
         <>
-          {renderComposerSettings(simplified)}
+          {renderComposerSettings()}
           {invalidNativeMember &&
           !nativeMembers[invalidNativeMemberIndex]?.pending ? (
             <span role="status" className="text-content-secondary type-caption">

@@ -121,7 +121,6 @@ import {
 } from "../model/use-conversation-interactions";
 import {
   mainConversationRequiresQueue,
-  runtimeMaySupportSteering,
   selectableRuntimes,
 } from "../model/selectable-runtimes";
 import {
@@ -512,7 +511,7 @@ function ChatView({
           activeMemberTab?.id ?? "partner",
         ]),
     Boolean(conversation && !conversation.fixedMember) ||
-      (!entry && !boardDraft && presentation === "workspace"),
+      (!entry && (Boolean(boardDraft) || presentation === "workspace")),
     { preserveTextDraft: Boolean(conversation) },
   );
   const currentChatKey = conversationKeyOf(workspaceScopeKey, activeChatId);
@@ -1359,10 +1358,10 @@ function ChatView({
         !executionSelection.valid),
     ),
     serverManagedQueue: false,
-    supportsNativeSteering:
+    allowSteering:
       !entry &&
       !freshSession &&
-      runtimeMaySupportSteering(selectedRuntime) &&
+      Boolean(selectedRuntime) &&
       (!detailQuery.data?.chat?.activeExecutionId ||
         historicalRuntime?.id === selectedRuntime?.id),
 
@@ -1468,7 +1467,7 @@ function ChatView({
       selection,
     ) => {
       const message = {
-        nativeSteer: selection?.nativeSteer,
+        nativeSteer: selection?.steerExecutionId ? true : undefined,
         steerExecutionId: selection?.steerExecutionId,
         text,
         ...((conversation || ordinaryChatDestination) &&
@@ -1557,15 +1556,7 @@ function ChatView({
           },
           confirmRejected: (error) => {
             if (!(error instanceof ApiError)) return false;
-            const code = applicationErrorKey(error.code);
-            if (
-              code !== "OperationCanceled" &&
-              !(
-                selection?.nativeSteer &&
-                (code === "RuntimeSteeringUnsupported" ||
-                  code === "RuntimePolicyUnsupported")
-              )
-            )
+            if (applicationErrorKey(error.code) !== "OperationCanceled")
               return false;
             retire();
             return true;
@@ -2073,8 +2064,7 @@ function ChatView({
       runtime: chatRuntime.runtime,
       messages: chatRuntime.messages,
       workTickets,
-      deferredSteeringIds: chatRuntime.deferredSteeringIds,
-      queuedSteering: chatRuntime.queuedSteering,
+      localQueue: chatRuntime.localQueue,
       afterMessages: workTicketLoadError ? (
         <>
           {skillTimeline.loadError}
@@ -2186,7 +2176,6 @@ function ChatView({
       active: sceneActive,
       wakerName,
       wakerId: conversationWakerId,
-      wakerAvatar: selectedWaker ? selectedWaker.avatar : null,
       emptyState: messageEmptyState,
       isHistoryLoading: historyIsLoading,
       historyError,
@@ -2196,12 +2185,12 @@ function ChatView({
         ? registerReplyDraftEditor
         : undefined,
       renderComposerSettings: boardDraft
-        ? (simplified) => (
+        ? () => (
             <>
               {boardDraft.renderPartnerPicker(
                 chatRuntime.isRunning || boardInputLocked || !sceneActive,
               )}
-              {renderComposerSettings(simplified)}
+              {renderComposerSettings()}
             </>
           )
         : renderComposerSettings,
@@ -2318,6 +2307,7 @@ function ChatView({
       <div className="bg-surface-scene h-full min-h-0 min-w-0">
         <ChatConversation
           {...chatAdapter.thread}
+          composerLayout="ordinary"
           isRunning={chatAdapter.snapshot.isRunning}
         />
       </div>
@@ -2339,9 +2329,12 @@ function ChatView({
           }
           composerAutoFocus={!boardDraft && conversation?.view !== "source"}
           composerLayout={
-            boardDraft || canConfigureTeamTurn
-              ? "tall"
-              : conversation && "compact"
+            boardDraft
+              ? "ordinary"
+              : conversation &&
+                (publicMainConversation && !teamWorkspace
+                  ? "compact"
+                  : "ordinary")
           }
           composerSingleSubmission={Boolean(
             boardDraft || (conversation && !publicMainConversation),

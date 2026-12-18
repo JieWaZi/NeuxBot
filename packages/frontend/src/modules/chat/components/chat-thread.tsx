@@ -2,8 +2,8 @@ import {
   localizedDateTimeFormat,
   localizedNumberFormat,
 } from "@/shared/i18n/format";
+import { useScrollFadeRef } from "@/shared/hooks/use-scroll-fade";
 import { formatRunDuration } from "@/shared/lib/run-duration";
-import { messageCompanionActivity } from "../runtime/companion-activity";
 import { runtimeFailurePresentation } from "../model/runtime-failure-presentation";
 import { chatContinuations, type ChatContinuation } from "./chat-continuation";
 import {
@@ -76,7 +76,6 @@ import {
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
-  QueueItemPrimitive,
   useAui,
   useAuiState,
   type AssistantRuntime,
@@ -87,18 +86,15 @@ import {
   Cable,
   ChevronRight,
   CircleEllipsis,
-  CornerDownRight,
   File,
   FilePenLine,
   FileSearch,
   Globe,
   LoaderCircle,
-  ListStart,
   Plus,
   Shuffle,
   Sparkles,
   Terminal,
-  Trash2,
 } from "lucide-react";
 import {
   createContext,
@@ -129,12 +125,10 @@ import {
 } from "#affectui/chat-composer-clean";
 import {
   ChatComposer,
-  RunQueue,
   RunSend,
   RunStop,
 } from "../ordinary-conversation/controls/composer";
 import { readLayoutMotionTokens } from "@/shared/lib/ui-motion-tokens";
-import { Avatar } from "@/shared/ui/avatar";
 import { Collapsible, CollapsibleContent } from "@/shared/ui/collapsible";
 import { Button } from "@/shared/ui/button";
 import { RetainedPresence } from "@/shared/ui/retained-presence";
@@ -145,8 +139,6 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
 import {
-  ComposerContext,
-  ComposerLayerStack,
   ComposerSendButton,
   ComposerStopButton,
   ComposerSurface,
@@ -174,7 +166,7 @@ import {
 import type {
   ChatCodeReference,
   QueuedChatPreview,
-  QueuedChatSteering,
+  ChatComposerQueue,
 } from "../runtime/chat-queue-store";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingApproval as PendingApproval } from "@/shared/api/generated/types.gen";
 import {
@@ -190,6 +182,7 @@ import {
   type ChatComposerContextReference,
 } from "./chat-composer-input";
 import type { ChatWorkflowPicker } from "./chat-workflow-reference";
+import { ComposerMessageQueue } from "./composer-message-queue";
 import { ChatComposerApps } from "./chat-composer-apps";
 import { ChatMessageReferenceChip } from "./chat-reference-chip";
 import {
@@ -233,6 +226,7 @@ import {
   OrdinaryMessage,
   TraceAction,
 } from "../ordinary-conversation/ordinary-message";
+import { ThinkingPreview } from "./thinking-preview";
 import { ThinkingLoader } from "@/shared/ui/thinking-state-clean";
 import { AIAnswer } from "@/shared/ui/ai-answer";
 import { AssistantMarkdown, UserMarkdown } from "./chat-message-content";
@@ -243,7 +237,6 @@ import { ExecutionFileChangesAction } from "./execution-file-changes-card";
 import {
   ChatMessageProjection,
   timelineEventsInMessageWindow,
-  viewCompanionActivity,
   isTerminalMessage,
   type ChatMessageView,
   type ChatMessageSegment,
@@ -278,13 +271,10 @@ type ChatThreadProps = {
   runtime?: AssistantRuntime;
   messages: readonly BotChatMessage[];
   workTickets?: ReadonlyMap<string, WorkTicket>;
-  deferredSteeringIds?: readonly string[];
-  queuedSteering?: ReadonlyMap<string, QueuedChatSteering["state"] | undefined>;
+  localQueue?: ChatComposerQueue;
   queuedMessages?: readonly QueuedChatPreview[];
   wakerName: string;
   wakerId?: string;
-  /** null 表示尚无伙伴资料，undefined 表示已确认的伙伴沿用自动外观。 */
-  wakerAvatar?: string | null;
   /** 消息作者索引，可提供独立身份或正文署名。 */
   messageAuthors?: Readonly<Record<string, ChatMessageAuthor>>;
   /** 团队成员名称索引，用于原消息尚未加载时展示引用作者。 */
@@ -303,8 +293,6 @@ type ChatThreadProps = {
     | undefined;
   /** 工作记录以原生结尾或该轮已发布回件作为结果。 */
   sourceWork?: boolean;
-  /** 默认记录沿用原始消息呈现。 */
-  plainAnswers?: boolean;
   workflowInvocation?: WorkflowInvocationStop;
   activityStatus?: ReactNode;
   composerRecovery?: ReactNode;
@@ -323,12 +311,10 @@ type ChatThreadProps = {
   /** 画布首发时同步输入框的位置与宽度，保留同一编辑器实例。 */
   animateComposerSize?: boolean;
   pinEmptyState?: boolean;
-  /** 已有对话的路由身份可先于所属 Chat ID 就绪。 */
-  hasExistingConversation?: boolean;
   isHistoryLoading?: boolean;
   historyError?: { message: string; onRetry: () => void; error?: unknown };
-  renderComposerSettings?: (simplified: boolean) => ReactNode;
-  composerLayout?: "compact" | "tall";
+  renderComposerSettings?: () => ReactNode;
+  composerLayout?: "compact" | "tall" | "ordinary";
   composerEffects?: ReactNode;
   composerReferences?: ChatComposerContextReference[];
   onComposerReferencesChange?: (ids: string[]) => void;
@@ -553,37 +539,22 @@ function statusFromTool(
   return terminal && status === "running" ? "interrupted" : status;
 }
 
-export function ReasoningPart({ text }: { text: string }) {
+export function ReasoningPart({
+  text,
+  streaming = false,
+}: {
+  text: string;
+  streaming?: boolean;
+}) {
   const { t } = useTranslation("chat");
-  const [expanded, setExpanded] = useState(false);
-  const displayText = text.replace(/^[\r\n]+/, "");
-  const canToggle = displayText.length > 120;
-  if (!displayText) return null;
+  if (!text.trim()) return null;
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 space-y-1.5">
       <div className="text-muted-foreground type-label flex items-center gap-2">
         <Brain className="size-icon-sm" />
         <span>{t("reasoningActivity")}</span>
       </div>
-      <div className="border-border-subtle bg-surface-tertiary rounded-lg border border-dashed px-4 py-3">
-        <p
-          className={[
-            "type-chat text-foreground overflow-hidden whitespace-pre-wrap",
-            expanded || !canToggle ? "" : "line-clamp-4",
-          ].join(" ")}
-        >
-          {displayText}
-        </p>
-        {canToggle && (
-          <button
-            type="button"
-            className="text-muted-foreground hover:text-foreground type-ui mt-2 inline-flex items-center gap-1 transition-colors"
-            onClick={() => setExpanded((current) => !current)}
-          >
-            {expanded ? t("collapseReasoning") : t("expandReasoning")}
-          </button>
-        )}
-      </div>
+      <ThinkingPreview text={text} streaming={streaming} />
     </div>
   );
 }
@@ -898,7 +869,12 @@ const MessageProcessRows = memo(function MessageProcessRows({
         terminal={terminal}
       />
     ) : (
-      <ChatPart key={node.key} node={node} terminal={terminal} />
+      <ChatPart
+        key={node.key}
+        node={node}
+        terminal={terminal}
+        current={node.key === currentKey}
+      />
     ),
   );
 });
@@ -1026,11 +1002,13 @@ const MessageWorkProcess = memo(function MessageWorkProcess({
 
 const ChatPart = memo(function ChatPart({
   node,
+  current,
   terminal,
   answer,
   leadingText,
 }: {
   node: ChatPartNode;
+  current: boolean;
   answer?: boolean;
   terminal: boolean;
   leadingText?: string;
@@ -1046,7 +1024,10 @@ const ChatPart = memo(function ChatPart({
           leadingText={leadingText}
         />
       ) : part.type === "reasoning" ? (
-        <ReasoningPart text={part.text ?? ""} />
+        <ReasoningPart
+          text={part.text ?? ""}
+          streaming={current && !terminal}
+        />
       ) : part.type === "process_commentary" ? (
         <p className="type-chat text-foreground max-w-4xl whitespace-pre-wrap">
           {part.text}
@@ -1100,6 +1081,7 @@ function ChatMessageParts({
         <ChatPart
           key={segment.key}
           node={segment}
+          current={segment.key === currentKey}
           answer={index >= answerStart}
           terminal={terminal}
           leadingText={segment === firstText ? leadingText : undefined}
@@ -1412,8 +1394,8 @@ export function UserMessage({
             data-chat-message-bubble
             tabIndex={-1}
             className={cn(
-              clean && "ui-th-user__bubble",
               userMessageBubbleClassName,
+              clean ? "ui-th-user__bubble" : "rounded-se-xs",
               messageLocationClassName,
             )}
           >
@@ -1688,7 +1670,7 @@ export function ChatReplyMessage({
 }: {
   message: BotChatMessage;
   deferLayout?: boolean;
-  variant?: "post" | "status" | "answer" | "question";
+  variant?: "post" | "status" | "answer" | "interaction";
   identity?: ReactNode;
   name?: ReactNode;
   continued?: boolean;
@@ -1699,6 +1681,9 @@ export function ChatReplyMessage({
 }) {
   const clean = useOrdinaryConversation();
   const unframed = variant === "answer";
+  const inlineName = variant === "status" && typeof name === "string";
+  // 审批和问答卡使用容器查询，不能靠卡片内容撑开父列。菜单只占自身宽度。
+  const interaction = variant === "interaction";
   // 原生流式正文可能被改判为过程说明。等回复定稿后再交给阅读观察器，独立回执仍按自己的边界呈现。
   const streaming =
     message.role === "assistant" &&
@@ -1710,7 +1695,7 @@ export function ChatReplyMessage({
       tabIndex={-1}
       className={cn(
         unframed
-          ? "data-[chat-message-located]:bg-accent min-w-0"
+          ? "data-[chat-message-located]:bg-accent-surface min-w-0"
           : "bg-message-card-background w-fit max-w-full min-w-0 rounded-xl px-4 py-1.5 data-[chat-message-located]:bg-[color-mix(in_srgb,var(--message-card-background),var(--accent-default)_12%)]",
         variant === "post" && "rounded-ss-xs",
         messageLocationClassName,
@@ -1765,29 +1750,41 @@ export function ChatReplyMessage({
         className={cn(
           "group/reply min-w-0",
           !unframed && "col-start-2 w-fit max-w-full",
-          variant === "question" && "w-full",
+          inlineName &&
+            "grid grid-cols-[minmax(0,1fr)_max-content] items-center gap-2",
+          interaction && "w-full",
         )}
       >
         {name ? (
           <div
+            title={inlineName ? name : undefined}
             className={cn(
               "type-body font-medium",
-              variant !== "status" && "mb-2",
+              inlineName ? "truncate" : "mb-2",
             )}
           >
             {name}
           </div>
         ) : null}
-        {status}
         {sideAction ? (
-          <div className="flex min-w-0 items-start gap-1">
+          <div
+            className={cn(
+              "min-w-0 gap-1",
+              interaction ? "grid grid-cols-[minmax(0,1fr)_auto]" : "flex",
+              variant === "status" ? "items-center" : "items-start",
+            )}
+          >
+            {status}
             {answer}
             <div className="duration-quick pointer-events-none flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-focus-within/reply-row:pointer-events-auto group-focus-within/reply-row:opacity-100 group-hover/reply-row:pointer-events-auto group-hover/reply-row:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
               {sideAction}
             </div>
           </div>
         ) : (
-          answer
+          <>
+            {status}
+            {answer}
+          </>
         )}
         {footer && clean ? (
           <MessageFooter className="min-h-control-sm mt-1 flex flex-wrap items-center gap-0.5">
@@ -1842,6 +1839,7 @@ export function AssistantReplyWaitStatus({
   showWaitingText?: boolean;
 }) {
   const { t } = useTranslation("chat");
+  const waitingLabel = t("awaitingReply");
   return (
     <div role="status">
       {!establishingSession &&
@@ -1849,13 +1847,14 @@ export function AssistantReplyWaitStatus({
           <span className="text-content-secondary type-ui flex items-center">
             <span
               ref={observeReplyStatusShimmer}
+              data-text={waitingLabel}
               className={replyStatusShimmerClass}
             >
-              {t("awaitingReply")}
+              {waitingLabel}
             </span>
           </span>
         ) : (
-          <span className="sr-only">{t("awaitingReply")}</span>
+          <span className="sr-only">{waitingLabel}</span>
         ))}
       <RetainedPresence
         present={Boolean(establishingSession)}
@@ -1880,13 +1879,11 @@ export function AssistantMessage({
   latest = false,
   last = false,
   name,
-  avatar,
   messageAuthors,
   onOpenFile,
   onOpenFileChange,
   showUsageMetrics = true,
   showFileChanges = true,
-  plainAnswers,
   showHistoricalExecutionFailures = true,
 }: {
   view: ChatMessageView;
@@ -1895,13 +1892,11 @@ export function AssistantMessage({
   latest?: boolean;
   last?: boolean;
   name: string;
-  avatar?: string | null;
   messageAuthors?: Readonly<Record<string, ChatMessageAuthor>>;
   onOpenFile?: (file: ChatFileOpenRequest) => void;
   onOpenFileChange?: (file: ChatFileChangeOpenRequest) => void;
   showUsageMetrics?: boolean;
   showFileChanges?: boolean;
-  plainAnswers?: boolean;
   showHistoricalExecutionFailures?: boolean;
 }) {
   const { t } = useTranslation("chat");
@@ -1937,9 +1932,10 @@ export function AssistantMessage({
           message.errorMessageSource,
         ).message
       : "";
+  const terminal = isTerminalMessage(message);
   const hasFileChanges =
     showFileChanges &&
-    isTerminalMessage(message) &&
+    terminal &&
     message.fileChangeRecord?.state !== "pending" &&
     (message.fileChangeRecord?.totalFiles ?? 0) > 0;
   const hasContent =
@@ -1947,22 +1943,12 @@ export function AssistantMessage({
     Boolean(message.attachments?.length) ||
     (message.status === "canceled" && !continuation?.continued) ||
     (showHistoricalExecutionFailures && message.status === "failed" && !last);
-  const showFooterActions =
-    (hasContent || hasTaskReceipts || isTerminalMessage(message)) &&
-    !continuation?.continued;
-  const ordinary = !plainAnswers && !view.sourceWork;
   const ordinaryScope = useContext(OrdinaryConversationContext);
-  const clean = !!ordinaryScope && ordinary;
+  const clean = !!ordinaryScope;
   const expansion = useContext(ProcessExpansion);
   const isLatestAssistant = latest;
   const interaction = useContext(CompanionInteraction);
   const activityMessage = continuation?.activityMessage ?? message;
-  const companionActivity = continuation?.activityMessage
-    ? messageCompanionActivity(
-        { ...activityMessage, isLast: isLatestAssistant },
-        interaction,
-      )
-    : viewCompanionActivity(view, isLatestAssistant, interaction);
   const waitingForReply =
     isLatestAssistant &&
     !interaction &&
@@ -1970,20 +1956,19 @@ export function AssistantMessage({
     !hasTaskReceipts &&
     (activityMessage.status === "pending" ||
       activityMessage.status === "running");
-  const avatarActivity =
-    hasContent &&
-    (companionActivity === "thinking" || companionActivity === "working")
-      ? "idle"
-      : companionActivity;
   const author = messageAuthors?.[messageID];
   const cleanAnswer =
     clean &&
     author?.kind !== "member-report" &&
     message.actor !== "work_ticket_report";
+  const hasActions =
+    (hasContent || hasTaskReceipts || terminal) && !continuation?.continued;
+  const showFooterActions = hasActions && (!cleanAnswer || terminal);
+  const showReadActions = hasActions && message.readable;
   const traceAction =
     cleanAnswer &&
-    showFooterActions &&
-    isTerminalMessage(message) &&
+    hasActions &&
+    (terminal || message.status === "running") &&
     (author?.sourceChatId || ordinaryScope?.chatId) &&
     message.executionId &&
     !message.optimistic &&
@@ -1995,12 +1980,8 @@ export function AssistantMessage({
     ) : null;
   const displayedAuthor = author?.displayAsPrefix ? undefined : author;
   const displayName = displayedAuthor?.name ?? name;
-  const displayAvatar = displayedAuthor ? displayedAuthor.avatar : avatar;
   const groupedContinuation = replyGroupPosition === "continuation";
   const showIdentity = !groupedContinuation && Boolean(messageAuthors);
-  const showAvatar =
-    !groupedContinuation &&
-    (isLatestAssistant || showIdentity || replyGroupPosition === "first");
   const openFileChange = author?.sourceChatId
     ? (file: ChatFileChangeOpenRequest) =>
         onOpenFileChange?.({ ...file, sourceChatId: author.sourceChatId })
@@ -2027,7 +2008,7 @@ export function AssistantMessage({
   return (
     <ChatReplyMessage
       message={message}
-      variant={ordinary ? "answer" : undefined}
+      variant="answer"
       name={showIdentity ? displayName : undefined}
       continued={groupedContinuation}
       status={
@@ -2045,32 +2026,21 @@ export function AssistantMessage({
           />
         ) : waitingForReply ? (
           <AssistantReplyWaitStatus
-            showWaitingText={ordinary}
+            showWaitingText
             establishingSession={activityMessage.preparingSession}
           />
         ) : emptySourceResult ? (
           <p className="type-body text-content-muted">{t("sourceNoReply")}</p>
         ) : null
       }
-      identity={
-        ordinary ? null : showAvatar && displayAvatar !== null ? (
-          <Avatar
-            name={displayName}
-            src={displayAvatar}
-            size="sm"
-            activity={avatarActivity}
-            attention={waitingForReply ? { kind: "working" } : undefined}
-            terminalHover={showIdentity}
-          />
-        ) : (
-          <div aria-hidden="true" />
-        )
-      }
       footer={
-        showFooterActions || hasFileChanges || selectReply || traceAction ? (
+        showFooterActions ||
+        showReadActions ||
+        hasFileChanges ||
+        selectReply ? (
           <>
             {!clean && fileChanges}
-            {showFooterActions && !cleanAnswer && isTerminalMessage(message) ? (
+            {showFooterActions && !cleanAnswer && terminal ? (
               <MessageRunStatus
                 message={
                   continuation
@@ -2094,8 +2064,8 @@ export function AssistantMessage({
             >
               {clean && fileChanges}
               {showFooterActions && <MessageForkAction message={message} />}
-              {traceAction}
-              {showFooterActions && <MessageReadActions message={message} />}
+              {terminal && traceAction}
+              {showReadActions && <MessageReadActions message={message} />}
             </ThreadMessageActions>
             {showFooterActions && (
               <span className="ml-auto shrink-0">
@@ -2115,6 +2085,11 @@ export function AssistantMessage({
                 message={message}
                 segments={segments}
                 expansion={expansion}
+                headerAction={
+                  !terminal && traceAction ? (
+                    <ChatMessageActionBar>{traceAction}</ChatMessageActionBar>
+                  ) : undefined
+                }
                 interaction={isLatestAssistant ? interaction : undefined}
                 duration={
                   message.runMetrics?.durationMs
@@ -2132,7 +2107,6 @@ export function AssistantMessage({
                 view={view}
                 segments={segments}
                 showAnswer={
-                  ordinary &&
                   author?.kind !== "member-report" &&
                   message.actor !== "work_ticket_report"
                 }
@@ -2195,7 +2169,6 @@ function WorkTicketReportMessage(
       messageAuthors={{
         [id ?? ""]: {
           name: author?.name ?? t("wakerFallback"),
-          avatar: author ? author.avatar : null,
           sourceChatId,
         },
       }}
@@ -2211,7 +2184,6 @@ const ChatMessage = memo(function ChatMessage({
   latest,
   last,
   name,
-  avatar,
   availableSkillIds,
   availableConnectorIds,
   pluginIcons,
@@ -2224,7 +2196,6 @@ const ChatMessage = memo(function ChatMessage({
   presentUserMessage,
   showUsageMetrics,
   showFileChanges,
-  plainAnswers,
   showHistoricalExecutionFailures,
 }: {
   view: ChatMessageView;
@@ -2234,7 +2205,6 @@ const ChatMessage = memo(function ChatMessage({
   latest: boolean;
   last: boolean;
   name: string;
-  avatar?: string | null;
   availableSkillIds?: ReadonlySet<string>;
   availableConnectorIds?: ReadonlySet<string>;
   pluginIcons?: ChatPluginIcons;
@@ -2247,7 +2217,6 @@ const ChatMessage = memo(function ChatMessage({
   presentUserMessage?: ChatThreadProps["presentUserMessage"];
   showUsageMetrics?: boolean;
   showFileChanges?: boolean;
-  plainAnswers?: boolean;
   showHistoricalExecutionFailures?: boolean;
 }) {
   const message = view.message;
@@ -2308,13 +2277,11 @@ const ChatMessage = memo(function ChatMessage({
       latest={latest}
       last={last}
       name={name}
-      avatar={avatar}
       messageAuthors={messageAuthors}
       onOpenFile={onOpenFile}
       onOpenFileChange={onOpenFileChange}
       showUsageMetrics={showUsageMetrics}
       showFileChanges={showFileChanges}
-      plainAnswers={plainAnswers}
       showHistoricalExecutionFailures={showHistoricalExecutionFailures}
     />
   ) : null;
@@ -2746,80 +2713,6 @@ function ChatMessageColumn({ children }: { children: ReactNode }) {
   );
 }
 
-function QueuedMessageActions({
-  deferredIds,
-  queuedSteering,
-  disabled,
-}: {
-  deferredIds?: readonly string[];
-  queuedSteering?: ChatThreadProps["queuedSteering"];
-  disabled: boolean;
-}) {
-  const { t } = useTranslation("chat");
-  const id = useAuiState((state) => state.queueItem.id);
-  const status = queuedSteering?.get(id);
-  const sending = status === "sending";
-  const uncertain = status === "uncertain";
-  const label = uncertain ? t("retrySteering") : t("steerQueued");
-  return (
-    <>
-      {sending ? (
-        <Button type="button" size="sm" variant="ghost" disabled>
-          <LoaderCircle className="motion-safe:animate-spin" />
-          {t("steeringQueued")}
-        </Button>
-      ) : status === "unavailable" ? (
-        <span className="type-ui text-muted-foreground shrink-0" role="status">
-          {t("steeringNextTurn")}
-        </span>
-      ) : !deferredIds?.includes(id) ? (
-        <QueueItemPrimitive.Steer asChild>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            title={label}
-            disabled={disabled}
-          >
-            <CornerDownRight />
-            {label}
-          </Button>
-        </QueueItemPrimitive.Steer>
-      ) : null}
-      <QueueItemPrimitive.Remove asChild>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          title={t("removeQueued")}
-          aria-label={t("removeQueued")}
-          disabled={sending}
-        >
-          <Trash2 />
-        </Button>
-      </QueueItemPrimitive.Remove>
-    </>
-  );
-}
-
-function QueuedMessageRow({
-  children,
-  title,
-}: {
-  children: ReactNode;
-  title?: string;
-}) {
-  return (
-    <ComposerContext data-chat-queued-message title={title}>
-      <ListStart
-        aria-hidden="true"
-        className="text-muted-foreground size-icon-sm shrink-0"
-      />
-      {children}
-    </ComposerContext>
-  );
-}
-
 function ClassicComposerTools({
   leading,
   children,
@@ -2879,10 +2772,9 @@ const Composer = memo(function Composer({
   draft,
   draftReference,
   replyTo,
-  onDismissReply,
+  onReplyToChange,
   registerReplyDraftEditor,
-  deferredSteeringIds,
-  queuedSteering,
+  localQueue,
   queuedMessages,
   focusInputRef,
   clearRevision,
@@ -2904,7 +2796,7 @@ const Composer = memo(function Composer({
   disabled?: boolean;
   singleSubmission?: boolean;
   alwaysShowSend?: boolean;
-  inputSize?: ChatThreadProps["composerLayout"];
+  inputSize?: ComponentProps<typeof ComposerInputBody>["size"];
   activityStatus?: ReactNode;
   composerRecovery?: ReactNode;
   settings?: ReactNode;
@@ -2947,10 +2839,9 @@ const Composer = memo(function Composer({
   draft?: string;
   draftReference?: ChatComposerDraftReference;
   replyTo?: ChatReplyReference;
-  onDismissReply?: () => void;
+  onReplyToChange?: ChatThreadProps["onReplyToChange"];
   registerReplyDraftEditor?: (editor: ChatReplyDraftEditor) => () => void;
-  deferredSteeringIds?: readonly string[];
-  queuedSteering?: ChatThreadProps["queuedSteering"];
+  localQueue?: ChatComposerQueue;
   queuedMessages?: ChatThreadProps["queuedMessages"];
   focusInputRef: RefObject<(() => void) | null>;
   clearRevision?: number;
@@ -2976,10 +2867,17 @@ const Composer = memo(function Composer({
   const Tools = ordinary ? ComposerTools : ClassicComposerTools;
   const Stop = ordinary ? RunStop : ComposerStopButton;
   const Send = ordinary ? RunSend : ComposerSendButton;
-  const Queue = ordinary ? RunQueue : ComposerSendButton;
   const aui = useAui();
   const composerIsEmpty = useAuiState((state) => state.composer.isEmpty);
-  const composerCanSend = useAuiState((state) => state.composer.canSend);
+  const composerCanSend = useAuiState(
+    (state) =>
+      state.composer.canSend &&
+      (!state.thread.isRunning || state.thread.capabilities.queue),
+  );
+  const hasPlainText = useAuiState(
+    (state) =>
+      !state.composer.attachments.length && Boolean(state.composer.text.trim()),
+  );
   const isTransfer = useAuiState((state) =>
     Boolean(workTicketTransfer && isWorkTicketTransfer(state.composer.text)),
   );
@@ -2997,13 +2895,8 @@ const Composer = memo(function Composer({
       () => aui.composer.getState().text === text,
     );
   };
-  // 消息列表先于 assistant-ui 的队列适配器刷新也只能展示现有队列项。
-  const localQueuedCount = useAuiState((state) =>
-    queuedSteering
-      ? state.composer.queue.filter(({ id }) => queuedSteering.has(id)).length
-      : state.composer.queue.length,
-  );
-  const queuedMessageCount = (queuedMessages?.length ?? 0) + localQueuedCount;
+  const queuedMessageCount =
+    (queuedMessages?.length ?? 0) + (localQueue?.items.length ?? 0);
   const [, refreshComposer] = useReducer((revision: number) => revision + 1, 0);
   const [submissionState, setSubmissionState] = useState(() => ({
     isRunning,
@@ -3025,15 +2918,29 @@ const Composer = memo(function Composer({
           isComposerEmpty: composerIsEmpty,
           isRunning: effectiveIsRunning,
           isWorkRunning,
+          canSteer: localQueue?.canSteerDraft && hasPlainText,
         });
+  const sendLabel =
+    primaryAction === "steer"
+      ? t("steerCurrent")
+      : primaryAction === "queue"
+        ? t("addToQueue")
+        : t("send");
   const sendDisabled =
-    disabled || sendBlocked || (singleSubmission && effectiveIsRunning);
-  const prepareComposerSend = () => {
-    if (waitingForAnswer || sendDisabled || !aui.composer.getState().canSend)
-      return false;
-    if (beforeSend?.() === false) return false;
+    disabled ||
+    sendBlocked ||
+    waitingForAnswer ||
+    isWorkStopping ||
+    (singleSubmission && effectiveIsRunning);
+  const submitComposer = (queueOnly = false) => {
+    if (isTransfer) {
+      submitTransfer();
+      return;
+    }
+    if (sendDisabled || !aui.composer.getState().canSend) return;
+    if (beforeSend?.() === false) return;
     setSubmissionState((current) => ({ ...current, pending: true }));
-    return true;
+    aui.composer.send({ steer: !queueOnly && primaryAction === "steer" });
   };
   const currentApproval = pendingApprovals[0];
   const errorNotices = useChatErrorNotices({
@@ -3042,91 +2949,74 @@ const Composer = memo(function Composer({
     failure,
     appearance: "composer",
   });
-  const compact = ordinary && inputSize === "compact";
   const apps = {
     plugins,
     connectors,
     selectedPluginIds,
     selectedConnectorIds,
     disabled: isWorkStopping || disabled || Boolean(currentApproval),
-    compact,
     onPick: (item: ComposerInsertion) => insertRef.current?.(item),
   };
+  const composerError = composerRecovery ?? errorNotices;
+  const showWorkspace = !composerError && queuedMessageCount === 0;
   const composerContext =
-    composerRecovery ??
-    errorNotices ??
+    composerError ??
     (activityStatus ? (
       <div data-chat-work-status className="flex min-w-0 flex-1 items-center">
         {activityStatus}
       </div>
-    ) : ordinary ? null : (
+    ) : ordinary || !showWorkspace ? null : (
       renderContextStrip?.()
     ));
 
   return (
     <div className="w-full">
-      <ComposerPrimitive.Root className="w-full">
+      <ComposerPrimitive.Root
+        className="w-full"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submitComposer();
+        }}
+      >
+        {queuedMessageCount > 0 && (
+          <ComposerMessageQueue
+            queue={localQueue}
+            previews={queuedMessages}
+            count={queuedMessageCount}
+            disabled={
+              disabled ||
+              isWorkStopping ||
+              pendingApprovals.length > 0 ||
+              waitingForAnswer
+            }
+          />
+        )}
         <Surface
           visualEffect={effects}
           bodyClassName="p-0"
           className="overflow-hidden"
           context={composerContext}
           trailingActions={
-            ordinary && !compact ? (
+            ordinary && inputSize !== "compact" && showWorkspace ? (
               <>
                 {renderContextStrip?.("folder")}
                 <ChatComposerApps {...apps} />
               </>
             ) : undefined
           }
-          contextTone={composerRecovery || errorNotices ? "danger" : "neutral"}
+          contextTone={composerError ? "danger" : "neutral"}
           contextFooter={
-            replyTo && onDismissReply ? (
+            replyTo && onReplyToChange ? (
               <ComposerReplyContext
                 replyTo={replyTo}
-                onDismiss={onDismissReply}
+                onDismiss={() => {
+                  onReplyToChange(undefined);
+                  focusInputRef.current?.();
+                }}
               />
             ) : null
           }
           expanded={!composerIsEmpty}
-          contextLayers={
-            queuedMessageCount > 0 ? (
-              <ComposerLayerStack
-                count={queuedMessageCount}
-                label={t("queuedMessages", { count: queuedMessageCount })}
-                expandLabel={t("expandQueuedMessages")}
-                collapseLabel={t("collapseQueuedMessages")}
-              >
-                {queuedMessages?.map(({ id, prompt }) => (
-                  <QueuedMessageRow key={id} title={prompt}>
-                    <span className="min-w-0 flex-1 truncate">{prompt}</span>
-                    <span className="text-muted-foreground shrink-0">
-                      {t("messageQueued")}
-                    </span>
-                  </QueuedMessageRow>
-                ))}
-                <ComposerPrimitive.Queue>
-                  {({ queueItem }) =>
-                    queuedSteering &&
-                    !queuedSteering.has(queueItem.id) ? null : (
-                      <QueuedMessageRow title={t("temporaryQueueNotice")}>
-                        <QueueItemPrimitive.Text className="min-w-0 flex-1 truncate" />
-                        <QueuedMessageActions
-                          deferredIds={deferredSteeringIds}
-                          queuedSteering={queuedSteering}
-                          disabled={
-                            isWorkStopping ||
-                            pendingApprovals.length > 0 ||
-                            waitingForAnswer
-                          }
-                        />
-                      </QueuedMessageRow>
-                    )
-                  }
-                </ComposerPrimitive.Queue>
-              </ComposerLayerStack>
-            ) : null
-          }
         >
           <ChatApprovalQueue
             pendingApprovals={pendingApprovals}
@@ -3206,14 +3096,7 @@ const Composer = memo(function Composer({
                     await aui.composer.attachment({ index }).remove();
                   }
                 }}
-                onSend={() => {
-                  if (isTransfer) {
-                    submitTransfer();
-                    return;
-                  }
-                  if (!prepareComposerSend()) return;
-                  aui.composer.send();
-                }}
+                onSend={submitComposer}
                 sendBeforeSuggestions={isTransfer}
                 codeReferenceRequest={codeReferenceRequest}
                 onCodeReferencesChange={onCodeReferencesChange}
@@ -3221,6 +3104,9 @@ const Composer = memo(function Composer({
                 draft={draft}
                 draftReference={draftReference}
                 registerReplyDraftEditor={registerReplyDraftEditor}
+                queueEditorRef={localQueue?.editorRef}
+                replyTo={replyTo}
+                onReplyToChange={onReplyToChange}
                 focusRef={focusInputRef}
                 insertRef={ordinary ? insertRef : undefined}
                 clearRevision={clearRevision}
@@ -3306,39 +3192,20 @@ const Composer = memo(function Composer({
                   onClick={submitTransfer}
                 />
               ) : null}
-              {!isTransfer && primaryAction === "send" ? (
-                <ComposerPrimitive.Send asChild>
-                  <Send
-                    aria-label={t("send")}
-                    title={t("send")}
-                    disabled={
-                      waitingForAnswer || sendDisabled || !composerCanSend
-                    }
-                    data-chat-primary-action="send"
-                    onClickCapture={(event) => {
-                      if (!prepareComposerSend() && beforeSend) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                      }
-                    }}
-                  />
-                </ComposerPrimitive.Send>
-              ) : null}
-              {!isTransfer && primaryAction === "queue" ? (
-                <ComposerPrimitive.Send asChild>
-                  <Queue
-                    aria-label={t("addToQueue")}
-                    title={t("addToQueue")}
-                    data-chat-primary-action="send"
-                    disabled={
-                      waitingForAnswer ||
-                      isWorkStopping ||
-                      sendDisabled ||
-                      !composerCanSend
-                    }
-                    onClickCapture={prepareComposerSend}
-                  />
-                </ComposerPrimitive.Send>
+              {!isTransfer && primaryAction !== "stop" ? (
+                <Send
+                  type="button"
+                  aria-label={sendLabel}
+                  title={
+                    primaryAction === "steer"
+                      ? t("steerCurrentHint")
+                      : sendLabel
+                  }
+                  data-run-action={primaryAction}
+                  data-chat-primary-action="send"
+                  disabled={sendDisabled || !composerCanSend}
+                  onClick={() => submitComposer()}
+                />
               ) : null}
             </Tools>
           </div>
@@ -3348,15 +3215,21 @@ const Composer = memo(function Composer({
   );
 });
 
+// 独立输入区只复用普通会话的控件，不改变上方工作记录的消息呈现和来源。
+const ordinaryComposerScope = {};
+
 function ChatComposerLayout({
+  ordinary,
   animateSize,
   centerEmptyState,
   children,
 }: {
+  ordinary: boolean;
   animateSize: boolean;
   centerEmptyState: boolean;
   children: ReactNode;
 }) {
+  const scope = useContext(OrdinaryConversationContext);
   const reducedMotion = useReducedMotion();
   const layoutTransition = useMemo(
     () =>
@@ -3375,7 +3248,11 @@ function ChatComposerLayout({
       transition={{ layout: layoutTransition }}
       className="shrink-0 bg-transparent"
     >
-      {children}
+      <OrdinaryConversationContext
+        value={scope ?? (ordinary ? ordinaryComposerScope : null)}
+      >
+        {children}
+      </OrdinaryConversationContext>
     </motion.div>
   );
 }
@@ -3426,19 +3303,16 @@ function ChatThreadContent({
   active = true,
   presentationScopeKey,
   workTickets,
-  deferredSteeringIds,
-  queuedSteering,
+  localQueue,
   queuedMessages,
   wakerName,
   wakerId,
-  wakerAvatar,
   messageAuthors,
   teamReplyAuthorNames,
   timelineEvents = emptyList,
   replyGroupPositions,
   presentUserMessage,
   sourceWork,
-  plainAnswers,
   workflowInvocation,
   activityStatus,
   composerRecovery,
@@ -3453,7 +3327,6 @@ function ChatThreadContent({
   emptyStatePosition = "fill",
   animateComposerSize = false,
   pinEmptyState = false,
-  hasExistingConversation = false,
   isHistoryLoading = false,
   historyError,
   renderComposerSettings,
@@ -3564,6 +3437,7 @@ function ChatThreadContent({
     [candidateIcons, historyIcons],
   );
   const viewportRef = useRef<HTMLDivElement>(null);
+  const viewportRefWithFade = useScrollFadeRef(viewportRef);
   const focusInputRef = useRef<(() => void) | null>(null);
   const showComposer = runtime !== undefined;
   const inlineHistoryError =
@@ -3751,16 +3625,21 @@ function ChatThreadContent({
       ),
     [timelineEvents, messages, hasEarlierMessages],
   );
-  const visibleTimelineEvents =
-    showInTimeline && openQuestions.length
-      ? [
-          ...scopedTimelineEvents,
-          ...pendingQuestionTimelineEvents(messages, {
+  // 历史加载时只挂载当前会话的待答问题，历史补齐后按同一事件标识归位。
+  const historyEvents = isHistoryLoading ? emptyList : scopedTimelineEvents;
+  const hasTimelineQuestions = showInTimeline && openQuestions.length > 0;
+  const visibleTimelineEvents = hasTimelineQuestions
+    ? [
+        ...historyEvents,
+        ...pendingQuestionTimelineEvents(
+          isHistoryLoading ? emptyList : messages,
+          {
             ...questionProps,
             pendingElicitations: openQuestions,
-          }),
-        ]
-      : scopedTimelineEvents;
+          },
+        ),
+      ]
+    : historyEvents;
   const emptyThread =
     messages.length === 0 &&
     !hasLiveInteractions &&
@@ -3818,22 +3697,9 @@ function ChatThreadContent({
     ? (composerExecutionFailure ??
       messages.findLast((message) => !message.question))
     : undefined;
-  const ordinaryScope = useContext(OrdinaryConversationContext);
-  const compactComposer =
-    showComposer &&
-    (clean
-      ? (ordinaryScope?.hasAcceptedMessages ??
-        (hasEarlierMessages ||
-          messages.some((message) => !message.optimistic) ||
-          ((hasExistingConversation || Boolean(fileScopeChatId)) &&
-            (isHistoryLoading || Boolean(historyError)))))
-      : composerLayout !== undefined
-        ? composerLayout === "compact"
-        : presentation === "thread" &&
-          (((hasExistingConversation || Boolean(fileScopeChatId)) &&
-            (isHistoryLoading || Boolean(historyError))) ||
-            hasEarlierMessages ||
-            messages.some((message) => !message.optimistic)));
+  const layout =
+    clean && composerLayout !== "compact" ? "ordinary" : composerLayout;
+  const ordinaryComposer = layout === "ordinary" || layout === "compact";
   const companionInteraction = isWorkStopping
     ? "stopping"
     : pendingApprovals.length || openQuestions.length
@@ -3898,7 +3764,7 @@ function ChatThreadContent({
                 )}
               >
                 <div
-                  ref={viewportRef}
+                  ref={viewportRefWithFade}
                   data-chat-scroll-viewport
                   onScroll={threadVisible ? historyScroll.onScroll : undefined}
                   onWheel={
@@ -3914,27 +3780,28 @@ function ChatThreadContent({
                     <>
                       {emptyThread && !isHistoryLoading ? emptyState : null}
                       <ChatMessageColumn>
-                        {isHistoryLoading ? (
-                          active && (
-                            <ChatHistoryLoadingState
-                              unframed={!plainAnswers && !sourceWork}
-                              key={JSON.stringify([
-                                presentationScope,
-                                fileScopeChatId,
-                                routeKey,
-                              ])}
-                            />
-                          )
-                        ) : (
+                        {isHistoryLoading && active && (
+                          <ChatHistoryLoadingState
+                            unframed
+                            key={JSON.stringify([
+                              presentationScope,
+                              fileScopeChatId,
+                              routeKey,
+                            ])}
+                          />
+                        )}
+                        {(!isHistoryLoading || hasTimelineQuestions) && (
                           <>
-                            {active && inlineHistoryError ? (
+                            {!isHistoryLoading &&
+                            active &&
+                            inlineHistoryError ? (
                               <ChatErrorCard
                                 id={`history:${errorScopes.join(":")}`}
                                 message={inlineHistoryError.message}
                                 onRetry={inlineHistoryError.onRetry}
                               />
                             ) : null}
-                            {hasEarlierMessages && (
+                            {!isHistoryLoading && hasEarlierMessages && (
                               <div className="flex flex-col items-center gap-1 px-6 pb-2">
                                 <ChatEarlierMessagesButton
                                   loading={historyScroll.loadingEarlier}
@@ -3985,7 +3852,9 @@ function ChatThreadContent({
                                         }
                                       >
                                         <ChatMessageList
-                                          views={views}
+                                          views={
+                                            isHistoryLoading ? emptyList : views
+                                          }
                                           workTickets={workTickets}
                                           requestedMessageId={
                                             active ? targetMessageId : undefined
@@ -4004,7 +3873,6 @@ function ChatThreadContent({
                                           forkSourceChatId={forkSourceChatId}
                                           onOpenForkSource={onOpenForkSource}
                                           name={wakerName}
-                                          avatar={wakerAvatar}
                                           availableSkillIds={availableSkillIds}
                                           availableConnectorIds={
                                             availableConnectorIds
@@ -4014,9 +3882,6 @@ function ChatThreadContent({
                                           messageAuthors={messageAuthors}
                                           teamReplyAuthorNames={
                                             teamReplyAuthorNames
-                                          }
-                                          plainAnswers={
-                                            plainAnswers || sourceWork
                                           }
                                           showUsageMetrics={showUsageMetrics}
                                           showFileChanges={showFileChanges}
@@ -4063,16 +3928,15 @@ function ChatThreadContent({
             ) : null}
             {runtime && (
               <ChatComposerLayout
+                ordinary={ordinaryComposer}
                 animateSize={animateComposerSize}
                 centerEmptyState={centerEmptyState}
               >
                 <div
-                  data-ordinary-column={clean || undefined}
-                  data-ordinary-compact={
-                    (clean && compactComposer) || undefined
-                  }
+                  data-ordinary-column={ordinaryComposer || undefined}
                   className={cn(
                     "mx-auto w-full",
+                    ordinaryComposer && "ui-th",
                     presentation === "thread" && "px-6 pb-4",
                     chatContentColumnClassName,
                   )}
@@ -4097,26 +3961,14 @@ function ChatThreadContent({
                       disabled={composerDisabled}
                       singleSubmission={composerSingleSubmission}
                       alwaysShowSend={composerAlwaysShowSend}
-                      inputSize={
-                        compactComposer
-                          ? "compact"
-                          : clean
-                            ? "tall"
-                            : composerLayout
-                      }
+                      inputSize={layout === "ordinary" ? "tall" : layout}
                       activityStatus={activityStatus}
                       composerRecovery={composerRecovery}
-                      settings={renderComposerSettings?.(
-                        !clean && compactComposer,
-                      )}
+                      settings={renderComposerSettings?.()}
                       effects={composerEffects}
                       contextReferences={composerReferences}
                       onContextReferencesChange={onComposerReferencesChange}
-                      renderContextStrip={
-                        !clean && compactComposer
-                          ? undefined
-                          : renderComposerContextStrip
-                      }
+                      renderContextStrip={renderComposerContextStrip}
                       skills={composerSkills}
                       skillsError={composerSkillsError}
                       plugins={composerPlugins}
@@ -4153,17 +4005,9 @@ function ChatThreadContent({
                       draft={composerDraft}
                       draftReference={composerDraftReference}
                       replyTo={replyTo}
-                      onDismissReply={
-                        onReplyToChange
-                          ? () => {
-                              onReplyToChange(undefined);
-                              focusInputRef.current?.();
-                            }
-                          : undefined
-                      }
+                      onReplyToChange={onReplyToChange}
                       registerReplyDraftEditor={registerReplyDraftEditor}
-                      deferredSteeringIds={deferredSteeringIds}
-                      queuedSteering={queuedSteering}
+                      localQueue={localQueue}
                       queuedMessages={queuedMessages}
                       focusInputRef={focusInputRef}
                       clearRevision={composerClearRevision}

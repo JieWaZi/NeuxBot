@@ -25,7 +25,12 @@ function sameTrace(selected: TraceSource | undefined, source: TraceSource) {
     !!selected &&
     selected.chatId === source.chatId &&
     selected.executionId === source.executionId &&
-    selected.conversationId === source.conversationId
+    selected.conversationId === source.conversationId &&
+    selected.defaultSubject?.subjectType ===
+      source.defaultSubject?.subjectType &&
+    selected.defaultSubject?.subjectId === source.defaultSubject?.subjectId &&
+    selected.defaultSubject?.conversationId ===
+      source.defaultSubject?.conversationId
   );
 }
 const TraceDialogContext = createContext<{
@@ -106,6 +111,9 @@ export function ExecutionTraceProvider({
               selection.conversationId,
               selection.chatId,
               selection.executionId,
+              selection.defaultSubject?.subjectType,
+              selection.defaultSubject?.subjectId,
+              selection.defaultSubject?.conversationId,
             ])}
             id={id}
             source={selection}
@@ -213,6 +221,22 @@ function ExecutionTraceDialog({
             title={labels.title}
             openId={detail}
             onOpenChange={setDetail}
+            renderDetailContent={({ id }) => {
+              const text = network.thinkingById.get(id);
+              if (!text) return;
+              return {
+                label: labels.thinkingText,
+                content: (
+                  <p
+                    dir="auto"
+                    tabIndex={0}
+                    className="type-body text-foreground focus-visible:ring-ring rounded-sm wrap-anywhere whitespace-pre-wrap outline-none focus-visible:ring-2 focus-visible:ring-inset"
+                  >
+                    {text}
+                  </p>
+                ),
+              };
+            }}
           />
         ) : !failure ? (
           <p role="status" className="type-body text-muted-foreground p-3">

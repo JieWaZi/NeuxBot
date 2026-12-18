@@ -1,4 +1,4 @@
-import { ChevronDown, CircleAlert, RotateCw, Zap } from "lucide-react";
+import { CircleAlert, RotateCw, Zap } from "lucide-react";
 import { useId, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -8,6 +8,7 @@ import type {
   GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeReasoningOption as Reasoning,
   GithubComJieWaZiNeuxBotServerRepositoriesModelsAiAccount as Account,
 } from "@/shared/api/generated/types.gen";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import { usesNativeModelCatalog } from "@/shared/api/runtime-queries";
 import {
   useExecutionSelection,
@@ -17,12 +18,18 @@ import { accountSupportsRuntime } from "@/shared/lib/account-runtime-compatibili
 import { cn } from "@/shared/lib/cn";
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { Button } from "@/shared/ui/button";
-import { ModelPickerTrigger } from "./model-picker-clean";
-import { FieldControlTrigger } from "@/shared/ui/field-control-trigger";
-import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
-import { RadioGroup, RadioGroupOption } from "@/shared/ui/radio-group";
+import {
+  FieldControlTrigger,
+  FieldControlChevron,
+} from "@/shared/ui/field-control-trigger";
+import { PickerEmpty } from "@/shared/ui/picker";
+import {
+  ModelPickerList,
+  ModelPickerOption,
+  ModelPickerSearch,
+  ModelPickerTrigger,
+} from "./model-picker-clean";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
-import { SearchField } from "@/shared/ui/search-field";
 import {
   Select,
   SelectContent,
@@ -112,7 +119,6 @@ type Props = {
   onOpenChange?: (open: boolean) => void;
   trigger?: ReactElement;
   clean?: boolean;
-  iconOnly?: boolean;
   runtimes: Runtime[];
   accounts: Account[];
   runtime?: Runtime;
@@ -134,13 +140,17 @@ type Props = {
   sessionSwitchPending?: boolean;
   disabled?: boolean;
   field?: {
+    id?: string;
     label: string;
+    /** 初次设置由外层选定智能体，面板只配置它的模型和推理强度。 */
+    fixedRuntime?: boolean;
     stacked?: boolean;
     invalid?: boolean;
     inherited?: boolean;
     reset?: { label: string; onSelect: () => void };
   };
   onRefresh?: () => unknown;
+  onDefaultModel?: (runtime: Runtime, accountId: string) => void;
   onModel: (runtime: Runtime, accountId: string, model: Model) => void;
   onReasoning: (reasoning: string) => void;
   onFast?: (fast: boolean) => void;
@@ -153,6 +163,7 @@ function ExecutionModelDirectory({
   models,
   search,
   modelId,
+  allowDefaultModel,
   defaultModel,
   selectedContextSize,
   account,
@@ -167,7 +178,8 @@ function ExecutionModelDirectory({
   provider: string;
   models: Model[];
   search: string;
-  modelId: string;
+  modelId: string | null;
+  allowDefaultModel: boolean;
   defaultModel?: string;
   selectedContextSize?: number;
   account?: Account;
@@ -188,109 +200,112 @@ function ExecutionModelDirectory({
     [models, provider, search],
   );
   return (
-    <>
-      <RadioGroup
-        aria-label={t("chat:modelPicker.chooseModel")}
-        value={modelId}
-        className="gap-0"
-        onValueChange={selectModel}
-      >
-        {groups.map(({ id, label, rows }) => (
-          <div key={id} role="group" aria-label={label || undefined}>
-            {label ? (
-              <div className="text-content-secondary type-ui px-2 pt-2 pb-1">
-                {label}
-              </div>
-            ) : null}
-            {rows.map(({ model, free }) => {
-              const encoded = cursorSettings(provider, model);
-              const size =
-                (model.id === modelId && selectedContextSize) ||
-                model.contextWindowTokens ||
-                account?.modelContextSizes?.[model.id ?? ""];
-              const context =
-                size && size > 0 ? tokenCount.format(size) : encoded?.context;
-              const maximum = model.maxContextWindowTokens;
-              const contextLabel =
-                maximum && maximum !== size
-                  ? [context, tokenCount.format(maximum)]
-                      .filter(Boolean)
-                      .join(" / ")
-                  : context;
-              const effort = model.reasoningOptions?.length
-                ? model.defaultReasoning
-                : encoded?.effort;
-              const nativeEffortName = model.reasoningOptions?.find(
-                (option) => option.id === effort,
-              )?.name;
-              const detail = [
-                contextLabel,
-                effort &&
-                  effort !== "default" &&
-                  effortName(effort, nativeEffortName),
-                encoded?.fast && t("common:executionSelection.fast"),
-              ]
-                .filter(Boolean)
-                .join(" · ");
-              const name = model.name || model.id;
-              const creditLabel =
-                model.creditMultiplier != null
-                  ? t("chat:modelPicker.creditMultiplier", {
-                      value: creditMultiplier.format(model.creditMultiplier),
-                    })
-                  : undefined;
-              return (
-                <RadioGroupOption
-                  key={model.id}
-                  value={model.id ?? ""}
-                  aria-label={name}
-                  aria-description={creditLabel}
-                  leadingIndicator
-                  title={
-                    maximum
-                      ? t("chat:modelPicker.maximumContext", {
-                          size: tokenCount.format(maximum),
-                        })
-                      : undefined
-                  }
-                  disabled={disabled}
-                  onClick={
-                    inherited && model.id === modelId && model.id
-                      ? () => selectModel(model.id ?? "")
-                      : undefined
-                  }
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="min-w-0 flex-1 truncate">{name}</span>
-                    {detail ? (
-                      <span className="text-content-secondary type-caption max-w-1/2 shrink-0 truncate">
-                        {detail}
-                      </span>
-                    ) : null}
-                    {free ? (
-                      <span className="bg-muted text-content-secondary type-caption shrink-0 rounded-full px-1.5">
-                        {t("chat:modelPicker.free")}
-                      </span>
-                    ) : null}
-                    {model.id === defaultModel ? (
-                      <span className="text-content-secondary type-caption shrink-0">
-                        {t("chat:modelPicker.defaultReasoning")}
-                      </span>
-                    ) : null}
-                    {creditLabel ? (
-                      <span className="text-content-secondary type-caption shrink-0 tabular-nums">
-                        {creditLabel}
-                      </span>
-                    ) : null}
+    <ModelPickerList
+      value={modelId}
+      pending={pending}
+      className="max-h-none flex-1 px-2 pb-2"
+      onValueChange={selectModel}
+    >
+      {allowDefaultModel && runtimeAvailable && !search.trim() ? (
+        <ModelPickerOption
+          value=""
+          name={t("common:executionSelection.inheritModel")}
+          query=""
+          disabled={disabled}
+        />
+      ) : null}
+      {groups.map(({ id, label, rows }) => (
+        <div key={id} role="group" aria-label={label || undefined}>
+          {label ? (
+            <div className="text-content-secondary type-ui px-2 pt-2 pb-1">
+              {label}
+            </div>
+          ) : null}
+          {rows.map(({ model, free }) => {
+            const encoded = cursorSettings(provider, model);
+            const size =
+              (model.id === modelId && selectedContextSize) ||
+              model.contextWindowTokens ||
+              account?.modelContextSizes?.[model.id ?? ""];
+            const context =
+              size && size > 0 ? tokenCount.format(size) : encoded?.context;
+            const maximum = model.maxContextWindowTokens;
+            const contextLabel =
+              maximum && maximum !== size
+                ? [context, tokenCount.format(maximum)]
+                    .filter(Boolean)
+                    .join(" / ")
+                : context;
+            const effort = model.reasoningOptions?.length
+              ? model.defaultReasoning
+              : encoded?.effort;
+            const nativeEffortName = model.reasoningOptions?.find(
+              (option) => option.id === effort,
+            )?.name;
+            const detail = [
+              contextLabel,
+              effort &&
+                effort !== "default" &&
+                effortName(effort, nativeEffortName),
+              encoded?.fast && t("common:executionSelection.fast"),
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            const name = model.name || model.id;
+            const creditLabel =
+              model.creditMultiplier != null
+                ? t("chat:modelPicker.creditMultiplier", {
+                    value: creditMultiplier.format(model.creditMultiplier),
+                  })
+                : undefined;
+            return (
+              <ModelPickerOption
+                key={model.id}
+                value={model.id ?? ""}
+                name={name ?? ""}
+                query={search}
+                aria-description={creditLabel}
+                title={
+                  maximum
+                    ? t("chat:modelPicker.maximumContext", {
+                        size: tokenCount.format(maximum),
+                      })
+                    : undefined
+                }
+                disabled={disabled}
+                onClick={
+                  inherited && model.id === modelId && model.id
+                    ? () => selectModel(model.id ?? "")
+                    : undefined
+                }
+              >
+                {detail ? (
+                  <span className="text-content-secondary type-caption max-w-1/2 shrink-0 truncate">
+                    {detail}
                   </span>
-                </RadioGroupOption>
-              );
-            })}
-          </div>
-        ))}
-      </RadioGroup>
+                ) : null}
+                {free ? (
+                  <span className="bg-muted text-content-secondary type-caption shrink-0 rounded-full px-1.5">
+                    {t("chat:modelPicker.free")}
+                  </span>
+                ) : null}
+                {model.id === defaultModel ? (
+                  <span className="text-content-secondary type-caption shrink-0">
+                    {t("chat:modelPicker.defaultReasoning")}
+                  </span>
+                ) : null}
+                {creditLabel ? (
+                  <span className="text-content-secondary type-caption shrink-0 tabular-nums">
+                    {creditLabel}
+                  </span>
+                ) : null}
+              </ModelPickerOption>
+            );
+          })}
+        </div>
+      ))}
       {pending || catalogIssue || !models.length || !groups.length ? (
-        <div className="text-content-secondary type-ui px-2 py-2" role="status">
+        <PickerEmpty>
           {pending
             ? t("common:executionSelection.loading")
             : !runtimeAvailable
@@ -300,9 +315,9 @@ function ExecutionModelDirectory({
                 : models.length
                   ? t("aiAccounts:noMatchingModels")
                   : t("aiAccounts:noModelsSelected")}
-        </div>
+        </PickerEmpty>
       ) : null}
-    </>
+    </ModelPickerList>
   );
 }
 
@@ -401,7 +416,9 @@ export function ExecutionPicker(props: Props) {
   const settingsDisabled = Boolean(
     props.disabled || props.sessionSwitchPending,
   );
-  const modelsDisabled = settingsDisabled || runtime?.enabled === false;
+  const modelsDisabled =
+    settingsDisabled ||
+    (!props.field?.fixedRuntime && runtime?.enabled === false);
   const fixed = cursorSettings(provider, selected);
   const contextWindows = (selected?.contextWindowOptions ?? []).flatMap(
     ({ id, tokens }) => (id && tokens ? [{ id, tokens }] : []),
@@ -412,7 +429,9 @@ export function ExecutionPicker(props: Props) {
   const canInheritEffort = props.allowDefaultReasoning && !nativeDefaultEffort;
   const hasEffort =
     reasoningOptions.length > 1 ||
-    (Boolean(props.field) && canInheritEffort && reasoningOptions.length === 1);
+    (Boolean(props.field || props.onDefaultModel) &&
+      canInheritEffort &&
+      reasoningOptions.length === 1);
   const showReasoning =
     Boolean(runtime) && !browsing && (hasEffort || Boolean(fixed?.effort));
   const showContextWindow =
@@ -449,8 +468,18 @@ export function ExecutionPicker(props: Props) {
   const triggerEffort =
     selectedEffort?.id && showReasoning
       ? effortName(selectedEffort.id, selectedEffort.name)
-      : undefined;
+      : props.onDefaultModel && !selectedEffort
+        ? props.reasoning
+        : undefined;
 
+  const summary = [
+    runtimeDisplayName(triggerRuntime),
+    triggerAccount?.name,
+    triggerName,
+    triggerEffort,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const icon = (
     <RuntimeCliIcon
       runtimeId={triggerRuntime?.baseRuntimeId || triggerRuntime?.id}
@@ -473,112 +502,98 @@ export function ExecutionPicker(props: Props) {
       ) : null}
     </>
   );
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    props.onOpenChange?.(next);
+    setPreview(undefined);
+    setSearch("");
+  };
   const selectModel = (id: string) => {
+    if (id === "" && runtime) {
+      props.onDefaultModel?.(runtime, accountId);
+      return;
+    }
     const model = models.find((item) => item.id === id);
-    if (runtime && model) props.onModel(runtime, accountId, model);
+    if (!runtime || !model) return;
+    props.onModel(runtime, accountId, model);
+    if (props.field?.fixedRuntime) changeOpen(false);
   };
 
   return (
-    <Popover
+    <Select
+      variant="panel"
       open={visible}
-      onOpenChange={(next) => {
-        setOpen(next);
-        props.onOpenChange?.(next);
-        setPreview(undefined);
-        setSearch("");
-      }}
-    >
-      <PopoverTrigger asChild disabled={props.disabled}>
-        {props.trigger ??
-          (props.field ? (
-            <FieldControlTrigger
-              aria-label={props.field.label}
-              aria-describedby={fieldValueId}
-              aria-invalid={props.field.invalid || undefined}
-              disabled={props.disabled}
-            >
-              {!props.field.stacked ? (
-                <span className="shrink-0 font-medium">
-                  {props.field.label}
-                </span>
-              ) : null}
-              <span
-                id={fieldValueId}
-                className={cn(
-                  "flex min-w-0 flex-1 items-center gap-1.5",
-                  !props.field.stacked && "justify-end",
-                )}
-              >
-                {selection}
-              </span>
-            </FieldControlTrigger>
-          ) : props.clean ? (
-            <ModelPickerTrigger
-              disabled={props.disabled}
-              icon={icon}
-              label={chooseModel}
-              name={triggerName}
-              account={triggerAccount?.name}
-              effort={triggerEffort}
-              fast={props.fast}
-            />
-          ) : (
-            <Button
-              type="button"
-              data-testid="composer-model-control"
-              disabled={props.disabled}
-              aria-label={
-                props.iconOnly
-                  ? [
-                      chooseModel,
-                      triggerName,
-                      triggerAccount?.name,
-                      triggerEffort,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")
-                  : undefined
-              }
-              title={props.iconOnly ? chooseModel : undefined}
-              size={props.iconOnly ? "icon-sm" : "sm"}
-              variant="ghost"
-              shape={props.iconOnly ? undefined : "capsule"}
-              className={props.iconOnly ? "shrink-0" : "max-w-65"}
-            >
-              {props.iconOnly ? (
-                icon
-              ) : (
-                <>
-                  {selection}
-                  {props.fast ? (
-                    <Zap aria-hidden className="text-accent fill-current" />
-                  ) : null}
-                  <ChevronDown
-                    aria-hidden
-                    className="text-content-secondary shrink-0"
-                  />
-                </>
+      onOpenChange={changeOpen}
+      disabled={props.disabled}
+      trigger={
+        props.trigger ??
+        (props.field ? (
+          <FieldControlTrigger
+            id={props.field.id}
+            aria-label={props.field.label}
+            aria-describedby={fieldValueId}
+            aria-invalid={props.field.invalid || undefined}
+            disabled={props.disabled}
+          >
+            {!props.field.stacked ? (
+              <span className="shrink-0 font-medium">{props.field.label}</span>
+            ) : null}
+            <span
+              id={fieldValueId}
+              className={cn(
+                "flex min-w-0 flex-1 items-center gap-1.5",
+                !props.field.stacked && "justify-end",
               )}
-            </Button>
-          ))}
-      </PopoverTrigger>
-      <PopoverContent
-        side="top"
-        align={props.iconOnly ? "end" : "start"}
-        width="wide"
-        variant="selection"
-        aria-label={chooseModel}
-        onInteractOutside={(event) => {
-          if (props.sessionSwitchPending) event.preventDefault();
-        }}
-        className="flex h-[min(28rem,var(--radix-popover-content-available-height))] min-h-0 overflow-hidden p-0"
-      >
-        <TooltipProvider>
+            >
+              {selection}
+            </span>
+          </FieldControlTrigger>
+        ) : props.clean ? (
+          <ModelPickerTrigger
+            disabled={props.disabled}
+            icon={icon}
+            label={chooseModel}
+            name={triggerName}
+            account={triggerAccount?.name}
+            effort={triggerEffort}
+            fast={props.fast}
+          />
+        ) : (
+          <Button
+            type="button"
+            data-testid="composer-model-control"
+            disabled={props.disabled}
+            title={summary}
+            size="sm"
+            variant="ghost"
+            shape="capsule"
+            className="max-w-65"
+          >
+            {selection}
+            {props.fast ? (
+              <Zap aria-hidden className="text-accent fill-current" />
+            ) : null}
+            <FieldControlChevron />
+          </Button>
+        ))
+      }
+      side="top"
+      align="start"
+      width="wide"
+      aria-label={chooseModel}
+      onInteractOutside={(event) => {
+        if (props.sessionSwitchPending) event.preventDefault();
+      }}
+      className="flex h-[min(28rem,var(--radix-popover-content-available-height))] min-h-0 flex-row gap-0 overflow-hidden p-0"
+    >
+      <TooltipProvider>
+        {!props.field?.fixedRuntime ? (
           <div
             role="group"
             aria-label={t("chat:runtimeSection")}
-            className="bg-muted/50 flex shrink-0 flex-col gap-1 overflow-y-auto p-2"
+            className="hover-list bg-muted/50 flex shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain p-2"
           >
+            <HoverListFill />
             {runtimes.map((item) => {
               const name = runtimeDisplayName(item);
               return (
@@ -587,6 +602,8 @@ export function ExecutionPicker(props: Props) {
                     <Button
                       type="button"
                       variant="choice"
+                      data-hover-row=""
+                      className="shrink-0"
                       size="icon"
                       disabled={!item.enabled || props.disabled}
                       aria-label={name}
@@ -613,245 +630,231 @@ export function ExecutionPicker(props: Props) {
               );
             })}
           </div>
-          <div className="flex min-w-0 flex-1 flex-col">
-            <div className="flex shrink-0 flex-col gap-2 p-3">
-              <div className="flex items-center gap-1">
-                <div className="min-w-0 flex-1">
-                  <div className="type-body truncate font-semibold">
-                    {runtimeName || t("chat:runtimeUnavailable")}
-                  </div>
-                  {runtime?.version ? (
-                    <div className="text-content-secondary type-caption truncate">
-                      {runtime.version}
-                    </div>
-                  ) : null}
+        ) : null}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex shrink-0 flex-col gap-2 p-3">
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <div className="type-body truncate font-semibold">
+                  {runtimeName || t("chat:runtimeUnavailable")}
                 </div>
-                {runtime && props.onFast && props.fastSupported && !browsing ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        disabled={settingsDisabled}
-                        aria-label={t("common:executionSelection.fast")}
-                        aria-pressed={props.fast === true}
-                        onClick={() => props.onFast?.(!props.fast)}
-                      >
-                        <Zap
-                          aria-hidden
-                          className={
-                            props.fast ? "text-accent fill-current" : undefined
-                          }
-                        />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {t("common:executionSelection.fast")}
-                    </TooltipContent>
-                  </Tooltip>
-                ) : null}
-                {refreshFailureLabel ? (
-                  <span
-                    className="text-warning shrink-0"
-                    role="status"
-                    title={refreshFailureLabel}
-                  >
-                    <CircleAlert
-                      aria-hidden
-                      className="size-icon-sm"
-                      strokeWidth={1.5}
-                    />
-                    <span className="sr-only">{refreshFailureLabel}</span>
-                  </span>
-                ) : null}
-                {refresh ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        disabled={pending || refreshing}
-                        aria-busy={pending || refreshing || undefined}
-                        aria-label={refreshLabel}
-                        onClick={() => void refresh()}
-                      >
-                        <RotateCw
-                          aria-hidden
-                          className={refreshing ? "animate-spin" : undefined}
-                        />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{refreshLabel}</TooltipContent>
-                  </Tooltip>
+                {runtime?.version ? (
+                  <div className="text-content-secondary type-caption truncate">
+                    {runtime.version}
+                  </div>
                 ) : null}
               </div>
-              {compatible.length || accountMissing ? (
-                <Select
-                  value={accountId}
-                  disabled={props.disabled}
-                  onValueChange={(value) => {
-                    setPreview({
-                      runtimeId: runtime?.id ?? "",
-                      accountId: value,
-                    });
-                    setSearch("");
-                  }}
-                >
-                  <SelectTrigger
-                    size="sm"
-                    aria-label={t("common:executionSelection.account")}
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {accountMissing ? (
-                      <SelectItem value={accountId} disabled>
-                        {accountId} ·{" "}
-                        {t("common:executionSelection.unavailable")}
-                      </SelectItem>
-                    ) : null}
-                    <SelectItem value="system">
-                      {t("aiAccounts:system")}
-                    </SelectItem>
-                    {compatible.map((item) => (
-                      <SelectItem key={item.id} value={item.id ?? ""}>
-                        {item.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : null}
-              <SearchField
-                width="full"
-                aria-label={t("aiAccounts:searchModels")}
-                placeholder={t("aiAccounts:searchModels")}
-                clearLabel={t("aiAccounts:clearSearch")}
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            </div>
-            <div
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2"
-              aria-busy={pending || undefined}
-            >
-              <ExecutionModelDirectory
-                provider={provider}
-                models={models}
-                search={search}
-                modelId={modelId}
-                defaultModel={defaultModel}
-                selectedContextSize={
-                  contextWindows.find(({ id }) => id === props.contextWindow)
-                    ?.tokens
-                }
-                account={account}
-                inherited={props.field?.inherited}
-                disabled={modelsDisabled}
-                pending={pending}
-                catalogIssue={inlineCatalogIssue}
-                runtimeAvailable={Boolean(runtime)}
-                effortName={effortName}
-                selectModel={selectModel}
-              />
-            </div>
-            {showReasoning || showContextWindow || props.field?.reset ? (
-              <div className="border-border-default flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-t px-3 py-2">
-                {props.field?.reset ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={settingsDisabled}
-                    onClick={props.field.reset.onSelect}
-                  >
-                    {props.field.reset.label}
-                  </Button>
-                ) : null}
-                {showReasoning ? (
-                  <div className="flex min-w-0 flex-auto items-center justify-between gap-2">
-                    <span className="text-content-secondary type-ui shrink-0 whitespace-nowrap">
-                      {t("chat:modelPicker.reasoning")}
-                    </span>
-                    {hasEffort ? (
-                      <Select
-                        value={selectedEffort?.id || fallbackEffort}
-                        onValueChange={(value) =>
-                          props.onReasoning(
-                            value === inheritEffort ? "" : value,
-                          )
+              {runtime && props.onFast && props.fastSupported && !browsing ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      disabled={settingsDisabled}
+                      aria-label={t("common:executionSelection.fast")}
+                      aria-pressed={props.fast === true}
+                      onClick={() => props.onFast?.(!props.fast)}
+                    >
+                      <Zap
+                        aria-hidden
+                        className={
+                          props.fast ? "text-accent fill-current" : undefined
                         }
-                      >
-                        <SelectTrigger
-                          size="sm"
-                          className="max-w-40 min-w-0"
-                          disabled={settingsDisabled}
-                          aria-label={t("chat:modelPicker.chooseReasoning")}
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {canInheritEffort ? (
-                            <SelectItem value={inheritEffort}>
-                              {t("chat:modelPicker.defaultReasoning")}
-                            </SelectItem>
-                          ) : null}
-                          {reasoningOptions.map((option) => (
-                            <SelectItem key={option.id} value={option.id}>
-                              {effortName(option.id, option.name)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <span className="text-content-secondary type-ui text-right">
-                        {t("chat:modelPicker.fixedReasoning", {
-                          effort: effortName(fixed?.effort ?? ""),
-                          runtime: runtimeName,
-                        })}
-                      </span>
-                    )}
-                  </div>
-                ) : null}
-                {showContextWindow ? (
-                  <div className="flex min-w-0 flex-auto items-center justify-between gap-2">
-                    <span className="text-content-secondary type-ui shrink-0 whitespace-nowrap">
-                      {t("chat:modelPicker.contextWindow")}
-                    </span>
+                      />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {t("common:executionSelection.fast")}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
+              {refreshFailureLabel ? (
+                <span
+                  className="text-warning shrink-0"
+                  role="status"
+                  title={refreshFailureLabel}
+                >
+                  <CircleAlert
+                    aria-hidden
+                    className="size-icon-sm"
+                    strokeWidth={1.5}
+                  />
+                  <span className="sr-only">{refreshFailureLabel}</span>
+                </span>
+              ) : null}
+              {refresh ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      disabled={pending || refreshing}
+                      aria-busy={pending || refreshing || undefined}
+                      aria-label={refreshLabel}
+                      onClick={() => void refresh()}
+                    >
+                      <RotateCw
+                        aria-hidden
+                        className={refreshing ? "animate-spin" : undefined}
+                      />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{refreshLabel}</TooltipContent>
+                </Tooltip>
+              ) : null}
+            </div>
+            {compatible.length || accountMissing ? (
+              <Select
+                value={accountId}
+                disabled={props.disabled}
+                onValueChange={(value) => {
+                  setPreview({
+                    runtimeId: runtime?.id ?? "",
+                    accountId: value,
+                  });
+                  setSearch("");
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={t("common:executionSelection.account")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {accountMissing ? (
+                    <SelectItem value={accountId} disabled>
+                      {accountId} · {t("common:executionSelection.unavailable")}
+                    </SelectItem>
+                  ) : null}
+                  <SelectItem value="system">
+                    {t("aiAccounts:system")}
+                  </SelectItem>
+                  {compatible.map((item) => (
+                    <SelectItem key={item.id} value={item.id ?? ""}>
+                      {item.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+            <ModelPickerSearch value={search} onChange={setSearch} />
+          </div>
+          <ExecutionModelDirectory
+            provider={provider}
+            models={models}
+            search={search}
+            modelId={browsing ? null : modelId}
+            allowDefaultModel={Boolean(props.onDefaultModel)}
+            defaultModel={defaultModel}
+            selectedContextSize={
+              contextWindows.find(({ id }) => id === props.contextWindow)
+                ?.tokens
+            }
+            account={account}
+            inherited={props.field?.inherited}
+            disabled={modelsDisabled}
+            pending={pending}
+            catalogIssue={inlineCatalogIssue}
+            runtimeAvailable={Boolean(runtime)}
+            effortName={effortName}
+            selectModel={selectModel}
+          />
+          {showReasoning || showContextWindow || props.field?.reset ? (
+            <div className="border-border-default flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-t px-3 py-2">
+              {props.field?.reset ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={settingsDisabled}
+                  onClick={props.field.reset.onSelect}
+                >
+                  {props.field.reset.label}
+                </Button>
+              ) : null}
+              {showReasoning ? (
+                <div className="flex min-w-0 flex-auto items-center justify-between gap-2">
+                  <span className="text-content-secondary type-ui shrink-0 whitespace-nowrap">
+                    {t("chat:modelPicker.reasoning")}
+                  </span>
+                  {hasEffort ? (
                     <Select
-                      value={
-                        props.contextWindow ||
-                        selected?.defaultContextWindow ||
-                        ""
+                      value={selectedEffort?.id || fallbackEffort}
+                      onValueChange={(value) =>
+                        props.onReasoning(value === inheritEffort ? "" : value)
                       }
-                      onValueChange={props.onContextWindow}
                     >
                       <SelectTrigger
                         size="sm"
                         className="max-w-40 min-w-0"
                         disabled={settingsDisabled}
-                        aria-label={t("chat:modelPicker.contextWindow")}
+                        aria-label={t("chat:modelPicker.chooseReasoning")}
                       >
-                        <SelectValue
-                          placeholder={t("chat:modelPicker.defaultReasoning")}
-                        />
+                        <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {contextWindows.map((option) => (
+                        {canInheritEffort ? (
+                          <SelectItem value={inheritEffort}>
+                            {t("chat:modelPicker.defaultReasoning")}
+                          </SelectItem>
+                        ) : null}
+                        {reasoningOptions.map((option) => (
                           <SelectItem key={option.id} value={option.id}>
-                            {tokenCount.format(option.tokens)}
+                            {effortName(option.id, option.name)}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </TooltipProvider>
-      </PopoverContent>
-    </Popover>
+                  ) : (
+                    <span className="text-content-secondary type-ui text-right">
+                      {t("chat:modelPicker.fixedReasoning", {
+                        effort: effortName(fixed?.effort ?? ""),
+                        runtime: runtimeName,
+                      })}
+                    </span>
+                  )}
+                </div>
+              ) : null}
+              {showContextWindow ? (
+                <div className="flex min-w-0 flex-auto items-center justify-between gap-2">
+                  <span className="text-content-secondary type-ui shrink-0 whitespace-nowrap">
+                    {t("chat:modelPicker.contextWindow")}
+                  </span>
+                  <Select
+                    value={
+                      props.contextWindow ||
+                      selected?.defaultContextWindow ||
+                      ""
+                    }
+                    onValueChange={props.onContextWindow}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="max-w-40 min-w-0"
+                      disabled={settingsDisabled}
+                      aria-label={t("chat:modelPicker.contextWindow")}
+                    >
+                      <SelectValue
+                        placeholder={t("chat:modelPicker.defaultReasoning")}
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {contextWindows.map((option) => (
+                        <SelectItem key={option.id} value={option.id}>
+                          {tokenCount.format(option.tokens)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </TooltipProvider>
+    </Select>
   );
 }

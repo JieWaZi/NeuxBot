@@ -6,13 +6,10 @@ import type {
   ExecutionSelectionState,
 } from "@/shared/hooks/use-execution-selection";
 import { permissionLevelOf } from "@/shared/lib/runtime-permissions";
-import { ExecutionModelControl } from "@/shared/ui/execution-model-control";
-import {
-  ExecutionPermissionControl,
-  ExecutionRuntimeControl,
-} from "@/shared/ui/execution-selection-controls";
+import { ExecutionPicker } from "@/shared/ui/execution-picker";
+import { ExecutionPermissionControl } from "@/shared/ui/execution-selection-controls";
 
-/** 指令输入中的三个配置入口，沿用共享目录查询和表单选择语义。 */
+/** 表单与聊天共用执行选择器，表单还可显式恢复为所选账号的默认模型。 */
 export function ExecutionConfigurationControls({
   state,
   onChange,
@@ -40,66 +37,52 @@ export function ExecutionConfigurationControls({
       displayed.model
     : (!displayed.runtimeId && placeholder) ||
       t("executionSelection.inheritModel");
+  const chooseModel = (runtimeId: string, accountId: string, model: string) =>
+    change({
+      runtimeId,
+      accountId,
+      model,
+      reasoning: "",
+      fast: undefined,
+      contextWindow:
+        runtimeId === selection.runtimeId && accountId === selection.accountId
+          ? selection.contextWindow
+          : undefined,
+    });
   return (
     <>
-      <ExecutionRuntimeControl
-        runtimes={state.runtimes}
+      <ExecutionPicker
+        runtimes={state.runtimesQuery.data?.resources ?? []}
         accounts={state.accountsQuery.data?.resources ?? []}
-        selectedRuntime={
+        runtime={
           savedSelection && runtime?.id !== displayed.runtimeId
             ? undefined
             : runtime
         }
         historicalRuntime={
-          !showStatus && displayed.runtimeId
-            ? { id: displayed.runtimeId }
-            : undefined
+          displayed.runtimeId ? { id: displayed.runtimeId } : undefined
         }
-        selectedAccountId={displayed.accountId}
-        placeholder={placeholder}
-        disabled={
-          disabled ||
-          state.runtimesQuery.isPending ||
-          state.accountsQuery.isPending
-        }
-        onSelect={(nextRuntime, accountId) =>
-          change({
-            runtimeId: nextRuntime.id || "",
-            accountId,
-            model: "",
-            reasoning: "",
-            fast: undefined,
-            contextWindow: undefined,
-          })
-        }
-      />
-      <ExecutionModelControl
-        selectedModelName={modelName}
-        selectedModel={displayed.model ?? ""}
+        accountId={displayed.accountId}
         models={state.models}
-        selectedReasoning={displayed.reasoning ?? ""}
-        showSavedReasoning={!showStatus}
-        reasoningOptions={
-          savedSelection && !displayed.reasoning ? [] : state.reasoningOptions
-        }
-        thinkingPending={
-          showStatus && state.catalogPending && !state.reasoningOptions.length
-        }
-        allowDefaultModel
+        modelId={displayed.model ?? ""}
+        modelName={modelName}
+        defaultModel={state.defaultModel}
+        reasoning={displayed.reasoning ?? ""}
+        reasoningOptions={state.reasoningOptions}
         allowDefaultReasoning
-        defaultReasoning={
-          state.accounts.find((account) => account.id === selection.accountId)
-            ?.defaultReasoning || runtime?.defaultReasoning
-        }
+        catalogState={state.catalogState}
+        catalogIssue={state.catalogIssue}
+        pending={state.loading || state.catalogPending}
+        refreshing={state.catalogRefreshing}
+        onRefresh={state.refreshCatalog}
         disabled={disabled || state.loading}
-        onModelChange={(model) =>
-          change({
-            model,
-            reasoning: "",
-            fast: undefined,
-          })
-        }
-        onReasoningChange={(reasoning) => change({ reasoning })}
+        onModel={(next, accountId, model) => {
+          if (next.id && model.id) chooseModel(next.id, accountId, model.id);
+        }}
+        onDefaultModel={(next, accountId) => {
+          if (next.id) chooseModel(next.id, accountId, "");
+        }}
+        onReasoning={(reasoning) => change({ reasoning })}
       />
       {showPermissions ? (
         <ExecutionPermissionControl

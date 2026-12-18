@@ -15,15 +15,8 @@ import type {
   GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeModelOption as RuntimeModelOption,
   GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeReasoningOption as RuntimeReasoningOption,
 } from "@/shared/api/generated/types.gen";
-import {
-  permissionLevelTranslationKeys,
-  permissionLevels,
-  type PermissionLevel,
-} from "@/shared/lib/runtime-permissions";
-import {
-  ComposerApproval,
-  ComposerFolder,
-} from "#affectui/chat-composer-clean";
+import type { PermissionLevel } from "@/shared/lib/runtime-permissions";
+import { ComposerFolder } from "#affectui/chat-composer-clean";
 import { useNavigate } from "react-router-dom";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
@@ -105,53 +98,6 @@ function ComposerModelPicker(props: ComponentProps<typeof ExecutionPicker>) {
 
 const stripControlClassName = composerContextControlClassName;
 
-const approvalMode = {
-  default: "ask",
-  auto: "auto",
-  "full-access": "full",
-} as const;
-
-function ComposerPermission({
-  selectedPermissionLevel,
-  supportedPermissions,
-  permissionNote,
-  permissionDisabled,
-  updateExecutionSelection,
-}: Pick<
-  ChatComposerControlsProps,
-  | "selectedPermissionLevel"
-  | "supportedPermissions"
-  | "permissionNote"
-  | "permissionDisabled"
-  | "updateExecutionSelection"
->) {
-  const { t } = useTranslation("common");
-  const choice = (level: PermissionLevel) => ({
-    id: approvalMode[level],
-    label: t(permissionLevelTranslationKeys[level].label),
-    description: t(permissionLevelTranslationKeys[level].description),
-  });
-  const mode = choice(selectedPermissionLevel);
-  return (
-    <ComposerApproval
-      mode={mode}
-      label={t("permission.pickerAria", { name: mode.label })}
-      choices={permissionLevels
-        .filter((level) => supportedPermissions.has(level))
-        .map(choice)}
-      disabled={permissionDisabled}
-      note={permissionNote}
-      onApprovalChange={(id) => {
-        const level = permissionLevels.find(
-          (level) => approvalMode[level] === id,
-        );
-        if (level && supportedPermissions.has(level))
-          updateExecutionSelection({ permissionLevel: level });
-      }}
-    />
-  );
-}
-
 function ComposerWorkspace({
   workspaceLabel,
   workspaceDirectory,
@@ -222,21 +168,11 @@ function ComposerWorkspace({
                           {
                             id: "project:" + project.id,
                             label: project.name || project.id,
-                            description: project.available
-                              ? [
-                                  t(
-                                    project.shared
-                                      ? "project:catalog.shared"
-                                      : "project:catalog.personal",
-                                  ),
-                                  project.sources?.find(
-                                    (source) => source.isDefault,
-                                  )?.path ||
-                                    t("projectDirectoryCount", {
-                                      count: project.sources?.length ?? 0,
-                                    }),
-                                ].join(" · ")
-                              : t("projectUnavailable"),
+                            description: !project.available
+                              ? t("projectUnavailable")
+                              : project.shared
+                                ? t("project:catalog.shared")
+                                : undefined,
                             checked: project.id === selectedDraftProject?.id,
                             disabled: !project.available,
                           },
@@ -382,24 +318,22 @@ export function useChatComposerControls({
     />
   );
 
-  const renderPermissionControl = (simplified: boolean) => (
+  const renderPermission = (inStrip = false) => (
     <ExecutionPermissionControl
       disabled={permissionDisabled}
       selectedPermissionLevel={selectedPermissionLevel}
       supportedPermissions={supportedPermissions}
       note={permissionNote}
-      iconOnly={simplified}
-      triggerClassName={simplified ? undefined : stripControlClassName}
+      align={inStrip ? "end" : "start"}
+      triggerClassName={inStrip ? stripControlClassName : undefined}
       onChange={(permissionLevel) =>
         updateExecutionSelection({ permissionLevel })
       }
     />
   );
-  const renderComposerSettings = (simplified: boolean) => (
+  const renderComposerSettings = () => (
     <>
-      {simplified ? renderPermissionControl(true) : null}
       <ComposerModelPicker
-        iconOnly={simplified}
         disabled={executionControlsDisabled}
         onOpenChange={onModelPickerOpenChange}
         runtimes={runtimes}
@@ -476,16 +410,7 @@ export function useChatComposerControls({
   );
 
   const renderContextStrip = (part?: "approval" | "folder") => {
-    if (part === "approval")
-      return (
-        <ComposerPermission
-          selectedPermissionLevel={selectedPermissionLevel}
-          supportedPermissions={supportedPermissions}
-          permissionNote={permissionNote}
-          permissionDisabled={permissionDisabled}
-          updateExecutionSelection={updateExecutionSelection}
-        />
-      );
+    if (part === "approval") return renderPermission();
     if (part === "folder")
       return (
         <ComposerWorkspace
@@ -507,7 +432,7 @@ export function useChatComposerControls({
       );
     return (
       <ChatComposerWorkspaceStrip
-        permissionControl={renderPermissionControl(false)}
+        permissionControl={renderPermission(true)}
         workspaceControl={hideWorkspace ? undefined : workspaceControl}
         workspaceDirectory={workspaceDirectory}
         workspaceLabel={hideWorkspace ? undefined : workspaceLabel}

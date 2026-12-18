@@ -22,6 +22,7 @@ import {
   type PendingMainConversationInput,
 } from "../api/main-conversation";
 import { useWorkTicketActivity } from "../api/work-ticket-activity";
+import { OrdinaryConversation } from "../ordinary-conversation/ordinary-conversation";
 import { ChatConversation } from "./chat-conversation";
 import { ChatHistoryLoadingState } from "./chat-history-loading-state";
 import { chatContentColumnClassName } from "./chat-layout";
@@ -252,7 +253,12 @@ export function MainConversationSource({
     workChatId,
   ]);
   const last = messages.findLast((message) => !message.question);
-  const executionFailure = last?.status === "failed" ? last : undefined;
+  const answeredFailure = history.data?.pages[0]?.answeredFailureExecutionId;
+  const executionFailure =
+    last?.status === "failed" &&
+    (!answeredFailure || last.executionId !== answeredFailure)
+      ? last
+      : undefined;
   const modelChanges = useMemo(() => {
     if (readOnly || !chat) return [];
     const rows = new Map<number, ChatTimelineEvent>();
@@ -352,15 +358,19 @@ export function MainConversationSource({
         }
       />
     );
+  const canReadTrace =
+    editable &&
+    chat?.id === workChatId &&
+    history.data?.pages[0]?.executionTraceAvailable === true;
   if (history.isPending)
     return active ? (
       <div
         className={`mx-auto grid w-full gap-2 py-4 ${chatContentColumnClassName}`}
       >
-        <ChatHistoryLoadingState />
+        <ChatHistoryLoadingState unframed />
       </div>
     ) : null;
-  return (
+  const conversation = (
     <ChatConversation
       {...interactions}
       active={active}
@@ -406,10 +416,8 @@ export function MainConversationSource({
       targetMessageId={chat && targetMessageId}
       requestedInteractionId={requestedInteractionId}
       wakerName={author.data?.name || t("wakerFallback")}
-      wakerAvatar={author.data ? author.data.avatar : null}
       wakerId={chat?.wakerId}
       isRunning={Boolean(chat?.activeExecutionId)}
-      hasExistingConversation
       historyError={
         historyError
           ? {
@@ -477,5 +485,14 @@ export function MainConversationSource({
         ) : null
       }
     />
+  );
+  return (
+    <OrdinaryConversation
+      enabled
+      chatId={canReadTrace ? workChatId : undefined}
+      defaultSubject={canReadTrace ? subject : undefined}
+    >
+      {conversation}
+    </OrdinaryConversation>
   );
 }

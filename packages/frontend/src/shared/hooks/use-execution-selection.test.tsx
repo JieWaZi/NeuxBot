@@ -1149,8 +1149,8 @@ it.each(["runtime", "account"])(
       http.get(`${origin}/api/v1/runtimes`, () =>
         HttpResponse.json({
           resources: [
-            { id: "codex", enabled: true, name: "Codex" },
-            { id: "pi", enabled: true, name: "Pi" },
+            { id: "codex", enabled: true, installed: true, name: "Codex" },
+            { id: "pi", enabled: true, installed: true, name: "Pi" },
           ],
         }),
       ),
@@ -1165,19 +1165,19 @@ it.each(["runtime", "account"])(
     );
     const user = userEvent.setup();
     await waitFor(() =>
-      expect(screen.getByTestId("composer-runtime-control")).toBeEnabled(),
+      expect(screen.getByTestId("composer-model-control")).toBeEnabled(),
     );
     expect(
       JSON.parse(screen.getByTestId("configuration").textContent || "{}"),
     ).toHaveProperty("contextWindow", "1m");
-    await user.click(screen.getByTestId("composer-runtime-control"));
-    await user.click(
-      screen.getByRole("menuitemradio", {
-        name: target === "runtime" ? /Pi/ : /Codex/,
-      }),
-    );
-    if (target === "account")
-      await user.click(screen.getByRole("menuitemradio", { name: "Work" }));
+    await user.click(screen.getByTestId("composer-model-control"));
+    if (target === "runtime") {
+      await user.click(screen.getByRole("button", { name: /Pi/ }));
+    } else {
+      await user.click(await screen.findByRole("combobox", { name: "账号" }));
+      await user.click(screen.getByRole("option", { name: "Work" }));
+    }
+    await user.click(screen.getByRole("radio", { name: "默认模型" }));
     const configured: unknown = JSON.parse(
       screen.getByTestId("configuration").textContent || "{}",
     );

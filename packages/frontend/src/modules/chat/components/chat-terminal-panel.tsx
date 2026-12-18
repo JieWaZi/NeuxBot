@@ -3,6 +3,10 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as Xterm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useLayoutEffect, useRef } from "react";
+import {
+  prefersReducedMotion,
+  subscribeReducedMotion,
+} from "@/shared/hooks/use-reduced-motion-preference";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -206,10 +210,16 @@ export function ChatTerminalPanel({
       };
     };
     const themeObserver = new MutationObserver(refreshTheme);
+    const updateCursor = () => {
+      terminal.options.cursorBlink =
+        showing && !document.hidden && !prefersReducedMotion();
+    };
+    const unsubscribeMotion = subscribeReducedMotion(updateCursor);
+    document.addEventListener("visibilitychange", updateCursor);
     const setPresentationActive = (visible: boolean) => {
       if (showing === visible) return;
       showing = visible;
-      terminal.options.cursorBlink = visible;
+      updateCursor();
       if (visible) {
         refreshTheme();
         resize();
@@ -262,6 +272,8 @@ export function ChatTerminalPanel({
 
     return () => {
       disposed = true;
+      unsubscribeMotion();
+      document.removeEventListener("visibilitychange", updateCursor);
       updatePresentation.current = undefined;
       observer.disconnect();
       themeObserver.disconnect();

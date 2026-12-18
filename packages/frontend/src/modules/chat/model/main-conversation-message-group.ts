@@ -27,6 +27,21 @@ function turnKeys(
   };
 }
 
+/** 个人主会话统一由当前伙伴署名，团队按实际发言成员分组。 */
+export function continuesMainReply(
+  previous: Pick<PublicMessage, "sourceWakerId"> | undefined,
+  current: Pick<PublicMessage, "sourceWakerId">,
+  personal: boolean,
+) {
+  if (!previous) return false;
+  return (
+    personal ||
+    Boolean(
+      current.sourceWakerId && current.sourceWakerId === previous.sourceWakerId,
+    )
+  );
+}
+
 export function mainConversationMessageGroups(
   messages: PublicMessage[],
   activeWork: GetMainConversationResponse["activeWork"] = [],
@@ -35,6 +50,7 @@ export function mainConversationMessageGroups(
     waitingInputIds?: readonly string[];
     anchorWaitingToReply?: boolean;
   },
+  layout: { ordinary?: boolean; gapBeforeId?: string } = {},
 ) {
   const lastReplyByExecution = new Map<string, PublicMessage>();
   const firstInputByExecution = new Map<string, string>();
@@ -196,59 +212,76 @@ export function mainConversationMessageGroups(
   const groupInput = (turn: ReturnType<typeof turnKeys>) =>
     (turn?.execution && firstInputByExecution.get(turn.execution)) ||
     turn?.input;
+  const rows = messages.map((row, index) => {
+    const time = new Date(row.createdAt ?? 0);
+    const timestamp = time.getTime();
+    const validTime =
+      Boolean(row.id) && row.role !== "assignment" && timestamp > 0;
+    const startsTimeGroup =
+      validTime &&
+      (!previousTime ||
+        timestamp - previousTime.getTime() > messageTimeGapMs ||
+        (timestamp > previousTime.getTime() &&
+          time.toDateString() !== previousTime.toDateString()));
+    if (validTime) previousTime = time;
+    const { turn, replyTo } = turns[index] ?? {};
+    const previous = previousTurn;
+    if (row.role !== "assignment") previousTurn = turn;
+    const input = groupInput(turn);
+    const sameExecution =
+      turn?.execution && turn.execution === previous?.execution;
+    // 自动续跑沿用交办。显式续办的报告可能回投原工单，身份仍沿用该执行先回应的输入。
+    const sameTurn = Boolean(
+      sameExecution || (input && input === groupInput(previous)),
+    );
+    // 固定主会话按用户发言分组。来源与执行只决定每条答复的操作和工作状态。
+    if (
+      row.role === "user" ||
+      row.role === "contextReset" ||
+      (row.id && row.id === layout.gapBeforeId)
+    )
+      avatarRow = undefined;
+    const continued = Boolean(
+      row.role === "assistant" &&
+      row.id &&
+      (layout.ordinary
+        ? avatarRow && sameTurn && !startsTimeGroup
+        : continuesMainReply(avatarRow, row, Boolean(personal))),
+    );
+    if (row.role === "assistant" && row.id && !continued) avatarRow = row;
+    const avatarWork = workByLatestReply.get(row);
+    if (
+      avatarRow &&
+      avatarWork &&
+      (!mainConversationWorkRequest(workByAvatar.get(avatarRow)) ||
+        mainConversationWorkRequest(avatarWork))
+    ) {
+      workByAvatar.set(avatarRow, avatarWork);
+    }
+    if (avatarRow && waitingReplyAnchors.has(row))
+      waitingByAvatar.add(avatarRow);
+    const workRecordFromMenu = Boolean(
+      continued && turn?.execution && previous?.execution && !sameExecution,
+    );
+    const waiting = waitingWork.get(row);
+    return {
+      row,
+      replyTo,
+      timeDivider: startsTimeGroup ? time : undefined,
+      continued,
+      showWorkRecord: workRecordFromMenu,
+      work: inlineWork.get(row),
+      waitingWork: waiting,
+      awaitingReply: Boolean(
+        waitingForReply(row) ||
+        (waiting && canAwaitReply(row)) ||
+        queuedWaits.has(row),
+      ),
+    };
+  });
   return {
-    rows: messages.map((row, index) => {
-      const time = new Date(row.createdAt ?? 0);
-      const timestamp = time.getTime();
-      const validTime =
-        Boolean(row.id) && row.role !== "assignment" && timestamp > 0;
-      const startsTimeGroup =
-        validTime &&
-        (!previousTime ||
-          timestamp - previousTime.getTime() > messageTimeGapMs ||
-          (timestamp > previousTime.getTime() &&
-            time.toDateString() !== previousTime.toDateString()));
-      if (validTime) previousTime = time;
-      const { turn, replyTo } = turns[index] ?? {};
-      const previous = previousTurn;
-      if (row.role !== "assignment") previousTurn = turn;
-      const input = groupInput(turn);
-      const sameExecution =
-        turn?.execution && turn.execution === previous?.execution;
-      // 自动续跑沿用交办。显式续办的报告可能回投原工单，身份仍沿用该执行先回应的输入。
-      const continued = Boolean(
-        sameExecution || (input && input === groupInput(previous)),
-      );
-      // 只在当前执行的最新发言所属消息组更新头像。
-      if (row.role !== "assignment" && (!continued || startsTimeGroup))
-        avatarRow = row;
-      const avatarWork = workByLatestReply.get(row);
-      if (avatarRow && avatarWork) workByAvatar.set(avatarRow, avatarWork);
-      if (avatarRow && waitingReplyAnchors.has(row))
-        waitingByAvatar.add(avatarRow);
-      const workRecordFromMenu = Boolean(
-        continued &&
-        !startsTimeGroup &&
-        turn?.execution &&
-        previous?.execution &&
-        !sameExecution,
-      );
-      const waiting = waitingWork.get(row);
-      return {
-        row,
-        replyTo,
-        timeDivider: startsTimeGroup ? time : undefined,
-        continued,
-        showWorkRecord: workRecordFromMenu,
-        work: inlineWork.get(row),
-        waitingWork: waiting,
-        awaitingReply: Boolean(
-          waitingForReply(row) ||
-          (waiting && canAwaitReply(row)) ||
-          queuedWaits.has(row),
-        ),
-      };
-    }),
+    rows,
+    tailAvatar: avatarRow,
     trailingWork,
     trailingWaits,
     workByAvatar,

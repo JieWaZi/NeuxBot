@@ -103,7 +103,11 @@ export function ChatContextUsage({ metrics }: ChatContextUsageProps) {
       type="button"
       size="icon-sm"
       variant="ghost"
-      className="text-muted-foreground"
+      className={
+        ordinary
+          ? "text-muted-foreground focus-visible:ring-0 focus-visible:ring-offset-0"
+          : "text-muted-foreground"
+      }
       aria-label={t("contextUsage.details")}
       title={t("contextUsage.details")}
     >

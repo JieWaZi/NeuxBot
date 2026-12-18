@@ -186,7 +186,7 @@ it("用局部骨架占位直至工作流回答卡加载完成", async () => {
     const loading = screen.getByRole("status", { name: "正在读取工作流…" });
     expect(loading).toHaveAttribute("aria-busy", "true");
     expect(loading.querySelector(".agent-grid-spinner")).toBeNull();
-    expect(loading.querySelector(".animate-pulse")).toBeInTheDocument();
+    expect(loading.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /代码评审/ })).toBeVisible();
     expect(screen.queryByText("确认评审结果")).not.toBeInTheDocument();
 

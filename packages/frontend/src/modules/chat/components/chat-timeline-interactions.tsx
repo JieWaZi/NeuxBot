@@ -159,7 +159,6 @@ export function ChatTimelineInteractions({
     embedded?: boolean;
     interactionErrorScope?: string;
   }) {
-  const ordinary = useOrdinaryConversation();
   const approval = approvalProps.pendingApprovals[0];
   const locatedApproval = approvalProps.pendingApprovals.find(
     (item) => item.approvalId === approvalProps.requestedInteractionId,
@@ -172,16 +171,10 @@ export function ChatTimelineInteractions({
           embedded={embedded}
           interactionId={locatedApproval?.approvalId ?? approval.approvalId}
         >
-          <div
-            className={
-              ordinary ? undefined : "bg-message-card-background rounded-xl"
-            }
-          >
-            <ChatApprovalQueue
-              {...approvalProps}
-              approvalHotkeys={approvalHotkeys}
-            />
-          </div>
+          <ChatApprovalQueue
+            {...approvalProps}
+            approvalHotkeys={approvalHotkeys}
+          />
         </ChatQuestionRow>
       ) : null}
       {pendingElicitations.map((question, index) => (

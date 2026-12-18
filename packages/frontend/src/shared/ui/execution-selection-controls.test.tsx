@@ -1,11 +1,9 @@
+import { ExecutionPicker } from "./execution-picker";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
-import {
-  ExecutionPermissionControl,
-  ExecutionRuntimeControl,
-} from "./execution-selection-controls";
+import { ExecutionPermissionControl } from "./execution-selection-controls";
 
 it("已使用可用权限时在权限菜单内说明原因", async () => {
   const user = userEvent.setup();
@@ -25,19 +23,24 @@ it("已使用可用权限时在权限菜单内说明原因", async () => {
   expect(screen.getByText(note)).toBeVisible();
 });
 
+vi.mock("@/shared/hooks/use-execution-selection", () => ({
+  useExecutionSelection: () => ({ models: [] }),
+}));
+
 it("智能体账号子菜单按实际 Profile 归属筛选", async () => {
   const user = userEvent.setup();
   const onSelect = vi.fn();
-  const root = { id: "codex", enabled: true, state: "ready" };
+  const root = { id: "codex", installed: true, enabled: true, state: "ready" };
   const profile = {
     id: "profile:work",
     baseRuntimeId: "codex",
     name: "Work Codex",
+    installed: true,
     enabled: true,
     state: "ready",
   };
   render(
-    <ExecutionRuntimeControl
+    <ExecutionPicker
       runtimes={[root, profile]}
       accounts={[
         {
@@ -59,18 +62,26 @@ it("智能体账号子菜单按实际 Profile 归属筛选", async () => {
           },
         },
       ]}
-      selectedRuntime={root}
-      selectedAccountId="root-account"
-      onSelect={onSelect}
+      runtime={root}
+      accountId="root-account"
+      models={[]}
+      modelId=""
+      modelName="默认模型"
+      reasoning=""
+      allowDefaultReasoning
+      onReasoning={vi.fn()}
+      onModel={vi.fn()}
+      onDefaultModel={onSelect}
     />,
   );
-  await user.click(screen.getByTestId("composer-runtime-control"));
-  await user.click(screen.getByRole("menuitemradio", { name: /Work Codex/ }));
+  await user.click(screen.getByTestId("composer-model-control"));
+  await user.click(screen.getByRole("button", { name: /Work Codex/ }));
+  await user.click(screen.getByRole("combobox", { name: "账号" }));
   expect(
-    screen.queryByRole("menuitemradio", { name: "Root Account" }),
+    screen.queryByRole("option", { name: "Root Account" }),
   ).not.toBeInTheDocument();
-  await user.click(
-    screen.getByRole("menuitemradio", { name: "Profile Account" }),
-  );
+  await user.click(screen.getByRole("option", { name: "Profile Account" }));
+  expect(onSelect).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("radio", { name: "默认模型" }));
   expect(onSelect).toHaveBeenCalledExactlyOnceWith(profile, "profile-account");
 });

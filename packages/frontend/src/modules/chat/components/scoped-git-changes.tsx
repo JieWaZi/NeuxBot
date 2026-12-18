@@ -1,3 +1,4 @@
+import { Select, SelectMenuItem } from "@/shared/ui/select";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -39,8 +40,6 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
 import { FieldControlTrigger } from "@/shared/ui/field-control-trigger";
@@ -884,8 +883,12 @@ function DiffToolbarMenu<Value extends string>({
   onChange: (value: Value) => void;
 }) {
   return (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
+    <Select
+      variant="menu"
+      modal={false}
+      align="start"
+      value={value}
+      trigger={
         <FieldControlTrigger
           aria-label={label}
           appearance="toolbar"
@@ -899,24 +902,21 @@ function DiffToolbarMenu<Value extends string>({
             {options.find((item) => item.value === value)?.label ?? placeholder}
           </span>
         </FieldControlTrigger>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
-        <DropdownMenuRadioGroup value={value}>
-          {options.map((option) => (
-            <DropdownMenuRadioItem
-              key={option.value}
-              value={option.value}
-              title={option.title}
-              onSelect={() => {
-                if (option.value !== value) onChange(option.value);
-              }}
-            >
-              <span className="min-w-0 truncate">{option.label}</span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      }
+    >
+      {options.map((option) => (
+        <SelectMenuItem
+          key={option.value}
+          value={option.value}
+          title={option.title}
+          onSelect={() => {
+            if (option.value !== value) onChange(option.value);
+          }}
+        >
+          <span className="min-w-0 truncate">{option.label}</span>
+        </SelectMenuItem>
+      ))}
+    </Select>
   );
 }
 

@@ -26,24 +26,30 @@ it("旧结案从同来源的执行身份找回实际续办，自动回件沿用�
     role: "assistant",
     replyToMessageId: "root",
   };
-  const { rows } = mainConversationMessageGroups([
-    { ...source, id: "root", sequence: 1, role: "user" },
-    { ...source, id: "followup", sequence: 2, role: "user" },
-    {
-      ...conclusion,
-      id: "legacy-report",
-      sequence: 3,
-      forkExecutionId: "followup",
-    },
-    {
-      ...conclusion,
-      id: "resume",
-      sequence: 4,
-      forkExecutionId: "later",
-      replyToMessageId: "followup",
-    },
-    { ...conclusion, id: "other", sequence: 5, forkExecutionId: "different" },
-  ]);
+  const { rows } = mainConversationMessageGroups(
+    [
+      { ...source, id: "root", sequence: 1, role: "user" },
+      { ...source, id: "followup", sequence: 2, role: "user" },
+      {
+        ...conclusion,
+        id: "legacy-report",
+        sequence: 3,
+        forkExecutionId: "followup",
+      },
+      {
+        ...conclusion,
+        id: "resume",
+        sequence: 4,
+        forkExecutionId: "later",
+        replyToMessageId: "followup",
+      },
+      { ...conclusion, id: "other", sequence: 5, forkExecutionId: "different" },
+    ],
+    [],
+    undefined,
+    undefined,
+    { ordinary: true },
+  );
   expect(rows.map(({ continued }) => continued)).toEqual([
     false,
     false,

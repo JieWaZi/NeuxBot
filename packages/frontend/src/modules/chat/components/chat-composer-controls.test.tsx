@@ -17,6 +17,8 @@ import {
   type ChatExecutionSelectionPatch,
 } from "./chat-composer-controls";
 import { ExecutionPicker } from "@/shared/ui/execution-picker";
+import { OrdinaryConversationContext } from "../ordinary-conversation/context";
+import { ChatComposer } from "../ordinary-conversation/controls/composer";
 
 vi.mock("@/shared/api/generated/@tanstack/react-query.gen", () => ({
   listAiAccountsOptions: () => ({
@@ -172,10 +174,20 @@ function Controls({
       setSelection((current) => ({ ...current, ...patch }));
     },
   });
+  if (simplified) {
+    return (
+      <OrdinaryConversationContext value={{}}>
+        <ChatComposer>
+          {controls.renderContextStrip("approval")}
+          {controls.renderComposerSettings()}
+        </ChatComposer>
+      </OrdinaryConversationContext>
+    );
+  }
   return (
     <>
-      {simplified ? null : controls.renderContextStrip()}
-      {controls.renderComposerSettings(simplified)}
+      {controls.renderContextStrip()}
+      {controls.renderComposerSettings()}
     </>
   );
 }
@@ -190,22 +202,22 @@ it("团队范围的项目菜单显示团队项目", async () => {
   expect(await screen.findByText("团队项目")).toBeVisible();
 });
 
-it("将带可访问名称的权限和模型图标依次放在同一工具栏", async () => {
+it("紧凑输入框复用普通会话的权限菜单和模型选择器", async () => {
   const user = userEvent.setup();
   renderControls(vi.fn(), runtimes, undefined, true);
 
   const permission = screen.getByRole("button", { name: "执行权限：默认权限" });
   const model = screen.getByTestId("composer-model-control");
-  expect(permission.nextElementSibling).toBe(model);
-  expect(permission).toHaveTextContent(/^$/);
-  expect(model.childNodes).toHaveLength(1);
-  expect(model.firstElementChild?.matches("svg, img")).toBe(true);
+  expect(screen.getAllByTestId("composer-permission-control")).toHaveLength(1);
+  expect(permission).toHaveTextContent("默认权限");
+  expect(model).toHaveTextContent("kimi Default");
   expect(model).toHaveAccessibleName(/选择模型/);
 
   await user.click(permission);
-  expect(
-    screen.getByRole("menuitemradio", { name: /^默认权限/ }),
-  ).toBeChecked();
+  expect(screen.getByRole("option", { name: /^默认权限/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await user.keyboard("{Escape}");
   await user.click(model);
   expect(screen.getByRole("dialog", { name: "选择模型" })).toBeVisible();

@@ -156,7 +156,6 @@ export function usePublicConversationMessageData(
   rows: readonly {
     row: PublicMessage;
     continued: boolean;
-    timeDivider?: Date;
   }[],
   inTimeline: boolean,
   activeWork?: readonly MainConversationWork[],
@@ -164,12 +163,12 @@ export function usePublicConversationMessageData(
   const { wakerIds, workChatIds } = useMemo(() => {
     const wakerIds = new Set<string>();
     const workChatIds = new Set<string>();
-    for (const { row, continued, timeDivider } of rows) {
+    for (const { row, continued } of rows) {
       if (!row.id) continue;
       const partnerId = publicMessageProfileId(
         subject,
         row,
-        continued && !(inTimeline && timeDivider),
+        inTimeline && continued,
       );
       if (partnerId) wakerIds.add(partnerId);
       if (row.partnerWakerId) wakerIds.add(row.partnerWakerId);

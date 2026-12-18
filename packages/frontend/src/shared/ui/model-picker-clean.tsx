@@ -1,3 +1,5 @@
+import { PickerList, PickerSearch, PickerHighlight } from "./picker";
+import { RadioGroup, RadioGroupOption } from "./radio-group";
 import { ComposerModel } from "#affectui/chat-composer-clean";
 import type { ComponentProps, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -36,16 +38,79 @@ export function ModelPickerTrigger({
       title={selection}
       model={name}
       logo={icon}
-      onKeyDown={(event) => {
-        if (
-          (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
-          event.currentTarget.getAttribute("aria-expanded") === "true"
-        )
-          return;
-        event.preventDefault();
-        event.currentTarget.click();
-      }}
       {...props}
     />
+  );
+}
+
+export function ModelPickerSearch({
+  value,
+  onChange,
+  className,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  className?: string;
+}) {
+  const { t } = useTranslation("aiAccounts");
+  return (
+    <PickerSearch
+      data-model-search
+      containerClassName={className}
+      aria-label={t("searchModels")}
+      placeholder={t("searchModels")}
+      clearLabel={t("clearSearch")}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  );
+}
+
+export function ModelPickerList({
+  value,
+  onValueChange,
+  children,
+  className,
+  pending,
+}: {
+  value: string | null;
+  onValueChange: (value: string) => void;
+  children: ReactNode;
+  className?: string;
+  pending?: boolean;
+}) {
+  const { t } = useTranslation("chat");
+  return (
+    <PickerList className={className} aria-busy={pending || undefined}>
+      <RadioGroup
+        aria-label={t("modelPicker.chooseModel")}
+        value={value}
+        onValueChange={onValueChange}
+        className="gap-0"
+      >
+        {children}
+      </RadioGroup>
+    </PickerList>
+  );
+}
+
+export function ModelPickerOption({
+  name,
+  query,
+  children,
+  ...props
+}: ComponentProps<typeof RadioGroupOption> & {
+  name: string;
+  query: string;
+}) {
+  return (
+    <RadioGroupOption data-hover-row="" aria-label={name} {...props}>
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate" title={name}>
+          <PickerHighlight text={name} query={query.trim()} />
+        </span>
+        {children}
+      </span>
+    </RadioGroupOption>
   );
 }

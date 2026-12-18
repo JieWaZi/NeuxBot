@@ -12,6 +12,7 @@ import { useChatErrorNotices } from "./chat-error-card";
 import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { SourceName } from "../ordinary-conversation/controls/source-name";
 import { ChatReplyMessage } from "./chat-thread";
+import { ChatMessageActions } from "./chat-message-actions";
 import {
   MainConversationAvatar,
   type OpenMainConversationSource,
@@ -58,7 +59,7 @@ export function MainConversationQuestion({
   return (
     <ChatReplyMessage
       message={{ role: "assistant" }}
-      variant={ordinary ? "answer" : "question"}
+      variant={ordinary ? "answer" : "interaction"}
       name={
         ordinary ? (
           <SourceName
@@ -76,9 +77,17 @@ export function MainConversationQuestion({
             name={name}
             src={author.data?.avatar}
             identityReady={Boolean(author.data)}
-            workChatId={workChatId}
             activity={pending ? "input" : undefined}
-            openSource={openSource}
+          />
+        )
+      }
+      sideAction={
+        !ordinary &&
+        workChatId && (
+          <ChatMessageActions
+            getLabel={() => t("messageActions.more")}
+            deferMenu
+            onOpenWorkRecord={(trigger) => openSource(workChatId, trigger)}
           />
         )
       }

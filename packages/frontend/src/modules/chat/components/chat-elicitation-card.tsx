@@ -29,6 +29,7 @@ import type {
   BotChatMessage,
   ChatPendingElicitation,
 } from "../runtime/chat-projection";
+import { ChatApprovalCard } from "./chat-approval-card";
 
 export type ElicitationSubmissionState = "idle" | "submitting" | "confirming";
 
@@ -62,6 +63,34 @@ type ChatElicitationCardProps = {
     declined: boolean,
   ) => void;
 };
+
+const legacyMCPApprovalMessage =
+  /^Allow the [^\r\n]+ MCP server to run tool "[^"\r\n]+"\?$/;
+
+/** 旧日志只保存表单和原生文案。命中时复用审批外观，选择仍回复原表单。 */
+export function isLegacyMCPApproval({
+  mode,
+  message,
+  requestedSchema,
+}: ChatPendingElicitation) {
+  if (
+    mode !== "form" ||
+    !message ||
+    !legacyMCPApprovalMessage.test(message.trim())
+  )
+    return false;
+  if (!requestedSchema || typeof requestedSchema !== "object") return false;
+  const schema = requestedSchema as Record<string, unknown>;
+  return (
+    schema.type === "object" &&
+    !!schema.properties &&
+    typeof schema.properties === "object" &&
+    !Array.isArray(schema.properties) &&
+    Object.keys(schema.properties).length === 0 &&
+    (schema.required === undefined ||
+      (Array.isArray(schema.required) && schema.required.length === 0))
+  );
+}
 
 function parseRequestedSchema(raw: unknown): ParsedSchema | null {
   if (!raw || typeof raw !== "object") return null;
@@ -259,7 +288,7 @@ export function ChatElicitationCard({
     }
     return content;
   }, [parsedSchema?.fields, values]);
-  const canSubmit =
+  const canSubmitAnswer = (content: Record<string, unknown>) =>
     !parsedSchema ||
     (parsedSchema.required.every((key) => Object.hasOwn(content, key)) &&
       parsedSchema.answerGroups.every(({ keys, exclusive }) => {
@@ -278,6 +307,7 @@ export function ChatElicitationCard({
           Object.hasOwn(content, field.customKey)
         );
       }));
+  const canSubmit = canSubmitAnswer(content);
   const submit = useCallback(() => {
     if (!elicitationId || !canSubmit) return;
     onResolve?.(elicitationId, content, false);
@@ -288,10 +318,16 @@ export function ChatElicitationCard({
     onResolve?.(elicitationId, {}, true);
   }, [elicitationId, onResolve]);
 
+  const mainChoice =
+    main && parsedSchema?.fields.some((field) => field.options.length > 0);
+  const singleChoice =
+    mainChoice && parsedSchema?.fields.length === 1
+      ? parsedSchema.fields[0]
+      : undefined;
   const isSubmitting = submissionState !== "idle";
   const disabled = isSubmitting || waitingForTurn;
   const queueStatus =
-    ordinary && isSubmitting ? (
+    (ordinary || mainChoice) && isSubmitting ? (
       <p className="type-ui text-muted-foreground" role="status">
         {submissionState === "confirming"
           ? t("approval.confirming")
@@ -315,18 +351,52 @@ export function ChatElicitationCard({
   };
 
   const message = elicitation.message?.trim();
+  const choicePrompt = singleChoice
+    ? singleChoice.description ||
+      (singleChoice.title === singleChoice.key && message) ||
+      singleChoice.title
+    : undefined;
   const showMessage =
     message &&
+    message !== choicePrompt &&
     !parsedSchema?.fields.some(
       (field) =>
         field.title.trim() === message || field.description?.trim() === message,
     );
 
+  if (!resolution?.result && isLegacyMCPApproval(elicitation)) {
+    return (
+      <div data-chat-elicitation-card data-message-id={elicitationId}>
+        <ChatApprovalCard
+          approval={{
+            approvalId: elicitationId,
+            title: message,
+            options: [
+              { id: "accept", kind: "allow_once" },
+              ...(elicitation.allowSkip === false
+                ? []
+                : [{ id: "decline", kind: "reject_once" }]),
+            ],
+          }}
+          current={1}
+          total={1}
+          hotkeys={false}
+          disabled={waitingForTurn || !onResolve}
+          submissionState={submissionState}
+          onResolve={(_id, optionId) =>
+            optionId === "accept" ? submit() : decline()
+          }
+        />
+        {!isSubmitting && queueStatus}
+      </div>
+    );
+  }
+
   if (resolution?.result) {
     const fields = parsedSchema?.fields ?? [];
     const resultLabel = t(`elicitation.result.${resolution.result}`);
     const rows = fields.map((field) => {
-      const question = fieldQuestion(field);
+      const question = choicePrompt ?? fieldQuestion(field);
       const value = resolution.answers?.[field.key];
       const custom = field.customKey
         ? resolution.answers?.[field.customKey]
@@ -350,12 +420,16 @@ export function ChatElicitationCard({
       }
       return { field, question, answers };
     });
-    if (main && fields.length) {
+    const hasVisibleAnswer =
+      resolution.result === "accepted" &&
+      rows.some(({ answers }) => answers.length);
+    if (main && fields.length && (!mainChoice || hasVisibleAnswer)) {
       return (
         <MainQuestionResult
           id={elicitationId}
           status={resultLabel}
           message={message}
+          choicePrompt={choicePrompt}
           rows={rows.map(({ field, question, answers }) => ({
             key: field.key,
             title: field.title === field.key ? question : field.title,
@@ -370,13 +444,13 @@ export function ChatElicitationCard({
         />
       );
     }
-    if (ordinary) {
+    if (ordinary || mainChoice) {
       return (
         <DecisionResult
           id={elicitationId}
           status={resultLabel}
           accepted={resolution.result === "accepted"}
-          message={showMessage ? message : undefined}
+          message={choicePrompt ?? (showMessage ? message : undefined)}
           rows={rows.map(({ field, question, answers }) => ({
             key: field.key,
             question,
@@ -503,20 +577,22 @@ export function ChatElicitationCard({
     if (field.customKey) updateValue(field.customKey, "");
     setCustomFields((current) => ({ ...current, [field.key]: false }));
   };
+  const directChoice = singleChoice && !singleChoice.multiSelect;
+  const task = directChoice && showMessage ? message : undefined;
   const actions = (
     <QuestionActions
       canSubmit={canSubmit}
       disabled={disabled}
       submitting={isSubmitting}
       onSkip={elicitation.allowSkip !== false ? decline : undefined}
-      onSubmit={submit}
+      onSubmit={directChoice ? undefined : submit}
     />
   );
 
-  if (ordinary && parsedSchema) {
+  if ((ordinary || mainChoice) && parsedSchema) {
     const decisions: Decision[] = parsedSchema.fields.map((field) => {
       const value = values[field.key];
-      const question = fieldQuestion(field);
+      const question = choicePrompt ?? fieldQuestion(field);
       const custom = field.options.length > 0;
       const inputKey = custom ? field.customKey : field.key;
       const inputValue = inputKey && values[inputKey];
@@ -527,7 +603,7 @@ export function ChatElicitationCard({
           ? t("elicitation.multipleChoiceHint")
           : !custom
             ? field.description
-            : undefined,
+            : task,
         options: field.options.map((option) => ({
           id: option.value,
           title: option.label,
@@ -561,8 +637,11 @@ export function ChatElicitationCard({
         data-chat-elicitation-card
         data-message-id={elicitationId}
         aria-busy={isSubmitting || undefined}
+        className={
+          main ? "max-w-chat-question w-full min-w-0 space-y-2" : undefined
+        }
       >
-        {showMessage && <p>{message}</p>}
+        {showMessage && !task && <p>{message}</p>}
         <DecisionCard
           key={elicitationId}
           decisions={decisions}
@@ -586,6 +665,12 @@ export function ChatElicitationCard({
               answer.option !== undefined
             ) {
               choose(field, answer.option);
+              // 点选时本轮 state 仍是旧草稿。单选与自填互斥，只提交这次选择。
+              if (directChoice && elicitationId && answer.option.trim()) {
+                const selected = { [field.key]: answer.option };
+                if (canSubmitAnswer(selected))
+                  onResolve?.(elicitationId, selected, false);
+              }
             }
           }}
         />

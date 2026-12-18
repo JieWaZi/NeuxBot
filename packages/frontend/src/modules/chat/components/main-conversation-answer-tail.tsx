@@ -5,6 +5,7 @@ import type {
 } from "../api/main-conversation";
 import type { MainConversationProfile } from "../model/main-conversation-message-data";
 import {
+  continuesMainReply,
   mainConversationWorkRequest,
   type MainConversationWork,
 } from "../model/main-conversation-message-group";
@@ -72,22 +73,26 @@ export function createMainConversationAnswerPreviews() {
 
 export function MainConversationAnswerTail({
   previews,
+  tailAvatar,
   subject,
   conversationId,
   active,
   activeWork,
   committed,
   waits,
+  waitingForPartner,
   profiles,
   openFile,
   openSource,
 }: {
+  tailAvatar?: PublicMessage;
   previews: ReturnType<typeof createMainConversationAnswerPreviews>;
   subject: ConversationSubject;
   conversationId?: string;
   active: boolean;
   activeWork?: readonly MainConversationWork[];
   committed: ReadonlyMap<PublicMessage["id"], PublicMessage>;
+  waitingForPartner: boolean;
   waits: readonly { row: PublicMessage; waitingWork?: MainConversationWork }[];
   profiles: ReadonlyMap<string, MainConversationProfile | undefined>;
   openFile: (request: ChatFileOpenRequest) => void;
@@ -116,9 +121,13 @@ export function MainConversationAnswerTail({
   const previewedInputs = new Set(
     visibleAnswers.map(({ answer }) => answer.inputMessageId),
   );
+  // 发件可能已翻到旧页。个人会话始终共用一个尾部提示。
+  const personalWait = !inTeam
+    ? waits.findLast(({ row }) => row.id && !previewedInputs.has(row.id))
+    : undefined;
   return (
     <>
-      {visibleAnswers.map(({ answer, work }) => (
+      {visibleAnswers.map(({ answer, work }, index) => (
         <PublicConversationMessage
           key={answer.id}
           subject={subject}
@@ -134,6 +143,14 @@ export function MainConversationAnswerTail({
             inTeam ? (work.sourceWakerId ?? "") : subject.subjectId,
           )}
           active={active}
+          continued={
+            !subject.conversationId &&
+            continuesMainReply(
+              index === 0 ? tailAvatar : visibleAnswers[index - 1]?.work,
+              work,
+              !inTeam,
+            )
+          }
           avatarActivity={
             work.hasPublicReply
               ? undefined
@@ -143,17 +160,28 @@ export function MainConversationAnswerTail({
           openFile={openFile}
         />
       ))}
-      {(inTeam ? waits : waits.slice(-1)).map(({ row, waitingWork }) =>
-        row.id && !previewedInputs.has(row.id) ? (
-          <MainConversationWait
-            key={inTeam ? `reply-wait:${row.id}` : "reply-wait"}
-            subject={subject}
-            work={waitingWork}
-            memberWakerId={row.memberWakerId}
-            openSource={(workChatId) => openSource(workChatId, row.id)}
-          />
-        ) : null,
-      )}
+      {inTeam
+        ? waits.map(({ row, waitingWork }) =>
+            row.id && !previewedInputs.has(row.id) ? (
+              <MainConversationWait
+                key={`reply-wait:${row.id}`}
+                subject={subject}
+                work={waitingWork}
+                memberWakerId={row.memberWakerId}
+                openSource={(workChatId) => openSource(workChatId, row.id)}
+              />
+            ) : null,
+          )
+        : (waitingForPartner || personalWait) && (
+            <MainConversationWait
+              key="reply-wait"
+              subject={subject}
+              work={personalWait?.waitingWork}
+              openSource={(workChatId) =>
+                openSource(workChatId, personalWait?.row.id)
+              }
+            />
+          )}
     </>
   );
 }

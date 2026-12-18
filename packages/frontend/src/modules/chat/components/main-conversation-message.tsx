@@ -142,7 +142,6 @@ function PublicConversationMessageView({
   avatarActivity,
   showWorkRecord,
   sourceBusy,
-  defaultSource,
   onMarkUnread,
   onDelete,
   openLink,
@@ -171,7 +170,6 @@ function PublicConversationMessageView({
   avatarActivity?: ComponentProps<typeof MainConversationAvatar>["activity"];
   showWorkRecord?: boolean;
   sourceBusy?: boolean;
-  defaultSource?: boolean;
   onMarkUnread?: (messageId: string) => void;
   onDelete?: (messageId: string, trigger: HTMLButtonElement) => void;
   openLink?: (url: string) => boolean;
@@ -278,6 +276,18 @@ function PublicConversationMessageView({
     row.traceExecutionId ? (
       <TraceAction chatId={workChatId} executionId={row.traceExecutionId} />
     ) : null;
+  const openReplyRecord = () => {
+    if (role !== "assistant" || !active || !inTimeline) return;
+    if (ordinary && !showWorkRecord && !row.sourceReadOnly) return;
+    if (workChatId && openSource) return () => openSource(workChatId);
+    if (
+      !workChatId &&
+      !row.sourceReadOnly &&
+      (row.replyToMessageId || originalWork) &&
+      openRecord
+    )
+      return () => openRecord(id, isDefaultConversationReply(row));
+  };
   const actions = (
     <ChatMessageActionBar
       replyFirst
@@ -296,14 +306,7 @@ function PublicConversationMessageView({
       <ChatMessageActions
         getLabel={() => t("messageActions.more")}
         deferMenu={inTimeline}
-        onOpenWorkRecord={
-          role === "assistant" &&
-          (showWorkRecord || row.sourceReadOnly) &&
-          workChatId &&
-          openSource
-            ? () => openSource(workChatId)
-            : undefined
-        }
+        onOpenWorkRecord={openReplyRecord()}
         forkItem={
           role === "assistant" &&
           openSource &&
@@ -327,27 +330,14 @@ function PublicConversationMessageView({
       />
     </ChatMessageActionBar>
   );
-  const defaultRecord = isDefaultConversationReply(row);
   const identity =
     !ordinary && showIdentity ? (
       <MainConversationAvatar
         name={name}
         src={partner?.avatar}
         identityReady={Boolean(partner)}
-        workChatId={workChatId}
         activity={avatarActivity}
         deferImage={deferLayout}
-        openSource={openSource}
-        defaultConversation={defaultSource || defaultRecord}
-        openRecord={
-          active &&
-          !workChatId &&
-          !row.sourceReadOnly &&
-          (row.replyToMessageId || originalWork) &&
-          openRecord
-            ? () => openRecord(id, defaultRecord)
-            : undefined
-        }
       />
     ) : null;
   return (

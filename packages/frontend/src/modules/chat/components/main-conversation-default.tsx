@@ -42,6 +42,9 @@ import type {
 } from "../runtime/chat-projection";
 import type { ChatCodeReference } from "../runtime/chat-queue-store";
 import { NO_SEND_FAILURE } from "../runtime/chat-send-failure";
+import { OrdinaryConversation } from "../ordinary-conversation/ordinary-conversation";
+import { OrdinaryConversationContext } from "../ordinary-conversation/context";
+import { chatContentColumnClassName } from "./chat-layout";
 import type { ChatFileOpenRequest } from "./chat-attachment";
 import { ChatConversation } from "./chat-conversation";
 import { useChatHistoryWindow } from "./use-chat-history-window";
@@ -310,6 +313,7 @@ export function MainConversationDefault({
     subjectType === "waker"
       ? { waitingInputIds: head?.waitingReplyInputIds }
       : undefined,
+    { ordinary: true },
   );
   const requestAnchor = request
     ? head?.activeWork?.find((work) => work.workChatId === request.workChatId)
@@ -376,16 +380,27 @@ export function MainConversationDefault({
           afterMessageId: row.id,
           createdAt: row.createdAt ?? 0,
           content: (
-            <MainConversationDelegations
-              entries={delegations}
-              partners={delegationPartners}
-              subject={subject}
-              active={active}
-            />
+            <OrdinaryConversationContext value={null}>
+              <MainConversationDelegations
+                entries={delegations}
+                partners={delegationPartners}
+                subject={subject}
+                active={active}
+              />
+            </OrdinaryConversationContext>
           ),
         });
       }
-      timeline.push(...(partnerReplies.get(row.id) ?? []));
+      for (const event of partnerReplies.get(row.id) ?? []) {
+        timeline.push({
+          ...event,
+          content: (
+            <OrdinaryConversationContext value={null}>
+              {event.content}
+            </OrdinaryConversationContext>
+          ),
+        });
+      }
       for (const question of row.questions ?? []) {
         timeline.push({
           id: `question:${row.id}:${question.elicitationId}`,
@@ -477,83 +492,86 @@ export function MainConversationDefault({
       className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
       hidden={!active}
     >
-      <ChatConversation
-        plainAnswers
-        active={active}
-        messages={active && !accessDenied ? messages : []}
-        timelineEvents={accessDenied ? [] : timeline}
-        replyGroupPositions={replyGroupPositions}
-        onReplyToChange={accessDenied ? undefined : setReply}
-        targetMessageId={
-          active && !accessDenied
-            ? unloadedRequestAnchor || record?.replyToMessageId || recordId
-            : undefined
-        }
-        requestedInteractionId={request?.requestId}
-        requestedInteractionScope={request?.workChatId}
-        presentationScopeKey={`main:${conversationKeyParts(subject).join(":")}:default`}
-        wakerId={actor}
-        wakerName={author.data?.name || t("wakerFallback")}
-        wakerAvatar={author.data ? author.data.avatar : null}
-        messageAuthors={messageAuthors}
-        presentUserMessage={(message) => {
-          if (!message.sourceChatId) return;
-          const query = sourceScopes[sourceIds.indexOf(message.sourceChatId)];
-          const scope = authorizedSourceChat(
-            message.sourceChatId,
-            query?.data,
-            query?.error,
-          );
-          if (!scope?.id) return;
-          const sourceChatId = scope.id;
-          const rootPath = scope.workspaceDirectory;
-          return {
-            onOpenFile: (file) => onOpenFile({ ...file, sourceChatId }),
-            onOpenCodeReference: (reference) =>
-              onOpenCodeReference(reference, { sourceChatId, rootPath }),
-          };
-        }}
-        onOpenLink={onOpenLink}
-        isHistoryLoading={history.isPending}
-        hasExistingConversation
-        historyError={
-          historyError
-            ? {
-                message: localApiErrorMessage(
-                  historyError,
-                  t("loadMessagesFailed"),
-                ),
-                onRetry: () => void history.refetch(),
-              }
-            : undefined
-        }
-        emptyState={null}
-        sendFailure={NO_SEND_FAILURE}
-        hasEarlierMessages={!accessDenied && history.hasNextPage}
-        isLoadingEarlier={history.isFetchingNextPage}
-        onLoadEarlier={async () => {
-          await history.fetchNextPage({
-            cancelRefetch: false,
-            throwOnError: true,
-          });
-        }}
-        composer={
-          !accessDenied && (
-            <MainConversationComposer
-              subject={subject}
-              conversationId={conversationId}
-              defaultConversation
-              reply={accessDenied ? undefined : reply}
-              setReply={setReply}
-              executionFailure={
-                latestInput?.status === "failed" ? latestInput : undefined
-              }
-              ready
-              active={active}
-            />
-          )
-        }
-      />
+      <OrdinaryConversation enabled defaultSubject={subject}>
+        <ChatConversation
+          active={active}
+          messages={active && !accessDenied ? messages : []}
+          timelineEvents={accessDenied ? [] : timeline}
+          replyGroupPositions={replyGroupPositions}
+          onReplyToChange={accessDenied ? undefined : setReply}
+          targetMessageId={
+            active && !accessDenied
+              ? unloadedRequestAnchor || record?.replyToMessageId || recordId
+              : undefined
+          }
+          requestedInteractionId={request?.requestId}
+          requestedInteractionScope={request?.workChatId}
+          presentationScopeKey={`main:${conversationKeyParts(subject).join(":")}:default`}
+          wakerId={actor}
+          wakerName={author.data?.name || t("wakerFallback")}
+          messageAuthors={messageAuthors}
+          presentUserMessage={(message) => {
+            if (!message.sourceChatId) return;
+            const query = sourceScopes[sourceIds.indexOf(message.sourceChatId)];
+            const scope = authorizedSourceChat(
+              message.sourceChatId,
+              query?.data,
+              query?.error,
+            );
+            if (!scope?.id) return;
+            const sourceChatId = scope.id;
+            const rootPath = scope.workspaceDirectory;
+            return {
+              onOpenFile: (file) => onOpenFile({ ...file, sourceChatId }),
+              onOpenCodeReference: (reference) =>
+                onOpenCodeReference(reference, { sourceChatId, rootPath }),
+            };
+          }}
+          onOpenLink={onOpenLink}
+          isHistoryLoading={history.isPending}
+          historyError={
+            historyError
+              ? {
+                  message: localApiErrorMessage(
+                    historyError,
+                    t("loadMessagesFailed"),
+                  ),
+                  onRetry: () => void history.refetch(),
+                }
+              : undefined
+          }
+          emptyState={null}
+          sendFailure={NO_SEND_FAILURE}
+          hasEarlierMessages={!accessDenied && history.hasNextPage}
+          isLoadingEarlier={history.isFetchingNextPage}
+          onLoadEarlier={async () => {
+            await history.fetchNextPage({
+              cancelRefetch: false,
+              throwOnError: true,
+            });
+          }}
+          composer={
+            !accessDenied && (
+              <div
+                className={`mx-auto w-full shrink-0 ${chatContentColumnClassName}`}
+              >
+                <MainConversationComposer
+                  subject={subject}
+                  conversationId={conversationId}
+                  defaultConversation
+                  reply={accessDenied ? undefined : reply}
+                  setReply={setReply}
+                  executionFailure={
+                    latestInput?.status === "failed" ? latestInput : undefined
+                  }
+                  ready
+                  active={active}
+                />
+              </div>
+            )
+          }
+        />
+      </OrdinaryConversation>
     </section>
   );
 }

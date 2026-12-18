@@ -12,6 +12,7 @@ import { SourceName } from "../ordinary-conversation/controls/source-name";
 import { TeamProcess } from "../ordinary-conversation/team-process";
 import { ThinkingLoader } from "@/shared/ui/thinking-state-clean";
 import { AssistantReplyWaitStatus, ChatReplyMessage } from "./chat-thread";
+import { ChatMessageActions } from "./chat-message-actions";
 import {
   MainConversationAvatar,
   type OpenMainConversationSource,
@@ -47,8 +48,8 @@ export function MainConversationWait({
   )?.waker;
   const name = author.data?.name || member?.name || t("wakerFallback");
   const ordinary = useContext(OrdinaryConversationContext);
+  const workChatId = work?.workChatId;
   if (ordinary) {
-    const sourceChatId = work?.workChatId;
     const paused = work?.waitingApproval || work?.waitingElicitation;
     const label = t(
       work?.waitingApproval
@@ -64,11 +65,11 @@ export function MainConversationWait({
       >
         <SourceName
           name={name}
-          workChatId={sourceChatId}
+          workChatId={workChatId}
           openSource={openSource}
         />
         <div>
-          {work?.workChatId && work.executionId ? (
+          {ordinary.conversationId && work?.workChatId && work.executionId ? (
             <TeamProcess
               key={work.executionId}
               chatId={work.workChatId}
@@ -94,10 +95,17 @@ export function MainConversationWait({
           name={name}
           src={(author.data ?? member)?.avatar}
           identityReady={Boolean(author.data ?? member)}
-          workChatId={work?.workChatId}
           activity="working"
-          openSource={openSource}
         />
+      }
+      sideAction={
+        workChatId && (
+          <ChatMessageActions
+            getLabel={() => t("messageActions.more")}
+            deferMenu
+            onOpenWorkRecord={(trigger) => openSource(workChatId, trigger)}
+          />
+        )
       }
       status={<AssistantReplyWaitStatus showWaitingText />}
     >

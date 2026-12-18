@@ -14,7 +14,6 @@ type ComposerSurfaceProps = ComponentProps<"div"> & {
   bodyClassName?: string;
   context?: ReactNode;
   contextTone?: "neutral" | "danger";
-  contextLayers?: ReactNode;
   contextFooter?: ReactNode;
   leadingActions?: ReactNode;
   trailingActions?: ReactNode;
@@ -37,7 +36,47 @@ export function ComposerStack({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-/** 工作范围、待发送消息和团队状态共用同一套 Composer 顶栏布局。 */
+/** 顶栏和队列共用左右缩进，底边收在全宽书写区后面。 */
+function ComposerTray({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-chat-composer-tray
+      className={cn(
+        "bg-composer-context relative mx-3 -mb-4 rounded-t-xl pb-4",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function ComposerContextTray({
+  context,
+  contextTone,
+  contextFooter,
+  children,
+}: Pick<
+  ComposerSurfaceProps,
+  "context" | "contextTone" | "contextFooter" | "children"
+>) {
+  return (
+    <ComposerTray data-has-context>
+      {context ? (
+        <ComposerContext
+          className={cn(
+            contextTone === "danger" && "bg-status-danger-surface rounded-t-xl",
+          )}
+        >
+          {context}
+        </ComposerContext>
+      ) : null}
+      {contextFooter}
+      {children}
+    </ComposerTray>
+  );
+}
+
+/** 工作范围和团队状态共用同一套 Composer 顶栏布局。 */
 export function ComposerContext({
   className,
   ...props
@@ -105,10 +144,10 @@ export function ComposerLayerStack({
   const collapsed = overflowing && !expanded;
 
   return (
-    <div
+    <ComposerTray
       data-chat-composer-layer-stack
       data-collapsed={collapsed || undefined}
-      className="relative"
+      className="pt-1.5 pb-5"
     >
       {overflowing ? (
         <ComposerContext>
@@ -135,7 +174,7 @@ export function ComposerLayerStack({
           tabIndex={0}
           data-chat-queue-list
           className={cn(
-            "focus-visible:ring-ring [&>div+div]:before:bg-border-subtle relative overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset [&>div+div]:relative [&>div+div]:before:absolute [&>div+div]:before:inset-x-3 [&>div+div]:before:top-0 [&>div+div]:before:h-px",
+            "focus-visible:ring-ring relative overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset",
             collapsed ? "max-h-20" : "max-h-60",
           )}
         >
@@ -146,7 +185,7 @@ export function ComposerLayerStack({
         <div aria-hidden="true" className="bg-border-subtle mx-3 h-px" />
       ) : null}
       {footer}
-    </div>
+    </ComposerTray>
   );
 }
 
@@ -156,7 +195,6 @@ export function ComposerSurface({
   className,
   context,
   contextTone = "neutral",
-  contextLayers,
   contextFooter,
   expanded = false,
   invalid = false,
@@ -203,36 +241,16 @@ export function ComposerSurface({
   );
 
   // 保持输入表面挂载，顶栏消失时不重建编辑器。
-  const hasContext = Boolean(context || contextLayers || contextFooter);
-  const hasSeparateDangerContext =
-    contextTone === "danger" && Boolean(contextFooter);
+  const hasContext = Boolean(context || contextFooter);
   return (
-    <ComposerStack
-      data-has-context={hasContext || undefined}
-      data-chat-composer-frame={hasContext || undefined}
-      className={cn(
-        hasContext && "rounded-2xl",
-        hasContext &&
-          (contextTone === "danger" && !hasSeparateDangerContext
-            ? "bg-status-danger-surface"
-            : "bg-composer-context"),
-      )}
-    >
-      {contextLayers}
-      {contextLayers && context ? (
-        <div aria-hidden="true" className="bg-border-subtle mx-3 h-px" />
+    <ComposerStack data-chat-composer-frame={hasContext || undefined}>
+      {hasContext ? (
+        <ComposerContextTray
+          context={context}
+          contextTone={contextTone}
+          contextFooter={contextFooter}
+        />
       ) : null}
-      {context ? (
-        <ComposerContext
-          className={cn(
-            hasSeparateDangerContext && "bg-status-danger-surface",
-            hasSeparateDangerContext && !contextLayers && "rounded-t-2xl",
-          )}
-        >
-          {context}
-        </ComposerContext>
-      ) : null}
-      {contextFooter}
       {surface}
     </ComposerStack>
   );
@@ -240,7 +258,7 @@ export function ComposerSurface({
 
 type ComposerSendButtonProps = ComponentProps<typeof Button>;
 
-/** Composer 发送按钮：28px 圆形 primary + 上箭头。 */
+/** 紧凑输入区沿用普通会话的圆角方形发送按钮和浅色禁用态。 */
 export function ComposerSendButton({
   className,
   ...props
@@ -248,10 +266,12 @@ export function ComposerSendButton({
   return (
     <Button
       type="button"
-      shape="circle"
       size="icon-sm"
       variant="primary"
-      className={cn("shrink-0", className)}
+      className={cn(
+        "disabled:bg-action-quiet-pressed disabled:text-content-muted [&_svg:not([data-companion-avatar])]:size-icon-md shrink-0 rounded-md disabled:opacity-100",
+        className,
+      )}
       {...props}
     >
       <ArrowUp />
@@ -263,7 +283,7 @@ type ComposerStopButtonProps = ComponentProps<"button"> & {
   loading?: boolean;
 };
 
-/** Composer 停止按钮：深色圆底 + 方形停止指示。 */
+/** 停止时保留发送按钮的外形。 */
 export const ComposerStopButton = forwardRef<
   HTMLButtonElement,
   ComposerStopButtonProps
@@ -277,7 +297,7 @@ export const ComposerStopButton = forwardRef<
       type="button"
       data-chat-composer-stop
       className={cn(
-        "duration-quick ease-ui size-control-sm focus-visible:ring-ring focus-visible:ring-offset-canvas inline-flex shrink-0 items-center justify-center rounded-full border-0 bg-transparent p-0 transition-opacity outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-45",
+        "duration-quick ease-ui size-control-sm focus-visible:ring-ring focus-visible:ring-offset-canvas inline-flex shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 transition-opacity outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-45",
         className,
       )}
       disabled={disabled || loading}

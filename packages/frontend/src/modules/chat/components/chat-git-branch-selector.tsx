@@ -1,5 +1,6 @@
+import { FieldControlChevron } from "@/shared/ui/field-control-trigger";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, GitBranch, Plus } from "lucide-react";
+import { GitBranch, Plus } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -14,8 +15,8 @@ import {
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { OverflowText } from "@/shared/ui/overflow-text";
-import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
-import { SearchField } from "@/shared/ui/search-field";
+import { Select } from "@/shared/ui/select";
+import { PickerSearch, PickerList, PickerOption } from "@/shared/ui/picker";
 import { toast } from "@/shared/ui/sonner";
 import { invalidateChatGit } from "../model/chat-git";
 
@@ -84,14 +85,14 @@ export function ChatGitBranchSelector({
 
   return (
     <>
-      <Popover
+      <Select
+        variant="panel"
         open={open}
         onOpenChange={(nextOpen) => {
           setOpen(nextOpen);
           if (!nextOpen) setQuery("");
         }}
-      >
-        <PopoverTrigger asChild>
+        trigger={
           <Button
             size="row"
             variant="ghost"
@@ -108,75 +109,63 @@ export function ChatGitBranchSelector({
             <OverflowText className="min-w-0 flex-1 text-left">
               {currentBranch}
             </OverflowText>
-            <ChevronDown />
+            <FieldControlChevron />
           </Button>
-        </PopoverTrigger>
-        <PopoverContent
-          align="start"
-          aria-label={t("branchSwitch.listLabel")}
-          width="wide"
-        >
-          <SearchField
-            aria-label={t("branchSwitch.search")}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("branchSwitch.searchPlaceholder")}
-            size="sm"
-            value={query}
-            width="full"
-          />
-          <div className="mt-2 max-h-64 overflow-y-auto">
-            {branches.isError ? (
-              <Button
-                variant="ghost"
-                size="row"
-                onClick={() => void branches.refetch()}
-              >
-                {t("branchSwitch.loadError")}
-              </Button>
-            ) : branches.isPending ? (
-              <p role="status" className="text-content-muted type-caption p-2">
-                {t("branchSwitch.loading")}
-              </p>
-            ) : (
-              <>
-                {items.map((branch) => (
-                  <Button
-                    key={branch.name}
-                    size="row"
-                    variant="ghost"
-                    disabled={action.isPending || branch.isCurrent}
-                    onClick={() =>
-                      action.mutate({ branch: branch.name, create: false })
-                    }
-                    className="w-full min-w-0"
-                  >
-                    {branch.isCurrent ? <Check /> : <GitBranch />}
-                    <OverflowText className="min-w-0">
-                      {branch.name}
-                    </OverflowText>
-                  </Button>
-                ))}
-                {search && !items.some((branch) => branch.name === search) ? (
-                  <Button
-                    size="row"
-                    variant="ghost"
-                    className="w-full min-w-0"
-                    disabled={action.isPending}
-                    onClick={() =>
-                      action.mutate({ branch: search, create: true })
-                    }
-                  >
-                    <Plus />
-                    <OverflowText className="min-w-0">
-                      {t("summary.git.createBranch", { branch: search })}
-                    </OverflowText>
-                  </Button>
-                ) : null}
-              </>
-            )}
-          </div>
-        </PopoverContent>
-      </Popover>
+        }
+        align="start"
+        aria-label={t("branchSwitch.listLabel")}
+        width="wide"
+      >
+        <PickerSearch
+          aria-label={t("branchSwitch.search")}
+          clearLabel={t("common:clearSearch")}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={t("branchSwitch.searchPlaceholder")}
+          size="sm"
+          value={query}
+          width="full"
+        />
+        <PickerList>
+          {branches.isError ? (
+            <PickerOption onClick={() => void branches.refetch()}>
+              {t("branchSwitch.loadError")}
+            </PickerOption>
+          ) : branches.isPending ? (
+            <p role="status" className="text-content-muted type-caption p-2">
+              {t("branchSwitch.loading")}
+            </p>
+          ) : (
+            <>
+              {items.map((branch) => (
+                <PickerOption
+                  key={branch.name}
+                  aria-pressed={branch.isCurrent}
+                  disabled={action.isPending || branch.isCurrent}
+                  onClick={() =>
+                    action.mutate({ branch: branch.name, create: false })
+                  }
+                >
+                  <GitBranch className="size-icon-sm shrink-0" />
+                  <OverflowText className="min-w-0">{branch.name}</OverflowText>
+                </PickerOption>
+              ))}
+              {search && !items.some((branch) => branch.name === search) ? (
+                <PickerOption
+                  disabled={action.isPending}
+                  onClick={() =>
+                    action.mutate({ branch: search, create: true })
+                  }
+                >
+                  <Plus className="size-icon-sm shrink-0" />
+                  <OverflowText className="min-w-0">
+                    {t("summary.git.createBranch", { branch: search })}
+                  </OverflowText>
+                </PickerOption>
+              ) : null}
+            </>
+          )}
+        </PickerList>
+      </Select>
       <Dialog
         open={Boolean(conflict)}
         onOpenChange={(nextOpen) => {

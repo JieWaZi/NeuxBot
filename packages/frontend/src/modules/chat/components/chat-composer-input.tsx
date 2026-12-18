@@ -46,8 +46,14 @@ import type {
 import { chatComposerReferenceChipClass } from "./chat-reference-chip";
 import type { ChatPluginIcon, ChatPluginOption } from "./chat-plugin-reference";
 import type { BotPathFile } from "../runtime/chat-attachment-adapter";
-import type { ChatReplyDraftEditor } from "../runtime/chat-projection";
-import type { ChatCodeReference } from "../runtime/chat-queue-store";
+import type {
+  ChatReplyDraftEditor,
+  ChatReplyReference,
+} from "../runtime/chat-projection";
+import type {
+  ChatCodeReference,
+  QueueDraftEditor,
+} from "../runtime/chat-queue-store";
 import {
   readWorkspaceFileDrag,
   workspaceFileDragType,
@@ -127,7 +133,7 @@ type ChatComposerInputProps = {
   onOpenFile?: (file: ChatFileOpenRequest) => void;
   onOpenPlugin?: (pluginId: string) => void;
   pluginHrefPrefix?: string;
-  onSend?: () => void;
+  onSend?: (queueOnly: boolean) => void;
   /** 显式聊天命令在资源建议弹层打开时仍可按回车提交。 */
   sendBeforeSuggestions?: boolean;
   codeReferenceRequest?: ChatCodeReference;
@@ -141,6 +147,9 @@ type ChatComposerInputProps = {
   draft?: string;
   draftReference?: ChatComposerDraftReference;
   registerReplyDraftEditor?: (editor: ChatReplyDraftEditor) => () => void;
+  queueEditorRef?: RefObject<QueueDraftEditor | null>;
+  replyTo?: ChatReplyReference;
+  onReplyToChange?: (reply?: ChatReplyReference) => void;
   focusRef?: RefObject<(() => void) | null>;
   clearRevision?: number;
   restoreRevision?: number;
@@ -603,6 +612,9 @@ export function ChatComposerInput({
   draft,
   draftReference,
   registerReplyDraftEditor,
+  queueEditorRef,
+  replyTo,
+  onReplyToChange,
   focusRef,
   insertRef,
   clearRevision = 0,
@@ -1248,7 +1260,7 @@ export function ChatComposerInput({
           return false;
         event.preventDefault();
         if (callbacksRef.current.onSend) {
-          callbacksRef.current.onSend();
+          callbacksRef.current.onSend(event.ctrlKey);
         } else {
           callbacksRef.current.aui.composer.send();
         }
@@ -1422,6 +1434,36 @@ export function ChatComposerInput({
       picker?.onSelectionChange(workflow, workflowOnly);
     callbacks.onValueChange?.();
   }
+
+  useImperativeHandle(
+    queueEditorRef,
+    (): QueueDraftEditor => ({
+      capture: () => editor?.getJSON(),
+      restore(document, reply, replace) {
+        if (
+          !editor?.isEditable ||
+          editor.isDestroyed ||
+          (reply && !onReplyToChange)
+        )
+          return;
+        const { attachments } = aui.composer.getState();
+        if (!replace && (!editor.isEmpty || attachments.length || replyTo))
+          return "occupied";
+        if (attachments.length)
+          void aui.composer
+            .clearAttachments()
+            .catch(() => toast.error(t("attachmentFailed")));
+        onReplyToChange?.(reply);
+        editor
+          .chain()
+          .setContent(document)
+          .focus("end", { scrollIntoView: false })
+          .run();
+        return "restored";
+      },
+    }),
+    [aui, editor, onReplyToChange, replyTo, t],
+  );
 
   useImperativeHandle(
     focusRef,

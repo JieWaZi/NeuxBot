@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
-import { Skeleton as Shimmer } from "#affectui/shimmer-loader";
 import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { assistantMessageRowClassName } from "./chat-layout";
@@ -42,11 +41,9 @@ function AssistantMessageSkeleton({
 }) {
   return (
     <div className={unframed ? "px-6" : assistantMessageRowClassName}>
-      {!unframed && (
-        <Skeleton className="bg-foreground/10 size-avatar-sm rounded-full" />
-      )}
+      {!unframed && <Skeleton className="size-avatar-sm rounded-full" />}
       <div className="min-w-0 space-y-2">
-        {!unframed && <Skeleton className="bg-foreground/10 h-3 w-16" />}
+        {!unframed && <Skeleton className="h-3 w-16" />}
         <div
           className={cn(
             "space-y-2",
@@ -55,9 +52,9 @@ function AssistantMessageSkeleton({
             long ? "w-11/12 max-w-xl" : "w-3/5 max-w-sm",
           )}
         >
-          <Skeleton className="bg-foreground/10 h-3 w-full" />
-          {long && <Skeleton className="bg-foreground/10 h-3 w-3/4" />}
-          <Skeleton className="bg-foreground/10 h-3 w-1/2" />
+          <Skeleton className="h-3 w-full" />
+          {long && <Skeleton className="h-3 w-3/4" />}
+          <Skeleton className="h-3 w-1/2" />
         </div>
       </div>
     </div>
@@ -82,16 +79,21 @@ export function ChatHistoryLoadingState({
   }, []);
 
   return (
-    <div role="status" aria-busy="true" aria-label={t("loadingMessages")}>
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label={t("loadingMessages")}
+      data-skeleton-immediate=""
+    >
       {showSkeleton && ordinary && (
         <div className="grid gap-6 px-6" aria-hidden>
           <div className="flex justify-end">
-            <Shimmer width="40%" height={36} radius={12} />
+            <Skeleton className="h-control-md w-2/5 rounded-xl" />
           </div>
           <div className="grid gap-2">
-            <Shimmer width="85%" />
-            <Shimmer width="60%" />
-            <Shimmer width="40%" />
+            <Skeleton className="h-3 w-[85%]" />
+            <Skeleton className="h-3 w-3/5" />
+            <Skeleton className="h-3 w-2/5" />
           </div>
         </div>
       )}
@@ -102,9 +104,9 @@ export function ChatHistoryLoadingState({
           data-state="delayed-open"
           className="grid gap-6"
         >
-          <Skeleton className="bg-foreground/10 h-control-md mr-6 ml-auto w-2/5 max-w-xs rounded-xl" />
+          <Skeleton className="h-control-md mr-6 ml-auto w-2/5 max-w-xs rounded-xl" />
           <AssistantMessageSkeleton unframed={unframed} />
-          <Skeleton className="bg-foreground/10 h-control-md mr-6 ml-auto w-1/4 max-w-56 rounded-xl" />
+          <Skeleton className="h-control-md mr-6 ml-auto w-1/4 max-w-56 rounded-xl" />
           <AssistantMessageSkeleton unframed={unframed} long />
         </div>
       )}

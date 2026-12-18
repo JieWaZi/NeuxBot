@@ -3282,9 +3282,9 @@ describe("ChatPage", () => {
     const input = screen.getByRole("textbox", { name: "输入消息" });
     expect(input).toBeVisible();
     expect(screen.getByLabelText("正在加载对话消息")).toBeVisible();
-    expect(input.closest("[data-chat-composer-input-body]")).toHaveAttribute(
-      "data-composer-compact",
-    );
+    expect(
+      input.closest("[data-chat-composer-input-body]"),
+    ).not.toHaveAttribute("data-composer-compact");
     const permission = screen.getByTestId("composer-permission-control");
     rerender(view(context, "team-lead-chat"));
     expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(input);
@@ -5042,7 +5042,9 @@ describe("ChatPage", () => {
       expect(tray).toContainElement(
         screen.getByRole("button", { name: "连接应用" }),
       );
-      expect(tray?.nextElementSibling).toBe(
+      const contextTray = tray?.closest("[data-chat-composer-tray]");
+      expect(contextTray).toHaveClass("mx-3");
+      expect(contextTray?.nextElementSibling).toBe(
         input.closest("[data-chat-composer-surface]"),
       );
       expect(field).toHaveAttribute("data-ordinary-input");
@@ -5109,12 +5111,19 @@ describe("ChatPage", () => {
       expect(
         container.querySelector("[data-chat-composer-context-strip]"),
       ).toBeNull();
-      expect(container.querySelector(".ui-ccc__foot")).toBeNull();
-      expect(workspace).not.toBeInTheDocument();
+      expect(container.querySelector(".ui-ccc__foot")).toBe(tray);
+      expect(tray).toContainElement(
+        screen.getByTestId("composer-workspace-control"),
+      );
+      expect(tray).toContainElement(
+        screen.getByRole("button", { name: "连接应用" }),
+      );
       expect(input.closest(".ui-ccc__field")).toBe(field);
-      expect(field).toHaveAttribute("data-composer-compact");
-      expect(input.closest(".ui-ccc")).toHaveAttribute("data-tray", "off");
-      expect(input.closest("[data-ordinary-column]")).toHaveClass("max-w-5xl");
+      expect(field).not.toHaveAttribute("data-composer-compact");
+      expect(input.closest(".ui-ccc")).not.toHaveAttribute("data-tray", "off");
+      expect(input.closest("[data-ordinary-column]")).toHaveClass(
+        "max-w-chat-thread",
+      );
       expect(acceptedPermission).toBe(initialPermission);
       expect(
         acceptedPermission.querySelector(".ui-ccc__approval-icon svg"),
@@ -5511,7 +5520,9 @@ describe("ChatPage", () => {
               viewport,
               text: viewport?.textContent ?? "",
               loading: Boolean(loading),
-              skeleton: Boolean(loading?.querySelector(".animate-pulse")),
+              skeleton: Boolean(
+                loading?.querySelector('[data-slot="skeleton"]'),
+              ),
             });
           }}
         >
@@ -5546,7 +5557,10 @@ describe("ChatPage", () => {
   );
 
   it("目标会话的提问可以在历史加载期间显示", async () => {
-    chatMessageDelay.current = 500;
+    let release!: () => void;
+    chatMessageGate.current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     workspaceWorkflow.pendingElicitations = [
       {
         elicitationId: "question-before-history",
@@ -5578,6 +5592,7 @@ describe("ChatPage", () => {
     expect(
       container.querySelector('[role="status"][aria-busy="true"]'),
     ).toBeVisible();
+    await act(async () => release());
     await waitFor(() =>
       expect(
         container.querySelector('[role="status"][aria-busy="true"]'),
@@ -7993,17 +8008,16 @@ describe("ChatPage", () => {
 
     const commentary = await screen.findByText("检查目标地址");
     const reasoning = await screen.findByText("随后验证输出");
-    const read = screen.getByRole("button", { name: "已读取文件" });
-    const command = screen.getByRole("button", { name: "正在执行命令" });
-    expect(read).toHaveAttribute("aria-expanded", "false");
-    expect(command).toHaveAttribute("aria-expanded", "false");
-    expect(command).toHaveAttribute("data-running-shimmer", "true");
+    const read = screen.getByText("读取了文件");
+    const command = screen.getByText("正在执行命令");
+    expect(read.closest("li")).not.toHaveAttribute("data-active", "true");
+    expect(command.closest("li")).toHaveAttribute("data-active", "true");
     expect(screen.queryByText("飞速运转")).not.toBeInTheDocument();
     expect(
       document.querySelector(".agent-grid-spinner"),
     ).not.toBeInTheDocument();
-    expect(commentary).toHaveClass("type-chat", "text-foreground");
-    expect(reasoning).toHaveClass("type-chat", "text-foreground");
+    expect(commentary.closest("[data-thinking-preview]")).toBeVisible();
+    expect(reasoning.closest("[data-thinking-preview]")).toBeVisible();
     expect(
       commentary.compareDocumentPosition(read) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -8044,7 +8058,7 @@ describe("ChatPage", () => {
     await waitFor(() => expect(container.querySelector("pre")).not.toBeNull());
     const markdown = container.querySelector('[data-chat-markdown="user"]');
     const bubble = markdown?.closest(".bg-user-message-background");
-    expect(bubble?.parentElement).toHaveClass("min-w-0", "max-w-[78%]");
+    expect(bubble?.parentElement).toHaveClass("min-w-0", "max-w-[80%]");
     expect(bubble).toHaveClass("min-w-0", "max-w-full");
     expect(markdown).toHaveClass(
       "[&_pre]:max-w-full",
@@ -8115,7 +8129,7 @@ describe("ChatPage", () => {
       screen.getByTestId("composer-model-control"),
     );
     await waitFor(() => {
-      const rows = loading.querySelectorAll(".ui-shm");
+      const rows = loading.querySelectorAll('[data-slot="skeleton"]');
       expect(rows).toHaveLength(4);
       for (const row of rows) expect(row).toBeVisible();
     });
@@ -8265,6 +8279,13 @@ it("团队页面工作台中的独立侧聊自动接入共享阅读器，并以�
     </QueryClientProvider>,
   );
   await screen.findByText(`历史消息：${chatId}`);
+  const tray = view.container.querySelector(".ui-ccc__foot");
+  expect(tray).toContainElement(
+    screen.getByTestId("composer-workspace-control"),
+  );
+  expect(tray).toContainElement(
+    screen.getByRole("button", { name: "连接应用" }),
+  );
   await waitFor(() =>
     expect([...eventObservers.values()]).toContainEqual({
       topic: "reading",

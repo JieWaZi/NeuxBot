@@ -1,15 +1,12 @@
 import {
   Brain,
-  ChevronDown,
   FilePenLine,
   FileSearch,
   FileText,
   FileX2,
   Globe,
-  Loader2,
   MoveRight,
   RefreshCw,
-  ShieldCheck,
   SquareTerminal,
   Wrench,
   type LucideIcon,
@@ -19,20 +16,11 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingApproval as PendingApproval } from "@/shared/api/generated/types.gen";
-import { Button } from "@/shared/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/shared/ui/dropdown-menu";
-
-import { useOrdinaryConversation } from "../ordinary-conversation/context";
 import {
   isPermissionRequest,
   type ApprovalResolution,
 } from "../ordinary-conversation/controls/use-approval-presentation";
-import { OrdinaryApproval } from "../ordinary-conversation/controls/approval";
+import { ApprovalControls } from "../ordinary-conversation/controls/approval";
 
 export type ApprovalSubmissionState = "idle" | "submitting" | "confirming";
 
@@ -73,6 +61,7 @@ type ChatApprovalCardProps = {
   total: number;
   queuedApproval?: PendingApproval;
   submissionState: ApprovalSubmissionState;
+  disabled?: boolean;
   hotkeys?: boolean;
   onResolve: (approvalId: string, optionId: string) => void;
 };
@@ -282,11 +271,11 @@ export function ChatApprovalCard({
   total,
   queuedApproval,
   submissionState,
+  disabled = false,
   hotkeys = true,
   onResolve,
 }: ChatApprovalCardProps) {
   const { t } = useTranslation("chat");
-  const ordinary = useOrdinaryConversation();
   const options = approval.options ?? [];
   const allowOnce = options.find((option) => option.kind === "allow_once");
   const rejectOnce = options.find((option) => option.kind === "reject_once");
@@ -301,7 +290,7 @@ export function ChatApprovalCard({
   if (remember && remember.approvalId !== approval.approvalId)
     setRemember(undefined);
   const remembered =
-    ordinary && allowOnce?.id && remember?.approvalId === approval.approvalId
+    allowOnce?.id && remember?.approvalId === approval.approvalId
       ? extras.find(
           (option) =>
             option.kind === "allow_always" && option.id === remember?.optionId,
@@ -311,14 +300,21 @@ export function ChatApprovalCard({
   const ApprovalIcon = approvalKindIcons[approval.kind ?? ""] ?? Wrench;
   const resolve = useCallback(
     (optionId?: string) => {
-      if (pending || resolution || !approval.approvalId || !optionId) return;
+      if (
+        disabled ||
+        pending ||
+        resolution ||
+        !approval.approvalId ||
+        !optionId
+      )
+        return;
       onResolve(approval.approvalId, optionId);
     },
-    [approval.approvalId, onResolve, pending, resolution],
+    [approval.approvalId, disabled, onResolve, pending, resolution],
   );
 
   useEffect(() => {
-    if (!hotkeys || resolution) return;
+    if (!hotkeys || disabled || resolution) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         pending ||
@@ -342,7 +338,7 @@ export function ChatApprovalCard({
       if (
         event.key === "Enter" &&
         grantId &&
-        (!ordinary || event.metaKey || event.ctrlKey)
+        (event.metaKey || event.ctrlKey)
       ) {
         event.preventDefault();
         resolve(grantId);
@@ -351,248 +347,114 @@ export function ChatApprovalCard({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    disabled,
     grantId,
     hotkeys,
-    ordinary,
     pending,
     rejectOnce?.id,
     resolve,
     resolution,
   ]);
 
-  if (ordinary) {
-    const kind = approval.kind;
-    // 原生工具可能只在标题提供命令，放入可换行的正文，避免被单行标题截断。
-    const command =
-      approval.command ||
-      (kind === "command" || kind === "execute" ? approval.title : undefined);
-    const title =
-      approval.title && approval.title !== command
-        ? approval.title
-        : command
-          ? t("approval.kind.execute")
-          : t("approval.fallbackTitle");
-    const resultLabel = resolution && compactApprovalResultLabel(resolution, t);
-    const position =
-      submissionState === "submitting"
-        ? t("approval.submitting")
-        : submissionState === "confirming"
-          ? t("approval.confirming")
-          : total > 1
-            ? t("approval.position", { current, total })
-            : t("waitingApproval");
-    return (
-      <section
-        data-chat-approval-card
-        className="w-full max-w-xl min-w-0"
-        aria-label={resultLabel ?? t("approval.aria")}
-        aria-busy={pending}
-      >
-        <OrdinaryApproval
-          key={approval.approvalId}
-          permission={isPermissionRequest(approval)}
-          resultLabel={resultLabel}
-          status={
-            resolution
-              ? resolution.optionKind?.startsWith("reject")
-                ? "denied"
-                : "approved"
-              : "pending"
-          }
-          rememberedId={remembered?.id}
-          onRemember={(optionId) =>
-            setRemember(
-              optionId
-                ? { approvalId: approval.approvalId, optionId }
-                : undefined,
-            )
-          }
-          icon={<ApprovalIcon aria-hidden />}
-          title={title}
-          position={position}
-          kind={
-            kind && kind !== "permission"
-              ? t(`approval.kind.${kind}`, { defaultValue: kind })
-              : undefined
-          }
-          description={
-            approval.summary !== title && approval.summary !== command
-              ? approval.summary
-              : undefined
-          }
-          command={command}
-          locations={
-            approval.locations?.flatMap(({ path, line }) =>
-              path ? [line === undefined ? path : `${path}:${line}`] : [],
-            ) ?? []
-          }
-          options={options.flatMap((option) => {
-            if (!option.id) return [];
-            const match = matchApprovalOptionName(option.name ?? "");
-            const label =
-              option === allowOnce
-                ? t("approval.allowOnce")
-                : option === rejectOnce
-                  ? t("approval.reject")
-                  : approvalOptionLabel(option, t) ||
-                    (option.kind === "allow_always"
-                      ? t("approval.option.allowAlways")
-                      : option.kind === "reject_always"
-                        ? t("approval.option.rejectAlways")
-                        : option.kind || option.id);
-            const shortLabel =
-              match.type === "allowCommandPrefix"
-                ? t("approval.option.commandPrefix")
-                : undefined;
-            return [{ id: option.id, label, kind: option.kind, shortLabel }];
-          })}
-          busy={pending || !approval.approvalId}
-          hotkeys={hotkeys}
-          onChoose={resolve}
-        />
-        {queuedApproval && (
-          <p
-            role="status"
-            className="type-caption text-muted-foreground px-4 pb-3 wrap-anywhere"
-          >
-            {t("approval.waitingForTurn", {
-              title: queuedApproval.title || t("approval.fallbackTitle"),
-            })}
-          </p>
-        )}
-      </section>
-    );
-  }
-
+  const kind = approval.kind;
+  // 原生工具可能只在标题提供命令，放入可换行的正文，避免被单行标题截断。
+  const command =
+    approval.command ||
+    (kind === "command" || kind === "execute" ? approval.title : undefined);
+  const title =
+    approval.title && approval.title !== command
+      ? approval.title
+      : command
+        ? t("approval.kind.execute")
+        : t("approval.fallbackTitle");
+  const resultLabel = resolution && compactApprovalResultLabel(resolution, t);
+  const position =
+    submissionState === "submitting"
+      ? t("approval.submitting")
+      : submissionState === "confirming"
+        ? t("approval.confirming")
+        : total > 1
+          ? t("approval.position", { current, total })
+          : t("waitingApproval");
   return (
     <section
       data-chat-approval-card
-      className="grid min-h-32 gap-3 px-4 py-3"
-      aria-label={t("approval.aria")}
+      className="w-full max-w-xl min-w-0"
+      aria-label={resultLabel ?? t("approval.aria")}
+      aria-busy={pending}
     >
-      <div className="flex items-start gap-3">
-        <span className="bg-muted grid size-8 shrink-0 place-items-center rounded-md">
-          <ApprovalIcon className="text-muted-foreground size-icon-md" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-muted-foreground type-caption">
-              {total > 1
-                ? t("approval.position", { current, total })
-                : t("waitingApproval")}
-            </p>
-            {approval.kind ? (
-              <span className="bg-muted text-muted-foreground type-caption rounded-xs px-2 py-0.5">
-                {t(`approval.kind.${approval.kind}`, {
-                  defaultValue: approval.kind,
-                })}
-              </span>
-            ) : null}
-          </div>
-          <h3 className="type-title mt-1 font-medium">
-            {approval.title || t("approval.fallbackTitle")}
-          </h3>
-          {approval.summary && approval.summary !== approval.title ? (
-            <p className="text-muted-foreground type-body mt-1 wrap-anywhere whitespace-pre-wrap">
-              {approval.summary}
-            </p>
-          ) : null}
-          {approval.command && approval.command !== approval.title ? (
-            <code
-              className="bg-muted text-foreground/75 type-ui mt-2 block max-w-full truncate rounded-xs px-2 py-1 font-mono"
-              title={approval.command}
-            >
-              {approval.command}
-            </code>
-          ) : null}
-          {(approval.locations ?? []).length ? (
-            <div className="text-muted-foreground type-caption mt-2 grid gap-0.5 font-mono">
-              {approval.locations?.map((location) => (
-                <span key={`${location.path}:${location.line ?? 0}`}>
-                  {location.path}
-                  {location.line !== undefined ? `:${location.line}` : ""}
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      {queuedApproval ? (
-        <p role="status" className="text-muted-foreground type-caption">
+      <ApprovalControls
+        key={approval.approvalId}
+        permission={isPermissionRequest(approval)}
+        resultLabel={resultLabel}
+        status={
+          resolution
+            ? resolution.optionKind?.startsWith("reject")
+              ? "denied"
+              : "approved"
+            : "pending"
+        }
+        rememberedId={remembered?.id}
+        onRemember={(optionId) =>
+          setRemember(
+            optionId
+              ? { approvalId: approval.approvalId, optionId }
+              : undefined,
+          )
+        }
+        icon={<ApprovalIcon aria-hidden />}
+        title={title}
+        position={position}
+        kind={
+          kind && kind !== "permission"
+            ? t(`approval.kind.${kind}`, { defaultValue: kind })
+            : undefined
+        }
+        description={
+          approval.summary !== title && approval.summary !== command
+            ? approval.summary
+            : undefined
+        }
+        command={command}
+        locations={
+          approval.locations?.flatMap(({ path, line }) =>
+            path ? [line === undefined ? path : `${path}:${line}`] : [],
+          ) ?? []
+        }
+        options={options.flatMap((option) => {
+          if (!option.id) return [];
+          const match = matchApprovalOptionName(option.name ?? "");
+          const label =
+            option === allowOnce
+              ? t("approval.allowOnce")
+              : option === rejectOnce
+                ? t("approval.reject")
+                : approvalOptionLabel(option, t) ||
+                  (option.kind === "allow_always"
+                    ? t("approval.option.allowAlways")
+                    : option.kind === "reject_always"
+                      ? t("approval.option.rejectAlways")
+                      : option.kind || option.id);
+          const shortLabel =
+            match.type === "allowCommandPrefix"
+              ? t("approval.option.commandPrefix")
+              : undefined;
+          return [{ id: option.id, label, kind: option.kind, shortLabel }];
+        })}
+        busy={disabled || pending || !approval.approvalId}
+        hotkeys={hotkeys}
+        onChoose={resolve}
+      />
+      {queuedApproval && (
+        <p
+          role="status"
+          className="type-caption text-muted-foreground px-4 pb-3 wrap-anywhere"
+        >
           {t("approval.waitingForTurn", {
             title: queuedApproval.title || t("approval.fallbackTitle"),
           })}
         </p>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {submissionState === "submitting" ? (
-          <span className="text-muted-foreground type-caption mr-auto inline-flex items-center gap-1.5">
-            <Loader2 className="size-icon-sm animate-spin" />
-            {t("approval.submitting")}
-          </span>
-        ) : submissionState === "confirming" ? (
-          <span className="text-warning type-caption mr-auto inline-flex items-center gap-1.5">
-            <Loader2 className="size-icon-sm animate-spin" />
-            {t("approval.confirming")}
-          </span>
-        ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          disabled={pending || !rejectOnce?.id}
-          onClick={() => resolve(rejectOnce?.id)}
-        >
-          {t("approval.reject")}
-          {hotkeys ? (
-            <kbd className="text-muted-foreground type-caption">Esc</kbd>
-          ) : null}
-        </Button>
-        <div className="inline-flex">
-          <Button
-            type="button"
-            size="sm"
-            variant="success"
-            attached={extras.length ? "start" : undefined}
-            disabled={pending || !allowOnce?.id}
-            onClick={() => resolve(allowOnce?.id)}
-          >
-            <ShieldCheck />
-            {t("approval.allowOnce")}
-            {hotkeys ? (
-              <kbd className="text-primary-foreground/70 type-caption">↵</kbd>
-            ) : null}
-          </Button>
-          {extras.length ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="success"
-                  attached="end"
-                  disabled={pending}
-                  aria-label={t("approval.moreOptions")}
-                >
-                  <ChevronDown />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-80">
-                {extras.map((option) => (
-                  <DropdownMenuItem
-                    key={option.id}
-                    onSelect={() => resolve(option.id)}
-                  >
-                    {approvalOptionLabel(option, t)}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-        </div>
-      </div>
+      )}
     </section>
   );
 }

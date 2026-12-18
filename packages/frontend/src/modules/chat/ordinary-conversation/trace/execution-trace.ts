@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getChatExecutionTraceQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
-import { getChatExecutionTrace } from "@/shared/api/generated/sdk.gen";
+import {
+  getChatExecutionTraceQueryKey,
+  getMainConversationDefaultSourceExecutionTraceQueryKey,
+} from "@/shared/api/generated/@tanstack/react-query.gen";
+import {
+  getChatExecutionTrace,
+  getMainConversationDefaultSourceExecutionTrace,
+} from "@/shared/api/generated/sdk.gen";
 import type { GetChatExecutionTraceResponse } from "@/shared/api/generated/types.gen";
 import { subscribeChat, type StreamState } from "@/shared/api/events";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
@@ -11,18 +17,23 @@ import {
   useQueryEvents,
 } from "@/shared/api/use-query-events";
 import { useVisibleScene } from "@/shared/api/chat-reading";
+import { conversationRequest } from "@/shared/lib/main-conversation-navigation";
 import type {
   NetworkCall,
   NetworkCallStatus,
   NetworkAgent,
 } from "#affectui/tool-calls-network-clean";
-import { conversationAccessError } from "../../api/main-conversation";
+import {
+  conversationAccessError,
+  type ConversationSubject,
+} from "../../api/main-conversation";
 import type { ExecutionTraceLabels } from "./labels";
 
 export type TraceSource = {
   chatId: string;
   executionId: string;
   conversationId?: string;
+  defaultSubject?: ConversationSubject;
 };
 type Trace = GetChatExecutionTraceResponse;
 type Step = NonNullable<Trace["spans"]>[number];
@@ -57,6 +68,7 @@ export function traceNetwork(trace: Trace, labels: ExecutionTraceLabels) {
     return;
   const agents: NetworkAgent[] = [{ id: executionId, name: labels.run }];
   const calls: NetworkCall[] = [];
+  const thinkingById = new Map<string, string>();
   const byId = new Map(spans.map((s) => [s.id, s]));
   const agentFor = (step: Step) => {
     const visited = new Set<string>();
@@ -77,6 +89,8 @@ export function traceNetwork(trace: Trace, labels: ExecutionTraceLabels) {
     if ((!unfinished && !end) || (end && end < step.startedAt)) continue;
     const name = stepName(step, labels);
     if (step.kind === "subagent") agents.push({ id: step.id, name });
+    if (step.kind === "thinking" && step.thinkingText?.trim())
+      thinkingById.set(step.id, step.thinkingText);
     calls.push({
       id: step.id,
       name,
@@ -94,6 +108,7 @@ export function traceNetwork(trace: Trace, labels: ExecutionTraceLabels) {
   }
   if (!calls.length) return;
   return {
+    thinkingById,
     calls,
     agents,
     startedAt,
@@ -105,21 +120,39 @@ export function traceNetwork(trace: Trace, labels: ExecutionTraceLabels) {
   };
 }
 
-function traceOptions({ chatId, executionId, conversationId }: TraceSource) {
+function traceOptions({
+  chatId,
+  executionId,
+  conversationId,
+  defaultSubject,
+}: TraceSource) {
   const request = {
     path: { chatId, executionId },
     ...(conversationId ? { query: { conversationId } } : {}),
   };
+  const subjectRequest = defaultSubject && conversationRequest(defaultSubject);
+  const defaultRequest = subjectRequest && {
+    ...subjectRequest,
+    path: { ...subjectRequest.path, workChatId: chatId, executionId },
+  };
   return queryOptions({
-    queryKey: getChatExecutionTraceQueryKey(request),
+    queryKey: defaultRequest
+      ? getMainConversationDefaultSourceExecutionTraceQueryKey(defaultRequest)
+      : getChatExecutionTraceQueryKey(request),
     queryFn: async ({ signal }) => {
       try {
-        const { data } = await getChatExecutionTrace({
-          ...withLocalErrorSurface(request),
-          signal,
-          throwOnError: true,
-        });
-        return data.executionId === executionId ? data : null;
+        const { data } = defaultRequest
+          ? await getMainConversationDefaultSourceExecutionTrace({
+              ...withLocalErrorSurface(defaultRequest),
+              signal,
+              throwOnError: true,
+            })
+          : await getChatExecutionTrace({
+              ...withLocalErrorSurface(request),
+              signal,
+              throwOnError: true,
+            });
+        return data?.executionId === executionId ? data : null;
       } catch (error) {
         // 撤权以空快照替换已缓存内容，普通传输失败继续展示上次成功的读取。
         if (conversationAccessError(undefined, error)) return null;
@@ -133,23 +166,46 @@ function traceOptions({ chatId, executionId, conversationId }: TraceSource) {
 }
 
 export function useExecutionTrace(
-  { chatId, executionId, conversationId }: TraceSource,
+  { chatId, executionId, conversationId, defaultSubject }: TraceSource,
   teamId?: string,
 ) {
   const active = useVisibleScene();
   const client = useQueryClient();
+  const subjectType = defaultSubject?.subjectType;
+  const subjectId = defaultSubject?.subjectId;
+  const defaultConversationId = defaultSubject?.conversationId;
   const options = useMemo(
-    () => traceOptions({ chatId, executionId, conversationId }),
-    [chatId, executionId, conversationId],
+    () =>
+      traceOptions({
+        chatId,
+        executionId,
+        conversationId,
+        defaultSubject: subjectType
+          ? {
+              subjectType,
+              subjectId: subjectId ?? "",
+              conversationId: defaultConversationId,
+            }
+          : undefined,
+      }),
+    [
+      chatId,
+      executionId,
+      conversationId,
+      subjectType,
+      subjectId,
+      defaultConversationId,
+    ],
   );
   const query = useQuery({ ...options, enabled: active });
-  // 同一主题由工作台共享连接。子单可能晚于父执行结案，仍按团队公开交办的变化重新核验。
+  const eventSubjectId = subjectId ?? teamId ?? "";
+  // 默认来源按原主体重新核验授权；团队公开交办在父执行结案后仍可能追加子单。
   useQueryEvents({
     topic: "main-conversations",
-    resource: { kind: "team", id: teamId ?? "" },
+    resource: { kind: subjectType ?? "team", id: eventSubjectId },
     eventTypes: ["main-conversations.changed"],
     queryKeys: [options.queryKey],
-    enabled: !!teamId && !!conversationId,
+    enabled: Boolean(eventSubjectId && (subjectType || conversationId)),
     active,
   });
   const [connection, setConnection] = useState<StreamState>("connecting");

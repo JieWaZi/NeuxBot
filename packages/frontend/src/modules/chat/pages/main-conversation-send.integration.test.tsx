@@ -102,6 +102,10 @@ const server = setupServer(
   http.get(`${origin}/api/v1/wakers/${subjectId}`, () =>
     HttpResponse.json(profile),
   ),
+  http.get(
+    `${origin}/api/v1/wakers/${subjectId}/automatic-tasks/attention`,
+    () => HttpResponse.json({ runs: [], activeChats: [] }),
+  ),
   http.get(`${origin}/api/v1/projects`, () =>
     HttpResponse.json({ resources: [] }),
   ),
@@ -2441,14 +2445,14 @@ it("主会话接纳无工作来源的澄清，用户可引用澄清继续发送"
   expect(screen.getByText(input)).toBeVisible();
   expect(screen.queryByText("正在等待回复")).toBeNull();
   expect(
-    within(answerRow).getByRole("button", { name: "打开默认会话" }),
-  ).toBeVisible();
+    within(answerRow).queryByRole("button", { name: "打开会话" }),
+  ).toBeNull();
   const actions = within(answerRow);
   expect(actions.getByRole("button", { name: "复制消息" })).toBeVisible();
   await user.click(actions.getByRole("button", { name: "更多操作" }));
   const menu = within(await screen.findByRole("menu"));
   expect(menu.queryByRole("menuitem", { name: "复制消息" })).toBeNull();
-  expect(menu.queryByRole("menuitem", { name: "打开工作会话" })).toBeNull();
+  expect(menu.getByRole("menuitem", { name: "打开会话" })).toBeVisible();
   await user.keyboard("{Escape}");
   await user.click(within(answerRow).getByRole("button", { name: "回复" }));
   await user.type(editor, followUp);
@@ -2855,7 +2859,11 @@ it("工作记录在输入框顶栏显示最新执行失败，关闭后保留草�
   const frame = editor.closest("[data-chat-composer-frame]");
   expect(frame).not.toBeNull();
   expect(frame).toContainElement(error);
-  expect(frame).toHaveClass("bg-status-danger-surface");
+  expect(error.closest("[data-chat-composer-context-bar]")).toHaveClass(
+    "bg-status-danger-surface",
+  );
+  expect(frame?.querySelector(".ui-ccc__foot")).toBeNull();
+  expect(screen.queryByRole("button", { name: "连接应用" })).toBeNull();
   expect(answer.closest("[data-chat-scroll-viewport]")).not.toContainElement(
     error,
   );
@@ -2870,6 +2878,7 @@ it("工作记录在输入框顶栏显示最新执行失败，关闭后保留草�
   ).toBeNull();
   expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(editor);
   expect(editor).toHaveTextContent("下一条草稿");
+  expect(screen.getByRole("button", { name: "连接应用" })).toBeVisible();
 });
 
 it("工作记录里的发布回放不会推进公开主会话的阅读边界", async () => {
@@ -3068,7 +3077,7 @@ it.each([
     });
     if (chooseProject) {
       await user.click(permission);
-      await user.click(view.getByRole("option", { name: /完全访问/ }));
+      await user.click(screen.getByRole("option", { name: /完全访问/ }));
     } else {
       // 等待本次打开会话时 TipTap 完成首次自动聚焦，再从编辑器移到权限模式。
       await waitFor(() =>
@@ -3077,7 +3086,7 @@ it.each([
       permission.focus();
       await user.keyboard("{ArrowDown}");
       expect(
-        await view.findByRole("listbox", { name: "执行权限：自动审批" }),
+        await screen.findByRole("listbox", { name: "执行权限：自动审批" }),
       ).toHaveFocus();
       await user.keyboard("{End}{Enter}");
       expect(permission).toHaveFocus();
@@ -3179,6 +3188,15 @@ it.each([
     );
     const expectMemberWaiting = async (view: ReturnType<typeof mount>) => {
       const waiting = await view.findByText("正在等待回复");
+      if (selectedId) {
+        const row = waiting.closest("[data-ui-message]");
+        expect(row).toHaveTextContent(member.name);
+        expect(row?.querySelector("[data-companion-avatar]")).toBeNull();
+        expect(waiting.matches(".ui-tlc__shine, .ui-thinkc__shimmer")).toBe(
+          true,
+        );
+        return;
+      }
       expect(waiting).toHaveAttribute("data-running-shimmer", "true");
       expect(
         waiting
@@ -3315,9 +3333,7 @@ it.each(["接纳回执先到", "活动事件先到", "活动先到且回执丢�
             ?.querySelector("[data-companion-avatar]"),
         ).toHaveAttribute("data-shape", "nuage"),
       );
-      expect(
-        timeline.queryByRole("button", { name: "打开工作会话" }),
-      ).toBeNull();
+      expect(timeline.queryByRole("button", { name: "打开会话" })).toBeNull();
 
       const message = committedInput(body.submissionId);
       snapshot = {
@@ -3344,13 +3360,20 @@ it.each(["接纳回执先到", "活动事件先到", "活动先到且回执丢�
         await waitFor(() => expect(client.isMutating()).toBe(0));
         expectSingleMessage(timeline);
       }
-      expect(
-        await timeline.findByRole(
+      const user = userEvent.setup();
+      const waitRow = (
+        await timeline.findByText("正在等待回复", {}, { timeout: 3000 })
+      ).closest<HTMLElement>("[data-role=assistant]");
+      if (!waitRow) throw Error("缺少等待行");
+      await user.click(
+        await within(waitRow).findByRole(
           "button",
-          { name: "打开工作会话" },
+          { name: "更多操作" },
           { timeout: 3000 },
         ),
-      ).toBeVisible();
+      );
+      expect(screen.getByRole("menuitem", { name: "打开会话" })).toBeVisible();
+      await user.keyboard("{Escape}");
       expect(
         timeline.getByText(messageText).closest("[data-message-id]"),
       ).toHaveAttribute("data-message-id", message.id);
@@ -3456,7 +3479,7 @@ it.each([
     expect(alert).toHaveTextContent(reason);
     expect(alert).not.toHaveTextContent("internal worker endpoint");
     expect(screen.getByText(reason)).toHaveClass("text-destructive");
-    expect(alert?.closest("[data-chat-composer-frame]")).toHaveClass(
+    expect(alert?.closest("[data-chat-composer-context-bar]")).toHaveClass(
       "bg-status-danger-surface",
     );
     expect(retry).toHaveClass("ml-auto", "shrink-0");
@@ -3778,7 +3801,7 @@ it("主会话首条消息被明确拒绝后显示原因、撤回气泡并恢复�
     });
     const reason = await screen.findByText("输入无效");
     expect(reason.closest('[role="alert"]')).toBeVisible();
-    expect(reason.closest("[data-chat-composer-frame]")).toHaveClass(
+    expect(reason.closest("[data-chat-composer-context-bar]")).toHaveClass(
       "bg-status-danger-surface",
     );
     expect(screen.queryByRole("button", { name: "重试原发送" })).toBeNull();

@@ -23,27 +23,6 @@ export const permissionLevelTranslationKeys = {
   },
 } as const;
 
-export const permissionLevelToneClasses = {
-  default: {
-    icon: "text-success",
-    title: "text-success",
-    trigger: "text-success hover:text-success",
-  },
-  auto: {
-    icon: "text-warning",
-    title: "text-warning",
-    trigger: "text-warning hover:text-warning",
-  },
-  "full-access": {
-    icon: "text-destructive",
-    title: "text-destructive",
-    trigger: "text-destructive hover:text-destructive",
-  },
-} satisfies Record<
-  PermissionLevel,
-  { icon: string; title: string; trigger: string }
->;
-
 type RuntimePermissionSource = {
   defaultModel?: string;
   models?: ReadonlyArray<{

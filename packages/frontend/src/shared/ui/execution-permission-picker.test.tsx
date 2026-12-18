@@ -1,72 +1,66 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import "@/shared/i18n";
-import { TooltipProvider } from "@/shared/ui/tooltip";
 import { ExecutionPermissionPicker } from "./execution-permission-picker";
 
+const permissions = new Set(["default", "auto", "full-access"] as const);
+
 describe("ExecutionPermissionPicker", () => {
-  it("按钮本身不展示说明，展开后直接显示各档副文案", async () => {
+  it("图标入口展开会话同款选项，包含各档说明和选中标记", async () => {
     const user = userEvent.setup();
-    const { container } = render(
-      <TooltipProvider delayDuration={0}>
-        <ExecutionPermissionPicker
-          value="default"
-          supported={new Set(["default", "auto", "full-access"])}
-          onChange={vi.fn()}
-        />
-      </TooltipProvider>,
+    render(
+      <ExecutionPermissionPicker
+        value="full-access"
+        supported={permissions}
+        onChange={vi.fn()}
+      />,
     );
 
     const trigger = screen.getByRole("button", {
-      name: "执行权限：默认权限",
+      name: "执行权限：完全访问",
     });
-    const selectedIcon = container.querySelector(".lucide-shield-keyhole");
-    expect(selectedIcon).toBeInTheDocument();
-    expect(selectedIcon).toHaveClass("size-icon-md");
-    expect(
-      screen.queryByText(/允许读取和分析工作区内容/),
-    ).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute("data-icon-only", "true");
+    expect(trigger).toHaveAttribute("data-tone", "alert");
     await user.hover(trigger);
     expect(
       screen.queryByText(/允许读取和分析工作区内容/),
     ).not.toBeInTheDocument();
 
     await user.click(trigger);
-    expect(screen.getByText("默认权限")).toBeInTheDocument();
-    expect(screen.getByText("自动审批")).toBeInTheDocument();
-    expect(screen.getByText("完全访问")).toBeInTheDocument();
-    expect(screen.getByText(/允许读取和分析工作区内容/)).toBeInTheDocument();
-    expect(screen.getByText(/结合当前任务/)).toBeInTheDocument();
-    expect(screen.getByText(/跳过大部分权限询问/)).toBeInTheDocument();
-    expect(
-      document.querySelector(".lucide-shield-keyhole"),
-    ).toBeInTheDocument();
-    expect(document.querySelector(".lucide-sparkles")).toBeInTheDocument();
-    expect(document.querySelector(".lucide-shield-alert")).toBeInTheDocument();
+    const list = screen.getByRole("listbox", { name: "执行权限：完全访问" });
+    expect(list).toHaveAttribute("id", trigger.getAttribute("aria-controls"));
+    expect(within(list).getByText("执行权限：完全访问")).toBeVisible();
+    const options = within(list).getAllByRole("option");
+    expect(options).toHaveLength(3);
+    expect(options[0]).toHaveTextContent(/默认权限.*允许读取和分析工作区内容/);
+    expect(options[1]).toHaveTextContent(/自动审批.*结合当前任务/);
+    expect(options[2]).toHaveTextContent(/完全访问.*跳过大部分权限询问/);
+    expect(options[2]).toHaveAttribute("data-tone", "alert");
+    expect(within(list).getByRole("option", { selected: true })).toBe(
+      options[2],
+    );
   });
 
   it("仅展示智能体支持的权限档", async () => {
     const user = userEvent.setup();
     render(
-      <TooltipProvider delayDuration={0}>
-        <ExecutionPermissionPicker
-          value="default"
-          supported={new Set(["default"])}
-          onChange={vi.fn()}
-        />
-      </TooltipProvider>,
+      <ExecutionPermissionPicker
+        value="default"
+        supported={new Set(["default"])}
+        onChange={vi.fn()}
+      />,
     );
 
     await user.click(
       screen.getByRole("button", { name: "执行权限：默认权限" }),
     );
     expect(
-      screen.getByRole("menuitemradio", { name: /默认权限/ }),
-    ).toBeEnabled();
+      screen.getByRole("option", { name: /默认权限/, selected: true }),
+    ).toBeVisible();
     expect(
-      screen.queryByRole("menuitemradio", { name: /自动审批|完全访问/ }),
+      screen.queryByRole("option", { name: /自动审批|完全访问/ }),
     ).not.toBeInTheDocument();
   });
 });

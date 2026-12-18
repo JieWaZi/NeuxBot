@@ -8,57 +8,22 @@
 .ui-th .ui-ansc {
   max-width: none;
 }
-.ui-th .ui-ccc {
-  --ui-ccc-card: var(--surface-raised);
-  --ui-ccc-shadow: var(--composer-shadow);
-  --ui-ccc-tray: var(--card-surface);
-}
 .ui-th [data-chat-composer] {
   position: relative;
   z-index: 1;
 }
 
-/* 首条消息接纳后复用原编辑器和菜单，仅收起上方的目录和连接应用栏并将工具栏切换为图标。 */
-[data-ordinary-compact] .ui-ccc__write {
-  padding: 12px 8px 8px;
+/* 顶栏自己绘制缩进背景，保留全宽容器供书写区和加号菜单定位。 */
+.ui-ccc__body[data-chat-composer-frame] {
+  background: transparent;
+  box-shadow: none;
 }
-[data-ordinary-compact] .ui-ccc__field {
-  padding-inline: 8px;
+
+.ui-th .ui-ccc__field[data-composer-compact] {
   --composer-input-min-height: 1lh;
   --composer-input-max-height: 5lh;
 }
-[data-ordinary-compact] .ui-ccc__tools {
-  margin-top: 10px;
-}
-[data-ordinary-compact] .ui-ccc__approval,
-[data-ordinary-compact] .ui-ccc__model:has(.ui-ccc__model-logo) {
-  justify-content: center;
-  padding-inline: 0;
-  min-width: 28px;
-}
-[data-ordinary-compact] .ui-ccc__approval-text,
-[data-ordinary-compact]
-  .ui-ccc__model:has(.ui-ccc__model-logo)
-  .ui-ccc__model-name,
-[data-ordinary-compact] .ui-ccc__chevron {
-  display: none;
-}
-[data-ordinary-compact] .ui-ccc__send {
-  border-radius: 50%;
-}
-[data-ordinary-compact] .ui-ccc__tools > .ui-ccc__group {
-  flex: 1;
-}
-[data-ordinary-compact] .ui-ccc__approval {
-  margin-inline-start: auto;
-}
 
-.ui-th .ui-thinkc {
-  --ui-tkc-accent: var(--link-default);
-}
-.ui-th .ui-tlc {
-  --ui-tlc-accent: var(--link-default);
-}
 .ui-th .ui-ansc a[data-chat-link="web"],
 .ui-th .ui-ansc .ui-ansc__cite {
   color: var(--status-info-content);

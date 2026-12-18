@@ -27,6 +27,11 @@ import {
 } from "@/modules/waker";
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
+import { usePageMotion } from "@/shared/hooks/use-page-motion";
+import {
+  SettingsPaneMotion,
+  useSettingsPaneTransition,
+} from "@/shared/hooks/use-settings-pane-transition";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import type {
   PartnerSettingsPaneComponent,
@@ -73,38 +78,43 @@ export function MainConversationSettingsContent({
   renderPartnerSettings?: PartnerSettingsPaneComponent;
 }) {
   const { t } = useTranslation("chat");
+  const pane = useRef<HTMLElement>(null);
+  const play = usePageMotion(pane, active);
   return (
-    <section
-      aria-label={t(
-        subject.subjectType === "team" ? "teamSettings" : "partnerSettings",
-      )}
-      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
-    >
-      {subject.subjectType === "waker" ? (
-        <PartnerSettings
-          key={subject.subjectId}
-          id={subject.subjectId}
-          active={active}
-          section={section}
-          onSectionChange={onSectionChange}
-          renderPartnerSettings={renderPartnerSettings}
-          historySnapshot={historySnapshot}
-          historyBusy={historyBusy}
-        />
-      ) : (
-        <Suspense fallback={<ResourceLoadingState layout="rows" />}>
-          <TeamConversationSettings
-            key={subject.conversationId ?? subject.subjectId}
-            subject={subject}
+    <SettingsPaneMotion value={play}>
+      <section
+        ref={pane}
+        aria-label={t(
+          subject.subjectType === "team" ? "teamSettings" : "partnerSettings",
+        )}
+        className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+      >
+        {subject.subjectType === "waker" ? (
+          <PartnerSettings
+            key={subject.subjectId}
+            id={subject.subjectId}
             active={active}
-            history={historySnapshot}
-            busy={Boolean(historyBusy)}
             section={section}
             onSectionChange={onSectionChange}
+            renderPartnerSettings={renderPartnerSettings}
+            historySnapshot={historySnapshot}
+            historyBusy={historyBusy}
           />
-        </Suspense>
-      )}
-    </section>
+        ) : (
+          <Suspense fallback={<ResourceLoadingState layout="rows" />}>
+            <TeamConversationSettings
+              key={subject.conversationId ?? subject.subjectId}
+              subject={subject}
+              active={active}
+              history={historySnapshot}
+              busy={Boolean(historyBusy)}
+              section={section}
+              onSectionChange={onSectionChange}
+            />
+          </Suspense>
+        )}
+      </section>
+    </SettingsPaneMotion>
   );
 }
 
@@ -133,6 +143,7 @@ function PartnerSettings({
   const [localSection, setLocalSection] = useState<PartnerSettingsSection>();
   const origin = useRef<HTMLElement | null>(null);
   const current = onSectionChange ? section : localSection;
+  useSettingsPaneTransition(Boolean(current));
   const changeSection = onSectionChange ?? setLocalSection;
   const wakerOptions = getWakerOptions(
     withLocalErrorSurface({ path: { wakerId: id } }),
@@ -251,7 +262,7 @@ function PartnerSettings({
             <SettingsCard>{rootRow("models")}</SettingsCard>
           </SettingsGroup>
           <SettingsGroup title={chatText("settingsResources")}>
-            <SettingsCard>
+            <SettingsCard navigation>
               {rootRow("profile")}
               {rootRow("memory")}
               {rootRow("projects")}
@@ -259,7 +270,7 @@ function PartnerSettings({
               {rootRow("automaticTasks")}
             </SettingsCard>
           </SettingsGroup>
-          <SettingsCard>
+          <SettingsCard navigation>
             {rootRow("permissions")}
             {rootRow("advanced")}
           </SettingsCard>

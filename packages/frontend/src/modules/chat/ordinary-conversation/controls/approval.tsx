@@ -32,7 +32,7 @@ type ApprovalProps = {
   onChoose: (id: string) => void;
 };
 
-export function OrdinaryApproval({
+export function ApprovalControls({
   title,
   description,
   command,

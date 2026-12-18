@@ -30,11 +30,13 @@ export function MainQuestionResult({
   id,
   message,
   status,
+  choicePrompt,
   rows,
 }: {
   id: string;
   message?: string;
   status: string;
+  choicePrompt?: string;
   rows: { key: string; question: string; title: string; answer: string }[];
 }) {
   const { t } = useTranslation("chat");
@@ -65,14 +67,19 @@ export function MainQuestionResult({
     >
       <p
         className="type-ui text-muted-foreground max-w-[78%] truncate pe-1"
-        title={message || single?.question}
+        dir="auto"
+        title={choicePrompt || message || single?.question}
       >
-        {single
-          ? t("elicitation.answeredPrompt", { question: single.title })
-          : t("elicitation.answeredQuestions", { total: answered.length })}
+        {choicePrompt ??
+          (single
+            ? t("elicitation.answeredPrompt", { question: single.title })
+            : t("elicitation.answeredQuestions", { total: answered.length }))}
       </p>
       <div className="max-w-[78%] min-w-0">
-        <div data-chat-message-bubble className={userMessageBubbleClassName}>
+        <div
+          data-chat-message-bubble
+          className={`${userMessageBubbleClassName} rounded-se-xs`}
+        >
           {single ? (
             <p dir="auto" className="wrap-anywhere whitespace-pre-wrap">
               {single.answer}

@@ -61,6 +61,7 @@ it.each([true, false])(
     getSource.mockResolvedValue({
       data: {
         chat: { id: "work", wakerId: "partner" },
+        executionTraceAvailable: true,
         resources: [
           {
             id: "delegation-input",
@@ -68,6 +69,22 @@ it.each([true, false])(
             submissionId: "child",
             role: "user",
             content: "已接纳的完整派单文本。",
+          },
+          {
+            id: "delegation-result",
+            executionId: "delegated-run",
+            role: "assistant",
+            status: "completed",
+            displayParts: [
+              { id: "note", type: "text", text: "先读取日志。" },
+              {
+                id: "read",
+                type: "tool",
+                toolCategory: "read",
+                toolStatus: "completed",
+              },
+              { id: "text", type: "text", text: "已核对日志。" },
+            ],
           },
           {
             id: "later-input",
@@ -126,7 +143,7 @@ it.each([true, false])(
     expect(row).toHaveAttribute("data-message-id", "delegation-input");
     expect(label.parentElement).toHaveClass("my-3", "px-6");
     expect(
-      await within(row).findByRole("link", { name: "查看Nova的消息来源" }),
+      await within(row).findByRole("link", { name: "打开Nova的主会话" }),
     ).toHaveAttribute("href", "/chat/main/waker/requester?message=original");
     const delegatedBubble = within(row)
       .getByText("已接纳的完整派单文本。")
@@ -143,6 +160,26 @@ it.each([true, false])(
         .getByText("用户在工作记录里继续。")
         .closest("[data-chat-message-bubble]"),
     ).toBeInTheDocument();
+    const answer = screen.getByText("已核对日志。");
+    const reply = answer.closest<HTMLElement>("[data-message-id]");
+    if (!reply) throw Error("缺少委派答复");
+    expect(
+      answer.closest(
+        "[data-ordinary-conversation] [data-ordinary-message] .ui-ansc",
+      ),
+    ).toBeVisible();
+    expect(
+      reply.querySelector("[data-companion-avatar], [data-chat-message-card]"),
+    ).toBeNull();
+    expect(
+      within(reply).getByRole("button", { name: "查看执行轨迹" }),
+    ).toBeVisible();
+    const toggle = within(reply).getByRole("button", { name: "已完成" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(
+      within(reply).getByText("先读取日志。").closest(".ui-thinkc__body"),
+    ).toHaveAttribute("data-open", "true");
     if (cached) expect(getDelegation).not.toHaveBeenCalled();
     else
       expect(getDelegation).toHaveBeenCalledExactlyOnceWith(
@@ -366,8 +403,10 @@ it.each([true, false])(
       within(toolOnly).queryByRole("button", { name: "回复" }),
     ).not.toBeInTheDocument();
     expect(
-      within(toolOnly).queryByText("我先发送结果。"),
-    ).not.toBeInTheDocument();
+      within(toolOnly)
+        .getByText("我先发送结果。")
+        .closest('[aria-hidden="true"][inert]'),
+    ).toBeInTheDocument();
     expect(within(toolOnly).getByText("同轮追加的结果。")).toBeVisible();
 
     await user.click(within(toolOnly).getByRole("button", { name: "复制" }));
@@ -379,9 +418,12 @@ it.each([true, false])(
       "额外说明",
     );
 
-    fireEvent.click(within(row).getByRole("button", { name: "查看过程" }));
+    const process = within(row).getByRole("button", { name: "已完成" });
+    expect(process).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(process);
+    expect(process).toHaveAttribute("aria-expanded", "true");
     expect(
-      within(row).getByRole("button", { name: "已发布到对话" }),
+      row.querySelector('.ui-thinkc__body[data-open="true"]'),
     ).toBeVisible();
     expect.soft(AssistantUI.useExternalStoreRuntime).not.toHaveBeenCalled();
     expect.soft(readLayoutMotionTokens).not.toHaveBeenCalled();

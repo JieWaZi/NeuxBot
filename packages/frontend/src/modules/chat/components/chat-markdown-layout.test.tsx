@@ -136,7 +136,7 @@ it.each(["light", "dark"] as const)(
       "var(--surface-raised)",
     );
     expect(getComputedStyle(markdown).getPropertyValue("--link")).toBe(
-      "var(--file-link-blue)",
+      "var(--link-default)",
     );
     for (const surface of [
       "--main-conversation-message-background",
@@ -145,7 +145,7 @@ it.each(["light", "dark"] as const)(
       for (const content of [
         "--content-primary",
         "--content-secondary",
-        "--file-link-blue",
+        "--link-default",
       ]) {
         expect(contrast(content, surface, tokens)).toBeGreaterThanOrEqual(4.5);
       }
@@ -194,7 +194,7 @@ it("生产 CSS 在用户正文和表格内保留文件类型色，外链仍继�
     expect(matchingValue(link, "color")).toBe("var(--file-reference-color)");
     expect(matchingValue(link, "--file-reference-color")).toBe(
       label === "报告"
-        ? "var(--file-reference-user-color)"
+        ? "var(--file-reference-bubble-color)"
         : "var(--file-reference-default-color)",
     );
   }

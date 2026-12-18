@@ -1,10 +1,12 @@
 import type { AppendMessage } from "@assistant-ui/react";
+import type { JSONContent } from "@tiptap/core";
 import {
   createContext,
   useContext,
   useState,
   useSyncExternalStore,
   type PropsWithChildren,
+  type RefObject,
 } from "react";
 
 import type { BotChatMessage, ChatReplyReference } from "./chat-projection";
@@ -67,8 +69,7 @@ export type ChatSendSelection = {
   optimizeProfile?: boolean;
   /** 团队主聊天显式指定的执行伙伴，与插件引用按同一输入冻结。 */
   mentionWakerId?: string;
-  /** 加入指定的活动原生回合。 */
-  nativeSteer?: boolean;
+  /** 引导指向的原执行，由 Core 决定接纳方式。 */
   steerExecutionId?: string;
   accountId?: string;
   runtimeId: string;
@@ -116,6 +117,8 @@ export type ChatCodeReference = {
 export type QueuedChatEntry = {
   id: string;
   prompt: string;
+  /** 保留入队时的编辑器文档，预览文本不包含引用节点。 */
+  document?: JSONContent;
   message: AppendMessage;
   chatId?: string;
   selection: ChatSendSelection;
@@ -136,6 +139,34 @@ export type QueuedChatSteering =
   | { state: "unavailable" };
 
 export type QueuedChatPreview = Pick<QueuedChatEntry, "id" | "prompt">;
+
+export type QueueDraftEditor = {
+  capture: () => JSONContent | undefined;
+  restore: (
+    document: JSONContent,
+    reply: ChatReplyReference | undefined,
+    replace: boolean,
+  ) => "occupied" | "restored" | undefined;
+};
+
+export function isQueuedDraft(state?: QueuedChatSteering["state"]) {
+  return !state || state === "unavailable";
+}
+
+/** 队列文案、可用操作及回执状态由同一份本地快照提供。 */
+export type ChatComposerQueue = {
+  editorRef: RefObject<QueueDraftEditor | null>;
+  /** 当前回合和引用允许引导，输入框还需检查正文和附件。 */
+  canSteerDraft: boolean;
+  items: readonly (QueuedChatPreview & {
+    state?: QueuedChatSteering["state"];
+    canSteer: boolean;
+  })[];
+  steer: (id: string) => void;
+  move: (id: string, targetId: string) => void;
+  edit: (id: string, replace?: boolean) => "occupied" | "restored" | undefined;
+  remove: (id: string) => void;
+};
 
 export type ChatSendSnapshot = {
   conversationKey: ChatScopeKey;
@@ -305,6 +336,28 @@ export class ChatQueueStore {
 
   enqueue(queueKey: string, entry: QueuedChatEntry) {
     this.update(queueKey, [...this.getEntries(queueKey), entry]);
+  }
+
+  move(queueKey: string, id: string, targetId: string) {
+    if (id === targetId) return;
+    // 拖动期间可能已经出队或转为引导，只重排仍在等待发送的消息。
+    const current = this.getEntries(queueKey);
+    const drafts = current.filter((entry) =>
+      isQueuedDraft(entry.steering?.state),
+    );
+    const from = drafts.findIndex((entry) => entry.id === id);
+    const to = drafts.findIndex((entry) => entry.id === targetId);
+    const entry = drafts[from];
+    if (!entry || to < 0) return;
+    drafts.splice(from, 1);
+    drafts.splice(to, 0, entry);
+    let index = 0;
+    this.update(
+      queueKey,
+      current.map((item) =>
+        isQueuedDraft(item.steering?.state) ? (drafts[index++] ?? item) : item,
+      ),
+    );
   }
 
   take(queueKey: string): QueuedChatEntry | undefined {

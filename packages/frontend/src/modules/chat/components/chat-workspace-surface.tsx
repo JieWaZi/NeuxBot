@@ -1,4 +1,4 @@
-import type { ComponentProps, CSSProperties, ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import {
   useCallback,
   useContext,
@@ -7,11 +7,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import {
-  ArrowLeftRight,
   MessageSquare,
   MessageSquareText,
   PanelRight,
@@ -23,17 +21,13 @@ import {
   useOptionalAppSceneWorkspace,
   useRouteSceneActive,
 } from "@/shared/workspace/app-scene-workspace";
-import { trackHorizontalDrag } from "@/shared/lib/horizontal-drag";
 import {
   SceneChromePaneActionsPortal,
   SceneChromePortal,
-  useSceneChromeAccessoryWidthSetter,
 } from "@/shared/ui/scene-chrome-portal";
 import { SceneTabStrip } from "@/shared/ui/scene-tab-strip";
 import { Button } from "@/shared/ui/button";
-import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 import { CornerLauncherButton } from "@/shared/ui/corner-launcher-button";
-import { VerticalResizeHandle } from "@/shared/ui/vertical-resize-handle";
 import type { ChatSceneOwner } from "@/shared/workspace/app-scene-model";
 import type { SceneWorkspace } from "@/shared/workspace/workspace-context";
 import type { WorkspaceTab } from "@/shared/workspace/workspace-tab";
@@ -56,31 +50,13 @@ import {
   WorkbenchOpeningProvider,
   WorkspaceProjectWorkbench,
 } from "./chat-workspace-host";
-import { createPanelLoader } from "@/shared/hooks/create-panel-loader";
 import type * as WorkbenchExports from "../workbench/right-workbench";
-import {
-  useWorkbench,
-  useWorkbenchWidth,
-  workbenchMinWidth,
-} from "../workbench/workbench-store";
+import { useWorkbench } from "../workbench/workbench-store";
 import type { WorkbenchFileWorkspaceProps } from "../workbench/file/workbench-file-workspace";
 import type { ScopedGitChangesProps } from "./scoped-git-changes";
 import { workbenchPaneWithTab } from "../workbench/workbench-model";
 
-const useWorkbenchModule = createPanelLoader(
-  () => import("../workbench/right-workbench"),
-);
-
-/** 工作台在第一次打开后才挂载，模块就绪的下一次提交即可使用顶栏和页签。 */
-function RightWorkbench(
-  props: ComponentProps<typeof WorkbenchExports.RightWorkbench>,
-) {
-  const { t } = useTranslation("common");
-  const module = useWorkbenchModule();
-  if (!module)
-    return <ContentLoadingState label={t("pageLoading")} className="h-full" />;
-  return <module.RightWorkbench {...props} />;
-}
+import { RightWorkbench, useWorkbenchLayout } from "./route-workbench";
 
 export type ChatWorkspaceAdapter = {
   identity: {
@@ -156,16 +132,6 @@ type ChatWorkspaceSurfaceProps = {
 };
 
 const projectCatalogContentId = "workspace-project-catalog";
-
-// 分屏为消息和输入区保留可读宽度；放不下两个窗格时沿用浮层布局。
-const chatMinWidth = 320;
-
-function maximumWorkbenchWidth(availableWidth: number): number {
-  if (availableWidth <= 0) return Infinity;
-  return availableWidth < chatMinWidth + workbenchMinWidth
-    ? availableWidth * 0.88
-    : availableWidth - chatMinWidth;
-}
 
 /** Chat、Team 与 Workflow 共用会话内容和可交换位置的工作台。 */
 export function ChatWorkspaceSurface({
@@ -299,10 +265,10 @@ export function ChatWorkspaceSurface({
     restoreSettingsFocus.current = Boolean(settingsTab && onOpenSettingsPanel);
     onDismissRightPanel();
   };
-  const handleSettingsEscape = (event: ReactKeyboardEvent<HTMLElement>) => {
+  const handlePanelEscape = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (
       !workbenchVisible ||
-      !(projectCatalogRequested || (settingsTab && onOpenSettingsPanel)) ||
+      !(settingsDock || workbenchOverlay) ||
       event.key !== "Escape" ||
       event.defaultPrevented ||
       event.nativeEvent.isComposing ||
@@ -341,53 +307,23 @@ export function ChatWorkspaceSurface({
     target.focus({ preventScroll: true });
   }, [historyTabId, historyVisible, sceneActive, showHistoryLauncher]);
   useLayoutEffect(restoreHistoryFocus, [restoreHistoryFocus]);
-  const layoutRef = useRef<HTMLDivElement>(null);
   const summaryPane = useRef<HTMLDivElement>(null);
   const workbenchPresented = workbenchVisible && sceneActive;
-  const [layoutWidth, setLayoutWidth] = useState(0);
-  useLayoutEffect(() => {
-    if (!workbenchPresented || !layoutRef.current) return;
-    const element = layoutRef.current;
-    const update = () =>
-      setLayoutWidth(
-        element.getBoundingClientRect().width ||
-          element.offsetWidth ||
-          element.clientWidth,
-      );
-    update();
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(update);
-    observer?.observe(element);
-    return () => observer?.disconnect();
-  }, [workbenchPresented]);
-  const [dragWidth, setDragWidth] = useState<number>();
-  const { width: workbenchWidth, setWidth: setWorkbenchWidth } =
-    useWorkbenchWidth();
-  const workbenchOverlay =
-    layoutWidth > 0
-      ? layoutWidth < chatMinWidth + workbenchMinWidth
-      : undefined;
-  const widthLimit = maximumWorkbenchWidth(layoutWidth);
-  const displayWidth = Math.min(dragWidth ?? workbenchWidth, widthLimit);
-  const setChromeAccessoryWidth = useSceneChromeAccessoryWidthSetter();
-  useLayoutEffect(() => {
-    if (!setChromeAccessoryWidth || !workbenchPresented) return;
-    const scopeKey = identity.scopeKey;
-    setChromeAccessoryWidth(scopeKey, displayWidth, fullView, panelSide);
-    return () => setChromeAccessoryWidth(scopeKey, null);
-  }, [
-    displayWidth,
-    fullView,
-    identity.scopeKey,
-    panelSide,
-    setChromeAccessoryWidth,
+  const {
+    layoutRef,
+    layoutStyle,
+    workspaceLeading,
+    workbenchOverlay,
+    isResizing,
+  } = useWorkbenchLayout({
+    scopeKey: identity.scopeKey,
+    workbenchVisible,
     workbenchPresented,
-  ]);
-  const dragCleanup = useRef<(() => void) | undefined>(undefined);
+    fullView,
+    panelSide,
+    onSwap: settingsDock ? undefined : () => dispatch({ type: "swap-side" }),
+  });
   const lastVisibleWorkbenchScope = useRef<string | null>(null);
-  const isResizing = dragWidth !== undefined;
   const [changesTarget, setChangesTarget] = useState<{
     scopeKey: string;
     root: string;
@@ -403,16 +339,6 @@ export function ChatWorkspaceSurface({
     comparisonBases?.scopeKey === gitScopeKey
       ? comparisonBases.repositories
       : undefined;
-  useLayoutEffect(
-    () => () => {
-      if (!dragCleanup.current) return;
-      dragCleanup.current();
-      dragCleanup.current = undefined;
-      setDragWidth(undefined);
-    },
-    [identity.scopeKey, panelSide, fullView, workbenchPresented],
-  );
-
   useLayoutEffect(() => {
     const staleTerminalTabs =
       identity.terminalWorkingDirectory === undefined
@@ -449,65 +375,6 @@ export function ChatWorkspaceSurface({
     workbench.tabs,
     workbenchPresented,
   ]);
-
-  const handlePanelDragStart = (event: ReactMouseEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    dragCleanup.current?.();
-    setDragWidth(displayWidth);
-    const startX = event.clientX;
-    const startWidth = displayWidth;
-    const layoutWidth =
-      layoutRef.current?.getBoundingClientRect().width ||
-      layoutRef.current?.offsetWidth ||
-      layoutRef.current?.clientWidth ||
-      0;
-    dragCleanup.current = trackHorizontalDrag({
-      initialX: startX,
-      initialValue: startWidth,
-      valueAt: (clientX) =>
-        Math.min(
-          maximumWorkbenchWidth(layoutWidth),
-          Math.max(
-            workbenchMinWidth,
-            startWidth + (clientX - startX) * (panelSide === "left" ? 1 : -1),
-          ),
-        ),
-      // 拖动帧只更新可见宽度，结束时才保存和广播全局宽度。
-      onChange: setDragWidth,
-      onCommit: setWorkbenchWidth,
-      onFinish: () => {
-        dragCleanup.current = undefined;
-        setDragWidth(undefined);
-      },
-    });
-  };
-
-  const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const availableWidth =
-      layoutRef.current?.getBoundingClientRect().width ||
-      layoutRef.current?.offsetWidth ||
-      layoutRef.current?.clientWidth ||
-      0;
-    const direction = panelSide === "left" ? 1 : -1;
-    const width =
-      event.key === "Home"
-        ? workbenchMinWidth
-        : event.key === "End"
-          ? availableWidth
-          : event.key === "ArrowLeft"
-            ? displayWidth - 24 * direction
-            : event.key === "ArrowRight"
-              ? displayWidth + 24 * direction
-              : undefined;
-    if (width === undefined) return;
-    event.preventDefault();
-    setWorkbenchWidth(
-      Math.min(
-        maximumWorkbenchWidth(availableWidth),
-        Math.max(workbenchMinWidth, width),
-      ),
-    );
-  };
 
   const tabs = adapter.tabs ?? workspace.snapshot.tabs;
   const activeTab =
@@ -652,14 +519,16 @@ export function ChatWorkspaceSurface({
               ? "lg:flex-row-reverse"
               : "flex-row-reverse"),
         )}
-        style={
-          {
-            "--chat-right-panel-width":
-              workbenchVisible && !fullView ? `${displayWidth}px` : "0px",
-          } as CSSProperties
-        }
+        style={layoutStyle}
         ref={layoutRef}
         data-chat-layout
+        data-docked-workbench={
+          (workbenchPresented &&
+            !fullView &&
+            workbenchOverlay === false &&
+            canvasInput === undefined) ||
+          undefined
+        }
         data-chat-canvas-layout={canvasInput !== undefined || undefined}
         data-chat-canvas-input={canvasInput || undefined}
         data-chat-full-view={fullView || undefined}
@@ -729,9 +598,7 @@ export function ChatWorkspaceSurface({
           ) : null}
           <WorkspaceDetailSplit
             side="left"
-            inert={
-              settingsDock && workbenchVisible && workbenchOverlay === true
-            }
+            inert={workbenchVisible && workbenchOverlay === true}
             sidebarOnly={!mainContent || Boolean(canvasInput)}
             sidebarOpen={chatPaneOpen}
             defaultSidebarRatio={1 / 3}
@@ -831,49 +698,15 @@ export function ChatWorkspaceSurface({
           overlay={workbenchOverlay}
           side={panelSide}
           resizing={isResizing}
-          solidOverlay={settingsDock && workbenchOverlay !== false}
+          solidOverlay={workbenchOverlay !== false}
           onDismiss={dismissRightPanel}
-          onKeyDown={handleSettingsEscape}
-          workspaceLeading={
-            workbenchOverlay ? undefined : (
-              <div
-                className={cn(
-                  "group/outer-divider absolute inset-y-0 z-20 w-px",
-                  workbenchOverlay === undefined && "max-lg:hidden",
-                  panelSide === "left" ? "right-0" : "left-0",
-                )}
-              >
-                <VerticalResizeHandle
-                  ariaLabel={t("workspace.resizePanel")}
-                  className="h-full"
-                  ariaValueMin={workbenchMinWidth}
-                  ariaValueMax={
-                    Number.isFinite(widthLimit) ? widthLimit : undefined
-                  }
-                  ariaValueNow={displayWidth}
-                  onKeyDown={handlePanelKeyDown}
-                  onMouseDown={handlePanelDragStart}
-                />
-                {!settingsDock && (
-                  <span className="bg-surface-scene pointer-events-none absolute top-1/2 left-1/2 z-30 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition-opacity group-hover/outer-divider:pointer-events-auto group-hover/outer-divider:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="secondary"
-                      shape="circle"
-                      aria-label={t("workbench.swapPanels")}
-                      title={t("workbench.swapPanels")}
-                      onClick={() => dispatch({ type: "swap-side" })}
-                    >
-                      <ArrowLeftRight />
-                    </Button>
-                  </span>
-                )}
-              </div>
-            )
-          }
+          onKeyDown={handlePanelEscape}
+          workspaceLeading={workspaceLeading}
           workspacePanel={
             <RightWorkbench
+              animateLayout={
+                sceneActive && !canvasInput && !isResizing && !fullView
+              }
               contentTab={settingsTab}
               additionalContentTab={
                 projectCatalog
@@ -897,7 +730,7 @@ export function ChatWorkspaceSurface({
                     })
                   : undefined
               }
-              onHeaderKeyDown={handleSettingsEscape}
+              onHeaderKeyDown={handlePanelEscape}
               onVisibleMount={restoreHistoryFocus}
               chatHistory={history}
               parentBusy={

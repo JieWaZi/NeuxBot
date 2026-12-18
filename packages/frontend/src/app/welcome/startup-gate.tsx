@@ -32,7 +32,7 @@ import {
   runtimeDefaultPermissionLevels,
 } from "@/shared/lib/runtime-permissions";
 import { Button } from "@/shared/ui/button";
-import { ExecutionModelControl } from "@/shared/ui/execution-model-control";
+import { ExecutionPicker } from "@/shared/ui/execution-picker";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
 import {
   Card,
@@ -393,33 +393,37 @@ function CliSetup({
                 >
                   {t("executionSelection.model")}
                 </label>
-                <ExecutionModelControl
-                  variant="field"
-                  id="onboarding-model"
-                  label={t("executionSelection.model")}
-                  selectedModelName={
+                <ExecutionPicker
+                  field={{
+                    id: "onboarding-model",
+                    label: t("executionSelection.model"),
+                    stacked: true,
+                    fixedRuntime: true,
+                  }}
+                  runtime={runtime}
+                  runtimes={[runtime]}
+                  accounts={[]}
+                  modelName={
                     model?.name ||
                     configured?.defaultModel ||
                     t("onboarding.chooseModel")
                   }
-                  selectedModel={configured?.defaultModel ?? ""}
+                  modelId={configured?.defaultModel ?? ""}
                   models={runtime.models ?? []}
-                  selectedReasoning={configured?.defaultReasoning ?? ""}
+                  reasoning={configured?.defaultReasoning ?? ""}
                   reasoningOptions={
                     model?.reasoningOptions ?? runtime.reasoningOptions
                   }
-                  defaultReasoning={runtime.defaultReasoning}
+                  allowDefaultReasoning={false}
                   disabled={busy || !runtime.models?.length}
-                  onModelChange={(id) => {
-                    const nextModel = runtime.models?.find(
-                      (item) => item.id === id,
-                    );
+                  onModel={(_, __, nextModel) => {
+                    if (!nextModel.id) return;
                     const reasoning =
-                      nextModel?.reasoningOptions ??
+                      nextModel.reasoningOptions ??
                       runtime.reasoningOptions ??
                       [];
                     changeDraft({
-                      model: id,
+                      model: nextModel.id,
                       reasoning: reasoning.some(
                         (item) => item.id === runtime.defaultReasoning,
                       )
@@ -430,7 +434,7 @@ function CliSetup({
                         "default",
                     });
                   }}
-                  onReasoningChange={(reasoning) => changeDraft({ reasoning })}
+                  onReasoning={(reasoning) => changeDraft({ reasoning })}
                 />
                 <p
                   role="status"

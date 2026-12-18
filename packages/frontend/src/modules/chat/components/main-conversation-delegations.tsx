@@ -322,12 +322,14 @@ function DelegationText({ children }: { children: string }) {
 
 /** 两侧都只定位对方公开的对应消息，发件正文已随时间线加载。 */
 export function PartnerInboxMarker({
+  executing,
   subject,
   row,
   partner,
 }: {
   subject: ConversationSubject;
   row: PublicMessage;
+  executing?: boolean;
   partner?: DelegationPartner;
 }) {
   const id = row.partnerWakerId ?? partnerReplyAuthorId(subject, row);
@@ -340,6 +342,7 @@ export function PartnerInboxMarker({
       personal
       partner={partner}
       destination={{ kind: "waker", id, messageId: row.partnerMessageId }}
+      executing={sent && executing}
       state={sent && row.failureCode ? "replyFailed" : undefined}
       createdAt={row.createdAt}
       detail={

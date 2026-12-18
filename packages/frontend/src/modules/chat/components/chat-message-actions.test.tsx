@@ -38,7 +38,7 @@ it.each([false, true])(
       expect(trigger).toHaveAttribute("title", "更多操作");
       expect(translated("messageActions.more")).toBe(1);
       const menuKeys = [
-        "openWorkRecord",
+        "openConversation",
         "reading.markUnread",
         "common:delete",
       ];
@@ -46,16 +46,14 @@ it.each([false, true])(
 
       trigger.focus();
       await user.keyboard("{Enter}");
-      expect(
-        screen.getByRole("menuitem", { name: "打开工作会话" }),
-      ).toHaveFocus();
+      expect(screen.getByRole("menuitem", { name: "打开会话" })).toHaveFocus();
       expect(menuKeys.map(translated)).toEqual([1, 1, 1]);
 
       await act(async () => i18n.changeLanguage("en-US"));
       expect(trigger).toHaveAccessibleName("More actions");
       expect(trigger).toHaveAttribute("title", "More actions");
       expect(
-        screen.getByRole("menuitem", { name: "Open work conversation" }),
+        screen.getByRole("menuitem", { name: "Open conversation" }),
       ).toHaveFocus();
       await user.keyboard("{Escape}");
       await waitFor(() => expect(trigger).toHaveFocus());

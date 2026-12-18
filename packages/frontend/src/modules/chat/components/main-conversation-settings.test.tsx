@@ -4,6 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import type * as TeamModule from "@/modules/team";
+import type * as GeneratedQueries from "@/shared/api/generated/@tanstack/react-query.gen";
+import { TooltipProvider } from "@/shared/ui/tooltip";
 import { MainConversationSettingsContent } from "./main-conversation-settings";
 import "./team-conversation-settings";
 
@@ -24,9 +27,7 @@ vi.mock("react-i18next", () => ({
 vi.mock(
   "@/shared/api/generated/@tanstack/react-query.gen",
   async (original) => ({
-    ...(await original<
-      typeof import("@/shared/api/generated/@tanstack/react-query.gen")
-    >()),
+    ...(await original<typeof GeneratedQueries>()),
     getWakerOptions: () => ({ queryKey: ["partner"], queryFn: readPartner }),
   }),
 );
@@ -47,7 +48,7 @@ vi.mock("@/modules/waker", () => ({
   ),
 }));
 vi.mock("@/modules/team", async (original) => ({
-  ...(await original<typeof import("@/modules/team")>()),
+  ...(await original<typeof TeamModule>()),
   TeamFormDialog: () => <p>Team editor</p>,
   getChannelOptions: () => ({ queryKey: ["team"], queryFn: readTeam }),
 }));
@@ -57,7 +58,9 @@ function renderSettings(content: ReactNode) {
   const client = new QueryClient();
   const renderContent = (children: ReactNode) => (
     <MemoryRouter>
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </QueryClientProvider>
     </MemoryRouter>
   );
   const view = render(renderContent(content));
@@ -149,9 +152,13 @@ it("shows the team's real members and opens the existing team editor", async () 
   expect(
     within(settings).getByRole("heading", { name: "Kit" }),
   ).toBeInTheDocument();
-  expect(within(settings).getAllByText("team:form.lead")).toHaveLength(1);
+  expect(
+    within(settings).getAllByRole("img", { name: "form.lead" }),
+  ).toHaveLength(1);
   await user.click(
-    within(settings).getByRole("button", { name: "teamSettingsAddMember" }),
+    within(settings).getByRole("button", {
+      name: "chat:teamSettingsAddMember",
+    }),
   );
   expect(within(settings).getByText("Team editor")).toBeInTheDocument();
 });

@@ -10,7 +10,6 @@ import type { ChatPluginOption } from "./chat-plugin-reference";
 
 type Props = {
   add?: ComponentProps<typeof ComposerAdd>;
-  compact?: boolean;
   plugins: ChatPluginOption[];
   connectors: ChatConnectorOption[];
   selectedPluginIds: string[];
@@ -36,7 +35,6 @@ function RoutedApps(props: Props) {
 // 勾选只反映当前草稿的引用，不在输入框中安装、启用或授权资源。
 function Apps({
   add,
-  compact,
   plugins,
   connectors,
   selectedPluginIds,
@@ -69,7 +67,7 @@ function Apps({
     },
     {
       rows:
-        onManage && (!add || compact)
+        onManage && !add
           ? [
               {
                 id: "plugins",

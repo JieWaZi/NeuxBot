@@ -66,13 +66,12 @@ vi.mock("./chat-browser-view", async () => {
   return {
     ChatBrowserView: ({
       active,
-      onOpenTool,
-      showBoardTool,
+      tools,
     }: {
       active: boolean;
-      onOpenTool?: (kind: "board") => void;
-      showBoardTool?: boolean;
+      tools?: { id: string; onOpen: () => void }[];
     }) => {
+      const board = tools?.find((tool) => tool.id === "board");
       useEffect(() => {
         lifecycle.browserMounts += 1;
         return () => {
@@ -82,9 +81,7 @@ vi.mock("./chat-browser-view", async () => {
       return (
         <div data-active={active}>
           浏览器实例
-          {showBoardTool ? (
-            <button onClick={() => onOpenTool?.("board")}>看板工具</button>
-          ) : null}
+          {board ? <button onClick={board.onOpen}>看板工具</button> : null}
         </div>
       );
     },
@@ -330,12 +327,14 @@ describe("ChatWorkspaceSurface right workbench", () => {
           screen.queryByRole("button", { name: "展开伙伴设置" }),
         ).toBeNull();
         if (width === 900) {
+          expect(layout).toHaveAttribute("data-docked-workbench");
           expect(host).toHaveClass("shrink-0");
           expect(
             layout.style.getPropertyValue("--chat-right-panel-width"),
           ).toBe(`${workbenchDefaultWidth}px`);
           expect(chat.closest("[inert]")).toBeNull();
         } else {
+          expect(layout).not.toHaveAttribute("data-docked-workbench");
           expect(host).toHaveClass("absolute", "right-0");
           expect(host).toContainElement(
             screen.getByRole("button", { name: "关闭工作台" }),
@@ -356,6 +355,7 @@ describe("ChatWorkspaceSurface right workbench", () => {
           );
         }
         fireEvent.click(fullView);
+        expect(layout).not.toHaveAttribute("data-docked-workbench");
         expect(
           screen.getByRole("button", { name: "退出完整视图" })
             .nextElementSibling,
@@ -1015,9 +1015,11 @@ describe("ChatWorkspaceSurface right workbench", () => {
         name: "添加工作台标签",
       }),
     );
-    await user.click(screen.getByRole("menuitem", { name: "浏览器" }));
     expect(
-      within(terminalHeader).getByRole("tab", { name: "新标签页" }),
+      within(terminalHeader).getByRole("tab", {
+        name: "新标签页",
+        selected: true,
+      }),
     ).toBeInTheDocument();
     expect(
       within(browserHeader).queryByRole("tab", { name: "新标签页" }),
@@ -1108,9 +1110,11 @@ describe("ChatWorkspaceSurface right workbench", () => {
         name: "添加工作台标签",
       }),
     );
-    await user.click(screen.getByRole("menuitem", { name: "浏览器" }));
     expect(
-      within(browserHeader).getByRole("tab", { name: "新标签页" }),
+      within(browserHeader).getByRole("tab", {
+        name: "新标签页",
+        selected: true,
+      }),
     ).toBeInTheDocument();
     expect(chrome).not.toContainElement(
       within(browserHeader).getByRole("tab", { name: "新标签页" }),

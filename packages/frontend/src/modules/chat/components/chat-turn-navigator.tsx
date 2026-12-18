@@ -1,5 +1,13 @@
 import type { BotChatMessage } from "../runtime/chat-projection";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  memo,
+  useLayoutEffect,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
@@ -11,19 +19,17 @@ import {
   indexTurnRows,
   readingTurnIndex,
 } from "./chat-turn-geometry";
-import { cn } from "@/shared/lib/cn";
 
 const TURN_MARKER_HEIGHT = 12;
 
-type ChatTurn = {
-  assistant?: BotChatMessage;
+export type ChatTurn = {
+  assistant?: string;
   id: string;
-  user: BotChatMessage;
+  user: string | undefined;
 };
 
-function previewText(message?: BotChatMessage) {
-  if (!message) return "";
-  return (message.content ?? "").replace(/\s+/g, " ").trim();
+function previewText(content?: string) {
+  return (content ?? "").slice(0, 512).replace(/\s+/g, " ").trim();
 }
 
 function chatTurns(messages: readonly BotChatMessage[]) {
@@ -34,30 +40,54 @@ function chatTurns(messages: readonly BotChatMessage[]) {
     const nextMessage = messages[index + 1];
     turns.push({
       id: message.id ?? "",
-      user: message,
-      assistant: nextMessage?.role === "assistant" ? nextMessage : undefined,
+      user: message.content,
+      assistant:
+        nextMessage?.role === "assistant" ? nextMessage.content : undefined,
     });
   }
   return turns;
 }
 
-function ChatTurnNavigator({
-  viewportRef,
-  messages,
-  active = true,
-}: {
+type NavigationProps = {
   viewportRef: RefObject<HTMLDivElement | null>;
-  messages: readonly BotChatMessage[];
   active?: boolean;
+};
+
+function ChatTurnNavigator({
+  messages,
+  ...props
+}: NavigationProps & { messages: readonly BotChatMessage[] }) {
+  const turns = useMemo(() => chatTurns(messages), [messages]);
+  return <TurnNavigator {...props} turns={turns} />;
+}
+
+const TurnMarkers = memo(function TurnMarkers({
+  ids,
+}: {
+  ids: readonly string[];
 }) {
+  return ids.map((id) => (
+    <span
+      key={id}
+      aria-hidden="true"
+      data-chat-turn-marker
+      className="flex h-3 w-full items-center"
+    >
+      <i className="bg-border-strong data-active:bg-foreground data-hovered:bg-foreground block h-px w-2 transition-[width,background-color] data-active:w-6 data-hovered:w-4 motion-reduce:transition-none" />
+    </span>
+  ));
+});
+
+export function TurnNavigator({
+  viewportRef,
+  turns,
+  active = true,
+}: NavigationProps & { turns: readonly ChatTurn[] }) {
   const { t } = useTranslation("chat");
-  const { turns, turnIdsKey } = useMemo(() => {
-    const turns = chatTurns(messages);
-    return {
-      turns,
-      turnIdsKey: turns.map((turn) => encodeURIComponent(turn.id)).join("|"),
-    };
-  }, [messages]);
+  const turnIdsKey = useMemo(
+    () => turns.map((turn) => encodeURIComponent(turn.id)).join("|"),
+    [turns],
+  );
   const turnIds = useMemo(
     () => (turnIdsKey ? turnIdsKey.split("|").map(decodeURIComponent) : []),
     [turnIdsKey],
@@ -161,20 +191,29 @@ function ChatTurnNavigator({
     };
   }, [turnIds, viewportRef, active]);
 
-  useEffect(() => {
+  // Markers have a fixed height. Move only the highlights when reading or hovering.
+  useLayoutEffect(() => {
     const navigator = navigatorRef.current;
-    const marker = navigator?.querySelector<HTMLElement>(
-      `[data-chat-turn-index="${activeIndex}"]`,
-    );
+    const marker = navigator?.children.item(activeIndex)?.firstElementChild;
     if (!navigator || !marker) return;
-    const markerTop = marker.offsetTop;
-    const markerBottom = markerTop + marker.offsetHeight;
-    if (markerTop < navigator.scrollTop) {
-      navigator.scrollTop = markerTop;
-    } else if (markerBottom > navigator.scrollTop + navigator.clientHeight) {
-      navigator.scrollTop = markerBottom - navigator.clientHeight;
-    }
-  }, [activeIndex, turns.length]);
+    const top = activeIndex * TURN_MARKER_HEIGHT;
+    const bottom = top + TURN_MARKER_HEIGHT;
+    const height = navigator.clientHeight;
+    if (top < navigator.scrollTop) navigator.scrollTop = top;
+    else if (height && bottom > navigator.scrollTop + height)
+      navigator.scrollTop = bottom - height;
+    marker.setAttribute("data-active", "");
+    return () => marker.removeAttribute("data-active");
+  }, [activeIndex, turnIds, active, isScrollable]);
+
+  useLayoutEffect(() => {
+    if (hoveredIndex === null) return;
+    const marker =
+      navigatorRef.current?.children.item(hoveredIndex)?.firstElementChild;
+    if (!marker) return;
+    marker.setAttribute("data-hovered", "");
+    return () => marker.removeAttribute("data-hovered");
+  }, [hoveredIndex, turnIds, active, isScrollable]);
 
   const indexAtPointer = (
     event: ReactMouseEvent<HTMLDivElement>,
@@ -226,29 +265,6 @@ function ChatTurnNavigator({
     );
   };
 
-  const markers = useMemo(
-    () =>
-      active && isScrollable
-        ? turnIds.map((id, index) => (
-            <span
-              key={id}
-              aria-hidden="true"
-              data-chat-turn-index={index}
-              data-chat-turn-marker
-              className="flex h-3 w-full items-center"
-            >
-              <i
-                className={cn(
-                  "bg-border-strong block h-px w-2 transition-[width,background-color]",
-                  index === activeIndex && "bg-foreground w-6",
-                  index === hoveredIndex && "bg-foreground w-4",
-                )}
-              />
-            </span>
-          ))
-        : null,
-    [turnIds, activeIndex, hoveredIndex, isScrollable, active],
-  );
   if (!isScrollable || !active || turnIds.length < 2) return null;
   const previewTurn = hoveredIndex === null ? undefined : turns[hoveredIndex];
 
@@ -278,7 +294,7 @@ function ChatTurnNavigator({
           }}
           onMouseMove={updateHover}
         >
-          {markers}
+          <TurnMarkers ids={turnIds} />
         </div>
         {previewTurn && previewTop !== null && (
           <div

@@ -1,5 +1,9 @@
 import { useAppSceneTabTitle } from "@/shared/workspace/app-scene-workspace";
 import {
+  observeScrollFade,
+  useScrollFadeRef,
+} from "@/shared/hooks/use-scroll-fade";
+import {
   useInfiniteQuery,
   useQueryClient,
   type QueryKey,
@@ -76,13 +80,16 @@ import {
   ChatEarlierMessagesButton,
   ChatHistoryLoadingState,
 } from "../components/chat-history-loading-state";
+import {
+  TurnNavigator,
+  type ChatTurn,
+} from "../components/chat-turn-navigator";
 import { ChatTimelineMarker } from "../components/chat-timeline-marker";
 import { useChatMessageLocator } from "../components/chat-message-locator";
 import { ChatMessageReplyActions } from "../components/chat-message-reply";
 import type { ChatTimelineEvent } from "../components/chat-thread";
 import { SettledChatQuestion } from "../components/chat-timeline-interactions";
 import { OrdinaryConversation } from "../ordinary-conversation/ordinary-conversation";
-import { OrdinaryConversationContext } from "../ordinary-conversation/context";
 import { ChatWorkspaceSurface } from "../components/chat-workspace-surface";
 import {
   MainConversationRestartMarker,
@@ -99,6 +106,7 @@ import { MainConversationDefault } from "../components/main-conversation-default
 import { MainConversationSource } from "../components/main-conversation-source";
 import { MainConversationSettingsContent } from "../components/main-conversation-settings";
 import { MainConversationRequests } from "../components/main-conversation-requests";
+import { MainConversationAutomaticApprovals } from "../components/main-conversation-automatic-approvals";
 import { MainQuestionContext } from "../components/main-conversation-question-bubble";
 import { MainConversationQuestion } from "../components/main-conversation-question";
 import { MainConversationWait } from "../components/main-conversation-wait";
@@ -117,6 +125,7 @@ import {
 import {
   isDefaultConversationReply,
   partnerReplyAuthorId,
+  publicMessageContent,
   publicMessageProfileId,
   usePublicConversationMessageData,
 } from "../model/main-conversation-message-data";
@@ -212,8 +221,14 @@ function Conversation({
     keyboardTrigger?: HTMLButtonElement;
     request: number;
   }>();
-  const viewport = useRef<HTMLDivElement>(null);
+  // 工作台可能晚于页面挂载。节点变化时让滚动、定位和动画一起切换观察目标。
+  const [viewportNode, setViewportNode] = useState<HTMLDivElement | null>(null);
+  const viewport = useMemo(() => ({ current: viewportNode }), [viewportNode]);
+  useLayoutEffect(() => {
+    if (viewportNode) return observeScrollFade(viewportNode);
+  }, [viewportNode]);
   const recordViewport = useRef<HTMLDivElement>(null);
+  const recordViewportWithFade = useScrollFadeRef(recordViewport);
   const activeViewport = recordId ? recordViewport : viewport;
   const options = useMemo(() => mainConversationOptions(subject), [subject]);
   // 来源接口独立校验主体。独立团队页签的标题和旧来源的排队记录仍取自主会话。
@@ -257,6 +272,16 @@ function Conversation({
   );
   const latestHistory = history.data?.pages[0];
   const activeWork = latestHistory?.activeWork;
+  const pendingPartners = latestHistory?.pendingPartnerMessages;
+  const runningPartnerMessages = useMemo(
+    () =>
+      new Set(
+        pendingPartners
+          ?.filter((item) => item.running)
+          .map((item) => item.messageId),
+      ),
+    [pendingPartners],
+  );
   const onboardingStartError =
     !history.data?.pages[0]?.defaultSource &&
     typeof location.state?.onboardingStartError === "string"
@@ -485,8 +510,10 @@ function Conversation({
       ? (defaultSource ?? latestHistory?.historyDefaultSourceId)
       : undefined;
   const defaultRuntimeId = latestHistory?.defaultSource?.lastRuntimeId;
+  const independent = subjectType === "team" && Boolean(selectedId);
   const {
     rows,
+    tailAvatar,
     trailingWork,
     trailingWaits,
     workByAvatar,
@@ -555,6 +582,7 @@ function Conversation({
               anchorWaitingToReply: true,
             }
           : undefined,
+        { ordinary: independent, gapBeforeId: located.gapBeforeId },
       ),
       queuedMessages,
     };
@@ -568,6 +596,8 @@ function Conversation({
     pendingInputs,
     runtimeByInput,
     waitingReplyInputIds,
+    independent,
+    located.gapBeforeId,
     subjectType,
   ]);
   const recordRows = recordReply?.id
@@ -1088,13 +1118,14 @@ function Conversation({
     const partnerId = publicMessageProfileId(
       subject,
       row,
-      continued && !showTime,
+      inTimeline && continued,
     );
     const replyAuthorId = partnerReplyAuthorId(subject, row);
     const peerId = row.partnerWakerId ?? replyAuthorId;
     const marker = row.partnerMessageId && peerId && (
       <PartnerInboxMarker
         key={`inbox:${rowId}`}
+        executing={runningPartnerMessages.has(row.id)}
         subject={subject}
         row={row}
         partner={profiles.get(peerId)}
@@ -1128,7 +1159,7 @@ function Conversation({
         replyAuthor={replyAuthorId ? profiles.get(replyAuthorId) : undefined}
         sourceScope={fileScope?.hasError ? undefined : fileScope?.scope}
         inTimeline={inTimeline}
-        continued={continued && !showTime}
+        continued={inTimeline && continued}
         quoted={
           row.replyToMessageId ? byId.get(row.replyToMessageId) : undefined
         }
@@ -1150,9 +1181,6 @@ function Conversation({
         }
         showWorkRecord={showWorkRecord}
         sourceBusy={activeWorkSources.has(row.sourceChatId)}
-        defaultSource={Boolean(
-          defaultSource && row.sourceChatId === defaultSource,
-        )}
         onMarkUnread={
           inTimeline && reading.state?.complete ? markMessageUnread : undefined
         }
@@ -1183,6 +1211,23 @@ function Conversation({
         renderWork(work, row.role === "assistant", rowVisible, row.questions),
     ];
   };
+  const showNavigation =
+    visible && !independent && !conversationAccessDenied && !positioning;
+  const navigationTurns = useMemo(() => {
+    if (!showNavigation) return [];
+    const turns = new Map<string, ChatTurn>();
+    for (const { row, replyTo } of rows) {
+      if (!row.id) continue;
+      if (row.role === "user") {
+        turns.set(row.id, { id: row.id, user: publicMessageContent(row) });
+      } else if (row.role === "assistant" && replyTo && row.content) {
+        // 团队并行交办可以乱序回件，按分组已核对的输入身份关联预览。
+        const turn = turns.get(replyTo);
+        if (turn) turn.assistant ??= row.content;
+      }
+    }
+    return Array.from(turns.values());
+  }, [showNavigation, rows]);
   const waits = visible
     ? rows.filter(({ awaitingReply }) => awaitingReply)
     : [];
@@ -1208,15 +1253,24 @@ function Conversation({
       : [];
   const timelineTail = [
     ...trailingWork.map((work) => renderWork(work, false)),
+    visible && !conversationAccessDenied && subjectType === "waker" && (
+      <MainConversationAutomaticApprovals
+        key={`automatic-approvals:${subjectId}`}
+        wakerId={subjectId}
+        mainSourceIds={activeWorkSources}
+      />
+    ),
     <MainConversationAnswerTail
       key="answer-previews"
       previews={answerPreviews}
+      tailAvatar={independent ? undefined : tailAvatar}
       subject={subject}
       conversationId={conversationId}
       active={visible}
       activeWork={activeWork}
       committed={committedById}
       waits={waits}
+      waitingForPartner={Boolean(pendingPartners?.length)}
       profiles={profiles}
       openFile={workspaceBindings.openAttachmentFile}
       openSource={navigateToSource}
@@ -1233,15 +1287,6 @@ function Conversation({
     )),
   ];
   // 消息区单独暂停，保留定位和阅读所需的节点，工作台原生内容沿用其挂载周期。
-  const independent = subjectType === "team" && Boolean(selectedId);
-  const hasAcceptedMessages =
-    independent &&
-    rows.some(({ row }) => row.id && !pendingMainInputs?.has(row.id));
-  const independentScope = useMemo(
-    () =>
-      independent ? { conversationId: selectedId, hasAcceptedMessages } : null,
-    [independent, selectedId, hasAcceptedMessages],
-  );
   const publicTimeline = openedPublic && (
     <Activity mode={visible ? "visible" : "hidden"}>
       <OrdinaryConversation
@@ -1249,9 +1294,9 @@ function Conversation({
         teamId={subjectId}
         conversationId={selectedId}
       >
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div
-            ref={viewport}
+            ref={setViewportNode}
             onScroll={scrolling.onScroll}
             onWheel={positioning ? undefined : scrolling.onWheel}
             data-chat-scroll-viewport
@@ -1373,6 +1418,13 @@ function Conversation({
               )}
             </div>
           </div>
+          {navigationTurns.length > 1 && (
+            <TurnNavigator
+              key={scope}
+              viewportRef={viewport}
+              turns={navigationTurns}
+            />
+          )}
           {visible && deletion && (
             <MainConversationDeleteMessage
               subject={subject}
@@ -1428,7 +1480,7 @@ function Conversation({
             className="flex min-h-0 flex-1 flex-col"
           >
             <div
-              ref={recordViewport}
+              ref={recordViewportWithFade}
               onScroll={scrolling.onScroll}
               onWheel={positioning ? undefined : scrolling.onWheel}
               data-chat-scroll-viewport
@@ -1476,35 +1528,33 @@ function Conversation({
         ))}
       {openedPublic && !conversationAccessDenied && (
         <Activity mode={visible ? "visible" : "hidden"}>
-          <OrdinaryConversationContext value={independentScope}>
-            <MainConversationComposer
-              subject={subject}
-              conversationId={conversationId}
-              queuedMessages={queuedMessages}
-              onManageProjects={
-                subject.subjectType === "team"
-                  ? () => selectSettingsSection("projects")
-                  : undefined
-              }
-              reply={reply}
-              replyHasTicket={Boolean(replyTicket)}
-              replySourceId={replySourceId}
-              setReply={setReply}
-              executionFailure={
-                latestAcceptedInput?.failureCode
-                  ? {
-                      id: `main-conversation:${latestAcceptedInput.id}`,
-                      role: "user",
-                      status: "failed",
-                      errorCode: latestAcceptedInput.failureCode,
-                      createdAt: latestAcceptedInput.createdAt,
-                    }
-                  : undefined
-              }
-              active={visible}
-              ready
-            />
-          </OrdinaryConversationContext>
+          <MainConversationComposer
+            subject={subject}
+            conversationId={conversationId}
+            queuedMessages={queuedMessages}
+            onManageProjects={
+              subject.subjectType === "team"
+                ? () => selectSettingsSection("projects")
+                : undefined
+            }
+            reply={reply}
+            replyHasTicket={Boolean(replyTicket)}
+            replySourceId={replySourceId}
+            setReply={setReply}
+            executionFailure={
+              latestAcceptedInput?.failureCode
+                ? {
+                    id: `main-conversation:${latestAcceptedInput.id}`,
+                    role: "user",
+                    status: "failed",
+                    errorCode: latestAcceptedInput.failureCode,
+                    createdAt: latestAcceptedInput.createdAt,
+                  }
+                : undefined
+            }
+            active={visible}
+            ready
+          />
         </Activity>
       )}
       {openSourceId && (
@@ -1644,10 +1694,7 @@ const MainConversationTimeline = memo(
         return [
           ...(afterGap ? [gap] : []),
           ...(row.row.id ? (before.get(row.row.id) ?? []) : []),
-          ...renderRow(
-            afterGap ? { ...row, continued: false } : row,
-            index < deferredRows,
-          ),
+          ...renderRow(row, index < deferredRows),
           ...(row.row.id ? (after.get(row.row.id) ?? []) : []),
         ];
       }),
