@@ -97,17 +97,16 @@ describe("ResourcesContextSidebar", () => {
     );
     expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
     expect(screen.getByRole("button", { name: "插件" })).not.toHaveClass(
-      "bg-resource-hover",
+      "bg-selection-surface",
     );
     expect(screen.getByRole("button", { name: "办公" })).toHaveClass(
-      "bg-resource-hover",
+      "bg-selection-surface",
     );
     const images = screen
       .getByRole("button", { name: "办公" })
       .querySelectorAll("img");
-    expect(images).toHaveLength(2);
-    expect(images[1]).toHaveAttribute("src", "data:image/png;base64,dark");
-    expect(images[1]).toHaveClass("dark:block");
+    expect(images).toHaveLength(1);
+    expect(images[0]).toHaveAttribute("src", "data:image/png;base64,light");
     await user.click(screen.getByRole("button", { name: "办公" }));
     expect(onPluginSelect).toHaveBeenCalledWith("/resources/plugins/p1");
   });
@@ -139,7 +138,7 @@ describe("ResourcesContextSidebar", () => {
       );
       for (const name of ["插件", "技能", "连接器"])
         expect(screen.getByRole("button", { name })).not.toHaveClass(
-          "bg-resource-hover",
+          "bg-selection-surface",
         );
       expect(screen.getByRole("button", { name: "技能" })).not.toHaveAttribute(
         "aria-current",

@@ -173,7 +173,7 @@ function IMSettingsContent() {
   return module ? (
     <module.IMIntegrationSettingsContent />
   ) : (
-    <ContentLoadingState label={t("pageLoading")} />
+    <ContentLoadingState label={t("pageLoading")} layout="rows" />
   );
 }
 
@@ -269,6 +269,7 @@ function AppShellContent({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const navigation = resolveAppNavigation(location);
+  const pageContent = useRef<HTMLDivElement>(null);
   const appScenes = useAppSceneWorkspace();
   const guardSettingsNavigation = useSettingsNavigationGuard();
   const [searchParams] = useSearchParams();
@@ -935,8 +936,14 @@ function AppShellContent({
         className="bg-canvas relative h-full overflow-hidden"
       >
         <PartnerNavigationLayout
+          mainConversationActive={Boolean(
+            mainInPanel && !mainAddress?.conversationId && !showingMainRecord,
+          )}
           sidebarToolbar={
-            <AppNavigationHistoryControls onPageBack={pageBack} />
+            <AppNavigationHistoryControls
+              onPageBack={pageBack}
+              contentRef={pageContent}
+            />
           }
           renderTitlebar={() =>
             isChatSurface && hasActiveScene ? (
@@ -1177,7 +1184,10 @@ function AppShellContent({
           }
           wakers={wakers}
         >
-          <div className="relative h-full min-h-0 overflow-hidden">
+          <div
+            ref={pageContent}
+            className="relative h-full min-h-0 overflow-hidden"
+          >
             {appScenes.snapshot.tabs
               .filter((tab) => tab.kind === "route" && tab.href)
               .map((tab) => {

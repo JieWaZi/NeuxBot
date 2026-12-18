@@ -21,6 +21,10 @@
   height: 100%;
 }
 
+button[data-sidebar-search-restored]:focus-visible {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-sidebar-page-track] {
     transition: none;

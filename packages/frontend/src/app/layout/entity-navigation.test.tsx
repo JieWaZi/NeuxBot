@@ -131,6 +131,8 @@ describe("EntityNavigation", () => {
     const second = screen.getByRole("button", { name: "伙伴二" });
     const unrelated = screen.getByRole("button", { name: "伙伴三" });
     expect(first).toHaveAttribute("aria-current", "page");
+    expect(first.closest("[data-hover-row]")).toBeNull();
+    expect(second.closest("[data-hover-row]")).toBeInTheDocument();
     renderWakerRow.mockClear();
     commitRow.mockClear();
 
@@ -138,6 +140,8 @@ describe("EntityNavigation", () => {
 
     expect(first).not.toHaveAttribute("aria-current");
     expect(second).toHaveAttribute("aria-current", "page");
+    expect(first.closest("[data-hover-row]")).toBeInTheDocument();
+    expect(second.closest("[data-hover-row]")).toBeNull();
     expect(screen.getByRole("button", { name: "伙伴三" })).toBe(unrelated);
     expect(renderWakerRow.mock.calls.map(([item]) => item.id).sort()).toEqual([
       "waker-1",
@@ -276,7 +280,7 @@ describe("EntityNavigation", () => {
     { collapsed: false, source: "主会话" },
     { collapsed: true, source: "主会话" },
   ])(
-    "伙伴头像显示$source的提问、审批、运行与空闲状态（折叠：$collapsed）",
+    "伙伴头像按主会话归属区分$source的提问、审批、运行与空闲状态（折叠：$collapsed）",
     ({ collapsed, source }) => {
       // jsdom 的帧回调与 Node 的 performance 时钟起点不同，测试统一推进。
       vi.useFakeTimers({
@@ -315,9 +319,24 @@ describe("EntityNavigation", () => {
                 runningChatCount,
                 mainConversationPending,
                 unreadMessageCount,
-                ...(source === "主会话"
-                  ? { requestKinds, chats: [] }
-                  : { chats: [{ requestKinds }] }),
+                requestKinds,
+                requests: requestKinds.map((kind) => ({
+                  kind,
+                  ownerKind: source === "主会话" ? "main_conversation" : "chat",
+                })),
+                mainConversationRunning:
+                  source === "主会话" && runningChatCount > 0,
+                chats:
+                  source === "主会话"
+                    ? []
+                    : [
+                        {
+                          requestKinds,
+                          unreadMessageCount,
+                          activity: "running",
+                        },
+                      ],
+                lastStatus: "failed",
               },
             },
           ]}
@@ -337,6 +356,21 @@ describe("EntityNavigation", () => {
       const nativeMark = (kind: string) =>
         avatar?.querySelector(`[data-native-attention="${kind}"]`);
       advanceAvatar();
+      if (source === "普通聊天") {
+        expect(
+          screen.getByRole("button", { name: "伙伴一" }),
+        ).toBeInTheDocument();
+        expect(avatar).toHaveAttribute("data-animation", "idle");
+        expect(avatar?.querySelector("[data-native-attention]")).toBeNull();
+        view.rerender(renderEntity([], 1, 0));
+        advanceAvatar();
+        expect(avatar).toHaveAttribute("data-animation", "idle");
+        view.rerender(renderEntity(["approval"], 1, 0, true));
+        advanceAvatar();
+        expect(nativeMark("working")).toBeInTheDocument();
+        expect(nativeMark("waiting-approval")).toBeNull();
+        return;
+      }
       expect(nativeMark("waiting-answer")).toBeInTheDocument();
       expect(avatar).toHaveAttribute("data-animation", "waiting-answer");
       expect(
@@ -362,14 +396,12 @@ describe("EntityNavigation", () => {
         view.container.querySelector("[data-avatar-attention]"),
       ).toBeNull();
 
-      if (source === "主会话") {
-        view.rerender(renderEntity([], 0, 0, true));
-        advanceAvatar();
-        expect(nativeMark("working")?.children).toHaveLength(3);
-        expect(
-          screen.getByRole("button", { name: "伙伴一，工作中" }),
-        ).toBeInTheDocument();
-      }
+      view.rerender(renderEntity([], 0, 0, true));
+      advanceAvatar();
+      expect(nativeMark("working")?.children).toHaveLength(3);
+      expect(
+        screen.getByRole("button", { name: "伙伴一，工作中" }),
+      ).toBeInTheDocument();
 
       view.rerender(renderEntity([], 0));
       advanceAvatar();
@@ -654,11 +686,22 @@ describe("EntityNavigation", () => {
         embedded
         items={partners.map((item) => {
           if (item.id === "waker-2" && withApproval)
-            return { ...item, attention: { requestKinds: ["approval"] } };
+            return {
+              ...item,
+              attention: {
+                requests: [
+                  { kind: "approval", ownerKind: "main_conversation" as const },
+                ],
+              },
+            };
           if (item.id === "waker-3" && withQuestion)
             return {
               ...item,
-              attention: { chats: [{ requestKinds: ["input", "approval"] }] },
+              attention: {
+                requests: [
+                  { kind: "input", ownerKind: "main_conversation" as const },
+                ],
+              },
             };
           return item;
         })}

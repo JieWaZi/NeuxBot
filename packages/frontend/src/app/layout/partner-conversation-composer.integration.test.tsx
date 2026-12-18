@@ -721,6 +721,13 @@ it("伙伴资源读取失败时保留重试，确认全空后才显示添加提�
   expect(pane.queryByRole("heading", { level: 3 })).not.toBeInTheDocument();
 });
 
+function conversationMenuItem(row: HTMLElement) {
+  fireEvent.keyDown(within(row).getByRole("button", { name: "更多操作" }), {
+    key: "Enter",
+  });
+  return screen.getByRole("menuitem", { name: "打开会话" });
+}
+
 it("主会话的伙伴设置与工作记录的摘要切换后保留各自草稿", async () => {
   const user = userEvent.setup();
   const { client } = renderPartner();
@@ -796,7 +803,7 @@ it("主会话的伙伴设置与工作记录的摘要切换后保留各自草稿"
   );
   expect(server.files).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "添加工作台标签" }));
-  await user.click(await screen.findByRole("menuitem", { name: "文件" }));
+  await user.click(await screen.findByRole("button", { name: "文件" }));
   const filesTab = await screen.findByRole("tab", { name: "会话文件" });
   expect(filesTab).toHaveAttribute("aria-selected", "true");
   const workbench = await screen.findByRole("region", { name: "工作台" });
@@ -835,9 +842,7 @@ it("主会话的伙伴设置与工作记录的摘要切换后保留各自草稿"
     .getByText("已发布处理结果")
     .closest("[data-message-id]");
   if (!(announcement instanceof HTMLElement)) throw Error("缺少已公开发言");
-  await user.click(
-    within(announcement).getByRole("button", { name: "打开工作会话" }),
-  );
+  await user.click(conversationMenuItem(announcement));
   expect(await screen.findByText("工作详情")).toBeVisible();
   const sourceInput = await activeEditor();
   await user.type(sourceInput, "来源工作输入草稿");
@@ -1350,8 +1355,7 @@ it("切换伙伴时结束旧引用定位，保留两边草稿和当前伙伴的�
     expect(jump).not.toHaveBeenCalled();
 
     await user.click(within(sidebar).getByRole("button", { name: "伙伴一" }));
-    expect(await activeEditor()).toBe(originalEditor);
-    expect(originalEditor).toHaveValue("旧会话的草稿");
+    expect(await activeEditor()).toHaveValue("旧会话的草稿");
     expect(row).toBeVisible();
     expect(rowScope?.getObserversCount()).toBeGreaterThan(0);
     expect(screen.queryByText("正在定位原消息…")).toBeNull();
@@ -1543,13 +1547,13 @@ it("工作记录的前一页暂时不可用时保留已打开的来源摘要", a
   ).toBeVisible();
 });
 
-it.each(["主会话", "头像打开的工作记录"])(
-  "%s 使用普通聊天的紧凑底栏",
+it.each(["主会话", "菜单打开的工作记录"])(
+  "%s 按会话类型显示输入区和发送按钮",
   async (view) => {
-    const { client } = renderPartner();
-    if (view === "头像打开的工作记录") {
-      const workChatId = "source-composer-work";
-      await act(async () => {
+    const user = userEvent.setup();
+    const workChatId = "source-composer-work";
+    renderPartner(undefined, false, (client) => {
+      if (view === "菜单打开的工作记录") {
         client.setQueryData(mainKey, {
           pages: [
             {
@@ -1585,10 +1589,16 @@ it.each(["主会话", "头像打开的工作记录"])(
             pageParams: [undefined],
           },
         );
-      });
-      await userEvent
-        .setup()
-        .click(await screen.findByRole("button", { name: "打开工作会话" }));
+      }
+    });
+    if (view === "菜单打开的工作记录") {
+      const message = await screen.findByText("工作结果已发布");
+      const row = message.closest<HTMLElement>("[data-message-id]");
+      if (!row) throw Error("缺少工作结果");
+      await user.click(within(row).getByRole("button", { name: "更多操作" }));
+      await user.click(
+        await screen.findByRole("menuitem", { name: "打开会话" }),
+      );
       expect(await screen.findByText("原始交办")).toBeVisible();
     }
 
@@ -1598,23 +1608,43 @@ it.each(["主会话", "头像打开的工作记录"])(
     expect(
       composer.querySelector("[data-chat-composer-context-strip]"),
     ).toBeNull();
+    const controls = within(composer);
+    if (view === "菜单打开的工作记录") {
+      const tray = composer.querySelector(".ui-ccc__foot");
+      expect(tray).toContainElement(
+        controls.getByTestId("composer-workspace-control"),
+      );
+      expect(tray).toHaveTextContent("本次工作目录");
+      expect(tray).toContainElement(
+        controls.getByRole("button", { name: "连接应用" }),
+      );
+      expect(editor.closest("[data-ordinary-input]")).toBeVisible();
+      expect(
+        controls.getByTestId("composer-permission-control"),
+      ).toHaveTextContent(/\S/);
+      expect(controls.getByTestId("composer-model-control")).toHaveTextContent(
+        "GPT-5",
+      );
+      return;
+    }
     expect(editor.closest("[data-chat-composer-input-body]")).toHaveAttribute(
       "data-composer-compact",
       "true",
     );
-    const controls = within(composer);
+    expect(editor.closest("[data-ordinary-input]")).toBeVisible();
+    expect(
+      composer.querySelector("[data-chat-composer-context-bar]"),
+    ).toBeNull();
+    expect(controls.queryByRole("button", { name: "连接应用" })).toBeNull();
     const attachment = controls.getByRole("button", { name: "添加附件" });
     const permission = controls.getByRole("button", { name: /^执行权限：/ });
-    const model = controls.getByRole("button", { name: "选择模型 · GPT-5" });
+    const model = controls.getByRole("button", { name: /选择模型 · GPT-5/ });
     const send = controls.getByRole("button", { name: "发送消息" });
-    expect(attachment.parentElement?.parentElement).toBe(
-      send.parentElement?.parentElement,
-    );
-    expect(permission.nextElementSibling).toBe(model);
-    expect(model.nextElementSibling).toBe(send);
-    expect(permission).toHaveTextContent(/^$/);
-    expect(model.childNodes).toHaveLength(1);
-    expect(model.firstElementChild?.matches("svg, img")).toBe(true);
+    expect(attachment.parentElement).toContainElement(permission);
+    expect(send.parentElement).toContainElement(model);
+    expect(send).toHaveAttribute("data-run-action", "send");
+    expect(permission).toHaveTextContent(/\S/);
+    expect(model).toHaveTextContent("GPT-5");
   },
 );
 
@@ -1703,7 +1733,7 @@ it("主会话显示首条回复前的等待头像，固定页签保持伙伴身�
     }),
   );
   expect(await screen.findByText("正在等待回复")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "打开工作会话" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "打开会话" })).toBeNull();
   expect(pinned.querySelector("[data-native-attention]")).toBeNull();
   expect(pinned).not.toHaveTextContent("伙伴一");
   expect(pinned).toHaveAccessibleDescription("主会话");
@@ -1718,8 +1748,12 @@ it("主会话显示首条回复前的等待头像，固定页签保持伙伴身�
     pages: [{ activeWork }],
   });
   expect(screen.getByText("正在等待回复")).toBeVisible();
+  const waitRow = screen
+    .getByText("正在等待回复")
+    .closest<HTMLElement>("[data-role=assistant]");
+  if (!waitRow) throw Error("缺少等待行");
   expect(
-    await screen.findByRole("button", { name: "打开工作会话" }),
+    await within(waitRow).findByRole("button", { name: "更多操作" }),
   ).toBeVisible();
   expect(pinned).not.toHaveTextContent("伙伴一");
   expect(pinned).toHaveAccessibleDescription("主会话");
@@ -1767,9 +1801,17 @@ it("主会话显示首条回复前的等待头像，固定页签保持伙伴身�
   expect(pinned).toHaveAccessibleDescription("主会话");
 });
 
-it("伙伴的其他工作在侧栏显示，固定页签仍只显示伙伴身份", async () => {
+it("主会话工作状态在侧栏显示，固定页签仍只显示伙伴身份", async () => {
   server.executors.mockResolvedValue({
-    data: { resources: [{ executorId: "waker-1", runningChatCount: 1 }] },
+    data: {
+      resources: [
+        {
+          executorId: "waker-1",
+          runningChatCount: 1,
+          mainConversationRunning: true,
+        },
+      ],
+    },
   });
   renderPartner();
   expect(
@@ -1781,7 +1823,7 @@ it("伙伴的其他工作在侧栏显示，固定页签仍只显示伙伴身份"
   expect(screen.queryByText("正在等待回复")).toBeNull();
 });
 
-it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的工作", async () => {
+it("顶栏后退保留主会话草稿，前进返回先前通过菜单打开的工作", async () => {
   const user = userEvent.setup();
   server.source.mockResolvedValue({
     data: {
@@ -1850,9 +1892,7 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   );
   if (!viewport) throw Error("缺少主会话滚动区");
   viewport.scrollTop = 165;
-  await user.click(
-    within(publicMessage).getByRole("button", { name: "打开工作会话" }),
-  );
+  await user.click(conversationMenuItem(publicMessage));
   expect(router.state.location.search).toBe("?source=work-a&message=published");
   expect(await screen.findByText("工作 work-a")).toBeVisible();
   const firstTab = await screen.findByRole("tab", { name: "任务 work-a" });
@@ -1883,9 +1923,7 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   const tab = screen.getByRole("tab", { name: "伙伴一" });
   expect(tab).not.toHaveTextContent("伙伴一");
   expect(tab).toHaveAccessibleDescription("主会话");
-  await user.click(
-    within(waitingRow).getByRole("button", { name: "打开工作会话" }),
-  );
+  await user.click(conversationMenuItem(waitingRow));
   expect(await screen.findByText("工作 work-b")).toBeVisible();
   expect(
     await screen.findByRole("tab", { name: "任务 work-b" }),
@@ -1907,7 +1945,7 @@ it("顶栏后退保留主会话草稿，前进返回先前通过头像打开的�
   expect(await screen.findByText("工作 work-b")).toBeVisible();
 });
 
-it("跨伙伴的委派从发起方主会话打开可关闭的任务页签", async () => {
+it("跨伙伴委派头像打开收件方主会话，返回时保留发件草稿", async () => {
   const user = userEvent.setup();
   const input = {
     id: "original",
@@ -1936,19 +1974,6 @@ it("跨伙伴的委派从发起方主会话打开可关闭的任务页签", asyn
         ]
       : [],
   }));
-  server.source.mockResolvedValue({
-    data: {
-      chat: { id: workChatId, wakerId: recipient.subjectId, title },
-      resources: [
-        {
-          id: "work-input",
-          role: "user",
-          content: "受托工作原文",
-          createdSequence: 1,
-        },
-      ],
-    },
-  });
   const { router } = renderPartner(undefined, true, (client) => {
     const page = { messages: [input], activeWork: [] };
     server.main.mockResolvedValue({ data: page });
@@ -1958,27 +1983,20 @@ it("跨伙伴的委派从发起方主会话打开可关闭的任务页签", asyn
   await user.click(
     await screen.findByRole("link", { name: "打开伙伴二的会话" }),
   );
-  expect(await screen.findByText("受托工作原文")).toBeVisible();
-  expect(router.state.location.pathname).toBe("/chat/main/waker/waker-2");
-  expect(server.source).toHaveBeenCalledWith(
-    expect.objectContaining({
-      path: { ...recipient, workChatId },
-    }),
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/chat/main/waker/waker-2"),
   );
-  const tab = await screen.findByRole("tab", { name: title });
-  expect(tab).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tab", { name: "伙伴一" })).toHaveAttribute(
-    "aria-selected",
-    "false",
-  );
-  await user.click(screen.getByRole("button", { name: `关闭 ${title}` }));
-  expect(tab).not.toBeInTheDocument();
+  expect(router.state.location.search).not.toContain(workChatId);
+  expect(screen.queryByRole("tab", { name: title })).not.toBeInTheDocument();
+  await act(async () => {
+    await router.navigate(-1);
+  });
   expect(router.state.location.pathname).toBe("/chat/main/waker/waker-1");
   expect(await activeEditor()).toHaveTextContent("发起方未发送的草稿");
 });
 
 it.each([undefined, "default-chat"])(
-  "直答头像以独立页签打开默认会话（来源 %s）",
+  "直答菜单以独立页签打开默认会话（来源 %s）",
   async (workChatId) => {
     const user = userEvent.setup();
     const question = {
@@ -2039,8 +2057,7 @@ it.each([undefined, "default-chat"])(
     const viewport = reply.closest<HTMLElement>("[data-chat-scroll-viewport]");
     if (!viewport) throw Error("缺少主会话滚动区");
     viewport.scrollTop = 165;
-    const avatar = within(reply).getByRole("button", { name: "打开默认会话" });
-    await user.click(avatar);
+    await user.click(conversationMenuItem(reply));
     const url = workChatId
       ? `?source=${workChatId}&message=${answer.id}&default=1`
       : `?record=${answer.id}&default=1`;
@@ -2078,9 +2095,7 @@ it.each([undefined, "default-chat"])(
 
     await user.click(pinned);
     expect(await activeEditor()).toHaveTextContent("还没发的下一件事");
-    await user.click(
-      await screen.findByRole("button", { name: "打开默认会话" }),
-    );
+    await user.click(conversationMenuItem(reply));
     expect(router.state.location.search).toBe(url);
     expect(screen.getAllByRole("tab", { name: "默认会话" })).toHaveLength(1);
     expect(defaultTab).toHaveAttribute("aria-selected", "true");

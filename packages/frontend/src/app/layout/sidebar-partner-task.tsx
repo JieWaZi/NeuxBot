@@ -22,12 +22,11 @@ import {
 } from "@/shared/lib/main-conversation-navigation";
 import type { useChatPanelNavigation } from "./use-chat-panel-navigation";
 
-function waitingInteraction(value: unknown) {
-  if (!value || typeof value !== "object") return false;
-  return (
-    ("waitingApproval" in value && value.waitingApproval === true) ||
-    ("waitingElicitation" in value && value.waitingElicitation === true)
-  );
+function taskStatus(chat: Chat, attention?: ChatAttention) {
+  if (chat.waitingApproval || chat.waitingElicitation) return "waiting";
+  if (chat.activeExecutionId) return "running";
+  if (attention?.lastStatus === "failed") return "failed";
+  return "idle";
 }
 
 type SidebarPartnerTaskProps = {
@@ -80,13 +79,7 @@ export const SidebarPartnerTask = memo(function SidebarPartnerTask({
     : address
       ? mainConversationHref(address)
       : chatHref(chatId, ownerId, chat.teamId);
-  const status = waitingInteraction(chat)
-    ? "waiting"
-    : chat.activeExecutionId
-      ? "running"
-      : attention?.lastStatus === "failed"
-        ? "failed"
-        : "idle";
+  const status = taskStatus(chat, attention);
   const ownerName = waker?.name ?? team?.channel?.name;
   const avatar = waker ? (
     <StaticAvatar name={ownerName || ownerId} size="sm" src={waker.avatar} />

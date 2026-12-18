@@ -38,7 +38,7 @@ export function ResourcesContextSidebar({
     isCurrent(pluginBrowseHref(entry)),
   );
   return (
-    <aside className="min-h-0 min-w-0 overflow-y-auto">
+    <aside className="h-full min-h-0 min-w-0 overflow-hidden">
       <NavigationPanel
         appearance="catalog"
         title={t("title")}

@@ -1,15 +1,7 @@
 import { Filter, Plus, Search } from "lucide-react";
-import type { MouseEvent, ReactNode } from "react";
+import type { MouseEvent, ReactNode, SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/shared/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/shared/ui/dropdown-menu";
+import { CleanMenu, IconButton } from "@/shared/ui/clean-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
 import type { SidebarConversationFilter } from "./partner-navigation-preferences";
 
@@ -43,19 +35,27 @@ export function SidebarConversationAction({
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   opensDialog?: boolean;
 }) {
+  const clearRestoredFocus = (event: SyntheticEvent<HTMLButtonElement>) => {
+    delete event.currentTarget.dataset.sidebarSearchRestored;
+  };
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          aria-label={label}
+        <IconButton
+          label={label}
+          title=""
+          icon={<Icon strokeWidth={1.5} />}
           aria-haspopup={opensDialog ? "dialog" : undefined}
+          onFocus={(event) => {
+            if (
+              event.currentTarget.hasAttribute("data-sidebar-search-restored")
+            )
+              event.preventDefault();
+          }}
+          onBlur={clearRestoredFocus}
+          onKeyDown={clearRestoredFocus}
           onClick={onClick}
-        >
-          <Icon aria-hidden="true" strokeWidth={1.5} />
-        </Button>
+        />
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
@@ -73,7 +73,7 @@ export function SidebarConversationToolbar({
   filter: SidebarConversationFilter;
   onFilterChange: (filter: SidebarConversationFilter) => void;
   onManageEntities: (kind: "waker" | "team") => void;
-  onOpenSearch: (origin: HTMLElement) => void;
+  onOpenSearch: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { t, i18n } = useTranslation("common");
   const filterLabel = t("partnerNavigation.filterChats");
@@ -97,82 +97,34 @@ export function SidebarConversationToolbar({
         icon={Search}
         label={t("partnerNavigation.sidebarSearch")}
         opensDialog
-        onClick={(event) => onOpenSearch(event.currentTarget)}
+        onClick={onOpenSearch}
       />
-      <DropdownMenu>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                className={
-                  filter === "all"
-                    ? undefined
-                    : "bg-selection-surface text-content-primary"
-                }
-                aria-label={filterLabel}
-              >
-                <Filter aria-hidden="true" strokeWidth={1.5} />
-              </Button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent>{`${filterLabel} · ${labels[filter]}`}</TooltipContent>
-        </Tooltip>
-        <DropdownMenuContent align="end" aria-label={filterLabel}>
-          <DropdownMenuRadioGroup value={filter}>
-            {filters.map((value) => {
-              const count = totals[value];
-              return (
-                <DropdownMenuRadioItem
-                  key={value}
-                  value={value}
-                  onSelect={() => onFilterChange(value)}
-                >
-                  <span className="flex-1 truncate">{labels[value]}</span>
-                  {count !== undefined && (
-                    <span className="text-content-muted tabular-nums">
-                      {count.toLocaleString(i18n.language)}
-                    </span>
-                  )}
-                  {value !== filter && (
-                    <span
-                      aria-hidden="true"
-                      className="size-icon-sm shrink-0"
-                    />
-                  )}
-                </DropdownMenuRadioItem>
-              );
-            })}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <DropdownMenu>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label={createLabel}
-              >
-                <Plus aria-hidden="true" strokeWidth={1.5} />
-              </Button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent>{createLabel}</TooltipContent>
-        </Tooltip>
-        <DropdownMenuContent align="end" aria-label={createLabel}>
-          <DropdownMenuItem onSelect={() => onManageEntities("waker")}>
-            {t("partnerNavigation.createWaker")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => onManageEntities("team")}>
-            {t("partnerNavigation.createTeam")}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <CleanMenu
+        icon={<Filter strokeWidth={1.5} />}
+        label={filterLabel}
+        pressed={filter !== "all"}
+        tooltip={`${filterLabel} · ${labels[filter]}`}
+        items={filters.map((value) => ({
+          label: labels[value],
+          checked: filter === value,
+          count: totals[value]?.toLocaleString(i18n.language),
+          onSelect: () => onFilterChange(value),
+        }))}
+      />
+      <CleanMenu
+        icon={<Plus strokeWidth={1.5} />}
+        label={createLabel}
+        items={[
+          {
+            label: t("partnerNavigation.createWaker"),
+            onSelect: () => onManageEntities("waker"),
+          },
+          {
+            label: t("partnerNavigation.createTeam"),
+            onSelect: () => onManageEntities("team"),
+          },
+        ]}
+      />
     </SidebarConversationHeader>
   );
 }

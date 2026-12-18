@@ -2,6 +2,7 @@ import { CircleDashed, Folder, FolderOpen } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { ChatGroupHeader } from "@/modules/chat";
 import type { Project } from "@/modules/project";
+import { Collapsible, CollapsibleContent } from "@/shared/ui/collapsible";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { fileName } from "@/shared/workspace/file-reference";
 
@@ -150,7 +151,8 @@ export function SidebarTaskGroup<T extends SidebarTask>({
 }) {
   const childrenId = useId();
   return (
-    <div
+    <Collapsible
+      open={flat || !collapsed}
       className="mb-0.5"
       data-sidebar-task-group={flat ? undefined : group.key}
     >
@@ -176,14 +178,14 @@ export function SidebarTaskGroup<T extends SidebarTask>({
           {action}
         </div>
       )}
-      <ul id={childrenId} hidden={!flat && collapsed} className="space-y-0.5">
-        {group.tasks.length === 0 && emptyLabel && (
-          <li className="type-caption text-content-secondary py-1 pl-6">
-            {emptyLabel}
-          </li>
-        )}
-        {(flat || !collapsed) &&
-          group.tasks.map((task) => (
+      <CollapsibleContent id={childrenId} asChild>
+        <ul className="space-y-0.5">
+          {group.tasks.length === 0 && emptyLabel && (
+            <li className="type-caption text-content-secondary py-1 pl-6">
+              {emptyLabel}
+            </li>
+          )}
+          {group.tasks.map((task) => (
             <li
               key={task.rowKey ?? task.id}
               className={flat ? undefined : "pl-3"}
@@ -191,7 +193,8 @@ export function SidebarTaskGroup<T extends SidebarTask>({
               {renderTask(task)}
             </li>
           ))}
-      </ul>
-    </div>
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

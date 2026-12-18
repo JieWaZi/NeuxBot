@@ -55,7 +55,7 @@ export function AppModuleRail({
   // pin 会移动 More；浮层保持打开位置，使指针和键盘仍指向原来的行。
   useLayoutEffect(() => {
     if (moreOpen && menuRef.current && moreRef.current)
-      menuRef.current.style.translate = `0 ${menuAnchorTop.current - moreRef.current.getBoundingClientRect().top}px`;
+      menuRef.current.style.translate = `0 ${(menuAnchorTop.current - moreRef.current.getBoundingClientRect().top) / (menuRef.current.currentCSSZoom || 1)}px`;
   }, [moreOpen, pinnedModules]);
   const pages = [
     { id: "usage", label: t("usage:title"), icon: ChartNoAxesCombined },
@@ -83,7 +83,7 @@ export function AppModuleRail({
           aria-label={label}
           aria-current={activeModule === id ? "page" : undefined}
           className={cn(
-            "hover:bg-shell-control-hover shrink-0",
+            "text-content-secondary hover:bg-shell-control-hover hover:text-content-primary shrink-0",
             activeModule === id &&
               "bg-shell-control-active text-content-primary hover:bg-shell-control-active",
           )}
@@ -104,7 +104,7 @@ export function AppModuleRail({
         data-desktop-drag-region
       >
         <div
-          className="flex shrink-0 flex-col items-center gap-1.5"
+          className="flex shrink-0 flex-col items-center gap-0.5"
           data-desktop-no-drag-region
         >
           {moduleButton({
@@ -134,7 +134,7 @@ export function AppModuleRail({
                     aria-label={t("appNavigation.more")}
                     aria-current={moreActive ? "page" : undefined}
                     className={cn(
-                      "hover:bg-shell-control-hover shrink-0",
+                      "text-content-secondary hover:bg-shell-control-hover hover:text-content-primary shrink-0",
                       moreActive &&
                         "bg-shell-control-active text-content-primary hover:bg-shell-control-active",
                     )}
@@ -175,7 +175,7 @@ export function AppModuleRail({
           </DropdownMenu>
         </div>
         <div
-          className="mt-auto flex shrink-0 flex-col items-center gap-1.5 pt-4"
+          className="mt-auto flex shrink-0 flex-col items-center gap-0.5 pt-4"
           data-desktop-no-drag-region
         >
           {moduleButton({

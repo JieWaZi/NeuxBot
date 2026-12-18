@@ -5,9 +5,6 @@ import {
 } from "@/shared/hooks/use-reduced-motion-preference";
 import { readLayoutMotionTokens } from "@/shared/lib/ui-motion-tokens";
 
-const openWorkbench =
-  "[data-chat-right-panel-host]:not([inert], [inert] *, [hidden] *)";
-
 function frameParts(frame: HTMLDivElement) {
   const sidebar = frame.querySelector<HTMLElement>(
     ":scope > .app-context-sidebar > .app-sidebar-body",
@@ -54,11 +51,10 @@ type Motion = {
   seam: number;
   toolbarWidth: number;
   headerLeft: number;
-  anchored: boolean;
   timing: KeyframeAnimationOptions;
 };
 
-/** 开合期间保持正文的宽布局，动效结束只提交一次最终列宽。 */
+/** 开合时以同一条边界控制正文和左栏，保持居中列和右侧工作台连续。 */
 export function useSidebarWidthMotion({
   expanded,
   canAnimate,
@@ -95,7 +91,8 @@ export function useSidebarWidthMotion({
       setMotion(null);
       return;
     }
-    const { duration, ease } = readLayoutMotionTokens();
+    const slow = readLayoutMotionTokens("--duration-slow");
+    const { duration, ease } = slow.duration ? slow : readLayoutMotionTokens();
     if (!duration) return;
     const zoom = layoutZoom(element);
     const frameLeft = element.getBoundingClientRect().left;
@@ -118,8 +115,6 @@ export function useSidebarWidthMotion({
       toolbarWidth: parts.toolbar.getBoundingClientRect().width / zoom,
       headerLeft:
         (parts.header.getBoundingClientRect().left - frameLeft) / zoom,
-      anchored:
-        active?.anchored ?? Boolean(parts.body.querySelector(openWorkbench)),
       timing: {
         duration: duration * 1000,
         easing: ease ? `cubic-bezier(${ease.join(",")})` : undefined,
@@ -144,9 +139,9 @@ export function useSidebarWidthMotion({
     const timing: KeyframeAnimationOptions = { ...active.timing, fill: "both" };
     const animations = [
       body.animate(
-        active.anchored
-          ? clip(active.seam, target)
-          : slide(active.seam, target),
+        [active.seam, target].map((width) => ({
+          marginInlineStart: `${width}px`,
+        })),
         timing,
       ),
       sidebar.animate(
@@ -178,11 +173,14 @@ export function useSidebarWidthMotion({
     };
     const unsubscribe = subscribeReducedMotion(watchVisibility);
     document.addEventListener("visibilitychange", watchVisibility);
-    window.addEventListener("resize", finish);
+    const onResize = (event: Event) => {
+      if (event.isTrusted) finish();
+    };
+    window.addEventListener("resize", onResize);
     return () => {
       unsubscribe();
       document.removeEventListener("visibilitychange", watchVisibility);
-      window.removeEventListener("resize", finish);
+      window.removeEventListener("resize", onResize);
       for (const animation of animations) {
         animation.onfinish = null;
         animation.cancel();

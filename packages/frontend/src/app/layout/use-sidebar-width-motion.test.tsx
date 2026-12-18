@@ -102,7 +102,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("展开期间保持正文宽布局，位移完成后一次提交原侧栏宽度", () => {
+it("展开期间正文左边界连续移动，完成后将列宽交还网格", () => {
   render(<Sidebar />);
   const frame = screen.getByTestId("frame");
   const body = screen.getByRole("main");
@@ -112,7 +112,10 @@ it("展开期间保持正文宽布局，位移完成后一次提交原侧栏宽�
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(frame.style.gridTemplateColumns).toBe("0px 1fr");
   const scene = animations.find(({ element }) => element === body);
-  expect(scene?.frames).toEqual([{ translate: "0px" }, { translate: "301px" }]);
+  expect(scene?.frames).toEqual([
+    { marginInlineStart: "0px" },
+    { marginInlineStart: "301px" },
+  ]);
   act(() => scene?.onfinish?.());
   expect(frame.style.gridTemplateColumns).toBe("301px 1fr");
   expect(screen.getByRole("main")).toBe(body);
@@ -127,8 +130,8 @@ it("收起立即使用宽布局，反向展开从正在显示的侧栏边界接�
   expect(frame.style.gridTemplateColumns).toBe("0px 1fr");
   const previous = animations[0];
   expect(previous?.frames).toEqual([
-    { translate: "301px" },
-    { translate: "0px" },
+    { marginInlineStart: "301px" },
+    { marginInlineStart: "0px" },
   ]);
   const lateFinish = previous?.onfinish;
   seam = 112;
@@ -138,8 +141,8 @@ it("收起立即使用宽布局，反向展开从正在显示的侧栏边界接�
     .filter(({ element }) => element.matches("[data-app-scene-body]"))
     .at(-1);
   expect(current?.frames).toEqual([
-    { translate: "112px" },
-    { translate: "301px" },
+    { marginInlineStart: "112px" },
+    { marginInlineStart: "301px" },
   ]);
   act(() => lateFinish?.());
   expect(frame.style.gridTemplateColumns).toBe("0px 1fr");
@@ -154,8 +157,8 @@ it("工作台开启时右边缘保持原位，切到减少动态立即完成布�
     element.matches("[data-app-scene-body]"),
   );
   expect(motion?.frames).toEqual([
-    { clipPath: "inset(0px 0px 0px 0px)" },
-    { clipPath: "inset(0px 0px 0px 301px)" },
+    { marginInlineStart: "0px" },
+    { marginInlineStart: "301px" },
   ]);
   act(() => {
     reduced.matches = true;

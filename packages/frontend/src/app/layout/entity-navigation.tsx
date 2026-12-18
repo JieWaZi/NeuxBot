@@ -71,6 +71,11 @@ import type {
   NavigationDropPlacement,
   WakerNavigationGroup,
 } from "./partner-navigation-preferences";
+import type { SidebarWorkDisclosure } from "./sidebar-work-tree";
+
+export type RenderEntityRow = (
+  disclosure?: SidebarWorkDisclosure,
+) => ReactElement;
 
 export type NavigationEntity =
   | {
@@ -117,16 +122,17 @@ type EntityNavigationProps = {
   onSelectPartner: (partnerId: string) => void;
   onSelectTeam: (channelId: string) => void;
   onShowcaseWaker?: (waker: Waker, origin: HTMLElement) => void;
+  mainConversationActive?: boolean;
   selectedKey: string;
   history?: ReactNode;
   wakerGroups?: readonly WakerNavigationGroup[];
   renderWakerRow?: (
     item: NavigationWaker,
-    row: (trailing?: ReactNode) => ReactElement,
+    row: RenderEntityRow,
   ) => ReactElement;
   renderTeamRow?: (
     item: Extract<NavigationEntity, { kind: "team" }>,
-    row: (trailing?: ReactNode) => ReactElement,
+    row: RenderEntityRow,
   ) => ReactElement;
 };
 
@@ -252,19 +258,20 @@ const avatarAttentionPosition =
 
 function EntityAvatar({
   item,
+  mark,
   interactive = false,
   size = "md",
   onDoubleInteract,
   onOpenAction,
 }: {
   item: NavigationEntity;
+  mark: ReturnType<typeof entityMark>;
   interactive?: boolean;
   size?: "md" | "navigation";
   onDoubleInteract?: (trigger: HTMLElement) => void;
   onOpenAction?: () => void;
 }) {
   const { t } = useTranslation("common");
-  const mark = entityMark(item);
   const attention =
     item.kind === "waker" ? companionAttention(mark) : undefined;
   const actionLabel =
@@ -352,39 +359,53 @@ function entityLabel(item: NavigationEntity, fallback: string) {
     : item.team.channel?.name || fallback;
 }
 
-function entityRequestKinds({ attention }: NavigationEntity) {
+// 伙伴头像、分组和点击目标共用固定主会话的请求范围，独立会话由子节点展示。
+function entityRequests(item: NavigationEntity) {
+  const requests = item.attention?.requests;
+  return item.kind === "waker"
+    ? requests?.filter((request) => request.ownerKind === "main_conversation")
+    : requests;
+}
+
+function entityRequestKinds(item: NavigationEntity) {
+  if (item.kind === "waker") {
+    return entityRequests(item)?.flatMap(({ kind }) => (kind ? [kind] : []));
+  }
   return (
-    attention?.requestKinds ??
-    attention?.chats?.flatMap((chat) => chat.requestKinds ?? [])
+    item.attention?.requestKinds ??
+    item.attention?.chats?.flatMap((chat) => chat.requestKinds ?? [])
   );
 }
 
 function entityMark(item: NavigationEntity) {
-  const state = entityActivityState(item);
   const attention = item.attention;
-  // 摘要为每个计入总数的独立会话提供明细，主会话入口只显示自己的未读。
   const chatUnread =
     attention?.chats?.reduce(
       (total, chat) => total + (chat.unreadMessageCount ?? 0),
       0,
     ) ?? 0;
+  const unread = (attention?.unreadMessageCount ?? 0) - chatUnread;
+  const requestKinds = entityRequestKinds(item);
+  if (item.kind === "waker") {
+    return conversationAttentionMark({
+      requestKinds,
+      running:
+        attention?.mainConversationRunning ||
+        attention?.mainConversationPending,
+      unread,
+    });
+  }
   return conversationAttentionMark({
-    requestKinds: entityRequestKinds(item),
+    requestKinds,
     waiting: attention
       ? Boolean(attention.waitingWorkCount)
-      : state === "waiting",
+      : item.team.activityState === "waiting",
     running: attention
       ? Boolean(attention.runningChatCount || attention.mainConversationPending)
-      : state === "running",
+      : item.team.activityState === "running",
     failed: attention?.lastStatus === "failed",
-    unread: (attention?.unreadMessageCount ?? 0) - chatUnread,
+    unread,
   });
-}
-
-function entityActivityState(item: NavigationEntity) {
-  return item.kind === "waker"
-    ? (item.waker.activityState ?? "idle")
-    : (item.team.activityState ?? "idle");
 }
 
 function EntityRow({
@@ -401,7 +422,7 @@ function EntityRow({
   onShowcaseWaker,
   registerItemRef,
   selected,
-  trailing,
+  disclosure,
 }: {
   canReorder: boolean;
   collapsed: boolean;
@@ -416,7 +437,7 @@ function EntityRow({
   onShowcaseWaker?: (waker: Waker, origin: HTMLElement) => void;
   registerItemRef?: (key: string, node: HTMLButtonElement | null) => void;
   selected: boolean;
-  trailing?: ReactNode;
+  disclosure?: SidebarWorkDisclosure;
 }) {
   const { t } = useTranslation("common");
   const previewId = useId();
@@ -459,7 +480,7 @@ function EntityRow({
   const previewText = preview?.text;
   const request =
     onOpenRequest && mark?.kind === "action"
-      ? item.attention?.requests?.find(({ kind }) => kind === mark.request)
+      ? entityRequests(item)?.find(({ kind }) => kind === mark.request)
       : undefined;
 
   const handleRowClick = () => {
@@ -472,6 +493,7 @@ function EntityRow({
       <div
         ref={setNodeRef}
         data-avatar-hover-scope=""
+        data-hover-row={isDragging || selected ? undefined : ""}
         data-drop-group={dropGroupEdge}
         data-drop-placement={dropPlacement}
         style={{
@@ -480,10 +502,9 @@ function EntityRow({
         }}
         className={cn(
           "min-h-row-entity relative grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center rounded-md",
-          trailing && "grid-cols-[auto_minmax(0,1fr)_auto] pr-1",
           selected
-            ? "bg-surface-panel text-content-primary [--team-avatar-outline:var(--surface-panel)]"
-            : "hover:bg-surface-subtle [--team-avatar-outline:var(--canvas)] hover:[--team-avatar-outline:color(from_color-mix(in_srgb,var(--canvas),var(--surface-subtle))_srgb_r_g_b_/_1)]",
+            ? "bg-selection-surface text-content-primary [--team-avatar-outline:var(--shell-surface-frame)]"
+            : "hover:bg-surface-subtle [--team-avatar-outline:var(--shell-surface-frame)]",
           isDragging && "z-10 opacity-35",
           dropGroupEdge && dropGroupHighlight,
           dropGroupEdge === "middle" && "before:-bottom-0.5",
@@ -498,6 +519,7 @@ function EntityRow({
         <span className="flex shrink-0 items-center pl-2">
           <EntityAvatar
             item={item}
+            mark={mark}
             size="navigation"
             interactive={item.kind === "waker"}
             onOpenAction={
@@ -529,7 +551,7 @@ function EntityRow({
               .filter(Boolean)
               .join(" ") || undefined
           }
-          onClick={handleRowClick}
+          {...(disclosure ?? { onClick: handleRowClick })}
           className="focus-visible:ring-ring min-h-row-entity relative grid min-w-0 items-center rounded-md px-2 py-1 text-left outline-none focus-visible:ring-2"
           {...(canReorder ? listeners : undefined)}
         >
@@ -550,7 +572,6 @@ function EntityRow({
             ) : null}
           </span>
         </button>
-        {trailing}
       </div>
     );
   }
@@ -587,7 +608,7 @@ function EntityRow({
       {...(canReorder ? attributes : undefined)}
       {...(canReorder ? listeners : undefined)}
     >
-      <EntityAvatar item={item} />
+      <EntityAvatar item={item} mark={mark} />
     </button>
   );
 
@@ -600,14 +621,22 @@ function EntityRow({
 }
 
 const ExpandedEntityRow = memo(function ExpandedEntityRow({
+  mainConversationActive,
   renderWakerRow,
   renderTeamRow,
   ...props
-}: Omit<ComponentProps<typeof EntityRow>, "collapsed" | "trailing"> &
-  Pick<EntityNavigationProps, "renderWakerRow" | "renderTeamRow">) {
+}: Omit<ComponentProps<typeof EntityRow>, "collapsed" | "disclosure"> &
+  Pick<
+    EntityNavigationProps,
+    "mainConversationActive" | "renderWakerRow" | "renderTeamRow"
+  >) {
   const { item } = props;
-  const row = (trailing?: ReactNode) => (
-    <EntityRow {...props} collapsed={false} trailing={trailing} />
+  const row: RenderEntityRow = (disclosure) => (
+    <EntityRow
+      {...props}
+      collapsed={false}
+      disclosure={mainConversationActive ? disclosure : undefined}
+    />
   );
   if (item.kind === "waker" && renderWakerRow) return renderWakerRow(item, row);
   if (item.kind === "team" && renderTeamRow) return renderTeamRow(item, row);
@@ -633,6 +662,7 @@ export const EntityNavigation = memo(function EntityNavigation({
   onSelectPartner,
   onSelectTeam,
   onShowcaseWaker,
+  mainConversationActive,
   selectedKey,
   showModeSwitcher = true,
   history,
@@ -734,6 +764,14 @@ export const EntityNavigation = memo(function EntityNavigation({
   // 保持 DndContext 的输入处理稳定，地址选中变化时不唤醒无关行。
   const keyboardSensorOptions = useMemo<KeyboardSensorOptions>(
     () => ({
+      // 回车激活身份行，空格启动键盘排序。
+      keyboardCodes: embedded
+        ? {
+            start: ["Space"],
+            cancel: ["Escape"],
+            end: ["Space", "Enter", "Tab"],
+          }
+        : undefined,
       coordinateGetter(event, args) {
         const side = event.code;
         const over = args.context.over;
@@ -757,7 +795,7 @@ export const EntityNavigation = memo(function EntityNavigation({
         return sortableKeyboardCoordinates(event, args);
       },
     }),
-    [groupAt, groupedNavigation, itemKeys],
+    [embedded, groupAt, groupedNavigation, itemKeys],
   );
   const sensors = useSensors(
     useSensor(PointerSensor, pointerSensorOptions),
@@ -1191,7 +1229,10 @@ export const EntityNavigation = memo(function EntityNavigation({
               <DragOverlay>
                 {activeItem ? (
                   <div className="bg-surface size-row-navigation grid place-items-center rounded-sm shadow-sm">
-                    <EntityAvatar item={activeItem} />
+                    <EntityAvatar
+                      mark={entityMark(activeItem)}
+                      item={activeItem}
+                    />
                   </div>
                 ) : null}
               </DragOverlay>
@@ -1322,6 +1363,9 @@ export const EntityNavigation = memo(function EntityNavigation({
                         onSelectPartner={onSelectPartner}
                         onSelectTeam={onSelectTeam}
                         onShowcaseWaker={onShowcaseWaker}
+                        mainConversationActive={
+                          mainConversationActive && item.key === selectedKey
+                        }
                         renderWakerRow={renderWakerRow}
                         renderTeamRow={renderTeamRow}
                         selected={item.key === selectedKey}
@@ -1380,7 +1424,11 @@ export const EntityNavigation = memo(function EntityNavigation({
               <DragOverlay dropAnimation={groupedNavigation ? null : undefined}>
                 {activeItem ? (
                   <div className="bg-surface flex min-w-40 items-center gap-2 rounded-md p-2 shadow-sm">
-                    <EntityAvatar item={activeItem} size="navigation" />
+                    <EntityAvatar
+                      mark={entityMark(activeItem)}
+                      item={activeItem}
+                      size="navigation"
+                    />
                     <span className="type-body truncate">
                       {entityLabel(activeItem, t("partnerNavigation.partner"))}
                     </span>
@@ -1467,9 +1515,13 @@ export function FloatingEntityNavigation({
     mode === "waker"
       ? t("partnerNavigation.selectWaker")
       : t("partnerNavigation.selectTeam");
-  const selectedStatus = selectedItem
-    ? entityActivityState(selectedItem)
-    : "idle";
+  const selectedMark = selectedItem && entityMark(selectedItem);
+  const selectedStatus =
+    selectedMark?.kind === "action"
+      ? "waiting"
+      : selectedMark?.kind === "working"
+        ? "running"
+        : "idle";
   const closePopover = () => {
     setChatEntityKey("");
     setOpen(false);
@@ -1497,7 +1549,7 @@ export function FloatingEntityNavigation({
             <UsersRound className="size-icon-lg" strokeWidth={1.5} />
             {selectedItem ? (
               <ConversationAttentionMark
-                mark={entityMark(selectedItem)}
+                mark={selectedMark}
                 className="pointer-events-none absolute top-3 right-3 translate-x-1/2 -translate-y-1/2"
                 variant="avatar"
               />

@@ -78,7 +78,15 @@ const workList = (
             ? "原始团队"
             : undefined
       }
-      renderOwner={search ? undefined : (disclosure) => <div>{disclosure}</div>}
+      renderOwner={
+        search
+          ? undefined
+          : (disclosure) => (
+              <button type="button" {...disclosure}>
+                {id}
+              </button>
+            )
+      }
     />
   </section>
 );
@@ -201,10 +209,7 @@ describe("sidebar delegated work", () => {
     const sender = within(screen.getByRole("region", { name: "team" }));
     const receiver = within(screen.getByRole("region", { name: "recipient" }));
     for (const scope of [sender, receiver]) {
-      const disclosure = scope.getByRole("button", {
-        name: /收起工作记录|Collapse work records/,
-      });
-      expect(disclosure).toHaveTextContent("");
+      const disclosure = scope.getByRole("button");
       const panel = document.getElementById(
         disclosure.getAttribute("aria-controls") ?? "",
       );
@@ -237,9 +242,7 @@ describe("sidebar delegated work", () => {
     expect(
       receiver.getByRole("img", { name: /待回答|Needs reply/ }),
     ).toBeVisible();
-    const fold = receiver.getByRole("button", {
-      name: /收起工作记录|Collapse work records/,
-    });
+    const fold = receiver.getByRole("button", { name: "recipient" });
     const panel = document.getElementById(
       fold.getAttribute("aria-controls") ?? "",
     );
@@ -247,13 +250,13 @@ describe("sidebar delegated work", () => {
     expect(receiver.queryByRole("link")).toBeNull();
     expect(panel).toHaveAttribute("inert");
     expect(assigned).toBeInTheDocument();
-    const expand = receiver.getByRole("button", {
-      name: /展开工作记录|Expand work records/,
-    });
-    fireEvent.click(expand);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(fold);
+    expect(receiver.getByRole("link")).toBe(assigned);
     child.state = "completed";
     rerender(tree());
-    expect(receiver.queryByRole("button")).toBeNull();
+    expect(fold).not.toHaveAttribute("aria-expanded");
+    expect(fold).not.toHaveAttribute("aria-controls");
     expect(receiver.queryByRole("link")).toBeNull();
     child.state = "running";
   });
@@ -495,7 +498,31 @@ describe("sidebar delegated work", () => {
     },
   );
 
-  it.each(["active", "pending", "queued", "waiting", "waiting_delegation"])(
+  it.each(["pending", "queued", "waiting_delegation"])(
+    "keeps the original source accessible while %s",
+    (state) => {
+      const { rerender } = render(tree());
+      const sender = within(screen.getByRole("region", { name: "team" }));
+      const link = sender.getByRole("link", { name: /Release/ });
+      parent.state = state;
+      try {
+        rerender(tree());
+        expect(sender.getByRole("link", { name: /Release/ })).toBe(link);
+        expect(link.querySelector("[data-history-status]")).toHaveAttribute(
+          "data-history-status",
+          state,
+        );
+        expect(sender.getByRole("button")).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
+      } finally {
+        parent.state = "running";
+      }
+    },
+  );
+
+  it.each(["active", "waiting"])(
     "hides %s work and its disclosure when no visible work remains",
     (state) => {
       const { rerender } = render(tree());
@@ -506,7 +533,7 @@ describe("sidebar delegated work", () => {
       try {
         rerender(tree());
         expect(sender.queryByText("Release")).toBeNull();
-        expect(sender.queryByRole("button")).toBeNull();
+        expect(sender.getByRole("button")).not.toHaveAttribute("aria-expanded");
       } finally {
         parent.state = "running";
       }

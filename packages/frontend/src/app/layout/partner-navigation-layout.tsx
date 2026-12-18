@@ -24,7 +24,6 @@ import {
   type CSSProperties,
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
-  type ReactElement,
   type ReactNode,
   type SetStateAction,
 } from "react";
@@ -44,6 +43,7 @@ import {
   type WorkAttentionTarget,
 } from "@/modules/work-board";
 import { prepareShowcaseTextures } from "@/shared/companion/prepared-appearance";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import { trackHorizontalDrag } from "@/shared/lib/horizontal-drag";
 import type { GithubComJieWaZiNeuxBotServerApisChannelsChannelDetail as ChannelDetail } from "@/shared/api/generated/types.gen";
 import { cn } from "@/shared/lib/cn";
@@ -60,6 +60,7 @@ import {
   EntityNavigation,
   EntityRowSkeleton,
   type NavigationEntity,
+  type RenderEntityRow,
 } from "./entity-navigation";
 import { SidebarConversationSearch } from "./sidebar-conversation-search";
 import {
@@ -135,6 +136,7 @@ type PartnerNavigationLayoutProps = {
   preferences: PartnerNavigationPreferences;
   sceneContentFlush?: boolean;
   selectedPartnerId?: string;
+  mainConversationActive?: boolean;
   selectedRailKey: string;
   settingsSidebar?: ReactNode;
   settingsOpen: boolean;
@@ -209,6 +211,7 @@ function PartnerNavigationLayoutContent({
   preferences,
   sceneContentFlush = false,
   selectedPartnerId,
+  mainConversationActive,
   selectedRailKey,
   settingsSidebar,
   settingsOpen,
@@ -471,10 +474,12 @@ function PartnerNavigationLayoutContent({
     setSidebarResizing(true);
     const startX = event.clientX;
     const startWidth = contextSidebarWidth;
+    const zoom = event.currentTarget.currentCSSZoom || 1;
     resizeCleanup.current = trackHorizontalDrag({
       initialX: startX,
       initialValue: startWidth,
-      valueAt: (x) => clampContextSidebarWidth(startWidth + x - startX),
+      valueAt: (x) =>
+        clampContextSidebarWidth(startWidth + (x - startX) / zoom),
       onChange: setContextSidebarWidth,
       onCommit: (width) => resizeSidebar(width, true),
       onFinish: () => {
@@ -492,7 +497,10 @@ function PartnerNavigationLayoutContent({
     Boolean(selectedPartnerId) &&
     /^\/wakers\/[^/]+(?:\/|$)/.test(location.pathname);
   const [sidebarSearchOpen, setSidebarSearchOpen] = useState(false);
-  const sidebarSearchOrigin = useRef<HTMLElement | null>(null);
+  const sidebarSearchOrigin = useRef<{
+    element: HTMLElement;
+    fromPointer: boolean;
+  } | null>(null);
   const sidebarView = preferences.conversationSidebarView ?? "partners";
   const conversationFilter = preferences.conversationFilter ?? "all";
   const allConversationItems = useMemo(
@@ -526,12 +534,12 @@ function PartnerNavigationLayoutContent({
     [navigationEntityByKey],
   );
   const openSidebarSearch = useCallback(
-    (origin?: HTMLElement) => {
+    (event?: ReactMouseEvent<HTMLButtonElement>) => {
+      const element = event?.currentTarget ?? document.activeElement;
       sidebarSearchOrigin.current =
-        origin ??
-        (document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null);
+        element instanceof HTMLElement
+          ? { element, fromPointer: Boolean(event?.detail) }
+          : null;
       setSidebarSearchOpen(true);
     },
     [setSidebarSearchOpen],
@@ -632,11 +640,12 @@ function PartnerNavigationLayoutContent({
   );
   const { canMove, groups, migrationResolved } = navigationGroups;
   const renderSidebarRow = useCallback(
-    (item: NavigationEntity, row: (trailing?: ReactNode) => ReactElement) => (
+    (item: NavigationEntity, row: RenderEntityRow) => (
       <SidebarWorkTree
         key={item.key}
         kind={item.kind}
         id={item.id}
+        chats={item.kind === "waker" ? item.attention?.chats : undefined}
         sourceName={sidebarEntityName}
         active={
           conversationFilter === "all" || conversationFilter === item.kind
@@ -689,7 +698,10 @@ function PartnerNavigationLayoutContent({
   const restoreSearchFocus = (restore: boolean) => {
     const origin = sidebarSearchOrigin.current;
     sidebarSearchOrigin.current = null;
-    if (restore && origin?.isConnected) origin.focus();
+    if (!restore || !origin?.element.isConnected) return;
+    // Esc 会让浏览器切到键盘模式，回焦时沿用搜索入口的打开方式。
+    if (origin.fromPointer) origin.element.dataset.sidebarSearchRestored = "";
+    origin.element.focus({ preventScroll: true });
   };
   useEffect(() => {
     if (!searchAvailable) return;
@@ -853,8 +865,9 @@ function PartnerNavigationLayoutContent({
                       <SidebarWorkScope value={workScope}>
                         <div
                           ref={workViewport}
-                          className="scrollbar-hidden min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pb-2"
+                          className="hover-list scrollbar-hidden min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pb-2"
                         >
+                          <HoverListFill />
                           {conversationFilter === "all" &&
                             !allConversationItems.length &&
                             (entityStatus?.waker ?? "ready") === "ready" &&
@@ -891,6 +904,9 @@ function PartnerNavigationLayoutContent({
                                   onSelectPartner={selectPartner}
                                   onSelectTeam={selectTeam}
                                   onShowcaseWaker={showcaseWaker}
+                                  mainConversationActive={
+                                    mainConversationActive
+                                  }
                                   selectedKey={selectedRailKey}
                                   items={orderedItems[mode]}
                                   wakerGroups={navigationGroups.groups}
@@ -1127,7 +1143,7 @@ function ChatHistoryPanel({
   onPreferencesChange: Dispatch<SetStateAction<PartnerNavigationPreferences>>;
   preferences: PartnerNavigationPreferences;
   teamContext?: { channelId: string; threadId?: string };
-  onOpenSearch: (origin: HTMLElement) => void;
+  onOpenSearch: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onOpenProjects: (origin: HTMLElement) => void;
   onNewTask: (wakerId: string) => void;
   projectFocus?: { key: string };
@@ -1141,7 +1157,7 @@ function ChatHistoryPanel({
           icon={Search}
           label={t("partnerNavigation.sidebarSearch")}
           opensDialog
-          onClick={(event) => onOpenSearch(event.currentTarget)}
+          onClick={onOpenSearch}
         />
         <SidebarConversationAction
           icon={FolderPlus}
@@ -1173,9 +1189,10 @@ function ChatHistoryPanel({
         </Tooltip>
       </SidebarConversationHeader>
       <div
-        className="scrollbar-hidden min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-2"
+        className="hover-list scrollbar-hidden min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-2"
         data-chat-history-list
       >
+        <HoverListFill />
         <SidebarTaskList
           activeChatId={activeChatId}
           owners={owners}

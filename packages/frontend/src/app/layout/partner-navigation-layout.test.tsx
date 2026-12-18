@@ -608,6 +608,7 @@ function TestLayout({
     });
   return (
     <PartnerNavigationLayout
+      mainConversationActive={location.pathname.startsWith("/chat/main/")}
       renderTitlebar={renderTitlebar}
       sidebarToolbar={sidebarToolbar}
       notificationBell={notificationBell}
@@ -1362,14 +1363,27 @@ describe("PartnerNavigationLayout", () => {
       await within(dialog).findByRole("button", { name: "加载更多" }),
     );
     expect(
-      await within(dialog).findByText("服务端深处的会话（更早）"),
+      await within(dialog).findByRole("link", {
+        name: "服务端深处的会话（更早）",
+      }),
     ).toBeVisible();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(trigger).toHaveFocus());
+    expect(trigger).toHaveAttribute("data-sidebar-search-restored");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.tab();
+    expect(trigger).not.toHaveAttribute("data-sidebar-search-restored");
+    await user.tab({ shift: true });
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("searchbox")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(trigger).not.toHaveAttribute("data-sidebar-search-restored");
     expect(dialog).not.toBeInTheDocument();
   });
 
-  it("搜索打开时显示任务列表中各主体已加载的会话，包括较早页", async () => {
+  it("搜索按时间展示最近五条任务会话，分组和数字快捷键可导航", async () => {
     history.extraPartnerChat = true;
     history.nextPage = true;
     const user = userEvent.setup();
@@ -1381,21 +1395,35 @@ describe("PartnerNavigationLayout", () => {
     await user.click(
       await within(sidebar).findByRole("button", { name: "加载更多" }),
     );
-    const olderChat = await within(sidebar).findByRole("link", {
+    await within(sidebar).findByRole("link", {
       name: "其他伙伴更早的会话",
     });
     await user.click(within(sidebar).getByRole("button", { name: "搜索会话" }));
     const results = within(
       screen.getByRole("region", { name: "会话搜索结果" }),
     );
-    expect(results.getByRole("link", { name: "项目会话" })).toBeVisible();
+    const tasks = within(results.getByRole("group", { name: "任务会话" }));
+    const rows = tasks.getAllByRole("link");
+    expect(rows).toHaveLength(5);
+    expect(rows[0]).toHaveAccessibleName("项目会话");
+    expect(tasks.getByRole("link", { name: "团队项目会话" })).toBeVisible();
     expect(
-      results.getByRole("link", { name: "另一个伙伴的会话" }),
-    ).toBeVisible();
-    expect(results.getByRole("link", { name: "团队项目会话" })).toBeVisible();
-    expect(
-      results.getByRole("link", { name: "其他伙伴更早的会话" }),
-    ).toHaveAttribute("href", olderChat.getAttribute("href"));
+      tasks.queryByRole("link", { name: "其他伙伴更早的会话" }),
+    ).toBeNull();
+    const input = screen.getByRole("searchbox");
+    await user.keyboard("{Tab}");
+    expect(input).toHaveAttribute(
+      "aria-activedescendant",
+      results.getByRole("link", { name: "伙伴 1" }).id,
+    );
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(input).toHaveAttribute("aria-activedescendant", rows[0]?.id);
+    const href = rows[4]?.getAttribute("href");
+    await user.keyboard("{Control>}5{/Control}");
+    expect(screen.queryByRole("dialog", { name: "搜索会话" })).toBeNull();
+    expect(screen.getByTestId("current-route")).toHaveTextContent(
+      href ?? "missing",
+    );
   });
 
   it("左侧用两个图标切换列表，关闭搜索后返回当前列表", async () => {
@@ -1422,6 +1450,11 @@ describe("PartnerNavigationLayout", () => {
     expect(screen.getByText("主内容")).toBe(main);
     expect(screen.getByTestId("current-route")).toHaveTextContent(route ?? "");
     expect(screen.queryByRole("button", { name: "查看历史会话" })).toBeNull();
+    const taskSearch = screen.getByRole("button", { name: "搜索会话" });
+    await user.click(taskSearch);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(taskSearch).toHaveFocus());
+    expect(taskSearch).toHaveAttribute("data-sidebar-search-restored");
     await user.keyboard("{Control>}k{/Control}");
     const search = screen.getByRole("searchbox", { name: "搜索会话" });
     expect(search).toHaveFocus();
@@ -1434,6 +1467,8 @@ describe("PartnerNavigationLayout", () => {
     const dialog = screen.getByRole("dialog", { name: "搜索会话" });
     expect(within(dialog).queryByText("临时会话")).toBeNull();
     await user.click(screen.getByRole("button", { name: "关闭搜索" }));
+    await waitFor(() => expect(taskSearch).toHaveFocus());
+    expect(taskSearch).not.toHaveAttribute("data-sidebar-search-restored");
     const restoredModes = screen.getByRole("radiogroup", {
       name: "左侧栏视图",
     });
@@ -1492,7 +1527,7 @@ describe("PartnerNavigationLayout", () => {
     expect(screen.queryByRole("dialog", { name: "搜索会话" })).toBeNull();
   });
 
-  it("搜索直接匹配所有主体，结果只显示会话标题并支持键盘打开", async () => {
+  it("搜索匹配所有主体，展示会话归属并支持键盘打开", async () => {
     mockConversationSearch();
     const user = userEvent.setup();
     renderLayout();
@@ -1507,9 +1542,11 @@ describe("PartnerNavigationLayout", () => {
     const result = await within(dialog).findByRole("link", {
       name: "服务端深处的会话",
     });
-    expect(result).toHaveTextContent(/^服务端深处的会话$/);
+    expect(result).toHaveAccessibleDescription("伙伴 6");
+    expect(result.querySelector("mark")).toHaveTextContent("服务端深处的会话");
     await user.keyboard("{ArrowDown}");
-    expect(result).toHaveFocus();
+    expect(search).toHaveFocus();
+    expect(search).toHaveAttribute("aria-activedescendant", result.id);
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("dialog", { name: "搜索会话" })).toBeNull();
     expect(screen.getByTestId("current-route")).toHaveTextContent(
@@ -1781,7 +1818,7 @@ describe("PartnerNavigationLayout", () => {
     await user.click(screen.getByRole("radio", { name: "会话" }));
     const list = screen.getByRole("region", { name: "会话" });
     const chat = await within(list).findByRole("link", { name: "项目会话" });
-    expect(chat).toHaveAccessibleDescription(/^gpt-5\.6 .+/);
+    expect(chat).toHaveAccessibleDescription(/^伙伴 6 · Codex · gpt-5\.6 .+/);
     const row = chat.parentElement;
     if (!row) throw new Error("会话行缺少容器");
     const menu = within(row).getByRole("button", {
@@ -1809,7 +1846,8 @@ describe("PartnerNavigationLayout", () => {
       "datetime",
     );
     expect(
-      chat.compareDocumentPosition(oldChat) & Node.DOCUMENT_POSITION_FOLLOWING,
+      // 临时目录和项目甲分属两组，组间按中文名称排序，组内才按时间排序。
+      oldChat.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(oldChat).not.toHaveAttribute("aria-description");
     await user.click(oldChat);
@@ -2287,9 +2325,9 @@ describe("PartnerNavigationLayout", () => {
     },
     {
       kind: "approval",
-      ownerKind: "chat",
+      ownerKind: "main_conversation",
       label: "待审批",
-      href: "/chats/source-chat?wakerId=waker-2&request=request-1",
+      href: "/chat/main/waker/waker-2?request=request-1&requestChat=source-chat",
     },
   ] as const)(
     "需要我的 $label 角标打开原请求",
@@ -2302,6 +2340,12 @@ describe("PartnerNavigationLayout", () => {
             {
               requestKinds: [kind],
               requests: [
+                {
+                  kind,
+                  ownerKind: "chat",
+                  chatId: "ordinary",
+                  requestId: "other",
+                },
                 {
                   kind,
                   ownerKind,
@@ -2357,7 +2401,7 @@ describe("PartnerNavigationLayout", () => {
     const panel = screen.getByRole("region", { name: "会话" });
     const loading = within(panel).getByRole("status", { name: "正在载入会话" });
     expect(loading).toHaveAttribute("aria-busy", "true");
-    expect(loading.querySelector(".animate-pulse")).toBeInTheDocument();
+    expect(loading.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
     expect(loading.closest("[data-chat-history-list]")).toBeInTheDocument();
     expect(within(panel).getByRole("heading", { name: "任务" })).toBeVisible();
     expect(screen.getByRole("radio", { name: "伙伴" })).toBeEnabled();
@@ -2520,10 +2564,13 @@ it.each([
   try {
     await user.click(screen.getByRole("radio", { name: "会话" }));
     const link = await screen.findByRole("link", { name: /项目会话/ });
-    const status = () => link.querySelector("[data-history-status]");
+    const status = () =>
+      link.querySelector<HTMLElement>("[data-history-status]");
     expect(status()).toHaveAttribute("data-history-status", "running");
+    expect(link.firstElementChild).toContainElement(status());
     expect(status()).toHaveClass("motion-safe:animate-spin");
-    expect(link.querySelector(".lucide-loader-circle")).toBeInTheDocument();
+    expect(status()).toHaveClass("text-status-info-content");
+    expect(status()?.querySelector("circle")).toHaveAttribute("r", "3.5");
     history.executionId = undefined;
     act(() => {
       for (const observer of history.observers)

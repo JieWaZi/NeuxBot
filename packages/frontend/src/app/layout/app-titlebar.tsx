@@ -1,15 +1,19 @@
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { Button } from "@/shared/ui/button";
 import { SceneChromeLayout } from "@/shared/ui/scene-chrome-portal";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
+import { usePageTransition } from "./use-page-transition";
+
 /** 用已观察到的路由记录确定可达页，实际前进后退交给 Router。 */
 export function AppNavigationHistoryControls({
   onPageBack,
+  contentRef,
 }: {
   onPageBack?: () => void;
+  contentRef?: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation("common");
   const location = useLocation();
@@ -44,6 +48,7 @@ export function AppNavigationHistoryControls({
     }
     setHistory(current);
   }
+  usePageTransition(contentRef, location, action, current.index);
   const step = (direction: -1 | 1) => {
     let index = current.index + direction;
     while (current.entries[index]?.href === visit.href) index += direction;

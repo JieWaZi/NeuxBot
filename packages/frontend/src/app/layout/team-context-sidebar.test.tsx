@@ -129,11 +129,13 @@ vi.mock(import("@/modules/chat"), async (importOriginal) => {
           {
             id: "thread-temp-a",
             projectName: "workspace",
+            workspaceDirectory: "/managed/a/workspace",
             additionalWorkingDirectories: ["/managed/a/workspace"],
             title: "临时团队甲",
           },
           {
             id: "thread-temp-b",
+            workspaceDirectory: "C:\\managed\\b\\workspace",
             additionalWorkingDirectories: ["C:\\managed\\b\\workspace"],
             title: "临时团队乙",
           },
@@ -368,11 +370,11 @@ describe("团队导航菜单", () => {
     }
   });
 
-  it("团队历史优先显示提问，处理完成后显示原来的未读", async () => {
+  it("团队历史优先显示提问，处理后在原位显示未读点，已读后清除", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const sidebar = (requestKinds: string[]) => (
+    const sidebar = (requestKinds: string[], unreadMessageCount = 2) => (
       <QueryClientProvider client={queryClient}>
         <MemoryRouter
           initialEntries={["/chats/thread-1?wakerId=lead-1&teamId=team-1"]}
@@ -383,7 +385,7 @@ describe("团队导航菜单", () => {
               {
                 work: { id: "thread-1" },
                 requestKinds,
-                unreadMessageCount: 2,
+                unreadMessageCount,
                 requests: requestKinds.map((kind) => ({
                   kind,
                   ownerKind: "chat" as const,
@@ -405,14 +407,27 @@ describe("团队导航菜单", () => {
       row.querySelector(".lucide-message-circle-question-mark"),
     ).toBeInTheDocument();
     expect(row).not.toHaveTextContent("2");
+    const slot = row.firstElementChild;
+    expect(slot).toContainElement(
+      row.querySelector(".lucide-message-circle-question-mark"),
+    );
+    expect(
+      row.querySelector("[data-conversation-attention=unread]"),
+    ).toBeNull();
     expect(row).toHaveAttribute(
       "href",
       expect.stringContaining("request=request-input"),
     );
     view.rerender(sidebar([]));
-    expect(
-      row.querySelector("[data-conversation-attention=unread]"),
-    ).toHaveTextContent("2");
+    const dot = row.querySelector<HTMLElement>(
+      "[data-conversation-attention=unread]",
+    );
+    expect(dot).toBeEmptyDOMElement();
+    expect(slot).toContainElement(dot);
+    expect(row).toHaveAccessibleDescription(/未读消息/);
+    view.rerender(sidebar([], 0));
+    expect(slot).toBeEmptyDOMElement();
+    expect(row).not.toHaveAccessibleDescription(/未读消息/);
   });
 
   it("菜单只展示成员列表，并从侧栏打开成员 Tab", async () => {

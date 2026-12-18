@@ -1,8 +1,7 @@
-import { MessagesSquare, UsersRound, X } from "lucide-react";
+import { MessagesSquare, UsersRound } from "lucide-react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
 import { TeamAvatarStack } from "@/modules/team";
 import { listWorkTicketActivityOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { captureChatOpenIntent } from "@/shared/api/chat-reading";
@@ -13,7 +12,12 @@ import { StaticAvatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogClose, DialogContent } from "@/shared/ui/dialog";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
-import { SearchField } from "@/shared/ui/search-field";
+import {
+  CommandMenu,
+  type Command,
+  type CommandGroup,
+} from "@/shared/ui/command-menu";
+
 import { Skeleton } from "@/shared/ui/skeleton";
 import type { ChatSceneOwner } from "@/shared/workspace/app-scene-model";
 import type { NavigationEntity } from "./entity-navigation";
@@ -23,11 +27,10 @@ import { useSidebarConversationHistory } from "./use-sidebar-task-history";
 import { useChatPanelNavigation } from "./use-chat-panel-navigation";
 
 const ownerBatchSize = 6;
-const resultClass =
-  "focus-visible:ring-ring hover:bg-action-quiet-hover focus-visible:bg-action-quiet-hover type-body flex min-h-control-md w-full min-w-0 items-center gap-2.5 rounded-control px-3 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset";
-
+const taskLimit = 5;
 type SearchResult = {
   title: string;
+  owner?: string;
   href: string;
   chatId?: string;
   runtimeId?: string;
@@ -57,11 +60,13 @@ function useSessionMatches(owners: NavigationEntity[], query: string) {
     ),
   });
   const results: SearchResult[] = [];
+  const names = new Map(owners.map((owner) => [owner.key, ownerName(owner)]));
   for (const history of histories) {
     for (const { resources } of history.result.data?.pages ?? []) {
       for (const chat of resources ?? []) {
         if (!chat.id) continue;
         results.push({
+          owner: names.get(history.key),
           title: chat.title ?? "",
           href:
             chat.teamConversation && chat.teamId
@@ -91,6 +96,7 @@ function useSessionMatches(owners: NavigationEntity[], query: string) {
       )
         continue;
       results.push({
+        owner: ownerName(owner),
         title: row.title,
         href,
         runtimeId: row.runtimeId,
@@ -112,7 +118,7 @@ function useSessionMatches(owners: NavigationEntity[], query: string) {
           .toSorted((a, b) => (b.time ?? 0) - (a.time ?? 0))
           .map((result) => [result.href, result] as const),
       ).values(),
-    ],
+    ].slice(0, taskLimit),
     pending: queries.some((result) => result.isPending),
     failed: errors.length > 0,
     hasMore: nextPages.length > 0,
@@ -165,28 +171,6 @@ export function SidebarConversationSearch({
         }}
         onEscapeKeyDown={(event) => {
           if (event.isComposing) event.preventDefault();
-        }}
-        onKeyDown={(event) => {
-          if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-          if (!["Enter", "ArrowDown", "ArrowUp"].includes(event.key)) return;
-          const input = event.currentTarget.querySelector("input");
-          const fromInput = event.target === input;
-          const rows = Array.from(
-            event.currentTarget.querySelectorAll<HTMLElement>(
-              "[data-conversation-search-result]",
-            ),
-          );
-          if (event.key === "Enter" && fromInput && rows.length) {
-            event.preventDefault();
-            rows[0]?.click();
-          }
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-          const index = rows.findIndex((row) => row === document.activeElement);
-          if (!fromInput && index === -1) return;
-          event.preventDefault();
-          const next = event.key === "ArrowDown" ? index + 1 : index - 1;
-          if (next < 0) input?.focus();
-          else rows[Math.min(next, rows.length - 1)]?.focus();
         }}
       >
         <SearchBody
@@ -258,183 +242,145 @@ function SearchBody({
     return () => window.clearTimeout(timer);
   }, [matches.pending, ownerLimit, moreOwners, query]);
   const pending = !querying || matches.pending || moreOwners;
-  const hasResults =
-    matches.results.length > 0 || (Boolean(query) && matchingOwners.length > 0);
-  const canLoadMore = matches.hasMore || ownerPagination?.hasMore;
-  const loadingMore = matches.loadingMore || ownerPagination?.pending;
-  const failedMore = matches.failedMore || Boolean(ownerPagination?.error);
+  const tasks: CommandGroup = {
+    id: "suggestions",
+    label: t("partnerNavigation.searchTasks"),
+    commands: matches.results.map((result) => ({
+      id: result.href,
+      to: result.href,
+      label: result.title || t("chatNavigation.unnamedChat"),
+      hint: result.owner,
+      logo: result.runtimeId ? (
+        <RuntimeCliIcon runtimeId={result.runtimeId} size={14} />
+      ) : (
+        <MessagesSquare strokeWidth={1.5} />
+      ),
+      onClick: (event) =>
+        openChatLink(event, result.href, () => {
+          onNavigate();
+          return result.chatId
+            ? captureChatOpenIntent(queryClient, result.chatId)
+            : undefined;
+        }),
+    })),
+  };
+  const partners: CommandGroup = {
+    id: "partners",
+    label: t("partnerNavigation.filterPartners"),
+    commands: [],
+  };
+  const teams: CommandGroup = {
+    id: "teams",
+    label: t("partnerNavigation.filterTeams"),
+    commands: [],
+  };
+  for (const owner of matchingOwners) {
+    const name =
+      ownerName(owner)?.trim() ||
+      t(
+        owner.kind === "waker"
+          ? "partnerNavigation.partner"
+          : "partnerNavigation.team",
+      );
+    const members = owner.kind === "team" ? (owner.team.members ?? []) : [];
+    const command: Command = {
+      id: owner.key,
+      to: mainConversationHref(owner),
+      label: name,
+      hint: owner.kind === "waker" ? owner.waker.roleName : undefined,
+      icon:
+        owner.kind === "waker" ? (
+          <StaticAvatar name={name} src={owner.waker.avatar} size="xs" />
+        ) : members.some((member) => member.waker?.id) ? (
+          <TeamAvatarStack animated={false} members={members} size="xs" />
+        ) : (
+          <UsersRound className="size-icon-md" strokeWidth={1.5} />
+        ),
+      onClick: (event) => {
+        if (!isPlainLinkClick(event)) return;
+        event.preventDefault();
+        onNavigate();
+        onSelectOwner(owner);
+      },
+    };
+    (owner.kind === "waker" ? partners : teams).commands.push(command);
+  }
+  const groups = query ? [partners, teams, tasks] : [tasks, partners, teams];
+  const hasResults = groups.some((group) => group.commands.length);
+  const moreTasks = matches.results.length < taskLimit && matches.hasMore;
+  const canLoadMore = moreTasks || ownerPagination?.hasMore;
+  const loadingMore =
+    (moreTasks && matches.loadingMore) || ownerPagination?.pending;
+  const failedMore =
+    (moreTasks && matches.failedMore) || Boolean(ownerPagination?.error);
   return (
-    <>
-      <div className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-2">
-        <SearchField
-          aria-label={t("partnerNavigation.sidebarSearch")}
-          clearLabel={t("partnerNavigation.clearSidebarSearch")}
-          placeholder={t("partnerNavigation.searchEverything")}
-          value={term}
-          onChange={(event) => setTerm(event.target.value)}
-          maxLength={120}
-          size="md"
-          containerClassName="min-w-0 flex-1"
-        />
-        <DialogClose asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={t("partnerNavigation.closeSidebarSearch")}
-          >
-            <X strokeWidth={1.5} aria-hidden="true" />
-          </Button>
+    <CommandMenu
+      groups={groups}
+      label={t("partnerNavigation.sidebarSearch")}
+      resultsLabel={t("partnerNavigation.sidebarSearchResults")}
+      placeholder={t("partnerNavigation.searchEverything")}
+      jumpLabel={t("partnerNavigation.searchJump")}
+      moveLabel={t("partnerNavigation.searchMove")}
+      openLabel={t("partnerNavigation.searchToggle")}
+      query={term}
+      onQueryChange={setTerm}
+      clearLabel={t("partnerNavigation.clearSidebarSearch")}
+      close={
+        <DialogClose aria-label={t("partnerNavigation.closeSidebarSearch")}>
+          <kbd>Esc</kbd>
         </DialogClose>
-      </div>
-      <div
-        role="region"
-        aria-label={t("partnerNavigation.sidebarSearchResults")}
-        className="scrollbar-hidden min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain p-2"
-      >
-        {query &&
-          matchingOwners.map((owner) => {
-            const name =
-              ownerName(owner)?.trim() ||
-              t(
-                owner.kind === "waker"
-                  ? "partnerNavigation.partner"
-                  : "partnerNavigation.team",
-              );
-            const members =
-              owner.kind === "team" ? (owner.team.members ?? []) : [];
-            const href = mainConversationHref(owner);
-            return (
-              <Link
-                key={owner.key}
-                to={href}
-                className={resultClass}
-                data-conversation-search-result
-                onClick={(event) => {
-                  if (!isPlainLinkClick(event)) return;
-                  event.preventDefault();
-                  onNavigate();
-                  onSelectOwner(owner);
-                }}
-              >
-                {owner.kind === "waker" ? (
-                  <StaticAvatar
-                    name={name}
-                    src={owner.waker.avatar}
-                    size="xs"
-                  />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="size-avatar-xs grid shrink-0 place-items-center"
-                  >
-                    {members.some((member) => member.waker?.id) ? (
-                      <TeamAvatarStack
-                        animated={false}
-                        members={members}
-                        size="xs"
-                      />
-                    ) : (
-                      <UsersRound className="size-icon-md" strokeWidth={1.5} />
-                    )}
-                  </span>
-                )}
-                <span className="truncate">{name}</span>
-              </Link>
-            );
-          })}
-        {matches.results.map((result) => (
-          <Link
-            key={result.href}
-            to={result.href}
-            className={resultClass}
-            data-conversation-search-result
-            onClick={(event) =>
-              openChatLink(event, result.href, () => {
-                onNavigate();
-                return result.chatId
-                  ? captureChatOpenIntent(queryClient, result.chatId)
-                  : undefined;
-              })
-            }
-          >
-            <span
-              aria-hidden="true"
-              className="size-avatar-xs grid shrink-0 place-items-center"
-            >
-              {result.runtimeId ? (
-                <RuntimeCliIcon
-                  runtimeId={result.runtimeId}
-                  size={14}
-                  className="size-icon-sm"
-                />
-              ) : (
-                <MessagesSquare className="size-icon-sm" strokeWidth={1.5} />
-              )}
-            </span>
-            <span className="min-w-0 flex-1 truncate">
-              {result.title || t("chatNavigation.unnamedChat")}
-            </span>
-          </Link>
-        ))}
-        {matches.failed && (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={matches.retry}
-          >
-            {t("partnerNavigation.retrySidebarSearch")}
-          </Button>
-        )}
-        {!pending && canLoadMore && (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={loadingMore}
-            onClick={() => {
-              if (!failedMore || matches.failedMore) matches.loadMore();
-              if (
-                ownerPagination?.hasMore &&
-                (!failedMore || ownerPagination.error)
-              )
-                ownerPagination.onLoadMore();
-            }}
-          >
-            {t(
-              loadingMore
-                ? "resourceSelection.loadingMore"
-                : failedMore
-                  ? "partnerNavigation.retrySidebarSearch"
-                  : "resourceSelection.loadMore",
-            )}
-          </Button>
-        )}
-        {pending && !hasResults ? (
-          <div
-            role="status"
-            aria-busy="true"
-            aria-label={t("partnerNavigation.loadingChats")}
-            className="space-y-2 p-2"
-          >
-            <Skeleton className="h-control-md" />
-            <Skeleton className="h-control-md" />
-            <Skeleton className="h-control-md" />
-          </div>
-        ) : !pending && !matches.failed && !hasResults && !canLoadMore ? (
-          <p
-            role="status"
-            className="type-caption text-content-muted px-3 py-2"
-          >
-            {t(
-              query
-                ? "partnerNavigation.noSearchResults"
-                : "partnerNavigation.noChats",
-            )}
-          </p>
-        ) : null}
-      </div>
-    </>
+      }
+    >
+      {matches.failed && (
+        <Button type="button" size="sm" variant="ghost" onClick={matches.retry}>
+          {t("partnerNavigation.retrySidebarSearch")}
+        </Button>
+      )}
+      {!pending && canLoadMore && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={loadingMore}
+          onClick={() => {
+            if (moreTasks && (!failedMore || matches.failedMore))
+              matches.loadMore();
+            if (
+              ownerPagination?.hasMore &&
+              (!failedMore || ownerPagination.error)
+            )
+              ownerPagination.onLoadMore();
+          }}
+        >
+          {t(
+            loadingMore
+              ? "resourceSelection.loadingMore"
+              : failedMore
+                ? "partnerNavigation.retrySidebarSearch"
+                : "resourceSelection.loadMore",
+          )}
+        </Button>
+      )}
+      {pending && !hasResults ? (
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label={t("partnerNavigation.loadingChats")}
+          className="space-y-2 p-2"
+        >
+          <Skeleton className="h-control-md" />
+          <Skeleton className="h-control-md" />
+          <Skeleton className="h-control-md" />
+        </div>
+      ) : !pending && !matches.failed && !hasResults && !canLoadMore ? (
+        <p role="status" className="type-caption text-content-muted px-3 py-2">
+          {t(
+            query
+              ? "partnerNavigation.noSearchResults"
+              : "partnerNavigation.noChats",
+          )}
+        </p>
+      ) : null}
+    </CommandMenu>
   );
 }

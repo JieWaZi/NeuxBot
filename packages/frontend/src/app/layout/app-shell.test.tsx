@@ -254,6 +254,7 @@ vi.mock("@/modules/project/api/project-queries", () => ({
       totalSize: 1,
     }),
   }),
+  setTeamProjectSelectionMutation: () => ({ mutationFn: async () => ({}) }),
   setPartnerProjectSelectionMutation: () => ({ mutationFn: async () => ({}) }),
   listProjectsQueryKey: () => ["project-list"],
   deleteProjectMutation: () => ({ mutationFn: async () => ({}) }),
