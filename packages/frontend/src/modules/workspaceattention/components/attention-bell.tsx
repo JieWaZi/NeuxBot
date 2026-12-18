@@ -33,12 +33,11 @@ export function AttentionBell({
         <Button
           type="button"
           size="icon"
-          shape="capsule"
           variant="ghost"
           aria-label={label}
           aria-current={active ? "page" : undefined}
           data-desktop-no-drag-region
-          className="relative"
+          className="aria-[current=page]:bg-selection-surface aria-[current=page]:text-foreground relative shrink-0"
           onClick={() => onOpen()}
         >
           <Bell strokeWidth={1.5} aria-hidden="true" />
@@ -46,7 +45,7 @@ export function AttentionBell({
             <span
               data-attention-dot
               aria-hidden="true"
-              className="bg-accent absolute end-1.5 top-1.5 size-1.5 rounded-full"
+              className="bg-status-info-content absolute end-1.5 top-1.5 size-1.5 rounded-full"
             />
           ) : null}
         </Button>

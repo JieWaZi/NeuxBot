@@ -1,6 +1,6 @@
+import { FieldControlChevron } from "@/shared/ui/field-control-trigger";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown } from "lucide-react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listWakersOptions, type Waker } from "@/modules/waker";
 import {
@@ -10,8 +10,14 @@ import {
 import { cn } from "@/shared/lib/cn";
 import { StaticAvatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
-import { SearchField } from "@/shared/ui/search-field";
+import { Select } from "@/shared/ui/select";
+import {
+  PickerSearch,
+  PickerList,
+  PickerOption,
+  PickerEmpty,
+  PickerHighlight,
+} from "@/shared/ui/picker";
 import { Skeleton } from "@/shared/ui/skeleton";
 
 const partnerPageSize = 24;
@@ -76,8 +82,11 @@ export function WorkBoardPartnerPicker({
   const selectedName = selected ? selected.name || t("waker") : undefined;
   return (
     <div className="relative flex min-w-0">
-      <Popover open={visible} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
+      <Select
+        variant="panel"
+        open={visible}
+        onOpenChange={setOpen}
+        trigger={
           <Button
             type="button"
             size="sm"
@@ -88,12 +97,6 @@ export function WorkBoardPartnerPicker({
             aria-label={t("choosePartner")}
             aria-describedby={selected ? selectedLabel : undefined}
             title={selectedName}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown" && !visible) {
-                event.preventDefault();
-                setOpen(true);
-              }
-            }}
           >
             {selected ? (
               <StaticAvatar
@@ -105,26 +108,24 @@ export function WorkBoardPartnerPicker({
             <span id={selectedLabel} className="min-w-0 truncate">
               {selectedName ?? t("choosePartner")}
             </span>
-            <ChevronDown className="text-content-secondary shrink-0" />
+            <FieldControlChevron />
           </Button>
-        </PopoverTrigger>
-        <PopoverContent
-          side="top"
-          align="end"
-          width="compact"
-          aria-label={t("choosePartner")}
-        >
-          {visible ? (
-            <PartnerResults
-              selectedId={selected?.id}
-              onSelect={(partner) => {
-                onSelect(partner);
-                setOpen(false);
-              }}
-            />
-          ) : null}
-        </PopoverContent>
-      </Popover>
+        }
+        side="top"
+        align="end"
+        width="compact"
+        aria-label={t("choosePartner")}
+      >
+        {visible ? (
+          <PartnerResults
+            selectedId={selected?.id}
+            onSelect={(partner) => {
+              onSelect(partner);
+              setOpen(false);
+            }}
+          />
+        ) : null}
+      </Select>
       {pending ? <WorkBoardPartnersLoading inTrigger /> : null}
     </div>
   );
@@ -140,7 +141,6 @@ function PartnerResults({
   const { t } = useTranslation("workBoard");
   const [text, setText] = useState("");
   const [{ term, page }, setSearch] = useState({ term: "", page: 1 });
-  const results = useRef<HTMLUListElement>(null);
   const searchField = useRef<HTMLDivElement>(null);
   const nextTerm = text.trim();
   const searching = nextTerm !== term;
@@ -158,36 +158,10 @@ function PartnerResults({
   const canPaginate = page > 1 || hasNext;
   const searchInput = () => searchField.current?.querySelector("input");
 
-  function moveOption(event: KeyboardEvent<HTMLDivElement>) {
-    if (
-      event.nativeEvent.isComposing ||
-      (event.key !== "ArrowDown" && event.key !== "ArrowUp")
-    )
-      return;
-    const options = [...(results.current?.querySelectorAll("button") ?? [])];
-    const fromSearch = event.target === searchInput();
-    const index = options.findIndex(
-      (option) => option === document.activeElement,
-    );
-    if ((!fromSearch && index < 0) || !options.length) return;
-    event.preventDefault();
-    if (event.key === "ArrowUp" && index === 0) {
-      searchInput()?.focus();
-      return;
-    }
-    if (fromSearch) {
-      (event.key === "ArrowDown" ? options[0] : options.at(-1))?.focus();
-      return;
-    }
-    const offset = event.key === "ArrowDown" ? 1 : -1;
-    options[(index + offset + options.length) % options.length]?.focus();
-  }
-
   return (
-    <div className="grid gap-2" onKeyDown={moveOption}>
-      <div ref={searchField}>
-        <SearchField
-          size="sm"
+    <>
+      <div ref={searchField} className="shrink-0">
+        <PickerSearch
           width="full"
           autoFocus
           aria-label={t("partnerSearch")}
@@ -215,33 +189,31 @@ function PartnerResults({
           </Button>
         </div>
       ) : partners.length ? (
-        <ul ref={results} className="max-h-64 overflow-y-auto">
+        <PickerList>
           {partners.flatMap((partner) => {
             if (!partner.id) return [];
             const id = partner.id;
             const name = partner.name || t("waker");
             return [
-              <li key={id}>
-                <Button
-                  type="button"
-                  size="row"
-                  variant="choice"
-                  className="focus-visible:ring-inset"
-                  aria-pressed={id === selectedId}
-                  title={name}
-                  onClick={() => onSelect({ ...partner, id, name })}
-                >
-                  <StaticAvatar name={name} src={partner.avatar} size="xs" />
-                  <span className="min-w-0 truncate">{name}</span>
-                </Button>
-              </li>,
+              <PickerOption
+                key={id}
+                aria-label={name}
+                aria-pressed={id === selectedId}
+                title={name}
+                onClick={() => onSelect({ ...partner, id, name })}
+              >
+                <StaticAvatar name={name} src={partner.avatar} size="xs" />
+                <span className="min-w-0 truncate">
+                  <PickerHighlight text={name} query={term} />
+                </span>
+              </PickerOption>,
             ];
           })}
-        </ul>
+        </PickerList>
       ) : (
-        <p className="text-content-secondary type-ui py-2">
+        <PickerEmpty>
           {t(term ? "noMatchingPartners" : "noPartners")}
-        </p>
+        </PickerEmpty>
       )}
       {canPaginate && !searching ? (
         <div className="flex items-center justify-between gap-2">
@@ -271,6 +243,6 @@ function PartnerResults({
           </Button>
         </div>
       ) : null}
-    </div>
+    </>
   );
 }

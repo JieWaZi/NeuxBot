@@ -1,4 +1,11 @@
-import { useId, useMemo, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ListUsageGroupsResponse } from "@/shared/api/generated/types.gen";
@@ -87,6 +94,8 @@ function curve([first, ...points]: PointRun) {
 }
 
 export function UsageTrend({
+  active = true,
+  filterKey,
   groups,
   from,
   to,
@@ -94,6 +103,8 @@ export function UsageTrend({
   projectionPartial = false,
   pending = false,
 }: {
+  active?: boolean;
+  filterKey?: string;
   groups: readonly Group[];
   from: string;
   to: string;
@@ -103,6 +114,19 @@ export function UsageTrend({
 }) {
   const { t } = useTranslation("usage");
   const gradient = useId();
+  const plot = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    const node = plot.current;
+    if (!active || !node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      node.style.setProperty(
+        "--trend-play",
+        entry?.isIntersecting ? "running" : "paused",
+      );
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active]);
   const [focusedDay, setFocusedDay] = useState<string>();
   const start = Date.parse(from);
   const rangeEnd = Date.parse(to);
@@ -189,11 +213,11 @@ export function UsageTrend({
       <div
         role="group"
         aria-label={title}
-        className="grid min-w-0 grid-cols-[3rem_minmax(0,1fr)] gap-x-3 gap-y-2"
+        className="grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-2"
       >
         <div
           aria-hidden="true"
-          className="text-content-secondary type-caption flex flex-col items-end justify-between tabular-nums"
+          className="text-content-secondary type-caption flex flex-col items-end justify-between whitespace-nowrap tabular-nums"
         >
           {pending ? (
             <Skeleton className="mt-auto h-4 w-6" />
@@ -219,6 +243,7 @@ export function UsageTrend({
             ))}
           </div>
           <svg
+            ref={plot}
             aria-hidden="true"
             viewBox={`0 0 ${plotWidth} ${plotHeight}`}
             preserveAspectRatio="none"
@@ -234,7 +259,7 @@ export function UsageTrend({
                 >
                   <stop
                     stopColor="currentColor"
-                    stopOpacity={0.2}
+                    stopOpacity={0.1}
                     className={color}
                   />
                   <stop
@@ -246,28 +271,36 @@ export function UsageTrend({
                 </linearGradient>
               ))}
             </defs>
-            {[...series].reverse().map(({ key, color, paths }) => (
-              <g key={key} className={color}>
-                {paths.map(({ firstX, lastX, line, single }) => (
-                  <g key={firstX}>
-                    {!single ? (
-                      <path
-                        d={`${line} L ${lastX} ${plotHeight} H ${firstX} Z`}
-                        fill={`url(#${gradient}-${key})`}
-                      />
-                    ) : null}
-                    <path
-                      d={single ? `${line} h 0.01` : line}
-                      fill="none"
-                      stroke="currentColor"
-                      style={{ strokeWidth: single ? 5 : 1.75 }}
-                      strokeLinecap="round"
-                      vectorEffect="non-scaling-stroke"
-                    />
+            {/* 仅切换筛选或重新进入页面时重播，悬停、焦点与后台刷新保留绘制进度。 */}
+            {series.length > 0 && (
+              <g
+                key={filterKey ?? `${from}:${to}`}
+                data-motion={active ? "usage-trend" : undefined}
+              >
+                {[...series].reverse().map(({ key, color, paths }) => (
+                  <g key={key} className={color}>
+                    {paths.map(({ firstX, lastX, line, single }) => (
+                      <g key={firstX}>
+                        {!single ? (
+                          <path
+                            d={`${line} L ${lastX} ${plotHeight} H ${firstX} Z`}
+                            fill={`url(#${gradient}-${key})`}
+                          />
+                        ) : null}
+                        <path
+                          d={single ? `${line} h 0.01` : line}
+                          fill="none"
+                          stroke="currentColor"
+                          style={{ strokeWidth: single ? 5 : 1.75 }}
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </g>
+                    ))}
                   </g>
                 ))}
               </g>
-            ))}
+            )}
           </svg>
           <div
             className="absolute inset-0 grid"
@@ -369,7 +402,7 @@ export function UsageTrend({
                     : "-translate-x-1/2",
                 index > 0 &&
                   index < ticks.length - 1 &&
-                  "hidden @[42.5rem]/resource-page:block",
+                  "hidden @[39.5rem]/usage:block",
               )}
               style={{ left: `${position * 100}%` }}
             >

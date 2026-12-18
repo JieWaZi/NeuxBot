@@ -89,7 +89,7 @@ it("connects idle days to the first recorded call from the start of the selected
     />,
   );
   const curve = container.querySelector(
-    "svg g.text-status-info-content path[stroke='currentColor']",
+    "svg g.text-usage-input path[stroke='currentColor']",
   );
   expect(curve?.getAttribute("d")).toMatch(/^M 125 280 C /);
   expect(curve?.getAttribute("d")).toMatch(/ 625 280 C /);
@@ -115,7 +115,7 @@ it("keeps a missing Token category unknown on a recorded day", () => {
     />,
   );
   const inputSegments = container.querySelectorAll(
-    "svg g.text-status-info-content path[stroke='currentColor']",
+    "svg g.text-usage-input path[stroke='currentColor']",
   );
   expect(inputSegments).toHaveLength(2);
   expect(

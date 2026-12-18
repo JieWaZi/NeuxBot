@@ -1,27 +1,34 @@
 import {
-  ArrowRight,
-  CheckCheck,
-  ShieldCheck,
+  CircleAlert,
   CircleCheck,
   CircleMinus,
   CirclePause,
   LoaderCircle,
 } from "lucide-react";
+import { InboxStyle, Spark } from "#affectui/agent-inbox-clean";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
-  type ComponentProps,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { localizedDateTimeFormat } from "@/shared/i18n/format";
 import { Link, useLocation } from "react-router-dom";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention as Attention } from "@/shared/api/generated/types.gen";
-import { EmptyState } from "@/shared/ui/empty-state";
+import { cn } from "@/shared/lib/cn";
+import { useReducedMotionPreference } from "@/shared/hooks/use-reduced-motion-preference";
+
+import {
+  WorkBoardInboxCard,
+  resultReadingTarget,
+  workIdentity,
+  type InboxItem,
+} from "./work-board-inbox-card";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -57,22 +64,18 @@ import {
   TableRow,
   TableHead,
   TableCell,
+  TableLoadingCaption,
+  TableLoadingRows,
 } from "@/shared/ui/table";
 
-const compactTime = localizedDateTimeFormat({
-  month: "numeric",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
 const fullTime = localizedDateTimeFormat({
   dateStyle: "medium",
   timeStyle: "short",
 });
 
-function ResultTime({ at, compact }: { at?: number; compact?: boolean }) {
+function ResultTime({ at }: { at?: number }) {
   if (!at) return null;
-  const absolute = (compact ? compactTime : fullTime).format(at);
+  const absolute = fullTime.format(at);
   return (
     <time dateTime={new Date(at).toISOString()} className="whitespace-nowrap">
       {absolute}
@@ -80,189 +83,78 @@ function ResultTime({ at, compact }: { at?: number; compact?: boolean }) {
   );
 }
 
-function WorkState({ entry }: { entry: Entry }) {
-  const { t } = useTranslation("workBoard");
-  if (entry.activity === "running")
-    return (
-      <Badge variant="secondary">
-        <LoaderCircle className="animate-spin motion-reduce:animate-none" />
-        {t("running")}
-      </Badge>
-    );
-  if (entry.activity === "waiting")
-    return (
-      <Badge variant="warning">
-        <CirclePause />
-        {t("waiting")}
-      </Badge>
-    );
-  if (entry.lastStatus === "failed")
-    return <Badge variant="destructive">{t("failed")}</Badge>;
-  if (entry.lastStatus === "canceled" || entry.lastStatus === "cancelled")
-    return (
-      <Badge variant="secondary">
-        <CircleMinus />
-        {t("canceled")}
-      </Badge>
-    );
-  if (entry.lastStatus === "completed" || entry.lastStatus === "succeeded")
-    return (
-      <Badge variant="success" className="bg-success/6">
-        <CircleCheck />
-        {t("completed")}
-      </Badge>
-    );
-  return <Badge variant="secondary">{t("idle")}</Badge>;
-}
-
-function WorkFocusRow({
-  avatar,
-  title,
-  context,
+const shortTime = localizedDateTimeFormat({
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+function CompactRecordInfo({
+  source,
+  name,
   at,
-  href,
-  chatId,
-  mainConversation,
-  status,
-  action,
 }: {
-  avatar: ReactNode;
-  title: string;
-  context?: string;
+  source?: string;
+  name?: string;
   at?: number;
-  href: string;
-  chatId?: string;
-  mainConversation?: ComponentProps<typeof ChatReadingLink>["mainConversation"];
-  status?: ReactNode;
-  action: boolean;
 }) {
   const { t } = useTranslation("workBoard");
   return (
-    <div className="bg-surface-raised min-h-row-rich flex min-w-0 flex-wrap items-center gap-3 rounded-md px-4 py-2">
-      {avatar}
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="type-label min-w-0 font-medium break-words">
-            <ChatReadingLink
-              chatId={chatId}
-              mainConversation={mainConversation}
-              className="hover:text-link"
-              to={href}
-            >
-              {title}
-            </ChatReadingLink>
-          </p>
-          {status}
-        </div>
-        {context || at ? (
-          <div className="text-content-secondary type-ui mt-1 flex flex-wrap gap-x-3 gap-y-1">
-            {context ? <span>{context}</span> : null}
-            <ResultTime at={at} compact />
-          </div>
-        ) : null}
-      </div>
-      <Button asChild size="sm" variant="ghost">
-        <ChatReadingLink
-          chatId={chatId}
-          mainConversation={mainConversation}
-          to={href}
-        >
-          {t(action ? "handle" : "view")}
-          <ArrowRight />
-        </ChatReadingLink>
-      </Button>
-    </div>
+    <p className="type-caption text-content-muted mt-1 flex flex-wrap gap-x-1.5 @[680px]/records:hidden">
+      <span className="truncate">
+        {[name, t(source ?? "chat")].filter(Boolean).join(" · ")}
+      </span>
+      {at ? (
+        <time dateTime={new Date(at).toISOString()} title={fullTime.format(at)}>
+          {shortTime.format(at)}
+        </time>
+      ) : null}
+    </p>
   );
 }
 
-function resultReadingTarget(entry: Entry) {
-  const owner = mainConversationWorkOwner(entry);
-  return owner
-    ? {
-        mainConversation: {
-          subjectType: owner.kind,
-          subjectId: owner.id,
-          conversationId: entry.conversationId,
-          observedGeneration: entry.unreadGeneration,
-        },
-      }
-    : { chatId: entry.chatId };
-}
-
-function WorkEntryRow({ entry }: { entry: Entry }) {
+function WorkState({ entry }: { entry: Entry }) {
   const { t } = useTranslation("workBoard");
-  const title = entry.title || t("untitled");
+  const state =
+    entry.activity === "running" || entry.activity === "waiting"
+      ? entry.activity
+      : entry.lastStatus === "failed"
+        ? "failed"
+        : entry.lastStatus === "canceled" || entry.lastStatus === "cancelled"
+          ? "cancelled"
+          : entry.lastStatus === "completed" || entry.lastStatus === "succeeded"
+            ? "succeeded"
+            : "idle";
+  const Icon = {
+    running: LoaderCircle,
+    waiting: CirclePause,
+    failed: CircleAlert,
+    cancelled: CircleMinus,
+    succeeded: CircleCheck,
+    idle: CircleMinus,
+  }[state];
   return (
-    <WorkFocusRow
-      avatar={
-        <WorkExecutorAvatar
-          name={entry.executorName ?? ""}
-          kind={
-            entry.ownerKind === "automatic_run"
-              ? entry.workflowId
-                ? "workflow"
-                : entry.channelId
-                  ? "team"
-                  : entry.wakerId
-                    ? "waker"
-                    : undefined
-              : entry.channelId
-                ? "team"
-                : mainConversationWorkOwner(entry)?.kind
-          }
-          ownerKind={entry.ownerKind}
-          executorId={entry.executorId || entry.wakerId || entry.channelId}
-        />
-      }
-      title={title}
-      context={entry.executorName !== title ? entry.executorName : undefined}
-      at={entry.updatedAt}
-      href={workEntryHref(entry, true)}
-      {...resultReadingTarget(entry)}
-      status={
-        entry.lastStatus === "failed" ? (
-          <Badge variant="destructive">{t("failed")}</Badge>
-        ) : null
-      }
-      action={false}
-    />
-  );
-}
-
-function WorkAttentionRow({ entry }: { entry: Attention }) {
-  const { t } = useTranslation("workBoard");
-  const title = entry.title || entry.workTitle || t("untitled");
-  const context = [entry.workTitle, entry.actorName].find(
-    (name) => name && name !== title,
-  );
-  return (
-    <WorkFocusRow
-      avatar={
-        <WorkExecutorAvatar
-          name={entry.actorName ?? ""}
-          kind={
-            entry.wakerId ? "waker" : entry.workflowId ? "workflow" : undefined
-          }
-          ownerKind={entry.ownerKind}
-          executorId={
-            entry.wakerId ||
-            entry.executorId ||
-            entry.workflowId ||
-            entry.channelId
-          }
-        />
-      }
-      title={title}
-      context={context}
-      at={entry.createdAt}
-      href={workAttentionHref(entry)}
-      action
-    />
+    <span className="type-ui inline-flex items-center gap-1.5 align-middle whitespace-nowrap">
+      <Icon
+        aria-hidden
+        className={cn(
+          "size-icon-sm shrink-0",
+          {
+            running: "text-link motion-safe:animate-spin",
+            waiting: "text-status-warning-content",
+            failed: "text-status-danger-content",
+            cancelled: "text-content-muted",
+            succeeded: "text-status-success-content",
+            idle: "text-content-secondary",
+          }[state],
+        )}
+      />
+      {t(state)}
+    </span>
   );
 }
 
 const focusVisibleRows = 5;
-type WorkBoardFocus = "attention" | "results";
 
 function WorkBoardFocusLoading() {
   const { t } = useTranslation("workBoard");
@@ -322,13 +214,107 @@ function useWorkBoardFocusEvents(
   );
 }
 
+function InboxHeading({
+  label,
+  count,
+  pending,
+}: {
+  label: string;
+  count?: number;
+  pending: boolean;
+}) {
+  return (
+    <h3 className="ui-aic__lane-head">
+      <span className="ui-aic__lane-spark">
+        <Spark />
+      </span>
+      <span className="ui-aic__lane-name">{label}</span>
+      {typeof count === "number" ? (
+        <span aria-live="polite" className="ui-aic__count">
+          {count}
+        </span>
+      ) : pending ? (
+        <Skeleton className="h-4 w-6" />
+      ) : null}
+    </h3>
+  );
+}
+function InboxEmpty({ label }: { label: string }) {
+  return <p className="ui-aic__empty">{label}</p>;
+}
+
+type RenderItem = (item: InboxItem, paged?: boolean) => ReactNode;
+type Lane = InboxItem["lane"];
+
+// 同一工作可能有多条待办。只对唯一对应的工作做跨栏过渡，先在原位置更新状态。
+function usePlacedItems(summary: Summary | undefined, animate: boolean) {
+  const items: InboxItem[] = [
+    ...(summary?.actionPreview ?? []).map((entry) => ({
+      lane: "attention" as const,
+      entry,
+    })),
+    ...(summary?.runningPreview ?? []).map((entry) => ({
+      lane: "running" as const,
+      entry,
+    })),
+    ...(summary?.awaitingViewPreview ?? []).map((entry) => ({
+      lane: "results" as const,
+      entry,
+    })),
+  ];
+  const owners = new Map<string, Lane | null>();
+  for (const item of items) {
+    const key = workIdentity(item.entry);
+    owners.set(key, owners.has(key) ? null : item.lane);
+  }
+  const [placed, setPlaced] = useState(owners);
+  // 新增和移除立即参与布局，只有已有任务跨栏时才保留原位置。
+  const changed =
+    placed.size !== owners.size ||
+    [...owners].some(([key, lane]) => placed.get(key) !== lane);
+  const moving =
+    animate &&
+    [...owners].some(
+      ([key, lane]) => lane && placed.get(key) && placed.get(key) !== lane,
+    );
+  if (changed && !moving) setPlaced(owners);
+  const destination = JSON.stringify(
+    [...owners].sort(([a], [b]) => a.localeCompare(b)),
+  );
+  useEffect(() => {
+    if (!moving) return;
+    const timer = window.setTimeout(
+      () => setPlaced(new Map(JSON.parse(destination))),
+      900,
+    );
+    return () => window.clearTimeout(timer);
+  }, [destination, moving]);
+  const lanes: Record<Lane, InboxItem[]> = {
+    attention: [],
+    running: [],
+    results: [],
+  };
+  for (const item of items) {
+    const key = workIdentity(item.entry);
+    const lane = animate && owners.get(key) ? placed.get(key) : null;
+    lanes[lane ?? item.lane].push(item);
+  }
+  return { owners, lanes };
+}
+
 export function WorkBoardOverview({
+  view,
+  onMoreRunning,
+  onMoreResults,
   summary,
   pending,
   active,
   error,
   onRetry,
 }: {
+  view: "board" | "list";
+  onMoreRunning: () => void;
+  onMoreResults: () => void;
   summary?: Summary;
   pending: boolean;
   active: boolean;
@@ -336,6 +322,28 @@ export function WorkBoardOverview({
   onRetry: () => void;
 }) {
   const { t } = useTranslation("workBoard");
+  const scope = useId();
+  const reduced = useReducedMotionPreference(active);
+  const motion = active && !reduced;
+  const { owners, lanes } = usePlacedItems(summary, motion);
+  const renderItem: RenderItem = (item, paged = false) => {
+    const owner = workIdentity(item.entry);
+    const unique = !paged && owners.get(owner);
+    const key = unique
+      ? owner
+      : item.lane +
+        ":" +
+        owner +
+        (item.lane === "attention" ? ":" + item.entry.id : "");
+    return (
+      <WorkBoardInboxCard
+        key={key}
+        item={item}
+        layoutId={motion && unique ? scope + ":" + owner : undefined}
+        transition={{ duration: 0.56, ease: [0.32, 0.72, 0.24, 1] }}
+      />
+    );
+  };
   const navigationState: unknown = useLocation().state;
   const openToken =
     navigationState &&
@@ -346,45 +354,110 @@ export function WorkBoardOverview({
       : undefined;
   return (
     <section aria-label={t("currentWork")} className="min-w-0">
-      {error || summary?.complete === false ? (
+      {error ? (
         <div
           role="status"
           className="text-content-secondary type-ui mb-3 flex items-center gap-2"
         >
-          {error ?? t("attentionIncomplete")}
+          {error}
           <Button size="sm" variant="ghost" onClick={onRetry}>
             {t("retry")}
           </Button>
         </div>
       ) : null}
-      <div className="grid min-w-0 gap-3 @[48rem]/resource-page:grid-cols-2">
-        <WorkBoardFocusPanel
-          focus="attention"
-          summary={summary}
-          pending={pending}
-          active={active}
-          openToken={openToken}
-        />
-        <WorkBoardFocusPanel
-          focus="results"
-          summary={summary}
-          pending={pending}
-          active={active}
-          openToken={openToken}
-        />
+
+      <InboxStyle />
+      <div className="ui-aic" data-view={view}>
+        <div className="ui-aic__lanes">
+          <WorkBoardFocusPanel
+            summary={summary}
+            pending={pending}
+            active={active}
+            openToken={openToken}
+            preview={lanes.attention}
+            renderItem={renderItem}
+          />
+          {(["running", "results"] as const).map((lane) => {
+            const results = lane === "results";
+            const label = t(lane);
+            const rows = lanes[lane];
+            const total = results
+              ? summary?.awaitingViewWorkCount
+              : summary?.runningCount;
+            const canMarkRead = results && (total ?? 0) > 0;
+            const preview = results
+              ? summary?.awaitingViewPreview
+              : summary?.runningPreview;
+            const count =
+              total === undefined
+                ? undefined
+                : Math.max(0, total - (preview?.length ?? 0) + rows.length);
+            const hasMore = (total ?? 0) > (preview?.length ?? 0);
+            return (
+              <section
+                className="ui-aic__lane"
+                key={lane}
+                aria-label={label}
+                aria-busy={pending}
+              >
+                <InboxHeading label={label} count={count} pending={pending} />
+                {rows.length ? (
+                  <ul className="ui-aic__cards">
+                    {rows.map((item) => renderItem(item))}
+                  </ul>
+                ) : pending ? (
+                  <WorkBoardFocusLoading />
+                ) : (
+                  <InboxEmpty
+                    label={t(
+                      count || !summary
+                        ? "overviewUnavailable"
+                        : results
+                          ? "resultsEmpty"
+                          : "runningEmpty",
+                    )}
+                  />
+                )}
+                {(hasMore || canMarkRead) && (
+                  <div className="flex flex-wrap items-center justify-center gap-1 pt-1">
+                    {canMarkRead && (
+                      <MarkViewedDialog
+                        active={active}
+                        visible
+                        confirm={false}
+                      />
+                    )}
+                    {hasMore && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t(results ? "moreResults" : "moreRunning")}
+                        onClick={results ? onMoreResults : onMoreRunning}
+                      >
+                        {t("more")}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
       </div>
     </section>
   );
 }
 
 function WorkBoardFocusPanel({
-  focus,
+  preview,
+  renderItem,
   summary,
   pending,
   active,
   openToken,
 }: {
-  focus: WorkBoardFocus;
+  preview: InboxItem[];
+  renderItem: RenderItem;
   summary?: Summary;
   pending: boolean;
   active: boolean;
@@ -392,12 +465,9 @@ function WorkBoardFocusPanel({
 }) {
   const { t } = useTranslation("workBoard");
   const sceneActive = useRouteSceneActive();
-  const isAction = focus === "attention";
-  const focusMode = isAction ? "action" : "awaiting_view";
-  const count = isAction
-    ? summary?.pendingRequestCount
-    : summary?.awaitingViewWorkCount;
-  const label = t(isAction ? "needsAction" : "results");
+  const focusMode = "action";
+  const count = summary?.pendingRequestCount;
+  const label = t("needsAction");
   const client = useQueryClient();
   const focusOptions = workBoardFocusOptions(focusMode);
   const { dataUpdateCount = 0, errorUpdateCount = 0 } =
@@ -459,25 +529,24 @@ function WorkBoardFocusPanel({
   }, [active, refreshFocus, waitingForFocus]);
   const focusIncomplete =
     focusError instanceof WorkBoardFocusIncomplete ||
-    pages?.some((page) => page.complete === false);
-  const actionRows = isAction
-    ? (pages?.flatMap((page) => page.attention ?? []) ??
-      summary?.actionPreview ??
-      [])
-    : [];
-  const resultRows = isAction
-    ? []
-    : (pages?.flatMap((page) => page.awaitingView ?? []) ??
-      summary?.awaitingViewPreview ??
-      []);
-  const rowCount = actionRows.length + resultRows.length;
+    pages?.some(
+      (page) => page.complete === false && page.incompleteReason !== "isolated",
+    );
+  const rows: InboxItem[] =
+    pages?.flatMap((page) =>
+      (page.attention ?? []).map((entry) => ({
+        lane: "attention" as const,
+        entry,
+      })),
+    ) ?? preview;
+  const rowCount = rows.length;
   const [focusMaxHeight, setFocusMaxHeight] = useState<number>();
 
   useLayoutEffect(() => {
     if (viewportRef.current) viewportRef.current.scrollTop = 0;
   }, [openToken, sceneActive]);
   useLayoutEffect(() => {
-    if (!active) return;
+    if (!active || !paged) return;
     const rows = Array.from({ length: focusVisibleRows }, (_, index) =>
       listRef.current?.children.item(index),
     ).filter((row): row is Element => Boolean(row));
@@ -504,7 +573,7 @@ function WorkBoardFocusPanel({
     if (listRef.current) observer.observe(listRef.current);
     for (const row of rows) observer.observe(row);
     return () => observer.disconnect();
-  }, [active, rowCount, summary, focusError, focusQuery.dataUpdatedAt]);
+  }, [active, paged, rowCount, summary, focusError, focusQuery.dataUpdatedAt]);
 
   const loading = pending || waitingForFocus;
   return (
@@ -514,8 +583,10 @@ function WorkBoardFocusPanel({
         role="region"
         aria-label={label}
         aria-busy={loading || (paged && focusQuery.isFetching)}
-        tabIndex={canExpand || rowCount >= focusVisibleRows ? 0 : undefined}
-        style={focusMaxHeight ? { maxHeight: focusMaxHeight } : undefined}
+        tabIndex={canExpand || paged ? 0 : undefined}
+        style={
+          paged && focusMaxHeight ? { maxHeight: focusMaxHeight } : undefined
+        }
         onScroll={(event) => {
           const viewport = event.currentTarget;
           if (!active || !expansion || !pages) return;
@@ -533,51 +604,33 @@ function WorkBoardFocusPanel({
           )
             void focusQuery.fetchNextPage({ cancelRefetch: false });
         }}
-        className="focus-visible:ring-ring max-h-work-board-focus-list min-h-work-board-focus-min bg-card flex min-w-0 flex-col gap-2 overflow-y-auto overscroll-y-auto rounded-md px-3 pb-2 outline-none focus-visible:ring-2 focus-visible:ring-inset"
+        className={cn(
+          "focus-visible:ring-ring ui-aic__lane flex min-w-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset",
+          paged &&
+            "max-h-work-board-focus-list overflow-y-auto overscroll-y-auto",
+        )}
       >
         <div
           ref={headerRef}
-          className="bg-card sticky top-0 z-10 flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 pt-2 pb-1"
+          className={cn(
+            "ui-aic__lane-header shrink-0 rounded-t-xl",
+            paged && "sticky top-0 z-10",
+          )}
         >
-          <h3 className="type-label flex min-w-0 flex-wrap items-center gap-2 font-semibold">
-            {label}
-            {typeof count === "number" ? (
-              <span className="text-content-secondary type-ui tabular-nums">
-                {count}
-              </span>
-            ) : pending ? (
-              <span className="inline-block h-4 w-6" />
-            ) : null}
-          </h3>
-          {!isAction || (canExpand && !paged) ? (
-            <div className="flex flex-wrap items-center gap-1">
-              {!isAction ? (
-                <MarkViewedDialog
-                  active={active}
-                  visible={(count ?? 0) > 0}
-                  confirm={false}
-                />
-              ) : null}
-              {canExpand && !paged ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={(event) => {
-                    if (event.detail === 0)
-                      viewportRef.current?.focus({ preventScroll: true });
-                    setExpansion({
-                      openToken,
-                      dataUpdateCount,
-                      errorUpdateCount,
-                      deep: false,
-                    });
-                  }}
-                >
-                  {t("more")}
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
+          <InboxHeading
+            label={label}
+            count={
+              count === undefined
+                ? undefined
+                : Math.max(
+                    0,
+                    count -
+                      (summary?.actionPreview?.length ?? 0) +
+                      preview.length,
+                  )
+            }
+            pending={pending}
+          />
         </div>
         {focusError || focusIncomplete ? (
           <div
@@ -602,31 +655,41 @@ function WorkBoardFocusPanel({
           </div>
         ) : null}
         {rowCount ? (
-          <ul ref={listRef} className="grid min-w-0 shrink-0 gap-2">
-            {actionRows.map((entry) => (
-              <li key={entry.id}>
-                <WorkAttentionRow entry={entry} />
-              </li>
-            ))}
-            {resultRows.map((entry) => (
-              <li key={`${entry.ownerKind}:${entry.ownerId}`}>
-                <WorkEntryRow entry={entry} />
-              </li>
-            ))}
+          <ul ref={listRef} className="ui-aic__cards shrink-0">
+            {rows.map((item) => renderItem(item, paged))}
           </ul>
         ) : loading ? (
           <WorkBoardFocusLoading />
-        ) : !focusIncomplete && summary?.complete && (!paged || count === 0) ? (
-          <EmptyState
-            className="min-h-24 flex-1"
-            density="compact"
-            icon={isAction ? ShieldCheck : CheckCheck}
-            title={t(isAction ? "attentionEmpty" : "resultsEmpty")}
-            description={t(
-              isAction ? "attentionEmptyHint" : "resultsEmptyHint",
+        ) : (
+          <InboxEmpty
+            label={t(
+              focusIncomplete ||
+                (!summary?.complete && summary?.incompleteReason !== "isolated")
+                ? "noSyncedItems"
+                : "attentionEmpty",
             )}
           />
-        ) : null}
+        )}
+        {canExpand && !paged && (
+          <div className="flex shrink-0 items-center justify-center pt-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={(event) => {
+                if (event.detail === 0)
+                  viewportRef.current?.focus({ preventScroll: true });
+                setExpansion({
+                  openToken,
+                  dataUpdateCount,
+                  errorUpdateCount,
+                  deep: false,
+                });
+              }}
+            >
+              {t("more")}
+            </Button>
+          </div>
+        )}
       </div>
     </section>
   );
@@ -639,21 +702,25 @@ export function WorkBoardTable({
   attention,
   pagination,
   empty,
+  pending,
 }: {
   mode: WorkBoardMode;
   entries?: Entry[];
   attention?: Attention[];
   pagination?: PaginationProps;
   empty?: ReactNode;
+  pending?: boolean;
 }) {
   const { t } = useTranslation("workBoard");
   const isAttention = mode === "action";
   return (
     <PaginatedTable
       aria-label={t("records")}
-      className="min-w-[880px]"
+      aria-busy={pending || undefined}
+      className="table-fixed @max-[680px]/records:[&_tr>*]:px-2 @max-[680px]/records:[&_tr>:is(:nth-child(2),:nth-child(3),:nth-child(5))]:hidden [&_tr>:nth-child(2)]:w-20 [&_tr>:nth-child(3)]:w-24 [&_tr>:nth-child(4)]:w-24 [&_tr>:nth-child(5)]:w-48 [&_tr>:nth-child(6)]:w-24 [&_tr>:nth-child(6)]:text-center [&_tr>:nth-child(6)]:whitespace-nowrap"
       pagination={pagination}
     >
+      {pending ? <TableLoadingCaption label={t("loadingRecords")} /> : null}
       <TableHeader>
         <TableRow>
           {[
@@ -673,7 +740,9 @@ export function WorkBoardTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {empty ? (
+        {pending ? (
+          <TableLoadingRows columnCount={6} />
+        ) : empty ? (
           <TableRow>
             <TableCell colSpan={6}>{empty}</TableCell>
           </TableRow>
@@ -682,14 +751,22 @@ export function WorkBoardTable({
             <TableRow key={entry.id} className="hover:bg-muted/50">
               <TableCell className="max-w-64">
                 <Link
-                  className="hover:text-link font-medium"
+                  className="hover:text-link block truncate font-medium"
+                  title={entry.title}
                   to={workAttentionHref(entry)}
                 >
                   {entry.title || t("untitled")}
                 </Link>
-                <p className="type-caption text-content-secondary mt-1">
-                  {entry.workTitle}
-                </p>
+                <CompactRecordInfo
+                  source={entry.source}
+                  name={entry.actorName}
+                  at={entry.createdAt}
+                />
+                {entry.workTitle && entry.workTitle !== entry.title && (
+                  <p className="type-caption text-content-secondary mt-1 truncate">
+                    {entry.workTitle}
+                  </p>
+                )}
               </TableCell>
               <TableCell>
                 <WorkExecutorAvatar
@@ -715,7 +792,12 @@ export function WorkBoardTable({
                 <ResultTime at={entry.createdAt} />
               </TableCell>
               <TableCell>
-                <Button asChild variant="ghost" size="sm">
+                <Button
+                  asChild
+                  variant="ghost"
+                  size="sm"
+                  className="px-1.5 whitespace-nowrap"
+                >
                   <Link to={workAttentionHref(entry)}>{t("handle")}</Link>
                 </Button>
               </TableCell>
@@ -732,11 +814,17 @@ export function WorkBoardTable({
                 <TableCell className="max-w-64">
                   <ChatReadingLink
                     {...resultReadingTarget(entry)}
-                    className="hover:text-link font-medium"
+                    className="hover:text-link block truncate font-medium"
+                    title={entry.title}
                     to={workEntryHref(entry, mode === "awaiting_view")}
                   >
                     {entry.title || t("untitled")}
                   </ChatReadingLink>
+                  <CompactRecordInfo
+                    source={entry.source}
+                    name={entry.executorName}
+                    at={entry.updatedAt}
+                  />
                   {unread ? (
                     <p className="type-caption text-success mt-1">
                       {t("unread")}
@@ -770,7 +858,12 @@ export function WorkBoardTable({
                   <ResultTime at={entry.updatedAt} />
                 </TableCell>
                 <TableCell>
-                  <Button asChild variant="ghost" size="sm">
+                  <Button
+                    asChild
+                    variant="ghost"
+                    size="sm"
+                    className="px-1.5 whitespace-nowrap"
+                  >
                     <ChatReadingLink
                       {...resultReadingTarget(entry)}
                       to={workEntryHref(

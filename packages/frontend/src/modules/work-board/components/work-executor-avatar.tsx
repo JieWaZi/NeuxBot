@@ -29,24 +29,6 @@ export function workExecutorKindFromOwner(
   return undefined;
 }
 
-export function automaticTaskExecutorRef(task: {
-  workflowId?: string;
-  channelId?: string;
-  executorWakerId?: string;
-  wakerId?: string;
-}): { kind: WorkExecutorKind; executorId: string } {
-  if (task.workflowId) {
-    return { kind: "workflow", executorId: task.workflowId };
-  }
-  if (task.channelId) {
-    return { kind: "team", executorId: task.channelId };
-  }
-  return {
-    kind: "waker",
-    executorId: task.executorWakerId || task.wakerId || "",
-  };
-}
-
 export function resolveWorkExecutorKind({
   kind,
   ownerKind,

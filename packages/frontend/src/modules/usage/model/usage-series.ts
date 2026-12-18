@@ -6,12 +6,12 @@ import {
 } from "lucide-react";
 
 export const usageSeries = [
-  { key: "input", color: "text-status-info-content", icon: ArrowDownToLine },
+  { key: "input", color: "text-usage-input", icon: ArrowDownToLine },
   {
     key: "output",
-    color: "text-status-success-content",
+    color: "text-usage-output",
     icon: ArrowUpFromLine,
   },
-  { key: "cacheWrite", color: "text-status-warning-content", icon: Database },
-  { key: "cacheRead", color: "text-accent-secondary-strong", icon: Sparkles },
+  { key: "cacheWrite", color: "text-usage-cache-write", icon: Database },
+  { key: "cacheRead", color: "text-usage-cache-read", icon: Sparkles },
 ] as const;

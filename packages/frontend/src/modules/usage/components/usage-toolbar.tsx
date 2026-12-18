@@ -1,16 +1,9 @@
+import { Select, SelectMenuItem } from "@/shared/ui/select";
 import { Ellipsis, LayoutGrid, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { Button } from "@/shared/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/shared/ui/dropdown-menu";
-import { ResourceFilterSelect } from "@/shared/ui/resource-filter-select";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
 import {
@@ -73,39 +66,31 @@ export function UsageProviderFilter({
           ? {
               selected: otherSelected,
               content: (
-                <DropdownMenu>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="plain"
-                          size="icon"
-                          aria-label={moreLabel}
-                        >
-                          <Ellipsis aria-hidden="true" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent>{moreLabel}</TooltipContent>
-                  </Tooltip>
-                  <DropdownMenuContent
-                    align="end"
-                    aria-label={t("otherAgents")}
-                  >
-                    <DropdownMenuRadioGroup
-                      value={value}
-                      onValueChange={select}
+                <Select
+                  variant="menu"
+                  align="end"
+                  aria-label={t("otherAgents")}
+                  value={value}
+                  onValueChange={select}
+                  trigger={
+                    <Button
+                      type="button"
+                      variant="plain"
+                      size="icon"
+                      aria-label={moreLabel}
                     >
-                      {otherProviders.map((id) => (
-                        <DropdownMenuRadioItem key={id} value={id}>
-                          <RuntimeCliIcon runtimeId={id} />
-                          {runtimeDisplayName({ id })}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                      <Ellipsis aria-hidden="true" />
+                    </Button>
+                  }
+                  tooltip={moreLabel}
+                >
+                  {otherProviders.map((id) => (
+                    <SelectMenuItem key={id} value={id}>
+                      <RuntimeCliIcon runtimeId={id} />
+                      {runtimeDisplayName({ id })}
+                    </SelectMenuItem>
+                  ))}
+                </Select>
               ),
             }
           : undefined
@@ -123,7 +108,8 @@ export function UsageSourceFilter({
 }) {
   const { t } = useTranslation("usage");
   return (
-    <ResourceFilterSelect
+    <Select
+      variant="filter"
       ariaLabel={t("sourceFilter")}
       options={[
         { value: "all", label: t("allSources") },

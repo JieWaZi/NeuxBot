@@ -44,7 +44,7 @@ const metricCell =
   "bg-surface-tertiary grid min-w-0 content-start gap-1 rounded-lg p-3";
 const overviewCounters = [
   ...usageSeries,
-  { key: "reasoning", color: "text-status-success-content", icon: Brain },
+  { key: "reasoning", color: "text-usage-reasoning", icon: Brain },
 ] as const;
 
 export function UsageOverview({
@@ -138,7 +138,7 @@ export function UsageOverview({
           )}
         </div>
       </div>
-      <dl className="grid grid-cols-2 gap-2 @[38rem]/resource-page:grid-cols-3 @[52rem]/resource-page:grid-cols-5">
+      <dl className="grid grid-cols-2 gap-2 @[35rem]/usage:grid-cols-3 @[49rem]/usage:grid-cols-5">
         {overviewCounters.map(({ key, color, icon: Icon }) => {
           const value = empty ? 0 : metrics.knownTokens?.[key];
           const isReasoning = key === "reasoning";
@@ -148,7 +148,7 @@ export function UsageOverview({
               key={key}
               className={cn(
                 metricCell,
-                isReasoning && "col-span-2 @[38rem]/resource-page:col-span-1",
+                isReasoning && "col-span-2 @[35rem]/usage:col-span-1",
               )}
             >
               <dt className="text-content-secondary type-ui flex min-w-0 items-center gap-1.5">

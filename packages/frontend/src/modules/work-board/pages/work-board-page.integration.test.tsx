@@ -25,6 +25,7 @@ import "@/shared/i18n";
 import { ChatQueueProvider, WorkbenchProvider } from "@/modules/chat";
 import { getWakerOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { client } from "@/shared/api/generated/client.gen";
+import { WorkBoardIntro } from "../components/work-board-intro";
 import { WorkBoardPage } from "./work-board-page";
 import type { GlobalEventObserver } from "@/shared/api/global-events";
 // 业务集成测试保留真实头像外壳与名称；形象绘制及异步资源生命周期由 companion 专属测试验证。
@@ -80,6 +81,10 @@ function boardResponse(value: Record<string, unknown>) {
     return HttpResponse.json({
       complete: true,
       epoch: "epoch",
+      activityThrough: "2026-12-15",
+      activityDays: {},
+      recentPreview: [],
+      runningPreview: [],
       workCount: 1,
       runningCount: 0,
       endedCount: 1,
@@ -119,6 +124,7 @@ beforeEach(() => {
   );
 });
 const server = setupServer(
+  http.get(`${origin}/api/v1/usage/summary`, () => HttpResponse.json({})),
   http.get(`${origin}/api/v1/projects`, () =>
     HttpResponse.json({ resources: [], totalSize: 0 }),
   ),
@@ -170,7 +176,11 @@ const entry = {
   firstUnreadMessageID: "c".repeat(32),
 };
 
-function mount(initial = "/work-board", controls?: ReactNode) {
+function mount(
+  initial = "/work-board",
+  controls?: ReactNode,
+  content: ReactNode = <WorkBoardPage />,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -180,7 +190,7 @@ function mount(initial = "/work-board", controls?: ReactNode) {
         <ChatQueueProvider>
           <WorkbenchProvider>
             {controls}
-            <WorkBoardPage />
+            {content}
           </WorkbenchProvider>
         </ChatQueueProvider>
       </MemoryRouter>
@@ -219,7 +229,7 @@ it("连续输入仅提交一次列表路由和一次搜索请求", async () => {
   expect(visits.mock.calls).toEqual([["?tab=all&query=abcdef"]]);
 });
 
-it("两个视图用共享页签切换，保留列表筛选、页码与游标并暂停隐藏列表读取", async () => {
+it("键盘切换表格、列表和看板，保留筛选、页码与游标并暂停隐藏表格读取", async () => {
   const summaries = vi.fn();
   const lists = vi.fn();
   let results = 0;
@@ -253,30 +263,33 @@ it("两个视图用共享页签切换，保留列表筛选、页码与游标并�
   const user = userEvent.setup();
   const table = await screen.findByRole("table", { name: "工作记录" });
   await within(table).findByText("整理资料");
-  const intro = screen.getByRole("region", { name: /^和\s*伙伴\s*一起创造$/ });
-  const views = screen.getByRole("radiogroup", { name: "任务看板" });
-  expect(views).toHaveClass("segmented-control-shell");
-  const all = within(views).getByRole("radio", {
-    name: "全部任务",
-    checked: true,
-  });
-  expect(
-    screen.queryByRole("heading", { name: "全部任务" }),
-  ).not.toBeInTheDocument();
+  const activity = screen.getByRole("heading", { name: "任务活动" });
+  const views = within(screen.getByRole("radiogroup", { name: "任务视图" }));
+  const tableView = views.getByRole("radio", { name: "表格", checked: true });
   const listQuery = queryClient
     .getQueryCache()
     .find({ queryKey: ["work-board", "list"], exact: false });
   expect(listQuery?.getObserversCount()).toBe(1);
   const before = lists.mock.calls.length;
-  all.focus();
+  tableView.focus();
   await user.keyboard("{ArrowLeft}");
   expect(
-    within(views).getByRole("radio", { name: "当前任务", checked: true }),
+    views.getByRole("radio", { name: "列表", checked: true }),
   ).toHaveFocus();
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(
+    new URLSearchParams(
+      screen.getByLabelText("页签路由").textContent ?? "",
+    ).get("layout"),
+  ).toBe("list");
+  await user.keyboard("{ArrowLeft}");
+  expect(
+    views.getByRole("radio", { name: "看板", checked: true }),
+  ).toHaveFocus();
   const route = new URLSearchParams(
     screen.getByLabelText("页签路由").textContent ?? "",
   );
+  expect(route.has("layout")).toBe(false);
   expect(Object.fromEntries(route)).toMatchObject({
     tab: "current",
     source: "automatic",
@@ -299,18 +312,21 @@ it("两个视图用共享页签切换，保留列表筛选、页码与游标并�
   );
   await waitFor(() =>
     expect(
-      within(screen.getByRole("region", { name: "待我查看" })).getByRole(
+      within(screen.getByRole("region", { name: "待查看" })).getByRole(
         "heading",
       ),
     ).toHaveTextContent("4"),
   );
   expect(lists).toHaveBeenCalledTimes(before);
-  await user.keyboard("{ArrowRight}");
-  expect(screen.getByRole("table", { name: "工作记录" })).toBe(table);
+  await user.keyboard("{ArrowRight}{ArrowRight}");
+  expect(
+    views.getByRole("radio", { name: "表格", checked: true }),
+  ).toHaveFocus();
+  await within(
+    await screen.findByRole("table", { name: "工作记录" }),
+  ).findByText("整理资料");
   expect(listQuery?.getObserversCount()).toBe(1);
-  expect(screen.getByRole("region", { name: /^和\s*伙伴\s*一起创造$/ })).toBe(
-    intro,
-  );
+  expect(screen.getByRole("heading", { name: "任务活动" })).toBe(activity);
   await waitFor(() => expect(lists.mock.calls.length).toBeGreaterThan(before), {
     timeout: 7000,
   });
@@ -332,7 +348,7 @@ it("两个视图用共享页签切换，保留列表筛选、页码与游标并�
     "归档",
   );
   expect(
-    screen.queryByRole("region", { name: "需要处理" }),
+    screen.queryByRole("region", { name: "待处理" }),
   ).not.toBeInTheDocument();
 });
 
@@ -371,7 +387,7 @@ it.each([
       }),
     );
     mount();
-    const link = await screen.findByRole("link", { name: "公开的交付结果" });
+    const link = await screen.findByRole("link", { name: /^公开的交付结果/ });
     expect(link).toHaveAttribute(
       "href",
       `/chat/main/${kind}/${id}?message=${entry.firstUnreadMessageID}`,
@@ -410,7 +426,7 @@ it.each([
     );
     mount();
     const link = await screen.findByRole("link", {
-      name: "请补充公开任务范围",
+      name: /^请补充公开任务范围/,
     });
     expect(link).toHaveAttribute(
       "href",
@@ -419,10 +435,9 @@ it.each([
   },
 );
 
-it("关注区保留准确统计，列表标题过滤不改变关注区；查看结果链接不提前提交已读", async () => {
+it("表格标题筛选不影响收件箱计数，展示结果链接不提前提交已读", async () => {
   const summaries = vi.fn();
   const lists = vi.fn();
-  const focusReads = vi.fn();
   const viewed = vi.fn();
   server.use(
     http.get(`${origin}/api/v1/work-board/summary`, () => {
@@ -436,18 +451,7 @@ it("关注区保留准确统计，列表标题过滤不改变关注区；查看�
     }),
     http.get(`${origin}/api/v1/work-board`, ({ request }) => {
       const params = new URL(request.url).searchParams;
-      if (["50", "100"].includes(params.get("limit") ?? "")) {
-        focusReads(params.get("mode"));
-        const isResults = params.get("mode") === "awaiting_view";
-        return boardResponse({
-          resources: [],
-          attention: [],
-          awaitingView: isResults ? [entry] : [],
-          totalSize: isResults ? 9 : 7,
-          hasMore: false,
-        });
-      }
-      lists(params.get("query"));
+      lists(params.get("query"), params.get("mode"));
       return boardResponse({
         resources: [entry],
         attention: [],
@@ -461,48 +465,47 @@ it("关注区保留准确统计，列表标题过滤不改变关注区；查看�
   );
   mount();
   const user = userEvent.setup();
-  const action = screen.getByRole("region", { name: "需要处理" });
+  const action = screen.getByRole("region", { name: "待处理" });
   await waitFor(() =>
     expect(within(action).getByRole("heading")).toHaveTextContent("7"),
   );
-  const results = screen.getByRole("region", { name: "待我查看" });
-  const result = await within(results).findByRole("link", { name: "查看结果" });
+  const results = screen.getByRole("region", { name: "待查看" });
+  const result = await within(results).findByRole("link", {
+    name: /^整理资料/,
+  });
   expect(within(results).getByRole("heading")).toHaveTextContent("9");
   expect(result).toHaveAttribute(
     "href",
     `/chats/${entry.chatId}?wakerId=${entry.wakerId}&message=${entry.firstUnreadMessageID}`,
   );
   expect(
-    screen.getByRole("radio", { name: "当前任务", checked: true }),
+    screen.getByRole("radio", { name: "看板", checked: true }),
   ).toBeVisible();
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
   expect(lists).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("radio", { name: "全部任务" }));
+  await user.click(screen.getByRole("radio", { name: "表格" }));
   await screen.findByRole("table");
   expect(
-    screen.queryByRole("region", { name: "需要处理" }),
+    screen.queryByRole("region", { name: "待处理" }),
   ).not.toBeInTheDocument();
   await user.type(
     screen.getByRole("searchbox", { name: "搜索任务标题" }),
     "归档",
   );
-  await waitFor(() => expect(lists).toHaveBeenLastCalledWith("归档"));
+  await waitFor(() => expect(lists).toHaveBeenLastCalledWith("归档", "all"));
   expect(summaries).toHaveBeenCalledTimes(1);
-  expect(focusReads).not.toHaveBeenCalled();
   expect(viewed).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
   publishWorkBoardChange();
   await waitFor(() => expect(summaries).toHaveBeenCalledTimes(2));
-  expect(focusReads).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("radio", { name: "当前任务" }));
+  expect(lists.mock.calls.every(([, mode]) => mode === "all")).toBe(true);
+  await user.click(screen.getByRole("radio", { name: "看板" }));
   expect(
-    within(screen.getByRole("region", { name: "需要处理" })).getByRole(
-      "heading",
-    ),
+    within(screen.getByRole("region", { name: "待处理" })).getByRole("heading"),
   ).toHaveTextContent("7");
 });
 
-it("并排关注区复用执行者头像和精确链接，省去重复名称及审批标签", async () => {
+it("收件箱卡片复用执行者头像和精确链接，名称与待审核状态各显示一次", async () => {
   const requestId = "approval-request";
   server.use(
     http.get(`${origin}/api/v1/work-board/summary`, () =>
@@ -542,26 +545,24 @@ it("并排关注区复用执行者头像和精确链接，省去重复名称及�
     ),
   );
   mount();
-  const list = await screen.findByRole("region", { name: "需要处理" });
+  const list = await screen.findByRole("region", { name: "待处理" });
   await within(list).findByText("资料伙伴");
   const action = within(list);
-  expect(action.getByRole("list")).toHaveClass("gap-2");
-  expect(
-    action.getByText("资料伙伴").closest("li")?.firstElementChild,
-  ).toHaveClass("bg-surface-raised", "rounded-md");
-  expect(action.getAllByText("资料伙伴")).toHaveLength(1);
-  expect(action.getByLabelText("资料伙伴")).toBeInTheDocument();
-  expect(action.queryByText("审批", { exact: true })).toBeNull();
-  expect(action.getByRole("link", { name: "去处理" })).toHaveAttribute(
+  const card = action.getByRole("link", { name: /^资料伙伴/ });
+  expect(card).toHaveAttribute(
     "href",
-    expect.stringContaining(requestId),
+    `/chats/${entry.chatId}?wakerId=${entry.wakerId}&request=${requestId}`,
   );
-  expect(action.getByRole("link", { name: "去处理" })).not.toHaveClass(
-    "bg-button-fill",
-  );
+  expect(within(card).getByText("资料伙伴")).toBeVisible();
+  expect(within(card).getByLabelText("资料伙伴")).toBeInTheDocument();
+  expect(within(card).getByText("待审核")).toBeVisible();
+  expect(action.queryByRole("button")).toBeNull();
 
-  const results = within(screen.getByRole("region", { name: "待我查看" }));
-  expect(results.getByRole("link", { name: "资料伙伴" })).toBeInTheDocument();
+  const results = within(screen.getByRole("region", { name: "待查看" }));
+  expect(results.getByRole("link", { name: /^资料伙伴/ })).toHaveAttribute(
+    "href",
+    `/chats/${entry.chatId}?wakerId=${entry.wakerId}&message=${entry.firstUnreadMessageID}`,
+  );
   expect(results.getAllByText("资料伙伴")).toHaveLength(1);
   expect(results.getAllByLabelText("资料伙伴").length).toBeGreaterThan(0);
   expect(results.queryByText("执行者信息暂不可用")).toBeNull();
@@ -608,7 +609,7 @@ it("来源筛选只约束工作记录，上方全局待办与统计保持不变"
   mount();
   const user = userEvent.setup();
   await screen.findByText("全局待补充信息");
-  await user.click(screen.getByRole("radio", { name: "全部任务" }));
+  await user.click(screen.getByRole("radio", { name: "表格" }));
   fireEvent.keyDown(screen.getByRole("combobox", { name: "来源" }), {
     key: "ArrowDown",
   });
@@ -618,14 +619,12 @@ it("来源筛选只约束工作记录，上方全局待办与统计保持不变"
   );
   expect(scopes).toHaveBeenCalledTimes(1);
   expect(scopes).toHaveBeenLastCalledWith(null);
-  await user.click(screen.getByRole("radio", { name: "当前任务" }));
+  await user.click(screen.getByRole("radio", { name: "看板" }));
   expect(screen.getByText("全局待补充信息")).toBeInTheDocument();
   expect(
-    within(screen.getByRole("region", { name: "需要处理" })).getByRole(
-      "heading",
-    ),
+    within(screen.getByRole("region", { name: "待处理" })).getByRole("heading"),
   ).toHaveTextContent("1");
-  await user.click(screen.getByRole("radio", { name: "全部任务" }));
+  await user.click(screen.getByRole("radio", { name: "表格" }));
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "下一页" })).toBeEnabled(),
   );
@@ -689,7 +688,7 @@ it("需要操作使用统一任务状态下拉框，按待审核类型筛选并�
   mount("/work-board?mode=action&source=automatic");
   const user = userEvent.setup();
   expect(
-    screen.getByRole("radio", { name: "全部任务", checked: true }),
+    screen.getByRole("radio", { name: "表格", checked: true }),
   ).toBeVisible();
   const records = screen.getByRole("region", { name: "工作记录" });
   await within(records).findByText("待办-approval");
@@ -715,7 +714,7 @@ it("需要操作使用统一任务状态下拉框，按待审核类型筛选并�
     expect(within(records).queryByText("待办-input")).not.toBeInTheDocument(),
   );
   expect(within(records).getByText("待办-approval")).toBeVisible();
-  await user.click(screen.getByRole("checkbox", { name: "最近已完成" }));
+  await user.click(screen.getByRole("checkbox", { name: "已完成" }));
   await waitFor(() =>
     expect(queries).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -726,10 +725,10 @@ it("需要操作使用统一任务状态下拉框，按待审核类型筛选并�
     ),
   );
   expect(screen.getByRole("checkbox", { name: "待审核" })).not.toBeChecked();
-  expect(screen.getByRole("checkbox", { name: "最近已完成" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "已完成" })).toBeChecked();
 });
 
-it("旧交付链接打开全部任务，保留来源、日期和标题筛选并从第一页开始", async () => {
+it("旧交付链接打开表格，保留来源、日期和标题筛选并从第一页开始", async () => {
   const queries = vi.fn();
   const summaryQueries = vi.fn();
   server.use(
@@ -761,14 +760,14 @@ it("旧交付链接打开全部任务，保留来源、日期和标题筛选并�
     "/work-board?view=deliveries&page=2&cursor=old&source=automatic&query=归档&from=2026-10-01&to=2026-10-12",
   );
   const user = userEvent.setup();
-  await screen.findByText("最近已完成");
+  await within(
+    await screen.findByRole("table", { name: "工作记录" }),
+  ).findByText("整理资料");
   expect(summaryQueries).toHaveBeenLastCalledWith({});
   expect(
-    screen.getByRole("radio", { name: "全部任务", checked: true }),
+    screen.getByRole("radio", { name: "表格", checked: true }),
   ).toBeVisible();
-  expect(
-    screen.queryByRole("heading", { name: "全部任务" }),
-  ).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "任务收件箱" })).toBeVisible();
   expect(screen.queryByRole("radio", { name: "最近交付" })).toBeNull();
   expect(queries.mock.lastCall?.[0]).toMatchObject({
     source: "automatic",
@@ -776,19 +775,23 @@ it("旧交付链接打开全部任务，保留来源、日期和标题筛选并�
   });
   expect(queries.mock.lastCall?.[0].states).toBeUndefined();
   expect(queries.mock.lastCall?.[0].cursor).toBeUndefined();
-  expect(queries.mock.lastCall?.[0].from).toBeDefined();
+  expect(queries.mock.lastCall?.[0]).toMatchObject({
+    page: "1",
+    from: String(new Date(2026, 9, 1).getTime()),
+    to: String(new Date(2026, 9, 13).getTime() - 1),
+  });
   expect(await screen.findByRole("table", { name: "工作记录" })).toBeVisible();
   expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "下一页" }));
   await waitFor(() => expect(queries.mock.lastCall?.[0].cursor).toBe("anchor"));
   await user.click(screen.getByRole("button", { name: "任务状态" }));
   await user.click(screen.getByRole("checkbox", { name: "执行中" }));
-  await user.click(screen.getByRole("checkbox", { name: "最近失败" }));
+  await user.click(screen.getByRole("checkbox", { name: "失败" }));
   await waitFor(() =>
     expect(queries.mock.lastCall?.[0].states).toBe("running,failed"),
   );
   expect(screen.getByRole("checkbox", { name: "执行中" })).toBeChecked();
-  expect(screen.getByRole("checkbox", { name: "最近失败" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "失败" })).toBeChecked();
 });
 
 it("零数据概览展示0，关注区和筛选无匹配使用不同空状态，清除筛选可恢复", async () => {
@@ -818,20 +821,16 @@ it("零数据概览展示0，关注区和筛选无匹配使用不同空状态，
   mount("/work-board?query=missing");
   const user = userEvent.setup();
   await screen.findByText("没有匹配的工作");
-  await user.click(screen.getByRole("radio", { name: "当前任务" }));
+  await user.click(screen.getByRole("radio", { name: "看板" }));
   expect(await screen.findByText("没有待处理事项")).toBeInTheDocument();
   expect(
-    within(screen.getByRole("region", { name: "需要处理" })).getByRole(
-      "heading",
-    ),
+    within(screen.getByRole("region", { name: "待处理" })).getByRole("heading"),
   ).toHaveTextContent("0");
   expect(
-    within(screen.getByRole("region", { name: "待我查看" })).getByRole(
-      "heading",
-    ),
+    within(screen.getByRole("region", { name: "待查看" })).getByRole("heading"),
   ).toHaveTextContent("0");
   expect(screen.getByText("没有待查看结果")).toBeInTheDocument();
-  await user.click(screen.getByRole("radio", { name: "全部任务" }));
+  await user.click(screen.getByRole("radio", { name: "表格" }));
   await user.click(
     within(screen.getByRole("region", { name: "工作记录" })).getByRole(
       "button",
@@ -864,14 +863,12 @@ it.each(["/work-board", "/work-board?mode=awaiting_view"])(
       ),
     );
     mount(route);
-    await userEvent
-      .setup()
-      .click(screen.getByRole("radio", { name: "当前任务" }));
+    await userEvent.setup().click(screen.getByRole("radio", { name: "看板" }));
     expect(await screen.findByText("没有待处理事项")).toBeInTheDocument();
-    const region = screen.getByRole("region", { name: "待我查看" });
-    expect(within(region).getByText("最近失败")).toBeInTheDocument();
+    const region = screen.getByRole("region", { name: "待查看" });
+    expect(within(region).getByText("失败")).toBeInTheDocument();
     expect(
-      within(region).getByRole("link", { name: "查看结果" }),
+      within(region).getByRole("link", { name: /^整理资料/ }),
     ).toHaveAttribute(
       "href",
       `/chats/${entry.chatId}?wakerId=${entry.wakerId}&message=${entry.firstUnreadMessageID}`,
@@ -1017,7 +1014,7 @@ it("切换待查看模式后仍能清除保留的日期筛选", async () => {
   );
   mount("/work-board?mode=awaiting_view&from=2026-10-01&to=2026-10-12");
   expect(
-    screen.getByRole("radio", { name: "全部任务", checked: true }),
+    screen.getByRole("radio", { name: "表格", checked: true }),
   ).toBeVisible();
   const records = screen.getByRole("region", { name: "工作记录" });
   await userEvent
@@ -1194,47 +1191,57 @@ it("另一窗口确认阅读后，成果事件同步看板统计和当前列表"
   );
   mount();
   const user = userEvent.setup();
-  const results = within(screen.getByRole("region", { name: "待我查看" }));
+  const results = within(screen.getByRole("region", { name: "待查看" }));
   await waitFor(() =>
     expect(results.getByRole("heading")).toHaveTextContent("1"),
   );
-  await user.click(screen.getByRole("radio", { name: "全部任务" }));
+  await user.click(screen.getByRole("radio", { name: "表格" }));
   await within(screen.getByRole("table")).findByText("整理资料");
   viewed = true;
   publishWorkBoardChange();
   expect(await screen.findByText("已阅读的工作")).toBeInTheDocument();
-  await user.click(screen.getByRole("radio", { name: "当前任务" }));
+  await user.click(screen.getByRole("radio", { name: "看板" }));
   expect(await screen.findByText("没有待查看结果")).toBeInTheDocument();
 });
 
-it("关注列表等待在途深页，再用一次有界头部读取对账并沿新游标继续", async () => {
+function pendingItem(id: string, title: string) {
+  return {
+    id,
+    title,
+    kind: "input",
+    ownerKind: "chat",
+    ownerId: id,
+    chatId: id,
+    wakerId: entry.wakerId,
+    requestId: `input-${id}`,
+  };
+}
+
+it("待处理列表等待在途深页，再用一次有界头部读取对账并沿新游标继续", async () => {
   const reads: string[] = [];
   let releasePage = () => {};
   const delayedPage = new Promise<void>((resolve) => {
     releasePage = resolve;
   });
-  const row = (id: string, title: string) => ({
-    ...entry,
-    ownerId: id,
-    chatId: id,
-    title,
-  });
   const pages = {
-    head: { row: row("1", "原关注首屏"), nextCursor: "next" },
-    next: { row: row("2", "第二页旧关注"), nextCursor: "third" },
-    third: { row: row("3", "在途旧关注"), nextCursor: "old-tail" },
-    "old-tail": { row: row("4", "无须重读的旧页"), nextCursor: "" },
-    fresh: { row: row("1", "已更新的关注头部"), nextCursor: "fresh-tail" },
-    "fresh-tail": { row: row("5", "从新游标加载"), nextCursor: "" },
+    head: { row: pendingItem("1", "原关注首屏"), nextCursor: "next" },
+    next: { row: pendingItem("2", "第二页旧关注"), nextCursor: "third" },
+    third: { row: pendingItem("3", "在途旧关注"), nextCursor: "old-tail" },
+    "old-tail": { row: pendingItem("4", "无须重读的旧页"), nextCursor: "" },
+    fresh: {
+      row: pendingItem("1", "已更新的关注头部"),
+      nextCursor: "fresh-tail",
+    },
+    "fresh-tail": { row: pendingItem("5", "从新游标加载"), nextCursor: "" },
   };
   let changed = false;
   server.use(
     http.get(`${origin}/api/v1/work-board/summary`, () =>
-      boardResponse({ attentionCount: 0, resultCount: 200, results: [] }),
+      boardResponse({ attentionCount: 200, resultCount: 0, attention: [] }),
     ),
     http.get(`${origin}/api/v1/work-board`, async ({ request }) => {
       const params = new URL(request.url).searchParams;
-      if (params.get("mode") !== "awaiting_view")
+      if (params.get("mode") !== "action")
         return boardResponse({ resources: [] });
       const cursor = params.get("cursor");
       const page =
@@ -1243,14 +1250,14 @@ it("关注列表等待在途深页，再用一次有界头部读取对账并沿�
       if (cursor === "third") await delayedPage;
       return boardResponse({
         totalSize: 200,
-        awaitingView: [page.row],
+        attention: [page.row],
         nextCursor: page.nextCursor,
       });
     }),
   );
   mount();
   try {
-    const focus = await screen.findByRole("region", { name: "待我查看" });
+    const focus = await screen.findByRole("region", { name: "待处理" });
     await userEvent.click(
       await within(focus).findByRole("button", { name: "更多" }),
     );
@@ -1287,21 +1294,21 @@ it("关注列表等待在途深页，再用一次有界头部读取对账并沿�
   }
 });
 
-it("关注头部重连拒绝旧 epoch，临时不完整保留旧窗口并自动补读", async () => {
+it("待处理列表重连拒绝旧 epoch，临时不完整保留旧窗口并自动补读", async () => {
   const modes: string[] = [];
   let reconnecting = false;
   server.use(
     http.get(`${origin}/api/v1/work-board/summary`, () =>
       boardResponse({
-        attentionCount: 0,
-        resultCount: 200,
-        results: [],
+        attentionCount: 200,
+        resultCount: 0,
+        attention: [],
         epoch: reconnecting ? "next-epoch" : "epoch",
       }),
     ),
     http.get(`${origin}/api/v1/work-board`, ({ request }) => {
       const params = new URL(request.url).searchParams;
-      if (params.get("mode") !== "awaiting_view")
+      if (params.get("mode") !== "action")
         return boardResponse({
           resources: [],
           epoch: reconnecting ? "next-epoch" : "epoch",
@@ -1310,12 +1317,11 @@ it("关注头部重连拒绝旧 epoch，临时不完整保留旧窗口并自动�
       if (!reconnecting)
         return boardResponse({
           totalSize: 200,
-          awaitingView: [
-            {
-              ...entry,
-              ownerId: cursor ? "tail" : "head",
-              title: cursor ? "保留的旧尾页" : "保留的旧头部",
-            },
+          attention: [
+            pendingItem(
+              cursor ? "tail" : "head",
+              cursor ? "保留的旧尾页" : "保留的旧头部",
+            ),
           ],
           nextCursor: cursor ? undefined : "tail",
         });
@@ -1326,22 +1332,21 @@ it("关注头部重连拒绝旧 epoch，临时不完整保留旧窗口并自动�
         epoch: index === 0 ? "epoch" : "next-epoch",
         complete: index !== 1,
         incompleteReason: index === 1 ? "recovering" : undefined,
-        awaitingView: [
-          {
-            ...entry,
-            title:
-              index === 0
-                ? "过期响应"
-                : index === 1
-                  ? "临时不完整响应"
-                  : "新进程有效头部",
-          },
+        attention: [
+          pendingItem(
+            "head",
+            index === 0
+              ? "过期响应"
+              : index === 1
+                ? "临时不完整响应"
+                : "新进程有效头部",
+          ),
         ],
       });
     }),
   );
   mount();
-  const focus = await screen.findByRole("region", { name: "待我查看" });
+  const focus = await screen.findByRole("region", { name: "待处理" });
   await userEvent.click(
     await within(focus).findByRole("button", { name: "更多" }),
   );
@@ -1361,35 +1366,34 @@ it("关注头部重连拒绝旧 epoch，临时不完整保留旧窗口并自动�
   expect(modes).toEqual(["head", "head", "head"]);
 });
 
-it("关注栏后台读取失败时保留旧页，握手后重新对账", async () => {
+it("待处理栏后台读取失败时保留旧页，握手后重新对账", async () => {
   const reads: Array<string | null> = [];
   let recovering = false;
   server.use(
     http.get(`${origin}/api/v1/work-board/summary`, () =>
-      boardResponse({ attentionCount: 0, resultCount: 150, results: [] }),
+      boardResponse({ attentionCount: 150, resultCount: 0, attention: [] }),
     ),
     http.get(`${origin}/api/v1/work-board`, ({ request }) => {
       const params = new URL(request.url).searchParams;
-      if (params.get("mode") !== "awaiting_view")
+      if (params.get("mode") !== "action")
         return boardResponse({ resources: [] });
       const cursor = params.get("cursor");
       reads.push(cursor);
       if (recovering) return new HttpResponse(null, { status: 503 });
       return boardResponse({
         totalSize: 150,
-        awaitingView: [
-          {
-            ...entry,
-            ownerId: cursor ? "tail" : "head",
-            title: cursor ? "原关注尾页" : "原关注头部",
-          },
+        attention: [
+          pendingItem(
+            cursor ? "tail" : "head",
+            cursor ? "原关注尾页" : "原关注头部",
+          ),
         ],
         nextCursor: cursor ? undefined : "tail",
       });
     }),
   );
   mount();
-  const focus = await screen.findByRole("region", { name: "待我查看" });
+  const focus = await screen.findByRole("region", { name: "待处理" });
   await userEvent.click(
     await within(focus).findByRole("button", { name: "更多" }),
   );
@@ -1410,34 +1414,30 @@ it("关注栏后台读取失败时保留旧页，握手后重新对账", async (
   );
 });
 
-it("深处浏览保留窗口和滚动，头部请求在途也等返回后再替换", async () => {
+it("待处理列表深处浏览保留窗口和滚动，头部请求在途也等返回后再替换", async () => {
   let releaseHead = () => {};
   const delayedHead = new Promise<void>((resolve) => {
     releaseHead = resolve;
   });
-  let resultCount = 110;
+  let attentionCount = 110;
   let headReads = 0;
   let changed = false;
-  const row = (index: number, title = `关注项 ${index}`) => ({
-    ...entry,
-    ownerId: String(index).padStart(32, "0"),
-    chatId: String(index).padStart(32, "0"),
-    title,
-  });
+  const row = (index: number, title = `关注项 ${index}`) =>
+    pendingItem(String(index).padStart(32, "0"), title);
   server.use(
     http.get(`${origin}/api/v1/work-board/summary`, () =>
-      boardResponse({ attentionCount: 0, resultCount, results: [] }),
+      boardResponse({ attentionCount, resultCount: 0, attention: [] }),
     ),
     http.get(`${origin}/api/v1/work-board`, async ({ request }) => {
       const params = new URL(request.url).searchParams;
-      if (params.get("mode") !== "awaiting_view")
+      if (params.get("mode") !== "action")
         return boardResponse({ resources: [] });
       const cursor = params.get("cursor");
       if (changed && !cursor) {
         if (++headReads === 1) await delayedHead;
         return boardResponse({
-          totalSize: resultCount,
-          awaitingView: [row(1, "新关注头部")],
+          totalSize: attentionCount,
+          attention: [row(1, "新关注头部")],
         });
       }
       const start =
@@ -1449,8 +1449,8 @@ it("深处浏览保留窗口和滚动，头部请求在途也等返回后再替�
               ? 51
               : 1;
       return boardResponse({
-        totalSize: resultCount,
-        awaitingView: Array.from({ length: start >= 101 ? 5 : 50 }, (_, i) =>
+        totalSize: attentionCount,
+        attention: Array.from({ length: start >= 101 ? 5 : 50 }, (_, i) =>
           row(start + i),
         ),
         nextCursor:
@@ -1466,7 +1466,7 @@ it("深处浏览保留窗口和滚动，头部请求在途也等返回后再替�
   );
   mount();
   try {
-    const focus = await screen.findByRole("region", { name: "待我查看" });
+    const focus = await screen.findByRole("region", { name: "待处理" });
     await userEvent.click(
       await within(focus).findByRole("button", { name: "更多" }),
     );
@@ -1493,7 +1493,7 @@ it("深处浏览保留窗口和滚动，头部请求在途也等返回后再替�
     fireEvent.scroll(focus);
     await within(focus).findByText("关注项 110");
 
-    resultCount = 111;
+    attentionCount = 111;
     publishWorkBoardChange();
     await waitFor(
       () => expect(within(focus).getByRole("heading")).toHaveTextContent("111"),
@@ -1512,7 +1512,7 @@ it("深处浏览保留窗口和滚动，头部请求在途也等返回后再替�
   }
 });
 
-it("当前任务可一键读完所有待查看结果并保留待处理请求", async () => {
+it("收件箱可一键读完所有待查看结果并保留待处理请求", async () => {
   const target = {
     work: { kind: "main_conversation", id: "a".repeat(32) },
     throughMessageID: "latest-public-report",
@@ -1551,7 +1551,7 @@ it("当前任务可一键读完所有待查看结果并保留待处理请求", a
     ),
   );
   mount("/work-board?tab=current&source=workflow");
-  const results = within(screen.getByRole("region", { name: "待我查看" }));
+  const results = within(screen.getByRole("region", { name: "待查看" }));
   await userEvent.click(
     await results.findByRole("button", { name: "全部已读" }),
   );
@@ -1634,11 +1634,11 @@ it("批量确认冻结当前筛选和阅读边界，部分失败后重试相同�
   expect(filters).toEqual(["automatic"]);
   expect(dialog).toHaveTextContent("状态变化 2 项");
   await user.click(within(dialog).getByText("关闭"));
-  await user.click(screen.getByRole("radio", { name: "当前任务" }));
+  await user.click(screen.getByRole("radio", { name: "看板" }));
   expect(screen.getByText("仍需审批")).toBeInTheDocument();
 });
 
-it("看板发送伙伴首条消息失败后保留草稿，以同一请求重试并打开接纳的对话", async () => {
+it("看板输入区发送伙伴首条消息失败后保留草稿，以同一请求重试并打开接纳的对话", async () => {
   const bodies: unknown[] = [];
   const wakerId = "f".repeat(32);
   const chatId = "e".repeat(32);
@@ -1729,7 +1729,12 @@ it("看板发送伙伴首条消息失败后保留草稿，以同一请求重试�
     const { pathname, search } = useLocation();
     return <output aria-label="当前路由">{pathname + search}</output>;
   }
-  const queryClient = mount("/work-board", <CurrentRoute />);
+  // 当前看板默认展示统计概览，单独挂载输入区验证首发与重试。
+  const queryClient = mount(
+    "/work-board",
+    <CurrentRoute />,
+    <WorkBoardIntro active />,
+  );
   const user = userEvent.setup();
   const form = within(
     screen.getByRole("region", { name: /^和\s*伙伴\s*一起创造$/ }),
@@ -1758,14 +1763,10 @@ it("看板发送伙伴首条消息失败后保留草稿，以同一请求重试�
   // 该账号的模型不在本机账号快照里，仍允许显式收紧权限。
   const permission = form.getByTestId("composer-permission-control");
   await user.click(permission);
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /^默认权限/ }),
-  );
+  await user.click(await screen.findByRole("option", { name: /^默认权限/ }));
   expect(permission).toHaveTextContent("默认权限");
   await user.click(permission);
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /^完全访问/ }),
-  );
+  await user.click(await screen.findByRole("option", { name: /^完全访问/ }));
   await user.type(input, "整理设计稿");
   const send = await form.findByRole("button", { name: "发送消息" });
   await waitFor(() => expect(send).toBeEnabled());
@@ -1837,8 +1838,9 @@ it("快速返回的首次摘要不闪现骨架，慢请求才展示占位且不�
   );
   mount();
   const panels = [
-    screen.getByRole("region", { name: "需要处理" }),
-    screen.getByRole("region", { name: "待我查看" }),
+    screen.getByRole("region", { name: "待处理" }),
+    screen.getByRole("region", { name: "执行中" }),
+    screen.getByRole("region", { name: "待查看" }),
   ];
   for (const panel of panels) {
     expect(panel).toHaveAttribute("aria-busy", "true");

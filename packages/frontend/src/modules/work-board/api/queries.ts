@@ -4,11 +4,14 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import {
+  getChat,
+  getChatMessageFileChanges,
   getWorkBoardSummary,
   getWorkBoardViewTargets,
   listWorkBoard,
   markWorkBoardViewed,
 } from "@/shared/api/generated/sdk.gen";
+import { ApiError } from "@/shared/api/errors";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import {
   checkAttentionEpoch,
@@ -117,7 +120,11 @@ export function refreshWorkBoardFocus(
         signal.throwIfAborted();
       }
       // 首读可展示已知的部分结果。已有窗口时等待完整结果再替换。
-      if (hasPage && data.complete !== true)
+      if (
+        hasPage &&
+        data.complete !== true &&
+        !(mode === "action" && data.incompleteReason === "isolated")
+      )
         throw new WorkBoardFocusIncomplete(data.incompleteReason);
       return data;
     },
@@ -210,4 +217,60 @@ export async function applyViewingOperation(
     };
     onProgress(current);
   }
+}
+
+/** 只读取概览三条可见记录的末轮成果。原消息负责文件授权与路径核验。 */
+export function recentFileChangesOptions(chatId: string, updatedAt?: number) {
+  return queryOptions({
+    queryKey: ["work-board", "recent-files", chatId, updatedAt] as const,
+    queryFn: async ({ signal }) => {
+      const {
+        data: { chat },
+      } = await getChat(
+        withLocalErrorSurface({
+          path: { chatId },
+          signal,
+          throwOnError: true as const,
+        }),
+      );
+      const messageId = chat?.lastEndedExecutionId;
+      if (chat?.id !== chatId || !messageId) return [];
+      try {
+        const { data } = await getChatMessageFileChanges(
+          withLocalErrorSurface({
+            path: { chatId, messageId },
+            signal,
+            throwOnError: true as const,
+          }),
+        );
+        if (
+          data.state === "pending" ||
+          data.state === "unavailable" ||
+          (data.executionId && data.executionId !== messageId)
+        )
+          return [];
+        return (data.files ?? []).flatMap((file) => {
+          const name = file.path?.split(/[\\/]/).pop();
+          if (!name || file.status === "deleted") return [];
+          return [
+            {
+              name,
+              messageId,
+              at: chat.lastEndedExecutionAt,
+              identity: [file.rootId, file.path].join(":"),
+            },
+          ];
+        });
+      } catch (error) {
+        if (
+          error instanceof ApiError &&
+          error.status === 404 &&
+          error.code === "40400000011"
+        )
+          return [];
+        throw error;
+      }
+    },
+    retry: false,
+  });
 }

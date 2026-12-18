@@ -317,12 +317,12 @@ it("keeps the visible table footprint as local row skeletons while a different s
   expect(body?.querySelectorAll("tr")).toHaveLength(3);
   expect(
     body?.querySelectorAll(
-      "tr:first-child td:nth-child(2) [aria-hidden='true']",
+      'tr:first-child td:nth-child(2) [data-slot="skeleton"]',
     ),
   ).toHaveLength(2);
   expect(
     body?.querySelectorAll(
-      "tr:nth-child(2) td:nth-child(2) [aria-hidden='true']",
+      'tr:nth-child(2) td:nth-child(2) [data-slot="skeleton"]',
     ),
   ).toHaveLength(1);
   expect(screen.queryByText("first")).not.toBeInTheDocument();

@@ -4,10 +4,7 @@ import { useTranslation } from "react-i18next";
 import { listWorkBoardExecutorsOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
-import { FieldControlTrigger } from "@/shared/ui/field-control-trigger";
-import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
-import { SearchField } from "@/shared/ui/search-field";
-import { cn } from "@/shared/lib/cn";
+import { Select } from "@/shared/ui/select";
 import { WorkExecutorAvatar } from "./work-executor-avatar";
 
 export function ExecutorFilter({
@@ -35,94 +32,70 @@ export function ExecutorFilter({
     ),
     enabled: open,
   });
-  const select = (id: string, name: string, nextKind = "") => {
-    onChange(id, name, nextKind);
-    setOpen(false);
-  };
+  const executors = query.data?.resources ?? [];
+  const key = (kind?: string, id?: string) => [kind, id].join(":");
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <FieldControlTrigger
-          size="sm"
-          width="filter"
-          aria-label={value ? label || t("executor") : t("allExecutors")}
-          title={value ? label || t("executor") : undefined}
-        >
-          <span className="flex min-w-0 items-center gap-1.5">
-            {value ? (
-              <WorkExecutorAvatar
-                kind={kind}
-                name={label}
-                executorId={value}
-                size="xs"
-              />
-            ) : null}
-            <span className="min-w-0 truncate">
-              {value ? label || t("executor") : t("allExecutors")}
-            </span>
-          </span>
-        </FieldControlTrigger>
-      </PopoverTrigger>
-      <PopoverContent align="end">
-        <SearchField
-          size="sm"
-          autoFocus
-          aria-label={t("executorSearch")}
-          placeholder={t("executorSearch")}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-        />
-        <p className="text-content-muted type-caption py-2">
-          {t("executorHint")}
-        </p>
-        <div className="max-h-64 overflow-y-auto">
-          {query.isError ? (
-            <Button variant="ghost" onClick={() => void query.refetch()}>
-              {t("retry")}
-            </Button>
-          ) : query.isPending ? (
+    <Select
+      variant="search"
+      width="filter"
+      align="end"
+      popoverWidth="default"
+      value={key(kind, value)}
+      title={value ? label || t("executor") : undefined}
+      triggerLabel={value ? label || t("executor") : t("allExecutors")}
+      triggerIcon={
+        value ? (
+          <WorkExecutorAvatar
+            kind={kind}
+            name={label}
+            executorId={value}
+            size="xs"
+          />
+        ) : null
+      }
+      searchLabel={t("executorSearch")}
+      emptyLabel={t("noExecutors")}
+      clearSearchLabel={t("clearSearch")}
+      remote={{
+        open,
+        onOpenChange: setOpen,
+        query: text,
+        onSearch: setText,
+        hint: executors.length >= 50 ? t("executorHint") : undefined,
+        status:
+          text !== search || query.isPending ? (
             <p role="status" className="type-caption p-2">
               {t("refresh")}
             </p>
-          ) : query.data?.resources?.length ? (
-            query.data.resources.map((executor) => (
-              <button
-                key={`${executor.kind}:${executor.id}`}
-                type="button"
-                aria-current={value === executor.id ? "page" : undefined}
-                aria-label={executor.name ?? ""}
-                className={cn(
-                  "focus-visible:ring-ring flex w-full items-center rounded-md px-2 py-1.5 outline-none focus-visible:ring-2",
-                  value === executor.id
-                    ? "bg-selection-surface"
-                    : "hover:bg-action-quiet-hover",
-                )}
-                onClick={() =>
-                  select(
-                    executor.id ?? "",
-                    executor.name ?? "",
-                    executor.kind ?? "waker",
-                  )
-                }
-              >
-                <WorkExecutorAvatar
-                  kind={executor.kind}
-                  name={executor.name ?? ""}
-                  executorId={executor.id}
-                  size="sm"
-                />
-                <span className="type-ui ml-2 min-w-0 truncate">
-                  {executor.name || t("unknownExecutor")}
-                </span>
-              </button>
-            ))
-          ) : (
-            <p className="text-content-muted type-caption p-2">
-              {t("noExecutors")}
-            </p>
-          )}
-        </div>
-      </PopoverContent>
-    </Popover>
+          ) : query.isError ? (
+            <Button variant="ghost" onClick={() => void query.refetch()}>
+              {t("retry")}
+            </Button>
+          ) : undefined,
+      }}
+      options={executors.map((executor) => ({
+        value: key(executor.kind, executor.id),
+        label: executor.name || t("unknownExecutor"),
+        icon: (
+          <WorkExecutorAvatar
+            kind={executor.kind}
+            name={executor.name ?? ""}
+            executorId={executor.id}
+            size="sm"
+          />
+        ),
+      }))}
+      onValueChange={(next) => {
+        const executor = executors.find(
+          (item) => key(item.kind, item.id) === next,
+        );
+        if (executor)
+          onChange(
+            executor.id ?? "",
+            executor.name ?? "",
+            executor.kind ?? "waker",
+          );
+      }}
+    />
   );
 }

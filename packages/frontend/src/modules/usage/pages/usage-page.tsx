@@ -1,3 +1,4 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,7 +14,6 @@ import { DateRangePicker } from "@/shared/ui/date-range-picker";
 import { PageHeader } from "@/shared/ui/page-header";
 import { QueryRefreshError } from "@/shared/ui/query-state";
 import { ResourcePageSurface } from "@/shared/ui/resource-page";
-import { SearchableMultiSelect } from "@/shared/ui/searchable-multi-select";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
 import { usageGroupsOptions, usageSummaryOptions } from "../api/usage-queries";
 import { UsageProviderBreakdown } from "../components/usage-provider-breakdown";
@@ -304,7 +304,7 @@ export function UsagePage({
 
   return (
     <ResourcePageSurface>
-      <div className="min-w-0 space-y-6">
+      <div className="@container/usage min-w-0 space-y-6">
         <PageHeader
           title={t("title")}
           layout="form"
@@ -334,7 +334,8 @@ export function UsagePage({
               />
               {wakerOptions.length ? (
                 <div className="min-w-0">
-                  <SearchableMultiSelect
+                  <MultiSelect
+                    variant="search"
                     options={wakerOptions.map(({ value, label, avatar }) => ({
                       value,
                       label,
@@ -382,6 +383,8 @@ export function UsagePage({
         ) : null}
         <div className="min-w-0 space-y-3">
           <UsageTrend
+            active={active}
+            filterKey={scope}
             groups={hasUsage ? dailyRows : noGroups}
             from={fromDate}
             to={toDate}

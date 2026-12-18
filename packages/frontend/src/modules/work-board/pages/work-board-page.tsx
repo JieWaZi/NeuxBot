@@ -1,8 +1,19 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
+import { Select } from "@/shared/ui/select";
 import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
 import { useWorkBoardDateBoundary } from "../model/use-work-board-date-boundary";
 import { useQuery } from "@tanstack/react-query";
-import { FolderSearch, ListTodo } from "lucide-react";
-import { Activity, useEffect, useRef } from "react";
+import {
+  Columns3,
+  FolderSearch,
+  Inbox,
+  Table2,
+  CircleAlert,
+  RefreshCw,
+  List,
+  ListTodo,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
@@ -24,22 +35,22 @@ import { Button } from "@/shared/ui/button";
 import { DateRangePicker } from "@/shared/ui/date-range-picker";
 import { EmptyState } from "@/shared/ui/empty-state";
 import type { PaginationProps } from "@/shared/ui/pagination";
-import { ResourceFilterSelect } from "@/shared/ui/resource-filter-select";
 import {
   ResourcePageSearchField,
   ResourcePageSurface,
-  ResourcePageToolbar,
 } from "@/shared/ui/resource-page";
-import { SearchableMultiSelect } from "@/shared/ui/searchable-multi-select";
+import { Toolbar } from "@/shared/ui/toolbar";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
-import { Skeleton } from "@/shared/ui/skeleton";
 import { ExecutorFilter } from "../components/executor-filter";
 import {
   WorkBoardOverview,
   WorkBoardTable,
 } from "../components/work-board-content";
 
-import { WorkBoardIntro } from "../components/work-board-intro";
+import { useWorkBoardOverview } from "../model/use-work-board-overview";
+import { WorkBoardMetrics } from "../components/work-board-metrics";
+import { RetainedPresence } from "@/shared/ui/retained-presence";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 
 const requestStates: readonly string[] = ["approval", "input"];
 const listParameters = [
@@ -61,13 +72,23 @@ export function WorkBoardPage() {
   const { state: navigationState, key: routeKey } = useLocation();
   const [params, setParams] = useSearchParams();
   const active = useVisibleScene();
-  const tab =
+  const showRecords =
     params.get("tab") === "all" ||
     (params.get("tab") !== "current" &&
-      listParameters.some((key) => params.has(key)))
-      ? "all"
-      : "current";
-  const showRecords = tab === "all";
+      listParameters.some((key) => params.has(key)));
+  const viewHeader = useRef<HTMLElement>(null);
+  const [stacked, setStacked] = useState(false);
+  useEffect(() => {
+    const header = viewHeader.current;
+    if (!header || !active || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setStacked(entry.contentRect.width <= 620);
+    });
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, [active]);
+  const inboxView =
+    stacked || params.get("layout") === "list" ? "list" : "board";
   const mode: WorkBoardMode =
     params.get("mode") === "action"
       ? "action"
@@ -178,6 +199,7 @@ export function WorkBoardPage() {
     enabled: active,
     subscribed: active,
   });
+  const overview = useWorkBoardOverview(summary.data, active);
   useWorkBoardDateBoundary(active, [
     workBoardKeys.summary,
     listOptions.queryKey,
@@ -240,7 +262,7 @@ export function WorkBoardPage() {
       { replace: true, state: navigationState },
     );
   };
-  const clearFilters = () => {
+  const openRecords = (selection: string, day = "") => {
     change({
       mode: "all",
       executorId: "",
@@ -248,9 +270,9 @@ export function WorkBoardPage() {
       executorKind: "",
       source: "",
       query: "",
-      states: "",
-      from: "",
-      to: "",
+      states: selection,
+      from: day,
+      to: day,
     });
   };
   const filtered = Boolean(
@@ -269,6 +291,16 @@ export function WorkBoardPage() {
         : (list.data?.resources?.length ?? 0);
   const invalidDates = mode === "all" && !dates.valid;
   const incomplete = list.data?.complete === false;
+  const health = showRecords && list.data ? list.data : summary.data;
+  const recovering = health?.incompleteReason === "recovering";
+  const healthText = t(
+    recovering
+      ? "readingRecovering"
+      : health?.incompleteReason === "isolated"
+        ? "readingIsolated"
+        : "attentionIncomplete",
+  );
+  const pending = !invalidDates && list.isPending && !list.data;
 
   const pagination: PaginationProps | undefined =
     typeof list.data?.totalSize === "number" &&
@@ -307,12 +339,6 @@ export function WorkBoardPage() {
         </Button>
       }
     />
-  ) : list.isPending && !list.data ? (
-    <div className="grid gap-3" role="status" aria-label={t("loadingRecords")}>
-      <Skeleton className="h-20 w-full rounded-xl" />
-      <Skeleton className="h-20 w-full rounded-xl" />
-      <Skeleton className="h-20 w-full rounded-xl" />
-    </div>
   ) : list.isError && !list.data ? (
     <EmptyState
       title={t("loadFailed")}
@@ -323,7 +349,7 @@ export function WorkBoardPage() {
         </Button>
       }
     />
-  ) : !count && !incomplete ? (
+  ) : !pending && !count && !(incomplete && mode === "awaiting_view") ? (
     <EmptyState
       icon={filtered ? FolderSearch : ListTodo}
       title={t(
@@ -347,56 +373,150 @@ export function WorkBoardPage() {
     />
   ) : undefined;
 
+  const selectView = (view: "board" | "list" | "table") => {
+    setParams(
+      (old) => {
+        const next = new URLSearchParams(old);
+        if (showRecords) {
+          const search = currentSearch();
+          if (search !== text) {
+            next.delete("page");
+            next.delete("cursor");
+            if (search) next.set("query", search);
+            else next.delete("query");
+          }
+        }
+        next.set("tab", view === "table" ? "all" : "current");
+        if (view === "list") next.set("layout", "list");
+        if (view === "board") next.delete("layout");
+        return next;
+      },
+      { replace: true, state: navigationState },
+    );
+  };
   return (
-    <ResourcePageSurface>
-      <WorkBoardIntro active={active} />
-      <div className="mb-4 min-w-0">
+    <ResourcePageSurface contentClassName="mx-auto w-full max-w-6xl">
+      <WorkBoardMetrics
+        active={active}
+        overview={overview}
+        pending={summary.isPending || overview.pending}
+        openRecords={openRecords}
+        showHistory={() => openRecords("")}
+      />
+      <header
+        ref={viewHeader}
+        className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2"
+      >
+        <div className="flex min-w-0 items-center gap-1">
+          <h1 className="type-body flex items-center gap-2 font-medium">
+            <Inbox
+              aria-hidden
+              className="text-content-secondary size-icon-md"
+            />
+            {t("inbox")}
+          </h1>
+          {health?.complete === false && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  title={healthText}
+                  aria-label={healthText}
+                >
+                  {recovering ? (
+                    <RefreshCw className="text-content-secondary motion-safe:animate-spin" />
+                  ) : (
+                    <CircleAlert className="text-status-warning-content" />
+                  )}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent width="compact" align="start" className="type-ui">
+                <p role="status">{healthText}</p>
+                {health.incompleteReason !== "isolated" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={summary.isFetching || list.isFetching}
+                    onClick={() => {
+                      void summary.refetch();
+                      if (showRecords && !invalidDates) void list.refetch();
+                    }}
+                  >
+                    {t("retry")}
+                  </Button>
+                )}
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
         <SegmentedControl
-          appearance="shell"
-          ariaLabel={t("title")}
-          value={tab}
+          appearance="segments"
+          size="sm"
+          ariaLabel={t("inboxLayout")}
+          value={showRecords ? "table" : inboxView}
           options={[
-            { value: "current", label: t("currentWork") },
-            { value: "all", label: t("allTasks") },
+            ...(stacked
+              ? []
+              : [
+                  {
+                    value: "board" as const,
+                    icon: <Columns3 />,
+                    label: t("boardView"),
+                  },
+                ]),
+            { value: "list", icon: <List />, label: t("listView") },
+            { value: "table", icon: <Table2 />, label: t("tableView") },
           ]}
-          onValueChange={(value) =>
-            setParams(
-              (old) => {
-                const next = new URLSearchParams(old);
-                const search = currentSearch();
-                if (search !== text) {
-                  next.delete("page");
-                  next.delete("cursor");
-                  if (search) next.set("query", search);
-                  else next.delete("query");
-                }
-                next.set("tab", value);
-                return next;
-              },
-              { replace: true, state: navigationState },
-            )
-          }
+          onValueChange={selectView}
         />
-      </div>
-      {!showRecords ? (
-        <WorkBoardOverview
-          summary={summary.data}
-          pending={summary.isPending}
-          active={active && !showRecords}
-          error={
-            summary.isError
-              ? localApiErrorMessage(summary.error, t("loadFailed"))
-              : undefined
-          }
-          onRetry={() => void summary.refetch()}
-        />
-      ) : null}
-      <Activity mode={showRecords ? "visible" : "hidden"}>
-        <section className="min-w-0 scroll-mt-4" aria-label={t("records")}>
-          <ResourcePageToolbar
-            filters={
-              <>
-                <ResourceFilterSelect
+      </header>
+      <div className="relative min-w-0 [overflow-anchor:none]">
+        <RetainedPresence
+          present={!showRecords}
+          className="min-w-0 data-[state=closed]:absolute data-[state=closed]:inset-x-0 data-[state=closed]:top-0"
+        >
+          <WorkBoardOverview
+            view={inboxView}
+            onMoreRunning={() => openRecords("running")}
+            onMoreResults={() =>
+              change({
+                mode: "awaiting_view",
+                states: "",
+                from: "",
+                to: "",
+                executorId: "",
+                executorKind: "",
+                executorName: "",
+                source: "",
+                query: "",
+              })
+            }
+            summary={overview.summary}
+            pending={summary.isPending || overview.pending}
+            active={active && !showRecords}
+            error={
+              summary.isError
+                ? localApiErrorMessage(summary.error, t("loadFailed"))
+                : undefined
+            }
+            onRetry={() => void summary.refetch()}
+          />
+        </RetainedPresence>
+        <RetainedPresence
+          present={showRecords}
+          className="min-w-0 data-[state=closed]:absolute data-[state=closed]:inset-x-0 data-[state=closed]:top-0"
+        >
+          <section
+            data-motion="view"
+            data-state="open"
+            className="min-w-0 scroll-mt-4"
+            aria-label={t("records")}
+          >
+            <Toolbar size="md" className="pb-2">
+              <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
+                <Select
+                  variant="filter"
                   ariaLabel={t("source")}
                   value={source || "all"}
                   onValueChange={(value) =>
@@ -409,63 +529,65 @@ export function WorkBoardPage() {
                     ),
                   ]}
                 />
-                <div className="w-field-filter min-w-0">
-                  <SearchableMultiSelect
-                    value={selectedStates}
-                    onValueChange={(values) => {
-                      const added = values.find(
-                        (value) => !selectedStates.includes(value),
+                <MultiSelect
+                  variant="search"
+                  width="filter"
+                  value={selectedStates}
+                  onValueChange={(values) => {
+                    const added = values.find(
+                      (value) => !selectedStates.includes(value),
+                    );
+                    if (added === "awaiting_view") {
+                      change({ mode: "awaiting_view", states: "" });
+                    } else if (
+                      (added && requestStates.includes(added)) ||
+                      (mode === "action" && !added)
+                    ) {
+                      const pending = values.filter((value) =>
+                        requestStates.includes(value),
                       );
-                      if (added === "awaiting_view") {
-                        change({ mode: "awaiting_view", states: "" });
-                      } else if (
-                        (added && requestStates.includes(added)) ||
-                        (mode === "action" && !added)
-                      ) {
-                        const pending = values.filter((value) =>
-                          requestStates.includes(value),
-                        );
-                        change({
-                          mode: pending.length ? "action" : "all",
-                          states: pending.join(","),
-                        });
-                      } else {
-                        change({
-                          mode: "all",
-                          states: values
-                            .filter(
-                              (value) =>
-                                !requestStates.includes(value) &&
-                                value !== "awaiting_view",
-                            )
-                            .join(","),
-                        });
-                      }
-                    }}
-                    triggerLabel={
-                      selectedStates.length
-                        ? t("selectedStates", { count: selectedStates.length })
-                        : t("taskState")
+                      change({
+                        mode: pending.length ? "action" : "all",
+                        states: pending.join(","),
+                      });
+                    } else {
+                      change({
+                        mode: "all",
+                        states: values
+                          .filter(
+                            (value) =>
+                              !requestStates.includes(value) &&
+                              value !== "awaiting_view",
+                          )
+                          .join(","),
+                      });
                     }
-                    searchLabel={t("searchState")}
-                    emptyLabel={t("noStates")}
-                    clearSearchLabel={t("clearSearch")}
-                    clearSelectionLabel={t("allStates")}
-                    options={[
-                      ...[
-                        "running",
-                        "waiting",
-                        "completed",
-                        "failed",
-                        "canceled",
-                        "idle",
-                      ].map((value) => ({ value, label: t(value) })),
-                      { value: "approval", label: t("pendingApproval") },
-                      { value: "input", label: t("pendingInput") },
-                      { value: "awaiting_view", label: t("results") },
-                    ]}
-                  />
-                </div>
+                  }}
+                  triggerLabel={
+                    selectedStates.length
+                      ? t("selectedStates", {
+                          count: selectedStates.length,
+                        })
+                      : t("taskState")
+                  }
+                  searchLabel={t("searchState")}
+                  emptyLabel={t("noStates")}
+                  clearSearchLabel={t("clearSearch")}
+                  clearSelectionLabel={t("allStates")}
+                  options={[
+                    ...[
+                      "running",
+                      "waiting",
+                      "completed",
+                      "failed",
+                      "canceled",
+                      "idle",
+                    ].map((value) => ({ value, label: t(value) })),
+                    { value: "approval", label: t("pendingApproval") },
+                    { value: "input", label: t("pendingInput") },
+                    { value: "awaiting_view", label: t("results") },
+                  ]}
+                />
                 <ExecutorFilter
                   value={executorId}
                   label={params.get("executorName") ?? ""}
@@ -520,60 +642,63 @@ export function WorkBoardPage() {
                         : undefined,
                   }}
                 />
-              </>
-            }
-          >
-            {canClearFilters ? (
-              <Button variant="ghost" size="sm" onClick={clearFilters}>
-                {t("clearFilters")}
-              </Button>
-            ) : null}
-          </ResourcePageToolbar>
-          <div className="min-h-64 min-w-0 pt-3" aria-busy={list.isFetching}>
-            {incomplete && !list.isError ? (
-              <div
-                role="status"
-                className="text-content-secondary type-ui mb-3 flex items-center gap-2"
-              >
-                {t("attentionIncomplete")}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => void list.refetch()}
-                >
-                  {t("retry")}
-                </Button>
+                {canClearFilters ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => openRecords("")}
+                  >
+                    {t("clearFilters")}
+                  </Button>
+                ) : null}
               </div>
-            ) : null}
-            {list.isError && list.data ? (
-              <div
-                role="alert"
-                className="text-destructive type-ui mb-3 flex flex-wrap items-center justify-between gap-2"
-              >
-                {localApiErrorMessage(list.error, t("loadFailed"))}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => void list.refetch()}
+            </Toolbar>
+            <div
+              className="@container/records min-h-64 min-w-0 pt-3"
+              aria-busy={list.isFetching}
+            >
+              {incomplete &&
+              mode === "awaiting_view" &&
+              !count &&
+              !list.isError ? (
+                <p
+                  role="status"
+                  className="text-content-secondary type-ui mb-3"
                 >
-                  {t("retry")}
-                </Button>
-              </div>
-            ) : null}
-            <WorkBoardTable
-              mode={mode}
-              entries={
-                mode === "awaiting_view"
-                  ? list.data?.awaitingView
-                  : list.data?.resources
-              }
-              attention={list.data?.attention}
-              pagination={pagination}
-              empty={empty}
-            />
-          </div>
-        </section>
-      </Activity>
+                  {healthText}
+                </p>
+              ) : null}
+              {list.isError && list.data ? (
+                <div
+                  role="alert"
+                  className="text-destructive type-ui mb-3 flex flex-wrap items-center justify-between gap-2"
+                >
+                  {localApiErrorMessage(list.error, t("loadFailed"))}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void list.refetch()}
+                  >
+                    {t("retry")}
+                  </Button>
+                </div>
+              ) : null}
+              <WorkBoardTable
+                mode={mode}
+                pending={pending}
+                entries={
+                  mode === "awaiting_view"
+                    ? list.data?.awaitingView
+                    : list.data?.resources
+                }
+                attention={list.data?.attention}
+                pagination={pagination}
+                empty={empty}
+              />
+            </div>
+          </section>
+        </RetainedPresence>
+      </div>
     </ResourcePageSurface>
   );
 }
