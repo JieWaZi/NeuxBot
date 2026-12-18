@@ -102,8 +102,10 @@ func (q *Query) ExecutorSummaries(ctx context.Context, reader string, ids []stri
 	for _, id := range ids {
 		entry := models.ExecutorAttentionSummary{ExecutorID: id, Kind: "waker", Chats: []models.ExecutorAttentionChat{}, Requests: []models.WorkBoardAttention{}}
 		entry.MainConversationPreview = facts.MainPreviews[id]
-		if source, exists := facts.MainWorkCounts[id]; exists {
-			entry.RunningChatCount = source.RunningCount
+		source, exists := facts.MainWorkCounts[id]
+		if exists {
+			entry.RunningChatCount = int64(len(source.RunningChats))
+			entry.MainConversationRunning = len(source.RunningChats) > 0
 			entry.MainConversationPending = source.HasPendingInput
 			entry.Kind = source.SubjectType
 		}
@@ -142,7 +144,7 @@ func (q *Query) ExecutorSummaries(ctx context.Context, reader string, ids []stri
 			if item.ChannelID == id {
 				entry.Kind = "team"
 			}
-			if item.Activity == constants.ChannelActivityStateRunning {
+			if item.Activity == constants.ChannelActivityStateRunning && !source.RunningChats[item.ChatID] {
 				entry.RunningChatCount++
 			}
 			if reading.UnreadMessageCount > 0 {
@@ -150,8 +152,16 @@ func (q *Query) ExecutorSummaries(ctx context.Context, reader string, ids []stri
 				entry.UnreadChatCount++
 				entry.AwaitingViewWorkCount++
 			}
-			if reading.UnreadMessageCount > 0 || len(kinds[work]) > 0 || item.Activity == constants.ChannelActivityStateRunning || item.LastStatus == "failed" {
-				entry.Chats = append(entry.Chats, models.ExecutorAttentionChat{Work: work, Title: item.Title, Requests: append([]models.WorkBoardAttention{}, requests[work]...), ChatID: item.ChatID, UnreadMessageCount: reading.UnreadMessageCount, FirstUnreadMessageID: reading.FirstUnreadMessageID, RequestKinds: append([]string{}, kinds[work]...), Activity: item.Activity, LastStatus: item.LastStatus})
+			sidebar := facts.SidebarChats[item.ChatID]
+			if sidebar != nil || reading.UnreadMessageCount > 0 || len(kinds[work]) > 0 || item.Activity == constants.ChannelActivityStateRunning || item.LastStatus == "failed" {
+				entry.Chats = append(entry.Chats, models.ExecutorAttentionChat{
+					Work: work, Title: item.Title, ChatID: item.ChatID,
+					Requests:           append([]models.WorkBoardAttention{}, requests[work]...),
+					UnreadMessageCount: reading.UnreadMessageCount, FirstUnreadMessageID: reading.FirstUnreadMessageID,
+					RequestKinds: append([]string{}, kinds[work]...),
+					Activity:     item.Activity, LastStatus: item.LastStatus,
+					SidebarChat: sidebar,
+				})
 			}
 		}
 		if latest.OwnerID != "" {

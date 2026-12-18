@@ -45,11 +45,14 @@ func TestBoundConversationCLICommitsIndependentMessagesAndReplaysTheirReceipts(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbound, err := publisher.AdmitUser(ctx, "waker", "p", "user-input", "请检查并报告结果。", "", work.WorkChatID, "", "", "", "", func(context.Context) error { return nil })
+	inbound, err := publisher.AdmitUser(ctx, "waker", "p", models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID,
+		Input: execution.WorkInput{SubmissionID: "user-input"}, PublicContent: "请检查并报告结果。",
+	}, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	grants := execution.MainConversationTools(work.WorkChatID, "execution", inbound.ID, publisher)
+	grants := execution.MainConversationTools(work.Turn(models.MainConversation{ID: work.ConversationID, SubjectType: "waker", SubjectID: "p"}, "execution", inbound.ID), publisher)
 	registry := capability.New(nil)
 	t.Cleanup(registry.Close)
 	grant, activate, finish, err := registry.Prepare(capability.GrantSpec{
@@ -150,7 +153,10 @@ func TestBoundConversationCLICommitsIndependentMessagesAndReplaysTheirReceipts(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherInput, err := publisher.AdmitUser(ctx, "waker", "p", "second-project", "补充：另一个项目需要相同检查。", "", otherScope.WorkChatID, "", "", "", "", func(context.Context) error { return nil })
+	otherInput, err := publisher.AdmitUser(ctx, "waker", "p", models.MainConversationInput{
+		ConversationID: otherScope.ConversationID, WorkChatID: otherScope.WorkChatID,
+		Input: execution.WorkInput{SubmissionID: "second-project"}, PublicContent: "补充：另一个项目需要相同检查。",
+	}, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +167,10 @@ func TestBoundConversationCLICommitsIndependentMessagesAndReplaysTheirReceipts(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreignInput, err := publisher.AdmitUser(ctx, "waker", "other", "another-person", "outside this conversation", "", foreign.WorkChatID, "", "", "", "", func(context.Context) error { return nil })
+	foreignInput, err := publisher.AdmitUser(ctx, "waker", "other", models.MainConversationInput{
+		ConversationID: foreign.ConversationID, WorkChatID: foreign.WorkChatID,
+		Input: execution.WorkInput{SubmissionID: "another-person"}, PublicContent: "outside this conversation",
+	}, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

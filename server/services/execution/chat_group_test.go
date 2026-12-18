@@ -39,8 +39,8 @@ func TestPrepareChatGroupUsesLeadMemberChatAsMainChat(t *testing.T) {
 	leadChatID := "11111111111111111111111111111111"
 	memberChatID := "22222222222222222222222222222222"
 	core := manager.execution.(*service)
-	core.acquireTeamChatInput = func(ctx context.Context, chatID string, _ bool) (context.Context, func(), error) {
-		if chatID == leadChatID && teamwork.IsMemberReplyRoute(ctx) {
+	core.acquireTeamChatInput = func(ctx context.Context, chat models.Chat, _ bool) (context.Context, func(), error) {
+		if chat.ID == leadChatID && teamwork.IsMemberReplyRoute(ctx) {
 			return nil, nil, status_error.ChatReplyTargetUnavailable
 		}
 		return ctx, func() {}, nil

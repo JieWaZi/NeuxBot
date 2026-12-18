@@ -11,6 +11,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/messageview"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
@@ -132,7 +133,10 @@ func testMainAndSourceQuestionHistory(t *testing.T, kind string, onboarding bool
 	if onboarding {
 		input, _, err = main.PublishWithReceipt(ctx, work.WorkChatID, executionID, constants.WakerOnboardingStartedKey, "正在设置伙伴", "")
 	} else {
-		input, err = main.AdmitUser(ctx, kind, subjectID, "submit", "原交办", "", work.WorkChatID, executionID, "", "", "", func(context.Context) error { return nil })
+		input, err = main.AdmitUser(ctx, kind, subjectID, models.MainConversationInput{
+			ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: executionID,
+			Input: workinput.Input{SubmissionID: "submit"}, PublicContent: "原交办",
+		}, func(context.Context) error { return nil })
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +246,10 @@ func testMainAndSourceQuestionHistory(t *testing.T, kind string, onboarding bool
 		t.Fatalf("interrupted question did not preserve its original safe display: %+v", projected)
 	}
 	if kind == "waker" && !onboarding {
-		followup, err := main.AdmitUser(ctx, kind, subjectID, "followup", "同轮补充", "", work.WorkChatID, executionID, "second-input", "", "", func(context.Context) error { return nil })
+		followup, err := main.AdmitUser(ctx, kind, subjectID, models.MainConversationInput{
+			ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: executionID, SourceMessageID: "second-input",
+			Input: workinput.Input{SubmissionID: "followup"}, PublicContent: "同轮补充",
+		}, func(context.Context) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -17,7 +17,7 @@ import (
 
 // NativeChatSteerer 处理普通或团队成员聊天中对确切活动执行的追加。
 type NativeChatSteerer interface {
-	// SteerChat 在不启动或取消执行的情况下尝试接纳新输入。
+	// SteerChat 优先追加到指定回合，仅在明确缺少原生能力时停止该回合并续发。
 	SteerChat(context.Context, WorkIntent) (AcceptedExecution, error)
 }
 
@@ -75,25 +75,32 @@ func (m *service) nativeSteering(chatID, expectedExecutionID string) *nativeStee
 	return active.steering
 }
 
-func (target *nativeSteeringTarget) compatible(options WorkOptions) bool {
+func (target *nativeSteeringTarget) matchesSession(options WorkOptions) bool {
 	run := target.execution
 	return options.SessionPolicy != constants.RuntimeSessionPolicyNew &&
 		options.RuntimeID == run.RuntimeID && options.AccountID == run.AccountID &&
-		options.PermissionLevel == run.PermissionLevel && options.Reasoning == run.Reasoning &&
-		(options.Model == "" || options.Model == run.Model) &&
+		options.PermissionLevel == run.PermissionLevel &&
+		(options.Model == "" || options.Model == run.Model)
+}
+
+// 主会话自动追加要求完整配置一致。普通聊天的显式引导沿用正在执行的回合参数。
+func (target *nativeSteeringTarget) compatible(options WorkOptions) bool {
+	run := target.execution
+	return target.matchesSession(options) && options.Reasoning == run.Reasoning &&
 		(options.ContextWindow == "" || options.ContextWindow == run.ContextWindow) &&
 		(options.Fast == nil || (run.Fast != nil && *options.Fast == *run.Fast))
 }
 
-// SteerChat 重放只认同一输入的原生耗用记录，即使界面请求在回执前断开。
+// SteerChat 按同一提交身份查找续发回执或原生输入，重试不重复停止或发送。
 func (m *service) SteerChat(ctx context.Context, intent WorkIntent) (AcceptedExecution, error) {
 	chatID := intent.Chat.ChatID
 	expected := intent.Input.SteerExecutionID
 	body := intent.Input
-	if chatID == "" || expected == "" || body.Actor != "user" || validateMessage(body.Content) != nil {
+	if chatID == "" || expected == "" || body.SubmissionID == "" || body.Actor != "user" || validateMessage(body.Content) != nil {
 		return AcceptedExecution{}, status_error.BadRequest
 	}
-	if intent.Ticket.Start || body.ReplyToMessageID != "" || body.AttachmentOnly || body.CodeReferenceOnly ||
+	if intent.Chat.Create != nil || intent.Chat.MainConversationSource != nil || intent.Ticket.Start || intent.Options.HistoryMode == constants.HistoryModeSummary ||
+		body.ReplyToMessageID != "" || body.AttachmentOnly || body.CodeReferenceOnly ||
 		body.Workflow != nil || len(body.Attachments)+len(body.CodeReferences)+len(body.SkillIDs)+len(body.ConnectorIDs)+len(body.PluginIDs) != 0 {
 		return AcceptedExecution{}, status_error.RuntimePolicyUnsupported
 	}
@@ -106,11 +113,13 @@ func (m *service) SteerChat(ctx context.Context, intent WorkIntent) (AcceptedExe
 	if err != nil {
 		return AcceptedExecution{}, err
 	}
-	if existing, err := m.journal.ReadSubmission(ctx, chatID, identity.ID); err != nil || existing != nil {
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-		return AcceptedExecution{}, status_error.CreateRequestConflict
+	existing, err := m.journal.ReadSubmission(ctx, chatID, identity.ID)
+	if err != nil {
+		return AcceptedExecution{}, err
+	}
+	if existing != nil {
+		// 续发产生普通执行回执。由同一接纳入口核对原输入摘要和目标，避免重放时再次停止。
+		return m.Start(ctx, intent)
 	}
 	hostID := identity.ResourceID("chat-native-steer", chatID)
 	previous, state, err := m.threads.ReadSteeredInput(ctx, chatID, hostID)
@@ -133,7 +142,7 @@ func (m *service) SteerChat(ctx context.Context, intent WorkIntent) (AcceptedExe
 		return AcceptedExecution{}, status_error.ConversationInputUnconfirmed
 	}
 	target := m.nativeSteering(chatID, expected)
-	if target == nil || target.chatInputSource == "" || !target.compatible(intent.Options) {
+	if target == nil || target.chatInputSource == "" || !target.matchesSession(intent.Options) {
 		return AcceptedExecution{}, status_error.RuntimePolicyUnsupported
 	}
 	input := agent.TurnRequest{HostInvocationID: hostID, SubmissionHash: identity.Hash, ExecutionID: expected,
@@ -148,7 +157,7 @@ func (m *service) SteerChat(ctx context.Context, intent WorkIntent) (AcceptedExe
 						Actor: body.Actor, Content: body.Content})}}}, "turn:"+hostID)
 		},
 		CommitAdmission: func(ctx context.Context, commit func(context.Context) error) error {
-			gateError = m.commitChatSteering(ctx, target, intent, func(ctx context.Context) error {
+			gateError = m.commitChatSteering(ctx, target, func(ctx context.Context) error {
 				entered = true
 				return commit(ctx)
 			})
@@ -177,15 +186,48 @@ func (m *service) SteerChat(ctx context.Context, intent WorkIntent) (AcceptedExe
 	case ctx.Err() != nil:
 		return AcceptedExecution{}, ctx.Err()
 	case errors.Is(steerErr, status_error.RuntimeSteeringUnsupported):
-		return AcceptedExecution{}, steerErr
+		return m.continueUnsupportedSteering(ctx, target, intent)
 	default:
 		return AcceptedExecution{}, status_error.RuntimePolicyUnsupported
 	}
 }
 
-func (m *service) commitChatSteering(ctx context.Context, target *nativeSteeringTarget, intent WorkIntent, commit func(context.Context) error) error {
+// continueUnsupportedSteering 仅在原生输入尚未提交时调用。停止前在接纳锁内复核
+// 原执行和交互状态，释放锁后等待该执行交出占位，续发仍由 Start 做准入和去重。
+func (m *service) continueUnsupportedSteering(ctx context.Context, target *nativeSteeringTarget, intent WorkIntent) (AcceptedExecution, error) {
+	var released <-chan struct{}
+	var lifecycle context.Context
+	err := m.commitChatSteering(ctx, target, func(ctx context.Context) error {
+		registry := m.executions
+		registry.mutex.Lock()
+		defer registry.mutex.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		active := registry.active[target.chat.ID]
+		if active.steering != target || active.context.Err() != nil {
+			return status_error.RuntimePolicyUnsupported
+		}
+		released, lifecycle = active.released, registry.lifecycleContext
+		active.cancel()
+		return nil
+	})
+	if err != nil {
+		return AcceptedExecution{}, err
+	}
+	// 停止已生效。交接由 Core 生命周期控制，前端断开后仍可按原提交核对回执。
+	select {
+	case <-released:
+		return m.Start(lifecycle, intent)
+	case <-lifecycle.Done():
+		return AcceptedExecution{}, lifecycle.Err()
+	}
+}
+
+// commitChatSteering 沿用 SteerChat 已准入的来源。发送前只检查本轮是否还可接收输入。
+func (m *service) commitChatSteering(ctx context.Context, target *nativeSteeringTarget, commit func(context.Context) error) error {
 	if m.acquireTeamChatInput != nil {
-		locked, release, err := m.acquireTeamChatInput(ctx, target.chat.ID, true)
+		locked, release, err := m.acquireTeamChatInput(ctx, target.chat, true)
 		if err != nil {
 			return err
 		}
@@ -197,11 +239,6 @@ func (m *service) commitChatSteering(ctx context.Context, target *nativeSteering
 		return err
 	}
 	defer release()
-	if m.validateIntent != nil {
-		if err := m.validateIntent(ctx, intent); err != nil {
-			return err
-		}
-	}
 	if m.nativeSteering(target.chat.ID, target.execution.ID) != target {
 		return status_error.RuntimePolicyUnsupported
 	}

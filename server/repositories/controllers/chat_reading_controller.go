@@ -134,7 +134,7 @@ func (c *chatReadingController) Get(ctx context.Context, reader, chat string) (m
 		if latest.MessageID == "" {
 			return nil
 		}
-		return c.readUnread(tx, []models.ChatReadingState{value}, func(unread unreadReading) {
+		return c.readUnread(tx, []unreadRange{{chatID: chat, through: cursor.ThroughSequence}}, func(unread unreadReading) {
 			value.UnreadMessageCount = unread.Count
 			value.FirstUnreadMessageID = unread.First
 		})
@@ -154,18 +154,40 @@ type unreadReading struct {
 	Latest string
 }
 
-func (c *chatReadingController) readUnread(ctx context.Context, candidates []models.ChatReadingState, collect func(unreadReading)) error {
-	const rangeSQL = `SELECT ? AS chat_id,
- (SELECT COUNT(*) FROM chat_readable_messages WHERE chat_id=? AND order_sequence>?) AS count,
- COALESCE((SELECT message_id FROM chat_readable_messages WHERE chat_id=? AND order_sequence>? ORDER BY order_sequence LIMIT 1),'') AS first,
- COALESCE((SELECT message_id FROM chat_readable_messages WHERE chat_id=? AND order_sequence>? ORDER BY order_sequence DESC LIMIT 1),'') AS latest`
+func unreadRangeSQL(filter string) string {
+	messages := " FROM chat_readable_messages WHERE chat_id=? AND order_sequence>?" + filter
+	return `SELECT ? AS chat_id,
+ (SELECT COUNT(*)` + messages + `) AS count,
+ COALESCE((SELECT message_id` + messages + ` ORDER BY order_sequence LIMIT 1),'') AS first,
+ COALESCE((SELECT message_id` + messages + ` ORDER BY order_sequence DESC LIMIT 1),'') AS latest`
+}
+
+// 普通 Chat 使用覆盖索引。看板中的隐藏来源还要排除已由主会话接管的执行。
+var (
+	chatUnreadSQL     = unreadRangeSQL("")
+	externalUnreadSQL = unreadRangeSQL(" AND " + boardReadableMessage)
+)
+
+type unreadRange struct {
+	// chatID 是待读取的消息索引归属。
+	chatID string
+	// through 是读者已确认的显示序号。
+	through int64
+	// external 表示本次汇总从看板读取隐藏来源。
+	external bool
+}
+
+func (c *chatReadingController) readUnread(ctx context.Context, candidates []unreadRange, collect func(unreadReading)) error {
 	for start := 0; start < len(candidates); start += 128 {
 		batch := candidates[start:min(start+128, len(candidates))]
 		sql := make([]string, len(batch))
 		args := make([]any, 0, len(batch)*7)
 		for i, item := range batch {
-			sql[i] = rangeSQL
-			args = append(args, item.ChatID, item.ChatID, item.ThroughSequence, item.ChatID, item.ThroughSequence, item.ChatID, item.ThroughSequence)
+			sql[i] = chatUnreadSQL
+			if item.external {
+				sql[i] = externalUnreadSQL
+			}
+			args = append(args, item.chatID, item.chatID, item.through, item.chatID, item.through, item.chatID, item.through)
 		}
 		var rows []unreadReading
 		if err := controllerDB(ctx, c.db).Raw(strings.Join(sql, " UNION ALL "), args...).Scan(&rows).Error; err != nil {
@@ -181,14 +203,14 @@ func (c *chatReadingController) readUnread(ctx context.Context, candidates []mod
 // Readings 批量读取可见对话的游标，只为确有候选的 Chat 计算未读范围。
 func (c *chatReadingController) Readings(ctx context.Context, reader string, chats []models.Chat) (map[string]models.ChatReadingState, error) {
 	result := make(map[string]models.ChatReadingState, len(chats))
-	candidates := []models.ChatReadingState{}
+	var candidates []unreadRange
 	for start := 0; start < len(chats); start += 128 {
 		batch := chats[start:min(start+128, len(chats))]
 		ids := make([]string, len(batch))
-		latest := make(map[string]int64, len(batch))
-		for i, v := range batch {
-			ids[i] = v.ID
-			latest[v.ID] = v.LatestReadableSequence
+		byID := make(map[string]*models.Chat, len(batch))
+		for i := range batch {
+			ids[i] = batch[i].ID
+			byID[batch[i].ID] = &batch[i]
 		}
 		var rows []models.ChatReadCursor
 		if err := controllerDB(ctx, c.db).Where("reader_id=? AND chat_id IN ?", reader, ids).Find(&rows).Error; err != nil {
@@ -197,8 +219,8 @@ func (c *chatReadingController) Readings(ctx context.Context, reader string, cha
 		for _, row := range rows {
 			item := models.ChatReadingState{ChatReadCursor: row}
 			result[row.ChatID] = item
-			if latest[row.ChatID] > row.ThroughSequence {
-				candidates = append(candidates, item)
+			if chat := byID[row.ChatID]; chat.LatestReadableSequence > row.ThroughSequence {
+				candidates = append(candidates, unreadRange{chatID: row.ChatID, through: row.ThroughSequence, external: chat.HiddenFromWakerHistory})
 			}
 		}
 	}

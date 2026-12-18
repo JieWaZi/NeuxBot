@@ -2,7 +2,11 @@ package capability
 
 import (
 	"encoding/json"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
@@ -146,7 +150,12 @@ func catalog() []Operation {
 		{Name: "revision", Required: true, Schema: map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"}},
 		{Name: "content", Schema: map[string]any{"type": "string", "maxLength": constants.WakerProfileContentMaximumBytes, "description": "Updated AGENTS.md, at most 1,300 tokens using cl100k_base."}},
 	}, profileOverview...)
+	runtimeSearch := append([]Field{{Name: "query", Schema: map[string]any{"type": "string", "maxLength": 200, "description": "Match part of an ID or display name."}}}, page...)
 	result := []Operation{
+		operation(constants.RuntimeListOperation, "List enabled CLI and profile IDs, default models and cached catalog states. No live checks.", read, immediate, constants.RuntimeDiscoveryDomain, runtimeSearch...),
+		operation(constants.RuntimeModelsListOperation, "Search cached model IDs, names and reasoning levels for a CLI's default account. No live checks.", read, immediate, constants.RuntimeDiscoveryDomain, append([]Field{
+			{Name: "runtimeId", Required: true, Schema: map[string]any{"type": "string", "pattern": "\\S", "maxLength": 120, "description": "Exact runtimeId from runtimes.list."}},
+		}, runtimeSearch...)...),
 		operation("knowledge.jobs.start", "Start document ingestion requested in chat: persist selected current-message attachments as originals, then generate summaries and knowledge according to library indexing settings. Message adds extraction requirements; the host preserves the original request and inherits this execution's model configuration. For existing-Wiki maintenance use knowledge.wiki.maintain. Preauthorized ingestion may omit selection fields.", mutation, accepted, "knowledge", text("libraryId", false), text("backend", false), text("connectionId", false), Field{Name: "attachmentIndexes", Schema: map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 0}, "uniqueItems": true, "maxItems": 100}}, list("sourceVersionIds"), text("message", false)),
 
 		operation("knowledge.libraries.list", "List knowledge resources frozen for this execution.", read, immediate, "knowledge"),
@@ -271,31 +280,136 @@ func resourceManagementOperations() []Operation {
 // Operations returns the complete static contract for independent caller use.
 func Operations() []Operation { return catalog() }
 
-// Find locates a unique stable operation; neither missing nor unauthorized operations bypass live grant validation.
-func Find(id string) (Operation, bool) {
-	for _, item := range catalog() {
-		if item.ID == id {
-			return item, true
-		}
-	}
-	return Operation{}, false
+// operationContract holds only public metadata and the compiled input schema.
+// Bindings, credentials, arguments and validation results belong to the live execution.
+type operationContract struct {
+	// operation is immutable and never passed to transport or business callbacks directly.
+	operation Operation
+	// resolve compiles the schema on the first validation of this operation.
+	resolve func() (*jsonschema.Resolved, error)
 }
 
-// Validate uses the command tree's shared schema to reject cross-action and unknown parameters.
-func (o Operation) Validate(params map[string]any) error {
-	encoded, err := json.Marshal(o.InputSchema)
+var operationsByID = sync.OnceValue(func() map[string]operationContract {
+	operations := catalog()
+	index := make(map[string]operationContract, len(operations))
+	for _, op := range operations {
+		index[op.ID] = operationContract{operation: op, resolve: sync.OnceValues(func() (*jsonschema.Resolved, error) {
+			return resolveInputSchema(op.InputSchema)
+		})}
+	}
+	return index
+})
+
+// lookup returns a read-only view for registry checks and serialization.
+func lookup(id string) (Operation, bool) {
+	contract, ok := operationsByID()[id]
+	return contract.operation, ok
+}
+
+// Find returns an independent operation so a transport cannot mutate another caller's contract.
+func Find(id string) (Operation, bool) {
+	op, ok := lookup(id)
+	if !ok {
+		return Operation{}, false
+	}
+	return op.clone(), true
+}
+
+func (op Operation) clone() Operation {
+	op.Guides = slices.Clone(op.Guides)
+	op.InputSchema = cloneSchema(op.InputSchema)
+	op.OutputSchema = cloneSchema(op.OutputSchema)
+	op.Discovery = cloneSchema(op.Discovery)
+	return op
+}
+
+func cloneSchema(source map[string]any) map[string]any {
+	out := maps.Clone(source)
+	for key, value := range out {
+		out[key] = cloneSchemaValue(value)
+	}
+	return out
+}
+
+func cloneSchemaValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		return cloneSchema(v)
+	case []any:
+		out := slices.Clone(v)
+		for index, item := range out {
+			out[index] = cloneSchemaValue(item)
+		}
+		return out
+	case []string:
+		return slices.Clone(v)
+	case map[string]string:
+		return maps.Clone(v)
+	default:
+		return value
+	}
+}
+
+func resolveInputSchema(input map[string]any) (*jsonschema.Resolved, error) {
+	encoded, err := json.Marshal(input)
 	if err != nil {
-		return status_error.AgentInputInvalid
+		return nil, err
 	}
 	var schema jsonschema.Schema
-	if json.Unmarshal(encoded, &schema) != nil {
-		return status_error.AgentInputInvalid
+	if err := json.Unmarshal(encoded, &schema); err != nil {
+		return nil, err
 	}
-	resolved, err := schema.Resolve(nil)
+	return schema.Resolve(nil)
+}
+
+// inputValidator reuses a schema only when the caller still has the registered contract.
+// Transport-specific schemas and edited copies are resolved independently and never cached.
+func (o Operation) inputValidator() (*jsonschema.Resolved, error) {
+	if contract, ok := operationsByID()[o.ID]; ok && reflect.DeepEqual(o.InputSchema, contract.operation.InputSchema) {
+		return contract.resolve()
+	}
+	return resolveInputSchema(o.InputSchema)
+}
+
+// Validate checks each request against its schema and the storage-level content limits.
+func (o Operation) Validate(params map[string]any) error {
+	resolved, err := o.inputValidator()
 	if err != nil || resolved.Validate(params) != nil {
 		return status_error.AgentInputInvalid
 	}
+	switch o.ID {
+	case constants.ConversationMessagePostOperation, constants.ConversationMessageSendOperation, constants.ConversationWorkDispatchOperation,
+		constants.WorkTicketReportOperation, constants.WorkTicketDelegateOperation, constants.WorkTicketReplyOperation:
+		return o.validateMessageContent(params)
+	}
 	return nil
+}
+
+// validateMessageContent matches storage trimming and byte counts beyond the schema's per-field character limits.
+func (o Operation) validateMessageContent(params map[string]any) error {
+	content, _ := params["content"].(string)
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return Reject(status_error.AgentInputInvalid, "Provide non-blank message content.")
+	}
+	if o.ID != constants.WorkTicketDelegateOperation && o.ID != constants.WorkTicketReplyOperation {
+		return nil
+	}
+	context, _ := params["context"].(string)
+	if size := len(content) + len(strings.TrimSpace(context)); size > constants.WorkTicketDelegationBytes {
+		return RejectWithDetails(status_error.AgentInputInvalid, "Shorten the delegation text to fit the combined UTF-8 byte limit.",
+			map[string]any{"maxBytes": constants.WorkTicketDelegationBytes, "actualBytes": size})
+	}
+	return nil
+}
+
+// RequiresExecutionID keeps writes on the turn that requested them, even if a hot connection is rebound.
+func (o Operation) RequiresExecutionID() bool {
+	if o.Effect == constants.AgentCLIEffectExternal || o.ID == constants.AutomaticReportSubmitOperation || strings.HasPrefix(o.ID, "routine.rules.") {
+		return true
+	}
+	return o.Effect == constants.AgentCLIEffectMutation &&
+		(strings.HasPrefix(o.ID, "conversations.") || strings.HasPrefix(o.ID, "workflow.") || o.ScopeKind == constants.WorkTicketCapability)
 }
 
 // Command returns the sole CLI command path.
@@ -407,7 +521,9 @@ func outputSchema(id string) map[string]any {
 		schema["properties"].(map[string]any)["workflow"] = outputSchema("workflow.source.get")
 		schema["required"] = []string{"workflow"}
 		return schema
-	case "im.targets.list", "team.tasks.list", "workflow.annotations.list", "workflow.definitions.list", "workflow.runs.list":
+	case constants.RuntimeModelsListOperation:
+		return object("runtimeId", "defaultModel", "state", "detectedAt", "source", "items", "total", "pageNum", "pageSize", "nextCursor")
+	case constants.RuntimeListOperation, "im.targets.list", "team.tasks.list", "workflow.annotations.list", "workflow.definitions.list", "workflow.runs.list":
 		return object("items", "total", "pageNum", "pageSize", "nextCursor")
 	case "im.deliveries.create", "im.deliveries.get":
 		return object("deliveryId", "state", "errorCode", "partsSent", "createdAt")
@@ -559,6 +675,7 @@ func (o Operation) DisplayLabel() string {
 		"workflow.source.get": "读取工作流", "workflow.source.validate": "检查工作流", "workflow.source.save": "保存工作流", "workflow.sdk.get": "了解工作流能力", "workflow.resources.list": "查看可用伙伴与资源", "workflow.annotations.list": "查看修改要求", "workflow.evidence.list": "查看执行记录",
 		"workflow.definitions.create": "创建工作流草稿",
 		"workflow.definitions.list":   "查看可用工作流", "workflow.definitions.describe": "查看工作流参数", "workflow.runs.start": "提交工作流运行", "workflow.runs.list": "查看对话中的运行", "workflow.runs.repeat": "再次执行原运行", "workflow.runs.get": "查看执行进度", "workflow.runs.cancel": "请求停止工作流", "workflow.runs.wait": "等待工作流运行", "workflow.results.schema": "查看步骤结果格式", "workflow.results.submit": "提交步骤候选结果",
+		constants.RuntimeListOperation: "查看可用 CLI", constants.RuntimeModelsListOperation: "查看模型列表",
 		constants.TeamMembersListOperation: "查看团队成员", "team.tasks.list": "查看团队任务", "team.tasks.get": "查看任务详情", "team.tasks.create": "分配团队任务", "team.tasks.update": "更新团队任务", "team.tasks.follow-up": "补充团队任务", "team.tasks.retry": "请求重试任务", "team.tasks.cancel": "请求停止任务", "team.reports.submit": "提交工作报告",
 		"memory.entries.search": "搜索记忆", "memory.entries.get": "查看记忆", "memory.entries.create": "保存记忆", "memory.entries.update": "更新记忆", "memory.entries.forget": "遗忘记忆",
 		"skills.packages.list": "查看技能列表", "skills.packages.get": "读取技能", "skills.packages.create": "新建技能", "skills.packages.revise": "更新技能", "skills.packages.uninstall": "卸载技能", "skills.packages.delete": "删除技能",

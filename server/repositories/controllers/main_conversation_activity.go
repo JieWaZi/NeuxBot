@@ -33,7 +33,7 @@ func (c *MainConversationController) ActiveWork(ctx context.Context, conversatio
 			"MAX(role = ? AND default_conversation = 1) AS default_conversation, "+
 			"COALESCE(MAX(CASE WHEN role = ? AND admission_pending = 0 AND removed_at = 0 AND id = source_execution_id THEN id END), "+
 			"MAX(CASE WHEN role = ? AND admission_pending = 0 AND removed_at = 0 THEN id ELSE '' END)) AS input_message_id, "+
-			"MAX("+mainReadablePublication+" AND admission_pending = 0) AS has_public_reply",
+			"MAX("+mainPublicAnswer+" AND admission_pending = 0) AS has_public_reply",
 			constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleUser, constants.MessageRoleUser).
 		Where("conversation_id = ? AND source_execution_id IN (SELECT value FROM json_each(?))", conversationID, string(encoded)).
 		Group("source_chat_id, source_execution_id").Find(&public).Error; err != nil {
@@ -167,7 +167,7 @@ func activeMainWork(db *gorm.DB, conversationIDs []string) (map[string][]models.
 		return nil, err
 	}
 	for _, work := range active {
-		if target, hasRequest := waiting[work.WorkChatID]; hasRequest && target.Title == nil {
+		if target, hasRequest := waiting[work.WorkChatID]; hasRequest && !target.Authorized {
 			continue
 		}
 		if source := owners[work.WorkChatID]; source.ConversationID != "" && source.WakerID == work.SourceWakerID {
@@ -194,6 +194,13 @@ func mainWorkCounts(db *gorm.DB, subjects []string) (map[string]MainConversation
 	}
 	pending := make(map[string]bool, len(ids))
 	if len(ids) != 0 {
+		inbox, err := pendingPartnerMessages(db, ids)
+		if err != nil {
+			return nil, err
+		}
+		for id := range inbox {
+			pending[id] = true
+		}
 		var queued []string
 		if err := db.Model(&models.MainConversationInput{}).Where("conversation_id IN ?", ids).
 			Where(openMainInputs).Distinct("conversation_id").Pluck("conversation_id", &queued).Error; err != nil {
@@ -220,7 +227,10 @@ func mainWorkCounts(db *gorm.DB, subjects []string) (map[string]MainConversation
 		summary := MainConversationSubjectActivity{SubjectType: conv.SubjectType, HasPendingInput: pending[conv.ID]}
 		for _, work := range active[conv.ID] {
 			if !work.WaitingApproval && !work.WaitingElicitation {
-				summary.RunningCount++
+				if summary.RunningChats == nil {
+					summary.RunningChats = make(map[string]bool)
+				}
+				summary.RunningChats[work.WorkChatID] = true
 			}
 		}
 		counts[conv.SubjectID] = summary

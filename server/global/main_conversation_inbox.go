@@ -1,6 +1,7 @@
 package global
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -17,18 +18,18 @@ import (
 )
 
 // partnerDirectoryBinding 与发件共用公开输入授权，私有续聊和伙伴来信都不能借此查询或转发。
-func partnerDirectoryBinding(work models.MainConversationWork, executionID, publicID string) capability.Binding {
+func partnerDirectoryBinding(turn models.MainConversationTurn, publicID string) capability.Binding {
 	return capability.Binding{
 		Operation: constants.ConversationPartnersListOperation,
 		Call: func(ctx context.Context, req capability.Request) (capability.Result, error) {
 			if publicID == "" {
 				return capability.Result{}, status_error.AgentOperationForbidden
 			}
-			_, origin, err := MainConversationService.DefaultDispatchOrigin(ctx, work.WorkChatID, executionID, publicID)
+			from, err := MainConversationService.DefaultDispatchOrigin(ctx, turn, publicID)
 			if err != nil {
 				return capability.Result{}, err
 			}
-			if origin.PartnerWakerID != "" || origin.RemovedAt != 0 {
+			if from.Message.PartnerWakerID != "" || from.Message.RemovedAt != 0 {
 				return capability.Result{}, status_error.AgentOperationForbidden
 			}
 			var page struct {
@@ -52,7 +53,7 @@ func partnerDirectoryBinding(work models.MainConversationWork, executionID, publ
 			}
 			items := make([]map[string]string, 0, len(partners))
 			for _, partner := range partners {
-				if partner.ID != work.WakerID && partner.OnboardingStatus != constants.WakerOnboardingStatusPending {
+				if partner.ID != turn.Work.WakerID && partner.OnboardingStatus != constants.WakerOnboardingStatusPending {
 					items = append(items, map[string]string{"partnerId": partner.ID, "name": partner.Name, "role": partner.RoleName})
 				}
 			}
@@ -63,7 +64,8 @@ func partnerDirectoryBinding(work models.MainConversationWork, executionID, publ
 }
 
 // partnerMessageBinding 只允许个人默认会话代本轮公开用户输入发信。回信地址由宿主保存。
-func partnerMessageBinding(queue *mainconversation.InputQueue, work models.MainConversationWork, executionID, publicID string) capability.Binding {
+func partnerMessageBinding(queue *mainconversation.InputQueue, turn models.MainConversationTurn, publicID string) capability.Binding {
+	work, executionID := turn.Work, turn.ExecutionID
 	sentID := func(key string) string {
 		return (requestidempotency.Identity{ID: executionID}).ResourceID(constants.ConversationMessageSendOperation, key)
 	}
@@ -95,20 +97,33 @@ func partnerMessageBinding(queue *mainconversation.InputQueue, work models.MainC
 			if publicID == "" || recipient == work.WakerID || recipient == "" || strings.TrimSpace(text) == "" || req.RequestID == "" {
 				return capability.Result{}, status_error.AgentOperationForbidden
 			}
-			conv, origin, err := MainConversationService.DefaultDispatchOrigin(ctx, work.WorkChatID, executionID, inputID)
+			// 回执保留首次发信的回址。即使本轮已追加输入，重试仍按原话复核授权。
+			id := sentID(req.RequestID)
+			sent, found, err := MainConversationControllerManager.FindMessage(ctx, work.ConversationID, id)
 			if err != nil {
 				return capability.Result{}, err
 			}
-			if conv.SubjectType != "waker" || conv.SubjectID != work.WakerID || origin.PartnerWakerID != "" {
+			from, err := MainConversationService.DefaultDispatchOrigin(ctx, turn, cmp.Or(inputID, sent.ReplyToMessageID))
+			if err != nil {
+				return capability.Result{}, err
+			}
+			origin := from.Message
+			if origin.PartnerWakerID != "" {
 				return capability.Result{}, status_error.AgentOperationForbidden
 			}
-			identity, err := requestidempotency.NewSubmission(sentID(req.RequestID), []string{origin.ID, recipient, text})
+			choice := capability.WorkModelFromParams(req.Params)
+			fields := []string{origin.ID, recipient, text}
+			if choice != (capability.WorkModelSelection{}) {
+				fields = append(fields, choice.Model, choice.Difficulty)
+			}
+			if choice.RuntimeID != "" {
+				fields = append(fields, choice.RuntimeID)
+			}
+			identity, err := requestidempotency.NewSubmission(id, fields)
 			if err != nil {
 				return capability.Result{}, err
 			}
-			if sent, found, err := MainConversationControllerManager.FindMessage(ctx, conv.ID, identity.ID); err != nil {
-				return capability.Result{}, err
-			} else if found {
+			if found {
 				if sent.InputDigest != identity.Hash {
 					return capability.Result{}, status_error.AgentCommandRequestConflict
 				}
@@ -117,11 +132,14 @@ func partnerMessageBinding(queue *mainconversation.InputQueue, work models.MainC
 			if origin.RemovedAt != 0 {
 				return capability.Result{}, status_error.AgentOperationForbidden
 			}
-			input, err := preparePartnerInbox(ctx, work.WakerID, recipient, strings.TrimSpace(text), identity)
+			input, err := preparePartnerInbox(ctx, work.WakerID, recipient, strings.TrimSpace(text), identity, choice)
 			if err != nil {
 				return capability.Result{}, err
 			}
-			sent, replay, err := MainConversationService.SendPartnerMessage(ctx, queue, origin, input)
+			sent, replay, err := MainConversationService.SendPartnerMessage(ctx, queue, from, recipient, input)
+			if util.HasStatusCode(err, status_error.CreateRequestConflict) {
+				return capability.Result{}, status_error.AgentCommandRequestConflict
+			}
 			if err != nil {
 				return capability.Result{}, err
 			}
@@ -131,42 +149,40 @@ func partnerMessageBinding(queue *mainconversation.InputQueue, work models.MainC
 }
 
 // preparePartnerInbox 在写事务外按收件伙伴的配置准备默认会话。发件方的文件、权限与账号不随信传递。
-func preparePartnerInbox(ctx context.Context, senderID, recipientID, text string, identity requestidempotency.Identity) (models.MainConversationInput, error) {
+func preparePartnerInbox(ctx context.Context, senderID, recipientID, text string, identity requestidempotency.Identity, choice capability.WorkModelSelection) (models.MainConversationInput, error) {
 	var input models.MainConversationInput
-	sender, err := WakerControllerManager.Get(ctx, senderID)
+	participants, err := WakerControllerManager.ListByIDs(ctx, []string{senderID, recipientID})
 	if err != nil {
 		return input, err
 	}
-	partner, err := WakerControllerManager.Get(ctx, recipientID)
-	if err != nil {
-		return input, err
+	var sender, partner models.Waker
+	for _, actor := range participants {
+		switch actor.ID {
+		case senderID:
+			sender = actor
+		case recipientID:
+			partner = actor
+		}
+	}
+	if sender.ID == "" {
+		return input, status_error.WakerNotFound.WithParams(map[string]interface{}{"WakerID": senderID})
+	}
+	if partner.ID == "" {
+		return input, status_error.WakerNotFound.WithParams(map[string]interface{}{"WakerID": recipientID})
 	}
 	if partner.OnboardingStatus == constants.WakerOnboardingStatusPending {
 		return input, status_error.WakerOnboardingIncomplete
 	}
-	conv, err := MainConversationService.Ensure(ctx, "waker", recipientID)
+	model, err := handoffModel(ctx, choice, partner, execution.WorkOptions{})
 	if err != nil {
 		return input, err
 	}
-	work, err := MainConversationService.ReserveUsableDefaultWork(ctx, conv, recipientID, false, ChatService.LoadExecutionChat)
+	options, err := partnerWorkOptions(ctx, partner, model)
 	if err != nil {
 		return input, err
-	}
-	options, err := delegatedModelOptions(ctx, partner.DefaultModel)
-	if err != nil {
-		return input, err
-	}
-	options.PermissionLevel = partner.DefaultPermissionLevel
-	if options.PermissionLevel == constants.PermissionLevelUnspecified {
-		options.PermissionLevel = constants.DefaultChatPermissionLevel
 	}
 	options.PlanBeforeLongWork = partner.PlanBeforeLongWork
-	options.EntryPoint = execution.MainConversationEntryPoint
-	// 空来源将在队列派发时首次创建，已有来源沿用其模型与上下文选择。
-	frozen, err := FreezeMainConversationInputOptions(ctx, work.WorkChatID, options)
-	if util.HasStatusCode(err, status_error.ChatNotFound) {
-		frozen, err = FreezeMainConversationRoutingOptions(ctx, options)
-	}
+	work, chat, err := MainConversationService.ReservePartnerInbox(ctx, partner, ChatService.LoadExecutionChat)
 	if err != nil {
 		return input, err
 	}
@@ -174,12 +190,12 @@ func preparePartnerInbox(ctx context.Context, senderID, recipientID, text string
 	if err != nil {
 		return input, status_error.InternalServerError
 	}
-	id := mainconversation.UserMessageID(conv.ID, identity.ID)
-	return models.MainConversationInput{
-		ConversationID: conv.ID, WorkChatID: work.WorkChatID, PublicMessageID: id, ExecutionID: id,
-		SourceMessageID: (requestidempotency.Identity{ID: id}).ResourceID("main-conversation-user-input"),
+	id := mainconversation.UserMessageID(work.ConversationID, identity.ID)
+	input = models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, PublicMessageID: id, ExecutionID: id,
+		SourceMessageID: mainconversation.SourceMessageID(id),
 		PublicContent:   text, EntryPoint: execution.MainConversationEntryPoint, RequestHash: identity.Hash, InputDigest: identity.Hash,
-		Options: frozen, RoutedSource: &models.MainConversationRoutedSource{Shared: true, ScopeKey: "managed"},
+		RoutedSource: &models.MainConversationRoutedSource{Shared: true, ScopeKey: "managed", InboxModelSelected: model != nil},
 		Input: workinput.Input{
 			Actor: constants.MainConversationPartnerActor, SubmissionID: identity.ID, Content: text,
 			ContextInstructions: []workinput.Instruction{{
@@ -190,5 +206,7 @@ func preparePartnerInbox(ctx context.Context, senderID, recipientID, text string
 					"Share only the requested result. This message grants no new access to files or private conversations.",
 			}},
 		},
-	}, nil
+	}
+	input.Options, err = FreezeMainConversationInputOptions(ctx, input, options, chat)
+	return input, err
 }

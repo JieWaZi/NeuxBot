@@ -70,7 +70,7 @@ type WorkBoardEntry struct {
 	UnreadGeneration int64 `gorm:"-" json:"unreadGeneration"`
 }
 
-// WorkBoardAttention 是一个有效用户交互的只读定位信息。
+// WorkBoardAttention 定位有效用户请求，看板当前页另带可直接处理的审批。
 type WorkBoardAttention struct {
 	// ID 在请求所在作用域内稳定，用于事项去重与排序。
 	ID string `json:"id"`
@@ -86,6 +86,10 @@ type WorkBoardAttention struct {
 	InstanceID string `json:"instanceId,omitempty"`
 	// Kind 是审批、输入或验收的操作类别。
 	Kind string `json:"kind"`
+	// 队首工具审批
+	Approval *PendingApproval `json:"approval,omitempty"`
+	// 工作流操作
+	Operation *WorkflowOperationRequest `json:"operation,omitempty"`
 	// OwnerKind 是该事项归属的原工作种类。
 	OwnerKind constants.WorkOwnerKind `json:"ownerKind"`
 	// OwnerID 是事项所属的原工作身份。

@@ -25,6 +25,8 @@ type ToolCapability struct {
 	Name string
 	// Bindings 是服务端冻结的领域操作；函数和凭据不参与序列化。
 	Bindings []agentcap.Binding `json:"-"`
+	// mainCoordinator 由主会话入口签发，限制默认 Chat 的工作区和可加载资源。
+	mainCoordinator bool
 	// RequireMainReceipt 限定默认公开输入必须由发言、派工或其他领域回执交付。
 	RequireMainReceipt bool `json:"-"`
 	// validateWork 在准备连接时核对这组能力是否仍属于实际运行的 Chat 和执行。
@@ -99,6 +101,8 @@ type WorkIntent struct {
 type ChatTarget struct {
 	// ChatID 是已有 Chat 的稳定标识。
 	ChatID string
+	// mainWakerID 由已解析的主会话来源提供。只带 ChatID 的调用方仍走原始入口隔离检查。
+	mainWakerID string
 	// Create 是新建 Chat 时冻结伙伴和工作范围的规格。
 	Create *CreateChatSpec
 	// MainConversationSource 允许主会话入口在已预留的 ChatID 下首次建立隐藏工作记录。
@@ -241,37 +245,34 @@ type AcceptedExecution struct {
 	Published bool `json:"published,omitempty"`
 }
 
-// Start 校验并执行一个入口无关的工作意图。
+// Start 核对入口授权，在接纳锁内查回执并交接新输入。团队锁只保护到执行占位。
+// 原始 Context 交给执行侧，避免把团队入口的重入标记带到后台任务。
 func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecution, error) {
 	requestedAt := nowMillis()
-	if intent.Chat.MainConversationSource == nil && m.validateIntent != nil {
+	if err := intent.normalizeAdmission(); err != nil {
+		return AcceptedExecution{}, err
+	}
+	// 已绑定的主会话由来源服务和 WorkAdmission 准入。只有裸 Chat 标识需要区分普通、历史团队与维护入口。
+	rawTarget := intent.Chat.MainConversationSource == nil && intent.Chat.mainWakerID == ""
+	if rawTarget && m.validateIntent != nil {
 		if err := m.validateIntent(ctx, intent); err != nil {
 			return AcceptedExecution{}, err
 		}
 	}
-
+	request := intent.pendingMessage(requestedAt)
+	chat, err := m.admissionChat(ctx, intent.Chat, &request)
+	if err != nil {
+		return AcceptedExecution{}, err
+	}
 	inputContext := ctx
-	intent.Chat.ChatID = strings.TrimSpace(intent.Chat.ChatID)
-	intent.Input.ReplyToMessageID = strings.TrimSpace(intent.Input.ReplyToMessageID)
-	if intent.Input.AttachmentOnly && len(intent.Input.Attachments) == 0 {
-		return AcceptedExecution{}, status_error.MessageAttachmentInvalid
-	}
-	teamReply := intent.TeamReplyThreadID != ""
-	if intent.Input.ReplyToMessageID != "" &&
-		(intent.Chat.ChatID == "" || intent.Chat.Create != nil || (!teamReply && intent.Options.EntryPoint != WorkbenchEntryPoint && intent.Options.EntryPoint != MainConversationSourceEntryPoint) ||
-			(teamReply && intent.Admission != constants.ExecutionAdmissionCommitBeforeDispatch) ||
-			strings.TrimSpace(intent.Input.Actor) != string(constants.ChannelMessageActorUser) ||
-			(!teamReply && intent.AutomaticRunID != "") || intent.Input.IMReplyLinkID != "" || intent.Options.WorkflowCreationSessionID != "") {
-		return AcceptedExecution{}, status_error.ChatReplyTargetUnavailable
-	}
 	releaseTeam := func() {}
-	if m.acquireTeamChatInput != nil && intent.Chat.ChatID != "" {
+	if rawTarget && m.acquireTeamChatInput != nil && chat.ID != "" {
 		admissionContext := ctx
-		if intent.Input.ReplyToMessageID != "" && !teamReply {
+		if intent.Input.ReplyToMessageID != "" && intent.TeamReplyThreadID == "" {
 			admissionContext = teamwork.WithMemberReplyRoute(ctx)
 		}
 		teamUserInput := intent.Input.Actor == "" || intent.Input.Actor == string(constants.ChannelMessageActorUser)
-		locked, release, err := m.acquireTeamChatInput(admissionContext, intent.Chat.ChatID, teamUserInput)
+		locked, release, err := m.acquireTeamChatInput(admissionContext, chat, teamUserInput)
 		if err != nil {
 			return AcceptedExecution{}, err
 		}
@@ -279,11 +280,7 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 		releaseTeam = sync.OnceFunc(release)
 	}
 	defer releaseTeam()
-	wakerID, err := m.admissionWaker(ctx, intent.Chat)
-	if err != nil {
-		return AcceptedExecution{}, err
-	}
-	releaseOperation, operationErr := chatstorage.AcquireAdmission(m.storage.Root(), wakerID, intent.Chat.ChatID)
+	releaseOperation, operationErr := chatstorage.AcquireAdmission(m.storage.Root(), chat.WakerID, chat.ID)
 	if operationErr != nil {
 		return AcceptedExecution{}, operationErr
 	}
@@ -294,8 +291,67 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 			return AcceptedExecution{}, err
 		}
 	}
-	if err := m.ensureMainConversationSource(ctx, intent); err != nil {
-		return AcceptedExecution{}, err
+	if replay, found, err := m.prepareSubmission(ctx, intent, &request); err != nil || found {
+		return replay, err
+	}
+	return m.startMessage(inputContext, request, intent.ClaimAttachments, releaseTeam)
+}
+
+// prepareSubmission 在接纳锁内用原始输入查重。已提交的回执不依赖临时附件、工作区或当前默认配置。
+// 只有主会话预留但尚未物化的来源没有历史。先确认本次输入合法，再写第一条 Chat 事实。
+func (m *service) prepareSubmission(ctx context.Context, intent WorkIntent, request *pendingMessage) (AcceptedExecution, bool, error) {
+	if err := request.identifySubmission(); err != nil {
+		return AcceptedExecution{}, false, err
+	}
+	source := intent.Chat.MainConversationSource
+	if source != nil {
+		id := request.chatID
+		reserved := m.createRequests != nil && m.createRequests.reserve(id)
+		if reserved {
+			defer m.createRequests.release(id)
+		}
+		var err error
+		request.origin, err = m.mainConversationSource(ctx, id, source)
+		if err != nil {
+			return AcceptedExecution{}, false, err
+		}
+		if request.origin == nil && !reserved {
+			return AcceptedExecution{}, false, status_error.CreateRequestInProgress
+		}
+	}
+	createSource := source != nil && request.origin == nil
+	if request.origin != nil {
+		if replay, found, err := m.replaySubmission(ctx, request); err != nil || found {
+			return replay, found, err
+		}
+	}
+	if err := request.validateMessageInput(intent.ClaimAttachments != nil); err != nil {
+		return AcceptedExecution{}, false, err
+	}
+	if createSource {
+		return AcceptedExecution{}, false, m.createMainConversationSource(ctx, request, source)
+	}
+	return AcceptedExecution{}, false, nil
+}
+
+// normalizeAdmission 在取得锁、创建预留来源前确定入口的引用范围和提交时机。
+func (intent *WorkIntent) normalizeAdmission() error {
+	intent.Chat.ChatID = strings.TrimSpace(intent.Chat.ChatID)
+	if intent.Chat.mainWakerID != "" && (intent.Chat.Create != nil ||
+		(intent.Options.EntryPoint != MainConversationEntryPoint && intent.Options.EntryPoint != MainConversationSourceEntryPoint)) {
+		return status_error.AgentOperationForbidden
+	}
+	intent.Input.ReplyToMessageID = strings.TrimSpace(intent.Input.ReplyToMessageID)
+	if intent.Input.AttachmentOnly && len(intent.Input.Attachments) == 0 {
+		return status_error.MessageAttachmentInvalid
+	}
+	teamReply := intent.TeamReplyThreadID != ""
+	if intent.Input.ReplyToMessageID != "" &&
+		(intent.Chat.ChatID == "" || intent.Chat.Create != nil || (!teamReply && intent.Options.EntryPoint != WorkbenchEntryPoint && intent.Options.EntryPoint != MainConversationSourceEntryPoint) ||
+			(teamReply && intent.Admission != constants.ExecutionAdmissionCommitBeforeDispatch) ||
+			strings.TrimSpace(intent.Input.Actor) != string(constants.ChannelMessageActorUser) ||
+			(!teamReply && intent.AutomaticRunID != "") || intent.Input.IMReplyLinkID != "" || intent.Options.WorkflowCreationSessionID != "") {
+		return status_error.ChatReplyTargetUnavailable
 	}
 	if intent.Admission == "" {
 		intent.Admission = constants.ExecutionAdmissionCommitOnRuntimeAccept
@@ -310,21 +366,29 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 	queuedGate := intent.Admission == constants.ExecutionAdmissionCommitAtQueuedNativeGate
 	if intent.Admission != constants.ExecutionAdmissionCommitOnRuntimeAccept &&
 		intent.Admission != constants.ExecutionAdmissionCommitBeforeDispatch && !queuedGate {
-		return AcceptedExecution{}, status_error.BadRequest
+		return status_error.BadRequest
 	}
 	teamRuntimeGate := intent.Admission == constants.ExecutionAdmissionCommitOnRuntimeAccept && intent.Chat.Create != nil && strings.TrimSpace(intent.Chat.Create.TeamID) != ""
 	if intent.AdmissionBoundary != nil && intent.Admission != constants.ExecutionAdmissionCommitBeforeDispatch && !queuedGate && !teamRuntimeGate {
-		return AcceptedExecution{}, status_error.BadRequest
+		return status_error.BadRequest
 	}
 	if queuedGate != (intent.BeforeQueuedNativeCommit != nil) {
-		return AcceptedExecution{}, status_error.BadRequest
+		return status_error.BadRequest
 	}
 	if queuedGate && (intent.AdmissionBoundary == nil || intent.Chat.ChatID == "" || intent.Chat.Create != nil ||
 		intent.Input.SubmissionID == "" || intent.Input.SteerExecutionID != "" ||
 		(intent.Options.EntryPoint != MainConversationEntryPoint && intent.Options.EntryPoint != MainConversationSourceEntryPoint)) {
-		return AcceptedExecution{}, status_error.BadRequest
+		return status_error.BadRequest
 	}
-	request := pendingMessage{automaticRunID: intent.AutomaticRunID, imReplyLinkID: intent.Input.IMReplyLinkID,
+	return nil
+}
+
+// pendingMessage 隔离调用方可变的切片。此后摘要、资源准备和持久化使用同一份请求。
+func (intent WorkIntent) pendingMessage(requestedAt int64) pendingMessage {
+	request := pendingMessage{
+		requestedAt:       requestedAt,
+		automaticRunID:    intent.AutomaticRunID,
+		imReplyLinkID:     intent.Input.IMReplyLinkID,
 		entryPoint:        intent.Options.EntryPoint,
 		executionID:       intent.ExecutionID,
 		userMessageID:     intent.UserMessageID,
@@ -340,12 +404,12 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 			Text:              intent.Input.Content,
 			AttachmentOnly:    intent.Input.AttachmentOnly,
 			CodeReferenceOnly: intent.Input.CodeReferenceOnly,
-			Attachments:       append([]AttachmentInput(nil), intent.Input.Attachments...),
-			CodeReferences:    append([]CodeReferenceInput(nil), intent.Input.CodeReferences...),
+			Attachments:       intent.Input.Attachments,
+			CodeReferences:    intent.Input.CodeReferences,
 			Workflow:          intent.Input.Workflow,
-			SkillIDs:          append([]string(nil), intent.Input.SkillIDs...),
-			ConnectorIDs:      append([]string(nil), intent.Input.ConnectorIDs...),
-			PluginIDs:         append([]string(nil), intent.Input.PluginIDs...),
+			SkillIDs:          intent.Input.SkillIDs,
+			ConnectorIDs:      intent.Input.ConnectorIDs,
+			PluginIDs:         intent.Input.PluginIDs,
 		},
 		messagePlugins: intent.MessagePlugins,
 		runtime: runtimeSelection{
@@ -370,15 +434,12 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 		admissionBoundary:         intent.AdmissionBoundary,
 		beforeQueuedNativeCommit:  intent.BeforeQueuedNativeCommit,
 		mainConversationSteering:  intent.MainConversationSteering,
-		toolCapabilities:          cloneToolCapabilities(intent.Options.ToolCapabilities),
+		toolCapabilities:          intent.Options.ToolCapabilities,
 		workflowCreationSessionID: intent.Options.WorkflowCreationSessionID,
-		allowedConnectorIDs:       cloneConnectorAllowlist(intent.Options.AllowedConnectorIDs),
-		allowedAgentDomains:       cloneConnectorAllowlist(intent.Options.AllowedAgentDomains),
-		historyMessageIDsToOmit:   append([]string(nil), intent.Options.HistoryMessageIDsToOmit...),
-		supplementalInstructions: append(
-			[]agentapi.Instruction(nil),
-			intent.Options.SupplementalInstructions...,
-		),
+		allowedConnectorIDs:       intent.Options.AllowedConnectorIDs,
+		allowedAgentDomains:       intent.Options.AllowedAgentDomains,
+		historyMessageIDsToOmit:   intent.Options.HistoryMessageIDsToOmit,
+		supplementalInstructions:  intent.Options.SupplementalInstructions,
 	}
 	if intent.Chat.Create != nil {
 		request.create = &pendingChat{
@@ -389,15 +450,13 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 			teamID:                       intent.Chat.Create.TeamID,
 			projectID:                    intent.Chat.Create.ProjectID,
 			workingDirectory:             intent.Chat.Create.WorkingDirectory,
-			additionalWorkingDirectories: append([]string(nil), intent.Chat.Create.AdditionalWorkingDirectories...),
+			additionalWorkingDirectories: intent.Chat.Create.AdditionalWorkingDirectories,
 		}
 	}
 	for _, instruction := range intent.Input.ContextInstructions {
 		request.contextInstructions = append(request.contextInstructions, agentapi.Instruction{Name: instruction.Name, Content: instruction.Content})
 	}
-	request.requestedAt = requestedAt
-	// 只传入调用方的 Context，执行占位接管团队保护后不会继续携带本入口的重入标记。
-	return m.startMessage(inputContext, request, intent.ClaimAttachments, releaseTeam)
+	return normalizePendingMessage(request)
 }
 
 // cloneToolCapabilities 深拷贝内部能力，避免调用方在执行期间改变审批白名单。

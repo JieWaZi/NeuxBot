@@ -225,9 +225,6 @@ func PackageRoot(source string, pkg Package) (string, error) {
 
 // SelectTarget 仅从固定标准包派生当前 CLI，不接受其他输入来源。
 func SelectTarget(source string, pkg Package, cli string) (Package, string, error) {
-	if err := ValidateContract(pkg); err != nil {
-		return Package{}, "", err
-	}
 	root, err := PackageRoot(source, pkg)
 	if err != nil {
 		return Package{}, "", err

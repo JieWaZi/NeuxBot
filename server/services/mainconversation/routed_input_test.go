@@ -26,11 +26,11 @@ func TestRouterContextRecoversClarificationAmongWorkerReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clarify := func(submission, reply, content, question string, options ...UserAdmissionOptions) models.MainConversationMessage {
+	clarify := func(submission, reply, content, question, pendingID string) models.MainConversationMessage {
 		t.Helper()
-		user, err := service.PublishRoute(ctx, conv, partner, submission, reply, content, "", workinput.Input{}, ProjectRoute{
-			Message: question, Clarification: true,
-		}, options...)
+		user, err := service.PublishRoute(ctx, conv, partner, models.MainConversationInput{
+			Input: workinput.Input{SubmissionID: submission}, PublicReplyID: reply, PublicContent: content, ClarificationQuestionID: pendingID,
+		}, ProjectRoute{Message: question, Clarification: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,27 +51,28 @@ func TestRouterContextRecoversClarificationAmongWorkerReports(t *testing.T) {
 	}
 	assertContext := func(before int64, quote models.MainConversationMessage, wantRequest string, wantQuestion models.MainConversationMessage) []models.MainConversationMessage {
 		t.Helper()
-		history, pending, err := service.RouterContext(ctx, conv.ID, before, quote)
+		history, err := service.RouterContext(ctx, conv.ID, before, quote, false)
+		pending := history.Pending
 		want := PendingRouterClarification{Request: wantRequest, Question: wantQuestion.Content, QuestionID: wantQuestion.ID}
 		if err != nil || pending != want {
 			t.Fatalf("pending clarification = %+v (%v), want %+v", pending, err, want)
 		}
-		return history
+		return history.Messages
 	}
 
-	first := clarify("weather", "", assignment, "你想查哪个城市的天气？")
+	first := clarify("weather", "", assignment, "你想查哪个城市的天气？", "")
 	var none models.MainConversationMessage
 	publishReports("before-further-clarification")
 	if history := assertContext(0, none, assignment, first); len(history) != ProjectRoutingHistoryLimit || history[0].Sequence <= first.Sequence {
 		t.Fatalf("clarification lookup changed the public history window: %+v", history)
 	}
 	assertContext(first.Sequence, none, "", none)
-	latest := clarify("region", first.ID, "四川", "四川的哪个城市？")
+	latest := clarify("region", first.ID, "四川", "四川的哪个城市？", "")
 	publishReports("before-admission")
 	assertContext(0, none, assignment, latest)
 	assertContext(latest.Sequence-1, none, assignment, first)
 	for i := range legacyRouterClarificationLimit {
-		latest = clarify(fmt.Sprintf("confirmation-%d", i), "", "缩小查询条件", "还需要补充哪个条件？", UserAdmissionOptions{ClarificationQuestionID: latest.ID})
+		latest = clarify(fmt.Sprintf("confirmation-%d", i), "", "缩小查询条件", "还需要补充哪个条件？", latest.ID)
 	}
 	publishReports("after-repeated-clarification")
 	assertContext(0, none, assignment, latest)
@@ -99,7 +100,10 @@ func TestRouterContextRecoversClarificationAmongWorkerReports(t *testing.T) {
 	}
 	assertContext(0, none, assignment, latest)
 
-	answer, err := service.AdmitUser(ctx, "waker", partner, "city", "成都", latest.ID, work.WorkChatID, "weather-execution", "", "", "", func(context.Context) error {
+	answer, err := service.AdmitUser(ctx, "waker", partner, models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: "weather-execution",
+		Input: workinput.Input{SubmissionID: "city"}, PublicContent: "成都", PublicReplyID: latest.ID,
+	}, func(context.Context) error {
 		return nil
 	})
 	if err != nil || answer.ReplyToMessageID != latest.ID || answer.AdmissionPending {

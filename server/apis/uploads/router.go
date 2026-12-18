@@ -35,6 +35,17 @@ func Claim(ctx *gin.Context, refs []string, requestKeys ...string) ([]string, fu
 	return paths, release, nil
 }
 
+// ClaimContinuation 在执行日志确认是新提交之后才领取附件。重试使用原上传引用核验身份。
+func ClaimContinuation(ctx *gin.Context, input execution.WorkInput) func([]execution.AttachmentInput) (func(bool), error) {
+	if len(input.Attachments) == 0 {
+		return nil
+	}
+	submissionID := input.SubmissionID
+	return func(files []execution.AttachmentInput) (func(bool), error) {
+		return ClaimWork(ctx, &execution.WorkInput{SubmissionID: submissionID, Attachments: files})
+	}
+}
+
 // ClaimWork 将待接纳消息的上传引用解析为原执行管线可复制的受管字节。
 func ClaimWork(ctx *gin.Context, input *execution.WorkInput, requestKeys ...string) (func(bool), error) {
 	refs := make([]string, len(input.Attachments))

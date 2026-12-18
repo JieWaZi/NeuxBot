@@ -83,7 +83,6 @@ func TestMainInputQueueSharesBackgroundTurnSlotsAcrossConversations(t *testing.T
 	finishFirst := make(chan struct{})
 	q := NewInputQueue(controllers.NewMainConversationInputController(db), InputQueueOptions{
 		ReadSubmission: fake.read, Dispatch: fake.dispatch,
-		PublishDispatchedInput: func(context.Context, models.MainConversationInput) error { return nil },
 		WaitForIdle: func(ctx context.Context, chatID string) error {
 			if chatID != first.WorkChatID {
 				return nil
@@ -754,7 +753,14 @@ func TestMainInputQueueRetriesTemporaryReceiptReadsWithoutAnotherWake(t *testing
 					}
 					return receipt, err
 				},
-				Dispatch: fake.dispatch,
+				Dispatch: func(ctx context.Context, input models.MainConversationInput, mark func(context.Context) error) (models.Execution, error) {
+					run, err := fake.dispatch(ctx, input, mark)
+					if afterAdmission && input.Input.SubmissionID == "first" && err == nil {
+						// 已接纳但启动响应丢失，必须走日志恢复路径并能承受连续读取失败。
+						return models.Execution{}, status_error.DatabaseError
+					}
+					return run, err
+				},
 			})
 			first := enqueueMainInput(t, q, mainInputTestRow(work, "first"))
 			second := enqueueMainInput(t, q, mainInputTestRow(work, "second"))
@@ -828,6 +834,15 @@ func TestMainInputQueueStagesAttachmentForRestartAndTransfersOwnership(t *testin
 	if err := os.Remove(original); err != nil {
 		t.Fatal(err)
 	}
+	// 进程重建后只凭原身份恢复回执，不再访问已经消失的上传。
+	recovered := NewInputQueue(store, InputQueueOptions{Layout: layout})
+	receipt, replayed, err := recovered.Enqueue(t.Context(), pendingInput, func(*workinput.Input) (func(bool), error) {
+		t.Fatal("重投重新领取了失效的上传")
+		return nil, nil
+	})
+	if err != nil || !replayed || receipt != pending {
+		t.Fatalf("暂存上传重投未找回原回执, replayed=%t err=%v", replayed, err)
+	}
 	fake := &queueTestDispatch{receipts: make(map[string]models.Execution), calls: make(chan models.MainConversationInput, 10)}
 	acceptedCopy := make(chan string, 1)
 	fake.before = func(_ context.Context, input models.MainConversationInput) error {
@@ -866,7 +881,7 @@ func TestMainInputQueueStagesAttachmentForRestartAndTransfersOwnership(t *testin
 	}
 }
 
-func mainInputTestStore(t *testing.T) (*controllers.MainConversationInputController, models.MainConversationWork, models.MainConversationWork) {
+func mainInputTestStore(t testing.TB) (*controllers.MainConversationInputController, models.MainConversationWork, models.MainConversationWork) {
 	t.Helper()
 	db := mainInputTestDB(t)
 	work := models.MainConversationWork{ConversationID: "main", WorkChatID: "work", WakerID: "waker", ScopeKey: models.MainConversationDefaultScope}
@@ -877,7 +892,7 @@ func mainInputTestStore(t *testing.T) (*controllers.MainConversationInputControl
 	return controllers.NewMainConversationInputController(db), work, other
 }
 
-func mainInputTestDB(t *testing.T) *gorm.DB {
+func mainInputTestDB(t testing.TB) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(gsqlite.Open(filepath.Join(t.TempDir(), "queue.db")), &gorm.Config{})
 	if err != nil {
@@ -889,7 +904,7 @@ func mainInputTestDB(t *testing.T) *gorm.DB {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&models.MainConversation{}, &models.MainConversationInput{}, &models.MainConversationWork{}); err != nil {
+	if err := db.AutoMigrate(&models.MainConversation{}, &models.MainConversationInput{}, &models.MainConversationWork{}, &models.MainConversationMessage{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&models.MainConversation{ID: "main", SubjectType: "waker", SubjectID: "waker"}).Error; err != nil {
@@ -909,7 +924,11 @@ func mainInputTestRow(work models.MainConversationWork, submission string) model
 
 func enqueueMainInput(t *testing.T, q *InputQueue, row models.MainConversationInput) models.MainConversationInputReceipt {
 	t.Helper()
-	receipt, err := q.Enqueue(t.Context(), row, nil)
+	var publish func(context.Context, models.MainConversationInput) error
+	if row.IsAssistantDispatch() {
+		publish = func(context.Context, models.MainConversationInput) error { return nil }
+	}
+	receipt, _, err := q.enqueue(t.Context(), row, nil, publish)
 	if err != nil {
 		t.Fatal(err)
 	}

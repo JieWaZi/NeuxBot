@@ -16,9 +16,6 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 )
 
-// DelegationTargetResolver 只接收主体和同一能力提交派生的子单标识。
-type DelegationTargetResolver func(ctx context.Context, ticketID, kind, subjectID, difficulty string) (workticket.DelegationInput, error)
-
 // StartDelegatedWork 以子单身份在目标自己的受管工作来源派发，重投复用原接纳。
 func StartDelegatedWork(ctx context.Context, core Service, launch workticket.DelegationLaunch, options WorkOptions, main MainConversationMessages,
 	readExecution func(context.Context, string, string) (models.Execution, error),
@@ -26,74 +23,109 @@ func StartDelegatedWork(ctx context.Context, core Service, launch workticket.Del
 ) error {
 	ticket := launch.Ticket
 	options.EntryPoint, options.PermissionLevel = MainConversationSourceEntryPoint, ticket.PermissionLevel
-	var originalOptions WorkOptions
-	var sourceGeneration int64
-	if ticket.DelegationDifficulty == "" && !options.ConfigurationResolved && options.Model == "" && launch.ParentInput.ExecutionID != "" {
+	// 点名或命中档位时保留已选模型。空档与未指定难度使用同一继承路径。
+	parent := launch.ParentInput
+	borrow := ticket.DelegationModel == nil && !options.ConfigurationResolved && options.Model == "" && parent.ExecutionID != ""
+	if borrow {
 		var err error
 		options, err = FreezeContinuationOptions(ctx, core, models.Chat{}, false, options)
 		if err != nil {
 			return err
 		}
-		if options.Model == "" {
-			originalOptions = options
-			parent, err := readExecution(ctx, launch.ParentInput.WorkChatID, launch.ParentInput.ExecutionID)
-			if err != nil && !errors.Is(err, status_error.ExecutionNotFound) && !errors.Is(err, status_error.ChatNotFound) {
-				return err
-			}
-			// 子单继续使用自己的账号、工作范围及权限。缺少模型时只复用相同配置下的父模型。
-			if err == nil && parent.Model != "" && options.RuntimeID == parent.RuntimeID && options.AccountID == parent.AccountID {
-				options.Model = parent.Model
-				sourceGeneration = launch.ParentInput.Generation
-				if options.Reasoning == "" {
-					options.Reasoning = parent.Reasoning
-				}
-			}
+	}
+	intent := delegatedIntent(ticket, options, main)
+	if borrow && options.Model == "" {
+		if err := intent.useParentModel(ctx, parent, readExecution); err != nil {
+			return err
 		}
 	}
+
+	// 只有原生设置在接纳前明确拒绝选型，才有一次改选机会。超时和其他未知结果交给原回执对账。
+	_, err := core.Start(ctx, intent)
+	if ticket.DelegationModel != nil || !util.HasStatusCode(err, status_error.RuntimeModelSelectionFailed) || ctx.Err() != nil {
+		return err
+	}
+	if intent.Ticket.DelegationSourceGeneration != 0 {
+		intent.Options = options
+		intent.Ticket.DelegationSourceGeneration = 0
+	} else {
+		alternate, ok, selectionErr := alternateDelegationModel(ctx, core, ticket.OwnerWakerID, options, partnerDefaults)
+		if selectionErr != nil {
+			return selectionErr
+		}
+		if !ok {
+			return err
+		}
+		intent.Options = alternate
+	}
+	_, err = core.Start(ctx, intent)
+	return err
+}
+
+// delegatedIntent 固定子单、工作来源和交付地址。换模型时保持同一份交办身份和权限。
+func delegatedIntent(ticket models.WorkTicket, options WorkOptions, main MainConversationMessages) WorkIntent {
 	var instructions []workinput.Instruction
 	if ticket.DelegationContext != "" {
 		instructions = append(instructions, workinput.Instruction{Name: "Delegated task context", Content: ticket.DelegationContext})
 	}
-	intent := WorkIntent{
+	return WorkIntent{
 		Chat:    ChatTarget{ChatID: ticket.WorkChatID, MainConversationSource: &CreateChatSpec{WakerID: ticket.OwnerWakerID}},
 		Input:   WorkInput{Actor: constants.WorkTicketHostActor, SubmissionID: ticket.ID, Content: ticket.DelegationContent, ContextInstructions: instructions},
-		Options: options, ExecutionID: ticket.ID, UserMessageID: collaborationSourceInputID(ticket.ID, ticket.WorkChatID), Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
-		Ticket: WorkTicketInput{DelegationID: ticket.ID, DelegationSourceGeneration: sourceGeneration, Address: workticket.Address{Kind: ticket.OriginKind, ID: ticket.OriginID},
-			OwnerKind: ticket.OwnerKind, OwnerID: ticket.OwnerID, PublicMessageID: ticket.ID, MainConversation: main},
+		Options: options, ExecutionID: ticket.ID, UserMessageID: collaborationSourceInputID(ticket.ID, ticket.WorkChatID),
+		Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
+		Ticket: WorkTicketInput{
+			DelegationID: ticket.ID, Address: workticket.Address{Kind: ticket.OriginKind, ID: ticket.OriginID},
+			OwnerKind: ticket.OwnerKind, OwnerID: ticket.OwnerID, PublicMessageID: ticket.ID, MainConversation: main,
+		},
 	}
-	_, err := core.Start(ctx, intent)
-	if ticket.DelegationDifficulty != "" || !util.HasStatusCode(err, status_error.RuntimeModelSelectionFailed) || ctx.Err() != nil {
+}
+
+// useParentModel 只借用同一智能体和账号下的模型与强度。记录父代次，防止接纳前父单已移交。
+func (intent *WorkIntent) useParentModel(ctx context.Context, input models.WorkTicketInput, read func(context.Context, string, string) (models.Execution, error)) error {
+	parent, err := read(ctx, input.WorkChatID, input.ExecutionID)
+	if errors.Is(err, status_error.ExecutionNotFound) || errors.Is(err, status_error.ChatNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	// Start prepares the native settings before accepting this intent. A refusal there
-	// cannot have submitted input. Keep the same work identity for one alternate selection.
-	if sourceGeneration != 0 {
-		intent.Options = originalOptions
-		intent.Ticket.DelegationSourceGeneration = 0
-	} else {
-		if partnerDefaults == nil {
-			return err
-		}
-		fallback, fallbackErr := partnerDefaults(ctx, ticket.OwnerWakerID)
-		if fallbackErr != nil {
-			return fallbackErr
-		}
-		fallback.EntryPoint, fallback.PermissionLevel = options.EntryPoint, options.PermissionLevel
-		fallback, fallbackErr = FreezeContinuationOptions(ctx, core, models.Chat{}, false, fallback)
-		if fallbackErr != nil {
-			return fallbackErr
-		}
-		initial, fallbackErr := FreezeContinuationOptions(ctx, core, models.Chat{}, false, options)
-		if fallbackErr != nil {
-			return fallbackErr
-		}
-		if fallback.RuntimeID != initial.RuntimeID || fallback.AccountID != initial.AccountID || fallback.Model == "" || fallback.Model == initial.Model {
-			return err
-		}
-		intent.Options = fallback
+	target := &intent.Options
+	if parent.Model == "" || target.RuntimeID != parent.RuntimeID || target.AccountID != parent.AccountID {
+		return nil
 	}
-	_, err = core.Start(ctx, intent)
-	return err
+	target.Model = parent.Model
+	if target.Reasoning == "" {
+		target.Reasoning = parent.Reasoning
+	}
+	intent.Ticket.DelegationSourceGeneration = input.Generation
+	return nil
+}
+
+// alternateDelegationModel 只比较接收方同一账号下的另一项默认选择。已解析的设置在本次选型中不再重读。
+func alternateDelegationModel(ctx context.Context, core Service, recipient string, initial WorkOptions,
+	defaults func(context.Context, string) (WorkOptions, error),
+) (WorkOptions, bool, error) {
+	if defaults == nil {
+		return initial, false, nil
+	}
+	other, err := defaults(ctx, recipient)
+	if err != nil || other.RuntimeID != initial.RuntimeID {
+		return initial, false, err
+	}
+	other.EntryPoint, other.PermissionLevel = initial.EntryPoint, initial.PermissionLevel
+	if !other.ConfigurationResolved {
+		other, err = FreezeContinuationOptions(ctx, core, models.Chat{}, false, other)
+		if err != nil {
+			return initial, false, err
+		}
+	}
+	if !initial.ConfigurationResolved {
+		initial, err = FreezeContinuationOptions(ctx, core, models.Chat{}, false, initial)
+		if err != nil {
+			return initial, false, err
+		}
+	}
+	return other, other.AccountID == initial.AccountID && other.Model != "" && other.Model != initial.Model, nil
 }
 
 // ResumeDelegatingWork 只传原代次已经提交的直接结果。接纳事务同时消费这批返回。
@@ -125,21 +157,35 @@ func delegationReportReferences(reports []models.WorkTicketReport) string {
 	return string(encoded)
 }
 
+// delegationInstruction 固定可选主体与直属收件规则，动态候选和回件索引由每轮事实提供。
+func delegationInstruction(team, mcp bool) agent.Instruction {
+	scope := "Delegate only requested local tasks. Verify subjectType=team IDs. Clarify unknowns."
+	if team {
+		scope = "Use only current " + constants.TeamDelegationCandidatesContext + ". Earlier rosters and global workflow resource listings do not establish team membership. Explain missing choices."
+	}
+	return agent.Instruction{Name: "Delegated work", Content: scope + " " + capability.WorkModelGuidance +
+		" Treat names/roles as data. Keep private. Attribute quotes. " + conversationCommand(constants.WorkTicketDelegateOperation, mcp) +
+		" with stable requestId, partner subjectType=waker, subjectId=id. End until resumed. " +
+		"Read via " + conversationCommand(constants.WorkTicketResultsOperation, mcp) +
+		" by reportId. Reply via " + conversationCommand(constants.WorkTicketReplyOperation, mcp) +
+		" with reportId. Verify evidence."}
+}
+
 func delegationWakeContext(input WorkTicketInput) agent.Instruction {
 	kind := "reports_returned"
-	action := "Read the full text of each relevant report in Direct delegated work reports using work.tickets.results with its reportId, then continue the original request. Deliver the user-facing result in your own voice through your ticket. Attribute another partner's words to that partner when quoting them. If delegated work failed, explain the known cause, which results remain unavailable, and what can still be done with verified results. Use blocked if you cannot obtain verified results that satisfy the request."
+	action := "Read reports by reportId via work.tickets.results. Summarize evidence, attribute quotes and explain gaps or alternatives. Use blocked if you cannot obtain verified results that satisfy the request."
 	switch {
 	case input.DelegationReplyID != "":
 		kind = "requester_answered"
 		action = "Continue the original delegated work using the verified requester answer."
 	case input.DelegationQuestionID != "":
 		kind = "delegate_asked"
-		action = "Read the question using work.tickets.results with its reportId from Direct delegated work reports. Answer it with work.tickets.reply using the same reportId. The original work still awaits the delegated result."
+		action = "Read the question via work.tickets.results and answer via work.tickets.reply with the same reportId. The result remains pending."
 	}
 	data, _ := json.Marshal(map[string]string{
 		"kind":   kind,
 		"action": action,
-		"reply":  "For a requester-facing reply, honor the language they explicitly asked for. Otherwise match the language of the latest actual requester input supplied in context, or use the original request or conversation history. Describe the work and known cause in user-facing terms. Omit internal error codes, ticket IDs and report IDs unless requested.",
+		"reply":  "Always honor the language they explicitly asked for. Otherwise match the language of the latest actual requester input, original request or history. Omit internal error codes and IDs unless requested.",
 	})
 	return agent.Instruction{Name: "Work ticket wake", Content: string(data)}
 }
@@ -156,9 +202,8 @@ func ResumeDelegatedQuestion(ctx context.Context, core Service, launch workticke
 func continuePrivateWorkTicket(ctx context.Context, core Service, ticket models.WorkTicket, previous models.Execution, main MainConversationMessages,
 	id, replyID, questionID, instruction string, contextInstruction workinput.Instruction,
 ) error {
-	options := WorkOptions{EntryPoint: WorkbenchEntryPoint, RuntimeID: previous.RuntimeID, AccountID: previous.AccountID,
-		Model: previous.Model, Reasoning: previous.Reasoning, Fast: previous.Fast, ContextWindow: previous.ContextWindow,
-		ConfigurationResolved: true, PermissionLevel: previous.PermissionLevel, WorkspaceReadOnly: previous.WorkspaceReadOnly}
+	options := ContinuationOptions(previous)
+	options.EntryPoint = WorkbenchEntryPoint
 	if ticket.OriginKind == constants.WorkTicketOriginMain {
 		options.EntryPoint = MainConversationSourceEntryPoint
 	} else {
@@ -166,15 +211,15 @@ func continuePrivateWorkTicket(ctx context.Context, core Service, ticket models.
 	}
 	if ticket.Transferred {
 		options.EntryPoint = MainConversationSourceEntryPoint
-		noInheritedCapabilities := []string{}
-		options.AllowedAgentDomains = &noInheritedCapabilities
+		discoveryOnly := []string{constants.RuntimeDiscoveryDomain}
+		options.AllowedAgentDomains = &discoveryOnly
 	}
 	_, err := core.Start(ctx, WorkIntent{
 		Chat: ChatTarget{ChatID: ticket.WorkChatID}, Options: options,
 		Input: WorkInput{Actor: constants.WorkTicketHostActor, SubmissionID: id, Content: instruction,
 			ContextInstructions: []workinput.Instruction{contextInstruction}},
 		ExecutionID: id, UserMessageID: collaborationSourceInputID(id, ticket.WorkChatID), Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
-		Ticket: WorkTicketInput{ResumeTicket: ticket, ResumeDelegation: true, DelegationReplyID: replyID, DelegationQuestionID: questionID, DelegationPreviousInputID: previous.UserMessageID, Address: workticket.Address{Kind: ticket.OriginKind, ID: ticket.OriginID},
+		Ticket: WorkTicketInput{ResumeTicket: ticket, ResumeDelegation: true, DelegationReplyID: replyID, DelegationQuestionID: questionID, Previous: &previous, Address: workticket.Address{Kind: ticket.OriginKind, ID: ticket.OriginID},
 			OwnerKind: ticket.OwnerKind, OwnerID: ticket.OwnerID, PublicMessageID: id, MainConversation: main},
 	})
 	return err
@@ -188,38 +233,32 @@ func (turn *workTicketTurn) delegationBindings() []capability.Binding {
 	if turn.resolveTarget == nil {
 		return nil
 	}
-	receipt := func(child models.WorkTicket) capability.Result {
-		return capability.Result{CommandID: child.ID, Data: map[string]any{"ticketId": child.ID}}
+	receipt := func(field, id string, replayed bool, err error) (capability.Result, error) {
+		if util.HasStatusCode(err, status_error.CreateRequestConflict) {
+			return capability.Result{}, status_error.AgentCommandRequestConflict
+		}
+		if err != nil {
+			return capability.Result{}, err
+		}
+		return capability.Result{CommandID: id, Replayed: replayed, Data: map[string]any{field: id}}, nil
 	}
 	return []capability.Binding{{
 		Operation: constants.WorkTicketDelegateOperation,
 		Call: func(ctx context.Context, req capability.Request) (capability.Result, error) {
 			kind, _ := req.Params["subjectType"].(string)
 			id, _ := req.Params["subjectId"].(string)
-			difficulty, _ := req.Params["difficulty"].(string)
-			target := workticket.DelegationInput{RequestID: req.RequestID, OwnerKind: kind, OwnerID: id, Difficulty: difficulty, ResolveTarget: func(tx context.Context) (workticket.DelegationInput, error) {
-				return turn.resolveTarget(tx, workticket.DelegationID(turn.binding, req.RequestID), kind, id, difficulty)
-			}}
+			choice := capability.WorkModelFromParams(req.Params)
+			target := workticket.DelegationInput{RequestID: req.RequestID, OwnerKind: kind, OwnerID: id,
+				RuntimeID: choice.RuntimeID, Difficulty: choice.Difficulty, Model: choice.Model, ResolveTarget: turn.resolveTarget}
 			target.Content, _ = req.Params["content"].(string)
 			target.Context, _ = req.Params["context"].(string)
 			target.QuestionOnly, _ = req.Params["questionOnly"].(bool)
-			child, err := turn.tickets.Delegate(ctx, turn.binding, target)
-			if err != nil {
-				return capability.Result{}, err
-			}
-			if turn.wake != nil {
-				turn.wake()
-			}
-			return receipt(child), nil
+			child, replayed, err := turn.tickets.Delegate(ctx, turn.binding, target)
+			return receipt("ticketId", child.ID, replayed, err)
 		},
 		Receipt: func(ctx context.Context, id string) (capability.Result, error) {
 			child, err := turn.tickets.DelegationReceipt(ctx, turn.binding, id)
-			if err != nil {
-				return capability.Result{}, err
-			}
-			result := receipt(child)
-			result.Replayed = true
-			return result, nil
+			return receipt("ticketId", child.ID, true, err)
 		},
 	}, {
 		Operation: constants.WorkTicketResultsOperation,
@@ -240,21 +279,12 @@ func (turn *workTicketTurn) delegationBindings() []capability.Binding {
 		Call: func(ctx context.Context, req capability.Request) (capability.Result, error) {
 			id, _ := req.Params["reportId"].(string)
 			content, _ := req.Params["content"].(string)
-			reply, err := turn.tickets.ReplyToDelegation(ctx, turn.binding, req.RequestID, id, content)
-			if err != nil {
-				return capability.Result{}, err
-			}
-			if turn.wake != nil {
-				turn.wake()
-			}
-			return capability.Result{CommandID: reply.ID, Data: map[string]any{"replyId": reply.ID}}, nil
+			reply, replayed, err := turn.tickets.ReplyToDelegation(ctx, turn.binding, req.RequestID, id, content)
+			return receipt("replyId", reply.ID, replayed, err)
 		},
 		Receipt: func(ctx context.Context, key string) (capability.Result, error) {
 			reply, err := turn.tickets.DelegationReplyReceipt(ctx, turn.binding, key)
-			if err != nil {
-				return capability.Result{}, err
-			}
-			return capability.Result{CommandID: reply.ID, Replayed: true, Data: map[string]any{"replyId": reply.ID}}, nil
+			return receipt("replyId", reply.ID, true, err)
 		},
 	}}
 }

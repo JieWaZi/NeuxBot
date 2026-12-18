@@ -105,10 +105,6 @@ func (s *Service) PublishAutomaticTaskReceipt(ctx context.Context, chatID, execu
 }
 
 // HasAutomaticTaskReceipt 判断原回合已通过结构化回执完成公开答复。
-func (s *Service) HasAutomaticTaskReceipt(ctx context.Context, chatID, executionID string) (bool, error) {
-	work, found, err := s.store.FindWork(ctx, chatID)
-	if err != nil || !found {
-		return false, err
-	}
-	return s.store.HasAutomaticTaskReceipt(ctx, work.ConversationID, chatID, executionID)
+func (s *Service) HasAutomaticTaskReceipt(ctx context.Context, turn models.MainConversationTurn) (bool, error) {
+	return s.store.HasAutomaticTaskReceipt(ctx, turn.Conversation.ID, turn.Work.WorkChatID, turn.ExecutionID)
 }

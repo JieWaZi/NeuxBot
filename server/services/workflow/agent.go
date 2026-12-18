@@ -57,15 +57,25 @@ func (s *Service) agentBindings(scope workflowtool.Scope, ids []string) []capabi
 	for _, id := range ids {
 		op, _ := capability.Find(id)
 		binding := capability.Binding{Operation: id}
+		authorizeWrite := func(ctx context.Context) (workflowToolAccess, error) {
+			// 固定目标后，写入与回执查询都不得转向另一份新草稿。
+			if id == "workflow.definitions.create" && scope.DefaultWorkflowID != "" {
+				return workflowToolAccess{}, status_error.AgentOperationForbidden
+			}
+			return s.authorizeWorkflowTool(ctx, scope)
+		}
 		binding.Call = func(ctx context.Context, request capability.Request) (capability.Result, error) {
 			if scope.LocalChatID != "" && (id == "workflow.definitions.list" || id == "workflow.definitions.describe") {
-				if _, err := s.authorizeWorkflowTool(ctx, scope); err != nil {
-					return capability.Result{}, err
+				// 普通 Chat 的已选版本只读本轮授权目标。目录查询与主会话来源仍需实时复核。
+				if scope.Selection == nil || scope.MainWakerID != "" {
+					if _, err := s.authorizeWorkflowTool(ctx, scope); err != nil {
+						return capability.Result{}, err
+					}
 				}
 				return s.readLocalWorkflowDefinitions(ctx, scope, request)
 			}
 			if op.Effect != constants.AgentCLIEffectRead {
-				access, err := s.authorizeWorkflowTool(ctx, scope)
+				access, err := authorizeWrite(ctx)
 				if err != nil {
 					return capability.Result{}, err
 				}
@@ -166,7 +176,7 @@ func (s *Service) agentBindings(scope workflowtool.Scope, ids []string) []capabi
 		}
 		if op.Effect != constants.AgentCLIEffectRead {
 			binding.Receipt = func(ctx context.Context, requestID string) (capability.Result, error) {
-				access, err := s.authorizeWorkflowTool(ctx, scope)
+				access, err := authorizeWrite(ctx)
 				if err != nil {
 					return capability.Result{}, err
 				}

@@ -1,12 +1,13 @@
 package execution
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agentapi "github.com/JieWaZi/NeuxBot/server/internal/agent"
-
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
@@ -60,4 +61,59 @@ func runtimeConnectorResources(connectors []models.MCPConnector) []agentapi.Conn
 		})
 	}
 	return result
+}
+
+// sessionResources 是发送与分叉共用的本轮声明。密钥和插件租约由原生连接实际取得资源时加载。
+type sessionResources struct {
+	// skills 是该伙伴已启用的技能。
+	skills []models.SkillWithState
+	// skillCatalogUnavailable 区分目录读取失败与确实没有启用的技能。
+	skillCatalogUnavailable bool
+	// connectors 只含当前适配器支持的已启用连接器。
+	connectors []models.MCPConnector
+	// declarations 不包含宿主临时签发的连接参数，用于比较原生会话兼容性。
+	declarations []agentapi.ConnectorDeclaration
+	// plugins 记录插件选择及版本，供声明和实际获取共同使用。
+	plugins frozenPluginResources
+}
+
+// sessionResourcesForTurn 对协调回合跳过伙伴资源，普通发送和分叉走相同的适配器筛选。
+func (m *service) sessionResourcesForTurn(ctx context.Context, wakerID string, request pendingMessage, runtimeEnvironment models.RuntimeEnvironment) (sessionResources, error) {
+	var resources sessionResources
+	if request.mainConversationCoordinator() {
+		return resources, nil
+	}
+	resources.skills, resources.skillCatalogUnavailable = m.enabledChatSkills(ctx, wakerID)
+	var err error
+	if m.connectorController != nil {
+		resources.connectors, err = m.connectorController.ExecutionDeclarations(
+			ctx,
+			wakerID,
+		)
+		if err != nil {
+			return sessionResources{}, err
+		}
+	}
+	resources.connectors = slices.DeleteFunc(resources.connectors, func(connector models.MCPConnector) bool {
+		supported, _ := agentapi.ConnectorCompatibility(nativeProvider(runtimeEnvironment), agentapi.ConnectorTransport(connector.Transport))
+		return !supported
+	})
+	if !selectedConnectorsAreEnabled(request.message.ConnectorIDs, resources.connectors) {
+		return sessionResources{}, status_error.BadRequest
+	}
+	resources.declarations = runtimeConnectorDeclarations(resources.connectors)
+	resources.plugins, err = m.freezePluginResources(ctx, wakerID, request, runtimeEnvironment.Detection)
+	if err != nil {
+		return sessionResources{}, err
+	}
+	return resources, nil
+}
+
+// agentTurnInputs 把本轮业务输入与已启用的原生资源合在一起，宿主授权在此之后追加。
+func (m *service) agentTurnInputs(state messageChat, request pendingMessage, files *preparedMessageFiles, resources sessionResources) agentTurn {
+	instructions, facts := nativeInstructionInputs(request, files)
+	return agentTurn{
+		workspace: nativeWorkspace(state, request, files), skills: m.nativeSkills(resources.skills), connectors: resources.declarations,
+		instructions: instructions, contextInstructions: facts, referencedFiles: files.referencedFiles, uploadedFiles: files.attachments.RuntimePaths,
+	}
 }

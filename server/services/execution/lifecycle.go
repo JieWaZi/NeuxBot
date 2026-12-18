@@ -32,7 +32,9 @@ type activeExecution struct {
 	watchdog *watchdogAttempt
 	// steering 绑定这一确切原生回合和对应的输入接纳环境。
 	steering *nativeSteeringTarget
-	// released is closed when this exact owner releases the source input seat.
+	// committing 表示模型已退出并开始提交终态。此时只需等待交接，不再接受追加。
+	committing bool
+	// released 在该执行交出输入位置时关闭。
 	released chan struct{}
 }
 
@@ -138,13 +140,17 @@ func (r *executionRegistry) close() {
 	r.waitGroup.Wait()
 }
 
-// reserve 在写入任何权威事实前占用 Chat 的唯一执行位置。
-func (r *executionRegistry) reserve(
-	chatID string,
-	executionID string,
-	submissionID string,
-) (context.Context, error) {
+// reserve 为输入取得唯一执行位置。运行中的模型立即返回忙碌，终态提交中的执行交接一次。
+// 等待期间不持有注册表锁，其他 Chat 可以正常启动，多个后继仍只有一个能取得位置。
+func (r *executionRegistry) reserve(ctx context.Context, chatID, executionID, submissionID string) (context.Context, error) {
 	r.mutex.Lock()
+	if previous := r.active[chatID]; previous.committing {
+		r.mutex.Unlock()
+		if err := previous.wait(ctx); err != nil {
+			return nil, err
+		}
+		r.mutex.Lock()
+	}
 	defer r.mutex.Unlock()
 	if !r.started {
 		return nil, status_error.ChatServiceNotStarted
@@ -250,18 +256,32 @@ func (m *service) IsExecutionActive(chatID, executionID string) bool {
 	return exists && active.executionID == executionID
 }
 
-// WaitForChatIdle waits on the existing execution owner. The next Start still acquires the native input gate.
+// beginTerminalCommit 在持久终态可见前关闭追加入口。查询投影和工单结算仍由本轮负责。
+func (r *executionRegistry) beginTerminalCommit(chatID, executionID string) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if owner, ok := r.active[chatID]; ok && owner.executionID == executionID {
+		owner.committing, owner.steering = true, nil
+		r.active[chatID] = owner
+	}
+}
+
+// WaitForChatIdle 只等待调用时的执行交接，下一轮仍需通过 reserve 取得位置。
 func (m *service) WaitForChatIdle(ctx context.Context, chatID string) error {
 	r := m.executions
 	r.mutex.Lock()
 	active := r.active[chatID]
 	r.mutex.Unlock()
+	return active.wait(ctx)
+}
+
+func (active activeExecution) wait(ctx context.Context) error {
 	if active.released == nil {
 		return ctx.Err()
 	}
 	select {
 	case <-active.released:
-		return nil
+		return ctx.Err()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -439,11 +459,11 @@ func (m *service) finishExecution(
 	m.executions.mutex.Lock()
 	ctx := m.executions.lifecycleContext
 	m.executions.mutex.Unlock()
-	if m.wakeDelegations != nil {
+	if m.workTickets != nil {
 		for _, tool := range tools {
 			if tool.finishTurn != nil {
 				// 在释放执行占位后唤醒，终态投影失败时也能从原回执对账。
-				defer m.wakeDelegations()
+				defer m.workTickets.WakeCollaboration()
 				break
 			}
 		}
@@ -503,6 +523,7 @@ func (m *service) finishExecution(
 		Status:    finished.Status,
 		ErrorCode: finished.ErrorCode,
 	}
+	m.executions.beginTerminalCommit(chat.ID, execution.ID)
 	var commit chatservice.TerminalCommit
 	err := retryExecutionSettlement(ctx, 0, func(ctx context.Context) error {
 		var err error

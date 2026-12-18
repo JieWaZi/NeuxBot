@@ -31,56 +31,18 @@ func (m *service) PrepareChatGroup(
 		(intent.Scope.ProjectID != "" && intent.Scope.WorkingDirectory != "") {
 		return PreparedChatGroup{}, status_error.BadRequest
 	}
-	seen := make(map[string]struct{}, len(intent.Members))
-	seenChats := make(map[string]struct{}, len(intent.Members))
-	leadRuntimeID := ""
-	for index := range intent.Members {
-		member := &intent.Members[index]
-		member.ChatID = strings.TrimSpace(member.ChatID)
-		member.WakerID = strings.TrimSpace(member.WakerID)
-		member.RuntimeID = strings.TrimSpace(member.RuntimeID)
-		member.AccountID = strings.TrimSpace(member.AccountID)
-		member.Model = strings.TrimSpace(member.Model)
-		member.Reasoning = strings.TrimSpace(member.Reasoning)
-		if member.ChatID == "" || member.WakerID == "" || member.RuntimeID == "" ||
-			!constants.SelectablePermissionLevel(member.PermissionLevel) {
-			return PreparedChatGroup{}, status_error.BadRequest
-		}
-		if _, duplicated := seen[member.WakerID]; duplicated {
-			return PreparedChatGroup{}, status_error.BadRequest
-		}
-		seen[member.WakerID] = struct{}{}
-		if _, duplicated := seenChats[member.ChatID]; duplicated {
-			return PreparedChatGroup{}, status_error.BadRequest
-		}
-		seenChats[member.ChatID] = struct{}{}
-		if _, err := m.wakerController.Get(ctx, member.WakerID); err != nil {
-			return PreparedChatGroup{}, err
-		}
-		if err := m.ValidateConfiguration(ctx, ExecutionConfiguration{
-			Resolved:                   true,
-			RuntimeID:                  member.RuntimeID,
-			AccountID:                  member.AccountID,
-			Model:                      member.Model,
-			Reasoning:                  member.Reasoning,
-			Fast:                       member.Fast,
-			PermissionLevel:            member.PermissionLevel,
-			RequiredConnectorTransport: teamConnectorTransport(member.WakerID == intent.Scope.WakerID),
-		}); err != nil {
-			return PreparedChatGroup{}, err
-		}
-		if member.WakerID == intent.Scope.WakerID {
-			leadRuntimeID = member.RuntimeID
-		}
+	if m.threads == nil {
+		return PreparedChatGroup{}, status_error.RuntimeUnavailable
 	}
-	if leadRuntimeID == "" {
-		return PreparedChatGroup{}, status_error.BadRequest
+	intent.Members = slices.Clone(intent.Members)
+	if err := m.validateGroupMembers(ctx, intent); err != nil {
+		return PreparedChatGroup{}, err
 	}
 	resolved, err := m.resolveNewChatWorkspace(ctx, pendingChat{
 		wakerID:          intent.Scope.WakerID,
 		projectID:        intent.Scope.ProjectID,
 		workingDirectory: intent.Scope.WorkingDirectory,
-	}, leadRuntimeID)
+	})
 	if err != nil {
 		return PreparedChatGroup{}, err
 	}
@@ -190,6 +152,52 @@ func (m *service) PrepareChatGroup(
 		return PreparedChatGroup{}, err
 	}
 	return PreparedChatGroup{Chats: created}, nil
+}
+
+// validateGroupMembers 先验证参与者和 Chat 一一对应，再批量读取伙伴。每个成员的模型和权限仍由统一配置入口核对。
+func (m *service) validateGroupMembers(ctx context.Context, intent PrepareChatGroupIntent) error {
+	memberIDs := make([]string, 0, len(intent.Members))
+	seen := make(map[string]bool, len(intent.Members))
+	chats := make(map[string]bool, len(intent.Members))
+	for i := range intent.Members {
+		member := &intent.Members[i]
+		member.ChatID = strings.TrimSpace(member.ChatID)
+		member.WakerID = strings.TrimSpace(member.WakerID)
+		if member.ChatID == "" || member.WakerID == "" || seen[member.WakerID] || chats[member.ChatID] {
+			return status_error.BadRequest
+		}
+		memberIDs = append(memberIDs, member.WakerID)
+		seen[member.WakerID], chats[member.ChatID] = true, true
+	}
+	if !seen[intent.Scope.WakerID] {
+		return status_error.BadRequest
+	}
+	wakers, err := m.wakerController.ListByIDs(ctx, memberIDs)
+	if err != nil {
+		return err
+	}
+	for _, waker := range wakers {
+		delete(seen, waker.ID)
+	}
+	for _, member := range intent.Members {
+		if seen[member.WakerID] {
+			return status_error.WakerNotFound.WithParams(map[string]any{"WakerID": member.WakerID})
+		}
+		if err := m.ValidateConfiguration(ctx, ExecutionConfiguration{
+			Resolved:                   true,
+			RuntimeID:                  member.RuntimeID,
+			AccountID:                  member.AccountID,
+			Model:                      member.Model,
+			Reasoning:                  member.Reasoning,
+			Fast:                       member.Fast,
+			PermissionLevel:            member.PermissionLevel,
+			RequiredConnectorTransport: teamConnectorTransport(member.WakerID == intent.Scope.WakerID),
+		}); err != nil {
+			return err
+		}
+
+	}
+	return nil
 }
 
 func teamConnectorTransport(lead bool) constants.RuntimeConnectorTransport {

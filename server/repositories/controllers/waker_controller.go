@@ -21,6 +21,8 @@ type WakerController interface {
 	Create(ctx context.Context, waker models.Waker) error
 	// Get 按标识查询伙伴。
 	Get(ctx context.Context, id string) (models.Waker, error)
+	// CheckExists 只核对伙伴身份，不解析个人资料与模型配置。缺失时与 Get 返回相同错误。
+	CheckExists(ctx context.Context, id string) error
 	// ListByIDs 批量读取指定伙伴，省略已不存在的身份。
 	ListByIDs(ctx context.Context, ids []string) ([]models.Waker, error)
 	// NameExists 判断名称是否已经被其他伙伴占用。
@@ -89,8 +91,18 @@ func (c *wakerController) Create(ctx context.Context, waker models.Waker) error 
 
 // Get 按标识查询伙伴。
 func (c *wakerController) Get(ctx context.Context, id string) (models.Waker, error) {
+	return readWaker(controllerDB(ctx, c.db), id)
+}
+
+// CheckExists 通过主键索引核对当前身份。需要默认模型或资料的调用方直接使用 Get。
+func (c *wakerController) CheckExists(ctx context.Context, id string) error {
+	_, err := readWaker(controllerDB(ctx, c.db).Select("id"), id)
+	return err
+}
+
+func readWaker(query *gorm.DB, id string) (models.Waker, error) {
 	var waker models.Waker
-	err := controllerDB(ctx, c.db).Where("id = ?", id).First(&waker).Error
+	err := query.Where("id = ?", id).Take(&waker).Error
 	if err == nil {
 		return waker, nil
 	}
@@ -105,15 +117,7 @@ func (c *wakerController) Get(ctx context.Context, id string) (models.Waker, err
 // ListByIDs 按有限参数批次读取伙伴，避免成员资料投影逐行查询。
 func (c *wakerController) ListByIDs(ctx context.Context, ids []string) ([]models.Waker, error) {
 	const maximumParameters = 400
-	unique := make([]string, 0, len(ids))
-	seen := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if _, exists := seen[id]; exists {
-			continue
-		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
-	}
+	unique := uniqueRowIDs(ids)
 	result := make([]models.Waker, 0, len(unique))
 	for start := 0; start < len(unique); start += maximumParameters {
 		end := min(start+maximumParameters, len(unique))

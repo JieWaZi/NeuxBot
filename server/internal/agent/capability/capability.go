@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,6 +77,8 @@ type GrantSpec struct {
 	SingleExecution bool
 	// Bindings is the set of exact invocations granted by domain entry points.
 	Bindings []Binding
+	// MCPDeclarations lists additional tool schemas for a resident bridge. It grants no operations.
+	MCPDeclarations []string
 	// FileRoots freezes directory access during execution preparation and rejects HTTP overrides.
 	FileRoots []string
 	// FilePaths grants only the validated referenced files, never their parent directories.
@@ -104,6 +107,8 @@ type lease struct {
 	executionID string
 	// bindings keeps invocation and receipt queries within the same object scope.
 	bindings map[string]Binding
+	// mcpDeclarations holds names available only to the bridge initialization endpoint.
+	mcpDeclarations map[string]bool
 	// fileRoots holds the execution's sole file-read scope.
 	fileRoots []string
 	// filePaths preserves exact file access in the same authenticated execution grant.
@@ -249,7 +254,7 @@ func (r *Registry) bindExecutionLocked(key string, spec GrantSpec) (func(), func
 	}
 	bindings := map[string]Binding{}
 	for _, binding := range spec.Bindings {
-		op, ok := Find(binding.Operation)
+		op, ok := lookup(binding.Operation)
 		if !ok || binding.Call == nil || (op.Effect != constants.AgentCLIEffectRead && binding.Receipt == nil) {
 			return nil, nil, status_error.AgentInputInvalid
 		}
@@ -258,23 +263,37 @@ func (r *Registry) bindExecutionLocked(key string, spec GrantSpec) (func(), func
 		}
 		bindings[binding.Operation] = binding
 	}
+	var declarations map[string]bool
+	if len(spec.MCPDeclarations) > 0 {
+		declarations = make(map[string]bool, len(spec.MCPDeclarations))
+	}
+	for _, id := range spec.MCPDeclarations {
+		if _, ok := lookup(id); !ok {
+			return nil, nil, status_error.AgentInputInvalid
+		}
+		if _, granted := bindings[id]; granted || declarations[id] {
+			return nil, nil, status_error.AgentInputInvalid
+		}
+		declarations[id] = true
+	}
 	lifecycle := spec.Lifecycle
 	if lifecycle == nil {
 		lifecycle = context.Background()
 	}
 	ctx, cancel := context.WithCancel(lifecycle)
 	current := &lease{
-		executionID:  spec.ExecutionID,
-		bindings:     bindings,
-		fileRoots:    append([]string(nil), spec.FileRoots...),
-		filePaths:    append([]string(nil), spec.FilePaths...),
-		managedSpace: spec.ManagedSpace,
-		record:       spec.Record,
-		recorded:     map[string]bool{},
-		validate:     spec.Validate,
-		ctx:          ctx,
-		cancel:       cancel,
-		waits:        make(chan struct{}, 4),
+		executionID:     spec.ExecutionID,
+		bindings:        bindings,
+		mcpDeclarations: declarations,
+		fileRoots:       append([]string(nil), spec.FileRoots...),
+		filePaths:       append([]string(nil), spec.FilePaths...),
+		managedSpace:    spec.ManagedSpace,
+		record:          spec.Record,
+		recorded:        map[string]bool{},
+		validate:        spec.Validate,
+		ctx:             ctx,
+		cancel:          cancel,
+		waits:           make(chan struct{}, 4),
 	}
 	r.leases[key] = current
 	activate := func() {
@@ -501,12 +520,20 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	path := strings.TrimPrefix(request.URL.Path, constants.AgentCLIPath)
 	switch {
 	case catalog || request.Method == http.MethodGet && path == "/capabilities":
-		items := []Operation{}
-		for id := range current.bindings {
-			op, _ := Find(id)
+		items := make([]Operation, 0, len(current.bindings)+len(current.mcpDeclarations))
+		add := func(id string) {
+			op, _ := lookup(id)
 			op.InputSchema = nil
 			op.OutputSchema = nil
 			items = append(items, op)
+		}
+		for id := range current.bindings {
+			add(id)
+		}
+		if catalog {
+			for id := range current.mcpDeclarations {
+				add(id)
+			}
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 		writeSuccess(w, "capabilities", constants.AgentCLICompletionImmediate, Result{Data: map[string]any{"operations": items}})
@@ -516,17 +543,16 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			writeFailure(w, id, status_error.AgentOperationForbidden)
 			return
 		}
-		op, _ := Find(id)
+		op, _ := lookup(id)
 		writeSuccess(w, "describe", constants.AgentCLICompletionImmediate, Result{Data: op})
 	case request.Method == http.MethodGet && strings.HasPrefix(path, "/guides/"):
 		id := strings.TrimPrefix(path, "/guides/")
 		allowed := false
 		for operation := range current.bindings {
-			op, _ := Find(operation)
-			for _, guide := range op.Guides {
-				if guide == id {
-					allowed = true
-				}
+			op, _ := lookup(operation)
+			if slices.Contains(op.Guides, id) {
+				allowed = true
+				break
 			}
 		}
 		if !allowed || r.guide == nil {
@@ -556,7 +582,7 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			return
 		}
 		result.Replayed = true
-		op, _ := Find(id)
+		op, _ := lookup(id)
 		writeSuccess(w, id, op.Completion, result)
 	case request.Method == http.MethodPost && path == "/commands":
 		var input Request
@@ -564,7 +590,7 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		decoder.DisallowUnknownFields()
 		decodeErr := decoder.Decode(&input)
 		binding, ok := current.bindings[input.Operation]
-		op, _ := Find(input.Operation)
+		op, _ := lookup(input.Operation)
 		if ok && op.RequiresExecutionID() && request.Header.Get(constants.AgentCLIExecutionHeader) != current.executionID {
 			writeFailure(w, input.Operation, status_error.AgentContextUnauthorized)
 			return
@@ -618,7 +644,7 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		if current.record != nil {
 			current.recordMutex.Lock()
 			if !current.recorded[result.CommandID] {
-				if err := current.record(ctx, op, result); err == nil {
+				if err := current.record(ctx, op.clone(), result); err == nil {
 					current.recorded[result.CommandID] = true
 				}
 			}

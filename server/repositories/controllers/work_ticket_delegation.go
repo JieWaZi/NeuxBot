@@ -3,14 +3,17 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"gorm.io/gorm"
 )
 
-func (c *workTicketController) Delegations(ctx context.Context, parentID string, generation int64, excludeConsumptionExecutionID string, limit int) ([]models.WorkTicket, error) {
+// delegationBatchQuery 统一派单限额和收件的批次边界。父执行接纳回件后，下一批容量重新计算。
+func (c *workTicketController) delegationBatchQuery(ctx context.Context, parentID string, generation int64, excludeConsumptionExecutionID string) (*gorm.DB, error) {
 	db := controllerDB(ctx, c.db)
 	consumptions := db.Where("ticket_id = ? AND consumes_delegation_returns = 1 AND confirmed_at IS NOT NULL", parentID)
 	if excludeConsumptionExecutionID != "" {
@@ -27,8 +30,27 @@ func (c *workTicketController) Delegations(ctx context.Context, parentID string,
 		// 已保存父执行的子单以逻辑接纳顺序为准，旧记录沿用登记时间。
 		children = children.Where("(parent_execution_id IN (?) OR (parent_execution_id = '' AND created_at >= ?))", executions, *boundary.ConfirmedAt)
 	}
+	return children, nil
+}
+
+// DelegationBatchFull 检查当前委派批次是否已达上限，旧批次已结算的子单不占用名额。
+func (c *workTicketController) DelegationBatchFull(ctx context.Context, parentID string, generation int64, limit int) (bool, error) {
+	children, err := c.delegationBatchQuery(ctx, parentID, generation, "")
+	if err != nil {
+		return false, err
+	}
+	// 同批次只需证明第 limit 张工单存在，顺序无关。
+	row, err := workTicketRow[models.WorkTicket](children.Select("id").Offset(limit-1), "check_work_ticket_delegation_limit", parentID)
+	return row.ID != "", err
+}
+
+func (c *workTicketController) Delegations(ctx context.Context, parentID string, generation int64, excludeConsumptionExecutionID string, limit int) ([]models.WorkTicket, error) {
+	children, err := c.delegationBatchQuery(ctx, parentID, generation, excludeConsumptionExecutionID)
+	if err != nil {
+		return nil, err
+	}
 	var rows []models.WorkTicket
-	err := children.Order("id").Limit(limit).Find(&rows).Error
+	err = children.Order("id").Limit(limit).Find(&rows).Error
 	if err != nil {
 		err = databaseError("read_work_ticket_delegations", parentID, err)
 	}
@@ -73,14 +95,14 @@ func (c *workTicketController) PendingDelegations(ctx context.Context, after str
 	return rows, err
 }
 
-func (c *workTicketController) WaitingDelegationParents(ctx context.Context, after string, limit int) ([]models.WorkTicket, error) {
-	var rows []models.WorkTicket
+func (c *workTicketController) WaitingDelegationParentIDs(ctx context.Context, after string, limit int) ([]string, error) {
+	var ids []string
 	err := controllerDB(ctx, c.db).Table("work_tickets INDEXED BY idx_work_ticket_awaiting_returns").
-		Where("awaiting_delegation_returns = 1 AND id > ?", after).Order("id").Limit(limit).Find(&rows).Error
+		Where("awaiting_delegation_returns = 1 AND id > ?", after).Order("id").Limit(limit).Pluck("id", &ids).Error
 	if err != nil {
-		err = databaseError("read_work_ticket_delegation_parents", "", err)
+		return nil, databaseError("read_work_ticket_delegation_parents", "", err)
 	}
-	return rows, err
+	return ids, nil
 }
 
 func (c *workTicketController) DelegationReports(ctx context.Context, ids []string, limit int) ([]models.WorkTicketReport, error) {
@@ -147,6 +169,12 @@ func (c *workTicketController) DelegationBlocker(ctx context.Context, ticket mod
 		"read_work_ticket_delegation_blocker", ticket.ID)
 }
 
+// activityFields 只选取归属、状态、分支和标题。列表多读一个字符用于判断省略号，详情单独读取原工单。
+// 目录、模型、委派补充上下文和回件摘要都不参与活动列表渲染。
+const activityFields = "id,work_chat_id,status,updated_at,origin_kind,origin_id,owner_kind,owner_id,owner_waker_id," +
+	"generation,current_execution_id,pending_execution_id,created_at,parent_ticket_id,parent_execution_id,delegator_waker_id," +
+	"delegation_failed,awaiting_delegation_returns,transferred,substr(delegation_content,1,97) AS delegation_content"
+
 // ActivityCandidates 读取主会话工单树与受托子单，调用方必须校验读取和跳转范围。
 func (c *workTicketController) ActivityCandidates(ctx context.Context, conversationID, subjectType, subjectID string, rootMessageIDs ...string) ([]models.WorkTicket, error) {
 	db := controllerDB(ctx, c.db)
@@ -164,7 +192,7 @@ func (c *workTicketController) ActivityCandidates(ctx context.Context, conversat
 		}
 		roots = roots.Where("id IN ?", append(slices.Clone(rootMessageIDs), ticketIDs...))
 	}
-	if err := roots.Find(&rows).Error; err != nil {
+	if err := roots.Select(activityFields).Find(&rows).Error; err != nil {
 		return nil, databaseError("read_work_activity_roots", conversationID, err)
 	}
 	seen := make(map[string]bool)
@@ -172,7 +200,7 @@ func (c *workTicketController) ActivityCandidates(ctx context.Context, conversat
 		seen[row.ID] = true
 	}
 	frontier := append([]models.WorkTicket(nil), rows...)
-	for depth := 0; len(frontier) > 0 && depth < 12; depth++ {
+	for depth := 0; len(frontier) > 0 && depth < constants.WorkTicketDelegationDepth; depth++ {
 		ids := make([]string, 0, len(frontier))
 		for _, row := range frontier {
 			ids = append(ids, row.ID)
@@ -190,7 +218,7 @@ func (c *workTicketController) ActivityCandidates(ctx context.Context, conversat
 			pageInputs := sourceInputs.Session(&gorm.Session{}).Where(activitySourceMessage+" IN ?", rootMessageIDs)
 			children = children.Where("(EXISTS (?) OR (parent_ticket_id IN ? AND NOT EXISTS (?)))", pageInputs, rootMessageIDs, sourceInputs)
 		}
-		if err := children.Find(&frontier).Error; err != nil {
+		if err := children.Select(activityFields).Find(&frontier).Error; err != nil {
 			return nil, databaseError("read_work_activity_children", conversationID, err)
 		}
 		for _, row := range frontier {
@@ -205,7 +233,7 @@ func (c *workTicketController) ActivityCandidates(ctx context.Context, conversat
 	}
 	if subjectType == "waker" || subjectType == "team" {
 		var incoming []models.WorkTicket
-		if err := activityRecipient(db, subjectType, subjectID).Where("parent_ticket_id <> ''").Order("created_at DESC, id DESC").Limit(limit).Find(&incoming).Error; err != nil {
+		if err := activityRecipient(db, subjectType, subjectID).Select(activityFields).Where("parent_ticket_id <> ''").Order("created_at DESC, id DESC").Limit(limit).Find(&incoming).Error; err != nil {
 			return nil, databaseError("read_work_activity_received", subjectID, err)
 		}
 		for _, row := range incoming {
@@ -217,20 +245,130 @@ func (c *workTicketController) ActivityCandidates(ctx context.Context, conversat
 	return rows, nil
 }
 
-// SidebarActivityCandidates 只查看主体全部会话中的当前工单及受托工作。
-func (c *workTicketController) SidebarActivityCandidates(ctx context.Context, subjectType, subjectID string) ([]models.WorkTicket, error) {
+// activityAncestors 按层补齐收件方看不到的上级工单。只读取归属和父子关系，不把父单加入可见列表。
+func activityAncestors(db *gorm.DB, rows []models.WorkTicket) (map[string]models.WorkTicket, error) {
+	byID := make(map[string]models.WorkTicket, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	level := rows
+	for depth := 0; len(level) > 0 && depth < constants.WorkTicketDelegationDepth; depth++ {
+		var missing []string
+		for _, row := range level {
+			if _, found := byID[row.ParentTicketID]; !found && row.ParentTicketID != "" {
+				missing = append(missing, row.ParentTicketID)
+			}
+		}
+		if len(missing) == 0 {
+			break
+		}
+		parents, err := readRelatedRows[models.WorkTicket](db, "id",
+			"id,parent_ticket_id,parent_execution_id,origin_id,origin_kind,owner_kind,owner_id,owner_waker_id,transferred", missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range parents {
+			byID[row.ID] = row
+		}
+		level = parents
+	}
+	return byID, nil
+}
+
+// SidebarQueuedWork 保留来源的队首身份，首次派工在工作记录可用前定位原公开输入。
+type SidebarQueuedWork struct {
+	// Input 是未完成交接的首条输入，不包含私有正文和执行配置。
+	Input models.MainConversationInput
+	// Origin 是首次派工对应的可见用户消息。
+	Origin models.MainConversationMessage
+	// ScopeID 是公开消息所属的独立团队会话标识。
+	ScopeID string
+}
+
+// SidebarActivityCandidates 按归属查找排队、等待回件、执行中和最近结束的工作。
+func (c *workTicketController) SidebarActivityCandidates(ctx context.Context, subjectType, subjectID string) ([]models.WorkTicket, map[string]SidebarQueuedWork, error) {
 	db := controllerDB(ctx, c.db)
 	origins := db.Model(&models.MainConversation{}).Select("id").
 		Where("subject_type = ? AND subject_id = ? AND removed_at = 0", subjectType, subjectID)
 	own := db.Where("parent_ticket_id = '' AND origin_id IN (?)", origins)
 	incoming := activityRecipient(db, subjectType, subjectID).Where("parent_ticket_id <> ''")
 	var rows []models.WorkTicket
-	err := db.Where("origin_kind = ? AND status = ? AND current_execution_id <> ''", constants.WorkTicketOriginMain, constants.WorkTicketStatusActive).
-		Where(own.Or(incoming)).Find(&rows).Error
+	cutoff := time.Now().UnixMilli() - constants.SidebarCompletedWorkMillis
+	// 公开答复、工单状态与执行终态可以分别提交。只按同一来源的当前执行取时间。
+	execution := db.Model(&models.Chat{}).Select("1").
+		Where("id = work_tickets.work_chat_id AND waker_id = work_tickets.owner_waker_id").
+		Where("active_execution_id = work_tickets.current_execution_id OR (active_execution_id = '' AND last_ended_execution_id = work_tickets.current_execution_id AND last_ended_execution_at > ?)", cutoff)
+	open := db.Where("status = ? AND current_execution_id = ''", constants.WorkTicketStatusActive).
+		Or("pending_execution_id <> '' AND status <> ?", constants.WorkTicketStatusStopped).
+		Or("awaiting_delegation_returns = 1 AND status IN ?", []constants.WorkTicketStatus{constants.WorkTicketStatusActive, constants.WorkTicketStatusWaiting})
+	queued, err := sidebarQueuedWork(db, origins)
 	if err != nil {
-		return nil, databaseError("read_sidebar_work_activity", subjectID, err)
+		return nil, nil, err
 	}
-	return rows, nil
+	if len(queued) != 0 {
+		ids, _ := json.Marshal(slices.Collect(maps.Keys(queued)))
+		open = open.Or("work_chat_id IN (SELECT value FROM json_each(?)) AND status <> ?", string(ids), constants.WorkTicketStatusStopped)
+	}
+	err = db.Select(activityFields).Where("origin_kind = ? AND work_chat_id <> ''", constants.WorkTicketOriginMain).
+		Where(own.Or(incoming)).
+		Where(open.Or("current_execution_id <> '' AND EXISTS (?)", execution)).Find(&rows).Error
+	if err != nil {
+		return nil, nil, databaseError("read_sidebar_work_activity", subjectID, err)
+	}
+	return rows, queued, nil
+}
+
+func sidebarQueuedWork(db, origins *gorm.DB) (map[string]SidebarQueuedWork, error) {
+	// 输入表包含完整历史。只在待交接索引上按来源选出队首，再按主键读取展示字段。
+	heads := db.Table("main_conversation_inputs INDEXED BY idx_main_input_conversation_open").
+		Select("MIN(sequence)").Where(openMainInputs).
+		Where("conversation_id IN (?) AND work_chat_id <> '' AND history_removed = 0", origins).
+		Where("(start_work = 1 OR ticket_reply_id <> '') AND entry_point <> ?", models.MainConversationTransferredReply).
+		Group("work_chat_id")
+	var inputs []models.MainConversationInput
+	err := db.Select("conversation_id,work_chat_id,public_message_id,public_reply_id,execution_id,start_work,created_at").
+		Where("sequence IN (?)", heads).Find(&inputs).Error
+	if err != nil {
+		return nil, databaseError("read_sidebar_work_queue", "", err)
+	}
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	queued := make(map[string]SidebarQueuedWork, len(inputs))
+	var messages, conversations []string
+	for _, input := range inputs {
+		queued[input.WorkChatID] = SidebarQueuedWork{Input: input}
+		if input.StartWork && input.PublicReplyID != "" {
+			messages = append(messages, input.PublicReplyID)
+			conversations = append(conversations, input.ConversationID)
+		}
+	}
+	// 只读取公开输入的标题，排队中的 Worker 指令不能作为侧栏预览。
+	visible := db.Where("role = ? AND admission_pending = 0 AND removed_at = 0 AND default_conversation = 0", constants.MessageRoleUser)
+	anchors, err := readRelatedRows[models.MainConversationMessage](visible, "id", "id,conversation_id,substr(content,1,97) AS content", messages)
+	if err != nil {
+		return nil, err
+	}
+	owners, err := readRelatedRows[models.MainConversation](db, "id", "id,scope_id", conversations)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]models.MainConversationMessage, len(anchors))
+	for _, anchor := range anchors {
+		byID[anchor.ID] = anchor
+	}
+	scopes := make(map[string]string, len(owners))
+	for _, owner := range owners {
+		scopes[owner.ID] = owner.ScopeID
+	}
+	for chatID, row := range queued {
+		if origin := byID[row.Input.PublicReplyID]; row.Input.StartWork && origin.ConversationID == row.Input.ConversationID {
+			row.Origin = origin
+			row.ScopeID = scopes[origin.ConversationID]
+			queued[chatID] = row
+		}
+	}
+	return queued, nil
 }
 
 func activityRecipient(db *gorm.DB, subjectType, subjectID string) *gorm.DB {
@@ -270,9 +408,12 @@ func activitySourceInputs(db *gorm.DB, conversationID string) *gorm.DB {
 
 // PublishActivityChange 用无内容的事件更新发起会话和接收伙伴的活动投影。
 func (c *workTicketController) PublishActivityChange(ctx context.Context, ticket models.WorkTicket) {
+	db := controllerDB(ctx, c.db)
 	root := ticket
-	for depth := 0; root.ParentTicketID != "" && depth < 12; depth++ {
-		parent, err := c.Ticket(ctx, root.ParentTicketID)
+	// 变更事件只需要根地址，逐级定位时不读取任何交办、背景或报告正文。
+	for depth := 0; root.ParentTicketID != "" && depth < constants.WorkTicketDelegationDepth; depth++ {
+		query := db.Select("id", "parent_ticket_id", "origin_kind", "origin_id").Where("id = ?", root.ParentTicketID)
+		parent, err := workTicketRow[models.WorkTicket](query, "read_work_activity_parent", root.ParentTicketID)
 		if err != nil || parent.ID == "" {
 			return
 		}
@@ -282,7 +423,7 @@ func (c *workTicketController) PublishActivityChange(ctx context.Context, ticket
 		return
 	}
 	var owner models.MainConversation
-	if err := controllerDB(ctx, c.db).Select("subject_type", "subject_id").Where("id = ?", root.OriginID).Take(&owner).Error; err != nil {
+	if err := db.Select("subject_type", "subject_id").Where("id = ?", root.OriginID).Take(&owner).Error; err != nil {
 		return
 	}
 	publishCommittedChange(ctx, c.db, constants.MainConversationEventTopic, eventsResource(owner.SubjectType, owner.SubjectID))
@@ -301,25 +442,24 @@ func (c *workTicketController) publishDelegationAttentionChange(ctx context.Cont
 	}
 	if pending(previous) != pending(next) || (pending(next) && previous.WorkChatID != next.WorkChatID) {
 		publishCommittedChange(ctx, c.db, "work-board", eventsResource("global", ""))
+		if previous.AwaitingDelegationReturns && !next.AwaitingDelegationReturns {
+			publishInboxActivity(ctx, c.db, previous.CurrentExecutionID)
+		}
 	}
 }
 
-// AuthorizesTeamDelegate 查询指定团队目前有效的实际执行成员，不读取其他团队。
-func (c *workTicketController) AuthorizesTeamDelegate(ctx context.Context, teamID, wakerID string) (bool, error) {
+// DelegationRoster 只读取授权所需的身份，不加载运行配置。
+func (c *workTicketController) DelegationRoster(ctx context.Context, teamID string) (models.ChannelRoster, error) {
 	db := controllerDB(ctx, c.db)
-	var team models.Channel
-	if err := db.Where("id = ?", teamID).Limit(1).Find(&team).Error; err != nil {
-		return false, databaseError("work_ticket_delegate_team", teamID, err)
+	var roster models.ChannelRoster
+	if err := db.Select("id", "lead_waker_id").Where("id = ?", teamID).Limit(1).Find(&roster.Team).Error; err != nil {
+		return roster, databaseError("work_ticket_delegate_team", teamID, err)
 	}
-	if team.ID == "" {
-		return false, nil
+	if roster.Team.ID == "" {
+		return roster, nil
 	}
-	if team.AuthorizesWorkActor(wakerID, nil) {
-		return true, nil
+	if err := db.Select("channel_id", "waker_id").Where("channel_id = ?", teamID).Find(&roster.Members).Error; err != nil {
+		return roster, databaseError("work_ticket_delegate_member", teamID, err)
 	}
-	var member models.ChannelMember
-	if err := db.Where("channel_id = ? AND waker_id = ?", teamID, wakerID).Limit(1).Find(&member).Error; err != nil {
-		return false, databaseError("work_ticket_delegate_member", teamID, err)
-	}
-	return team.AuthorizesWorkActor(wakerID, []models.ChannelMember{member}), nil
+	return roster, nil
 }

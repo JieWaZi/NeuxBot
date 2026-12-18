@@ -50,6 +50,24 @@ func (c Channel) AuthorizesWorkActor(wakerID string, members []ChannelMember) bo
 	}))
 }
 
+// ChannelRoster 只在本次读事务内核对委派链，不随工单持久化。
+type ChannelRoster struct {
+	// Team 提供团队身份和现任负责人。
+	Team Channel
+	// Members 提供当前成员关系。
+	Members []ChannelMember
+}
+
+// AuthorizesDelegates 要求每一层的实际受托人仍属于该团队。
+func (r ChannelRoster) AuthorizesDelegates(actors []string) bool {
+	for _, actor := range actors {
+		if !r.Team.AuthorizesWorkActor(actor, r.Members) {
+			return false
+		}
+	}
+	return len(actors) > 0
+}
+
 // ChannelMember 保存团队成员及其未来对话使用的默认执行配置。
 type ChannelMember struct {
 	// ChannelID 是成员所属团队标识。

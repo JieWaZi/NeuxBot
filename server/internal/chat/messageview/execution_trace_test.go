@@ -32,6 +32,9 @@ func (r traceReader) ReadTurn(context.Context, string, string) ([]agent.Conversa
 func (r traceReader) ReadToolSnapshots(context.Context, []agent.NativeFragmentRange, int) ([]agent.MessageChange, error) {
 	panic("summary trace must not read native tool payloads")
 }
+func (r traceReader) ReadThinkingFragments(context.Context, []agent.NativeFragmentRange) ([]string, error) {
+	panic("summary trace must not read native reasoning text")
+}
 func (r traceReader) ReadNativeResultMetadata(context.Context, agent.NativeResultKey) (agent.NativeResult, error) {
 	return r.result, nil
 }

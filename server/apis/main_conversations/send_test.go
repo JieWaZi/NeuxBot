@@ -144,6 +144,21 @@ func (c capturedReceipts) PublicReadingMessage(_ context.Context, chatID, messag
 	return &result, nil
 }
 
+// PublicUserInputs 记录同页用户原文的读取范围。
+func (c capturedReceipts) PublicUserInputs(ctx context.Context, chatID string, ids []string) (map[string]*messageview.Message, error) {
+	inputs := make(map[string]*messageview.Message)
+	for _, id := range ids {
+		input, err := c.PublicReadingMessage(ctx, chatID, id)
+		if err != nil {
+			return nil, err
+		}
+		if input != nil && input.Role == constants.MessageRoleUser && input.Actor == string(constants.ChannelMessageActorUser) && !input.Inherited {
+			inputs[id] = input
+		}
+	}
+	return inputs, nil
+}
+
 func (c capturedReceipts) ReadQuestionMessagesSince(context.Context, string, int64) (map[string][]messageview.Message, error) {
 	return nil, nil
 }
@@ -445,7 +460,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			}
 		}
 		runner.projectedError = status_error.DatabaseError
-		if _, err := timelineMessage(ctx, full.Message); !util.HasStatusCode(err, status_error.DatabaseError) {
+		if _, err := timelineInputs(ctx, []models.MainConversationMessage{full.Message}); !util.HasStatusCode(err, status_error.DatabaseError) {
 			t.Fatalf("a storage outage must not be treated as an unavailable source: %v", err)
 		}
 	})
@@ -599,7 +614,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		}); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err = global.MainConversationControllerManager.Append(ctx, models.MainConversationMessage{
+		reserved, _, err := global.MainConversationControllerManager.Append(ctx, models.MainConversationMessage{
 			ID: "default-activity-input", ConversationID: work.ConversationID, Role: "user", Content: title,
 			DefaultConversation: true, AdmissionPending: true, SourceChatID: work.WorkChatID, SourceExecutionID: executionID,
 		}, "waker", "partner")
@@ -629,7 +644,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		if len(pending) != 1 || pending[0].WorkChatID != work.WorkChatID || pending[0].InputMessageID != "" {
 			t.Fatalf("unconfirmed activity exposed an input identity: %+v", pending)
 		}
-		if _, err := global.MainConversationControllerManager.ConfirmUserAdmission(ctx, work.ConversationID, "default-activity-input"); err != nil {
+		if _, err := global.MainConversationControllerManager.ConfirmUserAdmission(ctx, reserved, "waker", "partner"); err != nil {
 			t.Fatal(err)
 		}
 		checkPublic()
@@ -926,7 +941,9 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			httpCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			httpCtx.Request = httptest.NewRequest("POST", "/api/v1/main-conversations/waker/partner/messages", nil)
 			op := SendMainConversationMessage{SubjectType: "waker", SubjectID: "partner", Body: body}
-			return op.send(httpCtx.Request.Context(), httpCtx, func(_, _ string, _ execution.WorkOptions, _ bool) mainconversation.ProjectRoutingModel { return model })
+			return op.send(httpCtx.Request.Context(), httpCtx, func(models.MainConversation, string, execution.WorkOptions, bool) mainconversation.ProjectRoutingModel {
+				return model
+			})
 		}
 		turns := len(runner.turns)
 		first := MainConversationInput{SubmissionID: "router-a", Message: &chats.MessageRequest{Text: "Inspect the RoutedAlpha README", RuntimeID: "partner-runtime"}}
@@ -994,7 +1011,9 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := global.MainConversationService.PublishRoute(ctx, conversation, "partner", "legacy-greeting", "", "Hello!", "", execution.WorkInput{},
+		if _, err := global.MainConversationService.PublishRoute(ctx, conversation, "partner", models.MainConversationInput{
+			Input: execution.WorkInput{SubmissionID: "legacy-greeting"}, PublicContent: "Hello!",
+		},
 			mainconversation.ProjectRoute{Message: "Hello to you."}); err != nil {
 			t.Fatal(err)
 		}
@@ -1146,6 +1165,12 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			if err != nil || accepted.Message.SourceChatID != pending.SourceChatID || calls.Load() != routeCalls || accepted.Message.AdmissionPending {
 				t.Fatalf("retry lost the pending source or rerouted the request: %+v %v", accepted, err)
 			}
+			// 最终回执与本次请求能否调用路由模型无关。
+			before := len(runner.turns)
+			replay, err := invoke("waker", "partner", input)
+			if err != nil || replay.ExecutionID != accepted.ExecutionID || len(runner.turns) != before {
+				t.Fatalf("无路由模型时无法读取原执行 %+v %v", replay, err)
+			}
 		})
 		t.Run("cancelled project selection cannot reach a new automatic work binding", func(t *testing.T) {
 			before := len(runner.turns)
@@ -1188,8 +1213,34 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 				t.Fatalf("an unselected project still started automatic work: %+v %v", answer, err)
 			}
 			explicit, err := route(MainConversationInput{SubmissionID: "removed-project-explicit", ProjectID: "RoutedAlpha", StartWork: true, Content: "Inspect the project"})
-			if err != nil || explicit.ExecutionID == "" || len(runner.turns) != turns+1 || runner.turns[turns].Chat.MainConversationSource.ProjectID != "RoutedAlpha" {
+			if err != nil || explicit.ExecutionID == "" || len(runner.turns) != turns+1 || runner.turns[turns].Chat.MainConversationSource == nil ||
+				runner.turns[turns].Chat.MainConversationSource.ProjectID != "RoutedAlpha" || runner.turns[turns].Chat.MainConversationSource.ProjectScope == nil {
 				t.Fatalf("explicit project did not reach the Worker: %+v %v", explicit, err)
+			}
+			// 项目 ID 不变时，旧请求按原接纳对账，新请求必须选择新的目录快照。
+			originalScope := runner.turns[turns].Chat.MainConversationSource.ProjectScope.ScopeKey()
+			replacement, err := projectsource.Resolve(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sources.Ensure(ctx, replacement); err != nil {
+				t.Fatal(err)
+			}
+			if err := projects.ReplaceDirectories(ctx, "RoutedAlpha", []models.ProjectDirectory{{Source: replacement, IsDefault: true}}); err != nil {
+				t.Fatal(err)
+			}
+			replayExplicit, replayErr := route(MainConversationInput{SubmissionID: "removed-project-explicit", ProjectID: "RoutedAlpha", StartWork: true, Content: "Inspect the project"})
+			if replayErr != nil || replayExplicit.ExecutionID != explicit.ExecutionID || len(runner.turns) != turns+1 {
+				t.Errorf("explicit retry err=%v first=%q replay=%q starts=%d", replayErr, explicit.ExecutionID, replayExplicit.ExecutionID, len(runner.turns)-turns)
+			}
+			if _, e := route(MainConversationInput{SubmissionID: "removed-project-explicit", ProjectID: "another", StartWork: true, Content: "Inspect the project"}); !util.HasStatusCode(e, status_error.CreateRequestConflict) {
+				t.Errorf("changed project did not conflict: %v", e)
+			}
+			fresh, err := route(MainConversationInput{SubmissionID: "new-project-layout", ProjectID: "RoutedAlpha", StartWork: true, Content: "Inspect the project"})
+			if err != nil || fresh.ExecutionID == "" || fresh.Message.SourceChatID == explicit.Message.SourceChatID || len(runner.turns) != turns+2 ||
+				runner.turns[turns+1].Chat.MainConversationSource == nil || runner.turns[turns+1].Chat.MainConversationSource.ProjectScope == nil ||
+				runner.turns[turns+1].Chat.MainConversationSource.ProjectScope.ScopeKey() == originalScope {
+				t.Fatalf("目录变化后的新交办仍沿用旧工作范围 %+v %v", fresh, err)
 			}
 			if ids, err := projects.SelectedIDs(ctx, "partner", []string{"RoutedAlpha"}); err != nil || len(ids) != 0 {
 				t.Fatalf("explicit project use changed the partner's selections: %v %v", ids, err)
@@ -1357,7 +1408,7 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 			}
 
 			op.Body.SubmissionID, op.Body.ProjectID, op.Body.UseManagedWorkspace = "managed-choice", "", true
-			managed, err := op.send(ctx, request, func(string, string, execution.WorkOptions, bool) mainconversation.ProjectRoutingModel {
+			managed, err := op.send(ctx, request, func(models.MainConversation, string, execution.WorkOptions, bool) mainconversation.ProjectRoutingModel {
 				t.Fatal("explicit managed scope went through project routing")
 				return nil
 			})
@@ -1369,9 +1420,57 @@ func TestSendMainConversationMessagePublishesAndRepliesInOriginalProject(t *test
 				source.WakerID != "partner" || turn.Options.PermissionLevel != constants.PermissionLevelDefault {
 				t.Fatalf("managed workspace did not reach execution with the selected permission: %+v", turn)
 			}
+			op.Body.SubmissionID, op.Body.MemberWakerID = "member-managed", memberID
+			member, err := op.send(ctx, request, nil)
+			if err != nil || member.ExecutionID == "" {
+				t.Fatalf("点名成员使用受管工作区失败 %+v %v", member, err)
+			}
+			work, err := store.Work(ctx, member.Message.SourceChatID)
+			if err != nil || work.WakerID != memberID || work.ScopeKey != "managed" {
+				t.Fatalf("点名覆盖了用户指定的工作区 %+v %v", work, err)
+			}
+			if replay, err := op.send(ctx, request, nil); err != nil || replay.ExecutionID != member.ExecutionID || len(runner.turns) != before+4 {
+				t.Fatalf("重试看到了另一条接纳 %+v %v", replay, err)
+			}
+		})
+		direct := MainConversationInput{SubmissionID: "direct-explicit", MemberWakerID: memberID, Content: "check", StartWork: true}
+		before = len(runner.turns)
+		firstDirect, err := invoke("team", teamID, direct)
+		if err != nil || firstDirect.ExecutionID == "" {
+			t.Fatalf("点名开工失败 %+v %v", firstDirect, err)
+		}
+		retryDirect, err := invoke("team", teamID, direct)
+		if err != nil || firstDirect.ExecutionID != retryDirect.ExecutionID || len(runner.turns) != before+1 {
+			t.Fatalf("点名开工重试未返回原执行 %+v %v", retryDirect, err)
+		}
+		direct.MemberWakerID = "partner"
+		if _, err := invoke("team", teamID, direct); !util.HasStatusCode(err, status_error.CreateRequestConflict) {
+			t.Fatalf("同键变更成员未拒绝 %v", err)
+		}
+		t.Run("选择工作流并引用默认发言", func(t *testing.T) {
+			flow := MainConversationInput{SubmissionID: "workflow-quote", MemberWakerID: memberID, ReplyToMessageID: first.Message.ID,
+				Message: &chats.MessageRequest{WorkflowID: "fixture-flow", RuntimeID: "member-runtime", PermissionLevel: constants.PermissionLevelAuto}}
+			before := len(runner.turns)
+			accepted, err := invoke("team", teamID, flow)
+			if err != nil || len(runner.turns) != before+1 {
+				t.Fatalf("工作流未接纳 %v", err)
+			}
+			got := runner.turns[before]
+			if got.Ticket.Start || got.Ticket.PublicReplyID != "" || got.Input.Workflow == nil || got.Input.Workflow.ID != flow.Message.WorkflowID ||
+				got.Chat.ChatID == first.Message.SourceChatID || len(got.Input.ContextInstructions) != 1 ||
+				!strings.Contains(got.Input.ContextInstructions[0].Content, first.Message.Content) {
+				t.Fatalf("工作流应保留引用正文且独立于默认来源和工单，工单=%v 引用=%q 来源=%q", got.Ticket.Start, got.Ticket.PublicReplyID, got.Chat.ChatID)
+			}
+			invalid := flow
+			invalid.SubmissionID, invalid.ReplyToMessageID, invalid.StartWork = "workflow-and-ticket", "", true
+			if _, err := invoke("team", teamID, invalid); !util.HasStatusCode(err, status_error.BadRequest) || len(runner.turns) != before+1 {
+				t.Fatalf("工作流和显式开单应在派发前拒绝 %v", err)
+			}
+			if replay, err := invoke("team", teamID, flow); err != nil || replay.ExecutionID != accepted.ExecutionID || len(runner.turns) != before+1 {
+				t.Fatalf("重投工作流重复创建执行 %v", err)
+			}
 		})
 	})
-
 }
 
 func TestRoutedMainSourceFollowsItsOriginalTicket(t *testing.T) {

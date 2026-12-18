@@ -39,6 +39,10 @@ type GetMainConversationSource struct {
 type MainConversationSourceResponse struct {
 	// 所属主会话标识
 	ConversationID string `json:"conversationId,omitempty"`
+	// 默认来源
+	DefaultSource bool `json:"defaultSource,omitempty"`
+	// 可查看执行轨迹
+	ExecutionTraceAvailable bool `json:"executionTraceAvailable"`
 	// 输入默认留在当前来源
 	PrivateContinuation bool `json:"privateContinuation,omitempty"`
 	// 已保存模型
@@ -53,6 +57,8 @@ type MainConversationSourceResponse struct {
 	chat.MessageHistoryPage
 	// 已发布发言
 	PublishedMessages []MainConversationSourcePublication `json:"publishedMessages,omitempty"`
+	// 已答复异常执行
+	AnsweredFailureExecutionID string `json:"answeredFailureExecutionId,omitempty"`
 	// 主会话原输入
 	InputTriggers []MainConversationSourceTrigger `json:"inputTriggers,omitempty"`
 }
@@ -102,19 +108,22 @@ func (g *GetMainConversationSource) Output(ctx *gin.Context) (interface{}, error
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
-	if source.WaitingApproval || source.WaitingElicitation || len(source.PendingApprovals) != 0 || len(source.PendingElicitations) != 0 {
+	traceAvailable := supportsSourceTrace(work)
+	if traceAvailable || source.WaitingApproval || source.WaitingElicitation || len(source.PendingApprovals) != 0 || len(source.PendingElicitations) != 0 {
 		err := global.MainConversationService.AuthorizeWorkActor(request, source)
 		if err != nil && !util.HasStatusCode(err, status_error.AgentOperationForbidden) {
 			return nil, ginx.WithStack(err)
 		}
 		if err != nil {
+			traceAvailable = false
 			// 原日志保留请求记录；已撤销的来源不再提供可答复的表单。
 			source.WaitingApproval, source.WaitingElicitation = false, false
 			source.PendingApprovals, source.PendingElicitations = nil, nil
 		}
 	}
 	response := MainConversationSourceResponse{
-		ConversationID: work.ConversationID, Chat: source, MessageHistoryPage: page, PrivateContinuation: true,
+		ConversationID: work.ConversationID, DefaultSource: work.IsDefaultSource(), ExecutionTraceAvailable: traceAvailable,
+		Chat: source, MessageHistoryPage: page, PrivateContinuation: true,
 	}
 	if g.SubjectType == "waker" && source.LastRuntimeID != "" {
 		before := g.BeforeSequence
@@ -153,12 +162,31 @@ func (g *GetMainConversationSource) Output(ctx *gin.Context) (interface{}, error
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
+	response.addPublications(work, publications)
+	return response, nil
+}
+
+func (r *MainConversationSourceResponse) addPublications(work models.MainConversationWork, publications []models.MainConversationMessage) {
+	// 原生回合正常结束且正式答复已送达时，过程事件交付异常仍留在工作记录，输入区无需提示重试。
+	var failedID string
+	for i := len(r.Resources) - 1; i >= 0; i-- {
+		last := &r.Resources[i]
+		if last.Question != nil {
+			continue
+		}
+		if r.DefaultSource && last.Role == constants.MessageRoleAssistant && !last.Inherited && last.NativeCompleted && last.EventDeliveryFailed {
+			failedID = last.ExecutionID
+		}
+		break
+	}
 	for _, publication := range publications {
-		response.PublishedMessages = append(response.PublishedMessages, MainConversationSourcePublication{
+		r.PublishedMessages = append(r.PublishedMessages, MainConversationSourcePublication{
 			ID: publication.ID, ExecutionID: publication.SourceExecutionID, Content: publication.Content,
 		})
+		if mainconversation.IsWorkReply(work, failedID, publication) {
+			r.AnsweredFailureExecutionID = failedID
+		}
 	}
-	return response, nil
 }
 
 func readSourceInputTriggers(ctx context.Context, work models.MainConversationWork, messages []messageview.Message) ([]MainConversationSourceTrigger, error) {
@@ -196,7 +224,10 @@ func readSourceInputTriggers(ctx context.Context, work models.MainConversationWo
 		if row.DefaultConversation {
 			continue
 		}
-		// 旧记录没有入口标记。公开输入必须仍与当前来源输入身份或接纳身份相符。
+		// 来源内发送有独立执行标识。同轮引导也复用执行，但日志明确记录了主会话原话。
+		if message.MainConversationTriggerID == "" && row.SourceExecutionID != "" && row.SourceExecutionID != row.ID {
+			continue
+		}
 		linked := row.ID != "" && (row.SourceMessageID == message.ID ||
 			(row.SourceMessageID == "" && (row.ID == message.ID ||
 				(row.AdmissionSubmissionID != "" && row.AdmissionSubmissionID == message.SubmissionID))))

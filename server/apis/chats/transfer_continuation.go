@@ -2,7 +2,6 @@ package chats
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -17,24 +16,9 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 )
 
-var ordinarySubmissionLanes = func() [256]chan struct{} {
-	var lanes [256]chan struct{}
-	for i := range lanes {
-		lanes[i] = make(chan struct{}, 1)
-	}
-	return lanes
-}()
-
-// lockOrdinarySubmission 串行核对同一提交键是否已经由原聊天或接手工作记录接纳。
+// lockOrdinarySubmission 按原聊天串行核对同一请求是否已由原聊天或移交后的工作记录接纳。
 func lockOrdinarySubmission(ctx context.Context, chatID, submissionID string) (func(), error) {
-	key := sha256.Sum256([]byte(chatID + "\x00" + submissionID))
-	lane := ordinarySubmissionLanes[key[0]]
-	select {
-	case lane <- struct{}{}:
-		return func() { <-lane }, nil
-	case <-ctx.Done():
-		return nil, status_error.OperationCanceled
-	}
+	return requestidempotency.LockSubmission(ctx, "chat", chatID, submissionID)
 }
 
 func replayTransferredWork(ctx context.Context, originID string, identity requestidempotency.Identity) (execution.AcceptedExecution, bool, error) {
@@ -45,17 +29,13 @@ func replayTransferredWork(ctx context.Context, originID string, identity reques
 	if row.OriginReplyDigest != identity.Hash {
 		return execution.AcceptedExecution{}, true, status_error.CreateRequestConflict
 	}
-	address := workticket.Address{Kind: constants.WorkTicketOriginChat, ID: originID}
-	if err := global.ValidateWorkTicketOrigin(ctx, address); err != nil {
+	originChat, err := global.WorkTicketOriginChat(ctx, originID)
+	if err != nil {
 		return execution.AcceptedExecution{}, true, err
 	}
 	row, err = global.WorkTicketService.ReconcileOriginReply(ctx, row, global.ChatService.ReadSubmission)
 	if err != nil || row.ExecutionID == "" {
 		return execution.AcceptedExecution{}, false, err
-	}
-	originChat, err := global.ChatControllerManager.Get(ctx, originID)
-	if err != nil {
-		return execution.AcceptedExecution{}, true, err
 	}
 	global.TryPublishWorkTicketOriginReply(ctx, row)
 	return execution.AcceptedExecution{Chat: originChat, Published: true, Replayed: true}, true, nil
@@ -77,7 +57,7 @@ func continueTransferredWork(ctx context.Context, origin workticket.Address, tic
 	if err != nil {
 		return execution.AcceptedExecution{}, err
 	}
-	originChat, err := global.ChatControllerManager.Get(ctx, origin.ID)
+	originChat, err := global.WorkTicketOriginChat(ctx, origin.ID)
 	if err != nil {
 		return execution.AcceptedExecution{}, err
 	}

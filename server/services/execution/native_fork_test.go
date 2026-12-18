@@ -3,7 +3,10 @@ package execution
 import (
 	"context"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
+	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,17 +18,43 @@ import (
 )
 
 func TestNativeProductCanonicalFork(t *testing.T) {
+	canonicalForkSource(t, false, "")
+}
+func canonicalForkSource(t *testing.T, hidden bool, project string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	fixture := newNativeProductFixture(t, ctx, "codex", "TestNativeExecutionCodexChild", constants.PermissionLevelAuto)
 	core, chats, store, closeRuntime := fixture.open()
 	defer func() { closeRuntime() }()
+	tools := agentPreparationFixture(t)
+	configure := func() {
+		manager := core.(*service)
+		if project != "" {
+			env := manager.runtimeEnvironments.(nativeFixtureEnvironment)
+			env.entry.Detection.Capabilities = agent.CapabilitySet{agent.CapabilityAddDirectory: false}
+			manager.runtimeEnvironments = env
+		}
+		manager.agent, manager.agentEndpoint, manager.systemSkillDirectory = tools.agent, tools.agentEndpoint, tools.systemSkillDirectory
+		manager.conversationRuleBindings = func(context.Context, models.Chat, string, WorkOptions, string) []capability.Binding {
+			return []capability.Binding{agentPreparationBinding(t, capability.RuleCreate)}
+		}
+		manager.bindLocalWorkflowTurn = func(context.Context, models.Chat, string, *workinput.WorkflowReference, string) (WorkflowTurnBinding, error) {
+			return WorkflowTurnBinding{Capability: &ToolCapability{ID: "workflow.local", Bindings: []capability.Binding{agentPreparationBinding(t, "workflow.runs.start")}}}, nil
+		}
+		manager.resourceManagementBindings = func(models.Chat, string, func(context.Context, string) error) []capability.Binding {
+			return []capability.Binding{agentPreparationBinding(t, "skills.packages.revise"), agentPreparationBinding(t, "mcp.connectors.update")}
+		}
+	}
+	configure()
 	attachment := filepath.Join(t.TempDir(), "fork-attachment.txt")
 	if err := os.WriteFile(attachment, []byte("independent attachment"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	options := WorkOptions{RuntimeID: "codex", Model: "fixture-model", Reasoning: "high", PermissionLevel: constants.PermissionLevelAuto, SessionPolicy: constants.RuntimeSessionPolicyContinue}
-	first, err := core.Start(ctx, WorkIntent{ClientRequestID: "canonical-fork-parent", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker"}}, Input: WorkInput{Actor: "user", Content: "first-success", Attachments: []AttachmentInput{{SourcePath: attachment}}}, Options: options})
+	options := WorkOptions{EntryPoint: WorkbenchEntryPoint, RuntimeID: "codex", Model: "fixture-model", Reasoning: "high", PermissionLevel: constants.PermissionLevelAuto, SessionPolicy: constants.RuntimeSessionPolicyContinue}
+	if hidden {
+		options.EntryPoint = MainConversationEntryPoint
+	}
+	first, err := core.Start(ctx, WorkIntent{ClientRequestID: "canonical-fork-parent", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker", HiddenFromWakerHistory: hidden, WorkingDirectory: project}}, Input: WorkInput{Actor: "user", Content: "first-success", Attachments: []AttachmentInput{{SourcePath: attachment}}}, Options: options})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +135,7 @@ func TestNativeProductCanonicalFork(t *testing.T) {
 	if err != nil || loaded.LastRuntimeID != "codex" || loaded.LastModel != "fixture-model" || loaded.LastReasoning != "high" || loaded.LastPermissionLevel != constants.PermissionLevelAuto || loaded.LastFast == nil || !*loaded.LastFast {
 		t.Fatalf("fork lost selected execution configuration: %+v %v", loaded, err)
 	}
+	options.EntryPoint = WorkbenchEntryPoint
 	childSession := binding.Session
 	verify := func(chatID, text string) AcceptedExecution {
 		t.Helper()
@@ -126,6 +156,7 @@ func TestNativeProductCanonicalFork(t *testing.T) {
 	verify(child, "child-first-input")
 	closeRuntime()
 	core, chats, store, closeRuntime = fixture.open()
+	configure()
 	second := verify(child, "child-after-restart")
 	grandchild, err := core.ForkChat(ctx, chatservice.ForkInput{ChatID: child, ExecutionID: second.Execution.ID, ClientRequestID: "canonical-refork"})
 	if err != nil || grandchild == child || grandchild == "" {

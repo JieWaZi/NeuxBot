@@ -27,7 +27,10 @@ import (
 	"github.com/shrewx/ginx/pkg/dbhelper"
 )
 
-const queueFixtureGate = "NEUX_MAIN_QUEUE_TEST_GATE"
+const (
+	queueFixtureGate      = "NEUX_MAIN_QUEUE_TEST_GATE"
+	queueFixtureGatedWork = "gate the initial work"
+)
 
 func TestFirstMainMessageSetsUpPendingPartnerAndDeliversOriginalRequest(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
@@ -444,7 +447,7 @@ func TestMainConversationQueueAcceptsBothSendEntriesWhileWorkerActive(t *testing
 	request, _ := gin.CreateTestContext(httptest.NewRecorder())
 	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
 	send := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
-		Body: MainConversationInput{SubmissionID: "first", Content: "gate the initial work", StartWork: true}}
+		Body: MainConversationInput{SubmissionID: "first", Content: queueFixtureGatedWork, StartWork: true}}
 	initial, err := send.Output(request)
 	if err != nil {
 		t.Fatal(err)
@@ -560,7 +563,7 @@ func TestMainConversationQueueAcceptsBothSendEntriesWhileWorkerActive(t *testing
 		}
 		var originalUsers, originalAnswers []string
 		for _, item := range history.Resources {
-			if item.Content == "gate the initial work" && item.Role == constants.MessageRoleUser {
+			if item.Content == queueFixtureGatedWork && item.Role == constants.MessageRoleUser {
 				originalUsers = append(originalUsers, item.ID)
 			}
 			if item.ID == first.QueuedInput.ID && item.Role == constants.MessageRoleAssistant {
@@ -741,7 +744,7 @@ func waitMainQueueFixture(t *testing.T, ctx context.Context, check func() bool) 
 
 func releaseMainQueueFixtureWorker(t *testing.T, body string) {
 	gate := os.Getenv(queueFixtureGate)
-	if gate == "" || !strings.Contains(body, "gate the initial work") {
+	if gate == "" || !strings.Contains(body, queueFixtureGatedWork) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

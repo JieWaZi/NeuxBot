@@ -102,6 +102,11 @@ func (s *Store) ReadPositions(ctx context.Context, id string, cursors []int64) (
 		return nil, err
 	}
 	defer r.close()
+	return readPositions(ctx, r, cursors)
+}
+
+// readPositions 在调用方持有的同一份索引和文件上按顺序读取，拒绝不完整的游标集合。
+func readPositions(ctx context.Context, r chatReader, cursors []int64) ([]agent.ConversationRecord, error) {
 	selected, err := r.index.positions(cursors)
 	if err != nil {
 		return nil, err
@@ -115,6 +120,53 @@ func (s *Store) ReadPositions(ctx context.Context, id string, cursors []int64) (
 		rows = append(rows, pos)
 	}
 	return readSelected(ctx, r, rows)
+}
+
+// ReadUserInputFacts 在一个来源内只取本页指定的用户输入及一次工作区创建记录。
+// 输入以创建事实为准，助手输出、继承消息和工具检查点均不属于用户原文。
+func (s *Store) ReadUserInputFacts(ctx context.Context, id string, ids []string) ([]agent.ConversationRecord, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > maxPageSize {
+		return nil, status_error.ChatMessageCursorInvalid
+	}
+	r, err := s.openChat(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer r.close()
+
+	keys := make([]indexIdentity, 0, len(ids))
+	for _, messageID := range ids {
+		keys = append(keys, indexIdentity(messageID))
+	}
+	var anchors []messageAnchor
+	err = r.index.query(func(db *gorm.DB) error {
+		return db.Select("message", "cursor").Where("stream = ? AND message IN ? AND kind = ? AND cursor > 0", r.index.coverage.Stream, keys, indexUserMessage).Find(&anchors).Error
+	})
+	if err != nil || len(anchors) == 0 {
+		return nil, err
+	}
+	cursors := make([]int64, 1, len(anchors)+1)
+	cursors[0] = 1
+	for _, anchor := range anchors {
+		cursors = append(cursors, anchor.Cursor)
+	}
+	rows, err := readPositions(ctx, r, cursors)
+	if err != nil {
+		return nil, err
+	}
+	if first := rows[0].Change.Fact; first == nil || first.Type != constants.ChatEventTypeCreated {
+		return nil, status_error.ChatLogIndexCorrupted
+	}
+	for i, anchor := range anchors {
+		fact := rows[i+1].Change.Fact
+		if fact == nil || fact.Type != constants.ChatEventTypeUserMessageCreated || indexIdentity(fact.MessageID) != anchor.Message {
+			return nil, status_error.ChatLogIndexCorrupted
+		}
+	}
+	return rows, nil
 }
 
 // ReadMessagePositions reads the start and metadata for one message using its anchor.

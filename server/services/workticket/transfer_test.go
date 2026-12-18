@@ -17,6 +17,13 @@ import (
 	"gorm.io/gorm"
 )
 
+// fixedTransfer 返回测试已预留的工作来源，实际宿主在事务内通过 ReserveAssignment 取得它。
+func fixedTransfer(work models.MainConversationWork) func(context.Context, string) (models.MainConversationWork, string, error) {
+	return func(context.Context, string) (models.MainConversationWork, string, error) {
+		return work, "Receiver", nil
+	}
+}
+
 func TestTransferPreservesOriginFencesOldOwnerAndRestartsPendingHandoff(t *testing.T) {
 	db, tickets, origin := newTicketChat(t, nil)
 	ctx := t.Context()
@@ -34,9 +41,9 @@ func TestTransferPreservesOriginFencesOldOwnerAndRestartsPendingHandoff(t *testi
 		t.Fatal(err)
 	}
 	input := workticket.TransferInput{Address: origin, TicketID: first.Ticket.ID, ExpectedGeneration: first.Generation, RequestID: "handoff",
-		OwnerKind: "waker", OwnerID: "receiver", OwnerWakerID: "receiver", WorkChatID: source.WorkChatID, Content: "Finish the verification."}
+		OwnerKind: "waker", OwnerID: "receiver", ResolveTarget: fixedTransfer(source), Content: "Finish the verification."}
 	wrong := input
-	wrong.WorkChatID = "unauthorized"
+	wrong.ResolveTarget = fixedTransfer(models.MainConversationWork{WakerID: "stranger", WorkChatID: "unauthorized"})
 	if _, err := tickets.Transfer(ctx, wrong); !errors.Is(err, status_error.WorkTicketCannotContinue) {
 		t.Fatalf("unauthorized target acquired the ticket: %v", err)
 	}
@@ -53,6 +60,9 @@ func TestTransferPreservesOriginFencesOldOwnerAndRestartsPendingHandoff(t *testi
 		t.Fatalf("failed transfer revoked original ownership: %v", err)
 	}
 	change, err := tickets.Transfer(ctx, input)
+	if change.RequestDigest != "49a11024ace36c6c2b6f30603a3bb0ac5fee40bb7d4d4e89aed0818177c58e0c" || change.TargetName != "Receiver" {
+		t.Fatalf("transfer identity or target name changed: %+v", change)
+	}
 	if err != nil || change.TicketID != first.Ticket.ID || change.Generation != first.Generation+1 || change.PreviousExecutionID != first.ExecutionID || change.ExecutionID == "" {
 		t.Fatalf("wrong transfer receipt: %+v %v", change, err)
 	}
@@ -61,10 +71,9 @@ func TestTransferPreservesOriginFencesOldOwnerAndRestartsPendingHandoff(t *testi
 	}
 	restarted := ticketService(db, nil)
 	replayInput := input
-	replayInput.OwnerWakerID, replayInput.WorkChatID = "", ""
-	replayInput.ResolveTarget = func(context.Context, string) (string, string, error) {
+	replayInput.ResolveTarget = func(context.Context, string) (models.MainConversationWork, string, error) {
 		t.Fatal("replay read mutable target information")
-		return "", "", nil
+		return models.MainConversationWork{}, "", nil
 	}
 	if replay, err := restarted.Transfer(ctx, replayInput); err != nil || replay != change {
 		t.Fatalf("same transfer was not replayed after restart: %+v %v", replay, err)
@@ -154,13 +163,12 @@ func TestTransferKeepsDirectReturnsAndDoesNotUnblockEarly(t *testing.T) {
 	}
 	delegate := func(owner string) (workticket.DelegationInput, workticket.Binding) {
 		t.Helper()
-		in := workticket.DelegationInput{RequestID: owner, Target: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: owner + "-main"},
-			OwnerKind: "waker", OwnerID: owner, OwnerWakerID: owner, WorkChatID: owner + "-work", Content: "Check the fixture."}
-		child, err := service.Delegate(ctx, original, in)
+		in := workticket.DelegationInput{RequestID: owner, OwnerKind: "waker", OwnerID: owner, ResolveTarget: fixedDelegation(owner+"-main", owner, owner+"-work"), Content: "Check the fixture."}
+		child, _, err := service.Delegate(ctx, original, in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return in, admit(t, service, workticket.Admission{Address: in.Target, TicketID: child.ID, WorkChatID: child.WorkChatID,
+		return in, admit(t, service, workticket.Admission{Address: workticket.Address{Kind: child.OriginKind, ID: child.OriginID}, TicketID: child.ID, WorkChatID: child.WorkChatID,
 			MessageID: child.ID, SourceMessageID: child.ID, ExecutionID: child.ID, SubmissionID: child.ID, SubmissionHash: "first-child-input",
 			OwnerKind: child.OwnerKind, OwnerID: owner, OwnerWakerID: owner, PermissionLevel: child.PermissionLevel})
 	}
@@ -181,9 +189,10 @@ func TestTransferKeepsDirectReturnsAndDoesNotUnblockEarly(t *testing.T) {
 	oldQuestion.ResumeAfterExecutionID, oldQuestion.DelegationQuestionID = original.ExecutionID, question.ID
 	oldResponder := admit(t, service, oldQuestion)
 	transfer := workticket.TransferInput{Address: origin, TicketID: original.Ticket.ID, ExpectedGeneration: original.Generation,
-		RequestID: "transfer-to-valid-owner", OwnerKind: "waker", OwnerID: "receiver", OwnerWakerID: "receiver", WorkChatID: "receiver-work", Content: "Continue the original work."}
+		RequestID: "transfer-to-valid-owner", OwnerKind: "waker", OwnerID: "receiver", ResolveTarget: fixedTransfer(models.MainConversationWork{ConversationID: "receiver-main", WakerID: "receiver", WorkChatID: "receiver-work"}), Content: "Continue the original work."}
 	cycle := transfer
-	cycle.RequestID, cycle.OwnerID, cycle.OwnerWakerID, cycle.WorkChatID = "transfer-to-dependent", "helper-one", "helper-one", "helper-one-handoff"
+	cycle.RequestID, cycle.OwnerID = "transfer-to-dependent", "helper-one"
+	cycle.ResolveTarget = fixedTransfer(models.MainConversationWork{ConversationID: "helper-one-main", WakerID: "helper-one", WorkChatID: "helper-one-handoff"})
 	if _, err := service.Transfer(ctx, cycle); !errors.Is(err, status_error.WorkTicketCannotContinue) {
 		t.Fatalf("a live dependency became its own ancestor: %v", err)
 	}
@@ -203,13 +212,13 @@ func TestTransferKeepsDirectReturnsAndDoesNotUnblockEarly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.ReplyToDelegation(ctx, oldResponder, "stale-reply", question.ID, "Stale answer"); !errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
+	if _, _, err := service.ReplyToDelegation(ctx, oldResponder, "stale-reply", question.ID, "Stale answer"); !errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
 		t.Fatalf("old owner could still answer a child: %v", err)
 	}
 	if replay, err := service.DelegationReceipt(ctx, original, firstInput.RequestID); err != nil || replay.ID != firstChild.Ticket.ID {
 		t.Fatalf("transfer invalidated the original delegation receipt: %+v %v", replay, err)
 	}
-	if replay, err := service.Delegate(ctx, original, firstInput); err != nil || replay.ID != firstChild.Ticket.ID {
+	if replay, _, err := service.Delegate(ctx, original, firstInput); err != nil || replay.ID != firstChild.Ticket.ID {
 		t.Fatalf("transfer changed the original delegation replay: %+v %v", replay, err)
 	}
 	result := workticket.ReportInput{RequestID: "done", Kind: "completed", Content: "Verified result."}
@@ -246,7 +255,7 @@ func TestTransferKeepsDirectReturnsAndDoesNotUnblockEarly(t *testing.T) {
 	answerIn.ExecutionID, answerIn.MessageID, answerIn.SubmissionID = incomingQuestionRun, incomingQuestionRun, incomingQuestionRun
 	answerIn.SourceMessageID, answerIn.ResumeAfterExecutionID, answerIn.DelegationQuestionID = "incoming-question", incoming.ExecutionID, question.ID
 	responder := admit(t, service, answerIn)
-	answer, err := service.ReplyToDelegation(ctx, responder, "answer", question.ID, "Use fixture Alpha.")
+	answer, _, err := service.ReplyToDelegation(ctx, responder, "answer", question.ID, "Use fixture Alpha.")
 	if err != nil {
 		t.Fatalf("incoming owner could not respond to direct question: %v", err)
 	}
@@ -256,10 +265,10 @@ func TestTransferKeepsDirectReturnsAndDoesNotUnblockEarly(t *testing.T) {
 	if ready, err := service.ReadyDelegationParents(ctx, "", 10); err != nil || len(ready) != 0 {
 		t.Fatalf("answered question or incomplete dependency woke the parent: %+v %v", ready, err)
 	}
-	secondChild = admit(t, service, workticket.Admission{Address: secondInput.Target, TicketID: secondChild.Ticket.ID,
+	secondChild = admit(t, service, workticket.Admission{Address: workticket.Address{Kind: secondChild.Ticket.OriginKind, ID: secondChild.Ticket.OriginID}, TicketID: secondChild.Ticket.ID,
 		WorkChatID: secondChild.WorkChatID, MessageID: answer.ID, SourceMessageID: "child-answer", ExecutionID: answer.ID,
 		SubmissionID: answer.ID, SubmissionHash: "child-answer", OwnerKind: secondInput.OwnerKind, OwnerID: secondInput.OwnerID,
-		OwnerWakerID: secondInput.OwnerWakerID, PermissionLevel: secondChild.Ticket.PermissionLevel,
+		OwnerWakerID: secondChild.Ticket.OwnerWakerID, PermissionLevel: secondChild.Ticket.PermissionLevel,
 		ResumeAfterExecutionID: secondChild.ExecutionID, DelegationReplyID: answer.ID})
 	if _, err := service.Report(ctx, secondChild, result, nil); err != nil {
 		t.Fatalf("second child lost its original return: %v", err)
@@ -355,8 +364,7 @@ func TestTransferSurvivesDeletionOfUnadmittedRecipient(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, err := service.Transfer(ctx, workticket.TransferInput{Address: origin, TicketID: original.Ticket.ID, ExpectedGeneration: original.Generation,
-		RequestID: "transfer-before-delete", OwnerKind: "waker", OwnerID: "deleted-recipient", OwnerWakerID: "deleted-recipient",
-		WorkChatID: source.WorkChatID, Content: "Continue the ticket."})
+		RequestID: "transfer-before-delete", OwnerKind: "waker", OwnerID: "deleted-recipient", ResolveTarget: fixedTransfer(source), Content: "Continue the ticket."})
 	if err != nil {
 		t.Fatal(err)
 	}

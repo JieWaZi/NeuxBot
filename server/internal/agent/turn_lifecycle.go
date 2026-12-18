@@ -293,9 +293,8 @@ func (t *Turn) runPrompt() TurnResult {
 	} else {
 		out := run()
 		res.Input, res.Submission, res.Admission = out.Input, out.Submission, out.Admission
-		res.OperationError, res.Outcome = out.OperationError, out.Outcome
+		res.OperationError, res.Outcome = out.waitError(t.ctx), out.Outcome
 		if out.Outcome != nil {
-			res.OperationError = errors.Join(res.OperationError, out.Outcome.OperationError)
 			res.DeliveryError = out.Outcome.DeliveryError
 		}
 		if t.thread.chatID != "" {
@@ -367,6 +366,21 @@ func (t *Turn) runPrompt() TurnResult {
 	}
 	res.timing.Settlement = time.Since(returnedAt)
 	return res
+}
+
+// waitError distinguishes the caller's wait from the native interrupt deadline.
+// The adapter may return the canceled waiter or seal an incomplete invocation
+// when both timers fire. Keep the invocation unchanged for receipt recovery.
+func (r AgentPromptResult) waitError(ctx context.Context) error {
+	outcome := r.Outcome
+	if outcome == nil {
+		return r.OperationError
+	}
+	if ctx.Err() == context.Canceled && incompleteNativeOutcome(*outcome) &&
+		r.OperationError == nil && outcome.NativeFailure == nil && errors.Is(outcome.OperationError, context.DeadlineExceeded) {
+		return context.Canceled
+	}
+	return errors.Join(r.OperationError, outcome.OperationError)
 }
 
 func nativeResponseFailure(admission string, err error) error {

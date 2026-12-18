@@ -202,7 +202,7 @@ func TestConsumerCLIScopesReplayActualDefaultsAndRevocation(t *testing.T) {
 		body, _ := json.Marshal(capability.Request{Operation: id, RequestID: requestID, Params: params})
 		request, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1"+constants.AgentCLIPath+"/commands", bytes.NewReader(body))
 		request.Header.Set("Authorization", "Bearer "+grant.Token)
-		if id == "workflow.runs.start" {
+		if op, ok := capability.Find(id); ok && op.RequiresExecutionID() {
 			request.Header.Set(constants.AgentCLIExecutionHeader, lease.ID)
 		}
 		request.RemoteAddr = "127.0.0.1:12345"

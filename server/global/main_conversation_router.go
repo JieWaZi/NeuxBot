@@ -23,17 +23,34 @@ func mainConversationRouterScratchRoot(configuration *Configuration) string {
 	return filepath.Join(configuration.DataDirectory, "main-conversation-router-scratch")
 }
 
-// GenerateMainConversationRoute 沿该主会话和执行伙伴共同拥有的私有文本会话生成路由结果。
-func GenerateMainConversationRoute(ctx context.Context, conversationID, wakerID string, options execution.WorkOptions, system, input string, forceNew bool, beforeSubmit func(context.Context) error) (string, error) {
-	return generateMainConversationRoute(ctx, conversationID, wakerID, options, system, input, true, forceNew, beforeSubmit)
+// MainConversationRouteModel 绑定同步发送已经打开的会话。资源请求独立选路，不占用常驻路由会话。
+func MainConversationRouteModel(conv models.MainConversation, actor string, options execution.WorkOptions, detached bool) mainconversation.ProjectRoutingModel {
+	return func(ctx context.Context, system, input string) (string, error) {
+		authorize := func(ctx context.Context) error {
+			return MainConversationService.ValidateRouterActor(ctx, conv, actor)
+		}
+		if detached {
+			return generateMainConversationRoute(ctx, conv.ID, actor, options, system, input, "", false, authorize)
+		}
+		return GenerateMainConversationRoute(ctx, conv, actor, options, system, input, false, authorize)
+	}
 }
 
-// GenerateDetachedMainConversationRoute 为尚待同步核验的资源输入生成独立路由结果。
+// GenerateMainConversationRoute 沿用入口解析的会话代次。换负责人或清理历史后，从新的私有上下文开始。
+func GenerateMainConversationRoute(ctx context.Context, conv models.MainConversation, wakerID string, options execution.WorkOptions, system, input string, forceNew bool, beforeSubmit func(context.Context) error) (string, error) {
+	key := conv.ID + ":" + wakerID
+	if conv.HistoryGeneration > 0 {
+		key += ":" + strconv.FormatInt(conv.HistoryGeneration, 10)
+	}
+	return generateMainConversationRoute(ctx, conv.ID, wakerID, options, system, input, key, forceNew, beforeSubmit)
+}
+
+// GenerateDetachedMainConversationRoute 用于派工计划、交接摘要等无需保留路由会话的独立文本调用。
 func GenerateDetachedMainConversationRoute(ctx context.Context, conversationID, wakerID string, options execution.WorkOptions, system, input string) (string, error) {
-	return generateMainConversationRoute(ctx, conversationID, wakerID, options, system, input, false, false, nil)
+	return generateMainConversationRoute(ctx, conversationID, wakerID, options, system, input, "", false, nil)
 }
 
-func generateMainConversationRoute(ctx context.Context, conversationID, wakerID string, options execution.WorkOptions, system, input string, retain, forceNew bool, beforeSubmit func(context.Context) error) (_ string, resultErr error) {
+func generateMainConversationRoute(ctx context.Context, conversationID, wakerID string, options execution.WorkOptions, system, input, sessionKey string, forceNew bool, beforeSubmit func(context.Context) error) (_ string, resultErr error) {
 	started := time.Now()
 	var timing agent.TextTimings
 	var configured time.Duration
@@ -99,17 +116,8 @@ func generateMainConversationRoute(ctx context.Context, conversationID, wakerID 
 		request.Ephemeral = true
 		request.RestrictedTools, request.BeforeSubmit = tools, authorize
 		request.Messages[0].Content = mainConversationRouterToolInstructions(system)
-	} else if retain && !textCorrection && agent.SupportsContinuedText(environment.BaseRuntimeID) {
-		request.ConversationKey = conversationID + ":" + wakerID
-		if MainConversationControllerManager != nil {
-			conv, err := MainConversationControllerManager.Get(ctx, conversationID)
-			if err != nil {
-				return "", err
-			}
-			if conv.HistoryGeneration > 0 {
-				request.ConversationKey += ":" + strconv.FormatInt(conv.HistoryGeneration, 10)
-			}
-		}
+	} else if sessionKey != "" && !textCorrection && agent.SupportsContinuedText(environment.BaseRuntimeID) {
+		request.ConversationKey = sessionKey
 		request.Messages[1].Content = mainconversation.RouterTurnInput(input)
 		request.FreshInput = input
 		request.ForceNew = forceNew || options.SessionPolicy == constants.RuntimeSessionPolicyNew

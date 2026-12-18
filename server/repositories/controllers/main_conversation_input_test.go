@@ -54,7 +54,7 @@ func TestMainInputDispatchCapacityAcrossQueueAndWorkTickets(t *testing.T) {
 	}
 	var first models.MainConversationInput
 	for i := range constants.MainConversationDispatchLimit - 1 {
-		row, err := store.InsertWithPublication(ctx, newInput(fmt.Sprintf("queued-%d", i), ""), publish)
+		row, _, err := store.InsertWithPublication(ctx, newInput(fmt.Sprintf("queued-%d", i), ""), publish)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,17 +63,17 @@ func TestMainInputDispatchCapacityAcrossQueueAndWorkTickets(t *testing.T) {
 		}
 	}
 	tooMany := newInput("new-at-capacity", "")
-	if _, err := store.InsertWithPublication(ctx, tooMany, publish); !util.HasStatusCode(err, status_error.MainConversationDispatchLimitReached) {
+	if _, _, err := store.InsertWithPublication(ctx, tooMany, publish); !util.HasStatusCode(err, status_error.MainConversationDispatchLimitReached) {
 		t.Fatalf("new work above capacity got %v", err)
 	}
 	if _, found, err := store.Get(ctx, conversationID, tooMany.PublicMessageID); err != nil || found {
 		t.Fatalf("denied dispatch left a durable receipt: %v, %v", found, err)
 	}
-	if replay, err := store.InsertWithPublication(ctx, first, publish); err != nil || replay.Sequence != first.Sequence || published.Load() != constants.MainConversationDispatchLimit-1 {
+	if replay, replayed, err := store.InsertWithPublication(ctx, first, publish); err != nil || !replayed || replay.Sequence != first.Sequence || published.Load() != constants.MainConversationDispatchLimit-1 {
 		t.Fatalf("at-capacity replay produced another publication: %+v, %v, count %d", replay, err, published.Load())
 	}
 	continuation := newInput("continue-at-capacity", active.ID)
-	continued, err := store.InsertWithPublication(ctx, continuation, publish)
+	continued, _, err := store.InsertWithPublication(ctx, continuation, publish)
 	if err != nil {
 		t.Fatalf("a continuation should share the occupied ticket: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestMainInputDispatchCapacityAcrossQueueAndWorkTickets(t *testing.T) {
 	for _, row := range []models.MainConversationInput{tooMany, newInput("competing-dispatch", "")} {
 		go func() {
 			<-start
-			_, err := NewMainConversationInputController(db).InsertWithPublication(ctx, row, publish)
+			_, _, err := NewMainConversationInputController(db).InsertWithPublication(ctx, row, publish)
 			results <- err
 		}()
 	}

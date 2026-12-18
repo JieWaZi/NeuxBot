@@ -15,12 +15,9 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 )
 
-// PrepareWakerOnboardingSource 为待建档伙伴保留主会话的默认来源。
+// PrepareWakerOnboardingSource 为选人时确认待建档的伙伴预留默认来源。
+// 会话日志在事务外检查，事务内按当前伙伴状态决定是否仍需建档。
 func PrepareWakerOnboardingSource(ctx context.Context, conv models.MainConversation) (work models.MainConversationWork, err error) {
-	waker, err := WakerControllerManager.Get(ctx, conv.SubjectID)
-	if err != nil || waker.OnboardingStatus != constants.WakerOnboardingStatusPending {
-		return work, err
-	}
 	var damagedID string
 	if ChatService != nil {
 		current, err := MainConversationService.DefaultSource(ctx, conv)
@@ -131,11 +128,13 @@ func StartWakerOnboarding(ctx context.Context, waker models.Waker, work models.M
 		notice = "Setting up your partner"
 	}
 	err := TransactionControllerManager.Transaction(ctx, func(tx context.Context) error {
+		conv := models.MainConversation{ID: work.ConversationID, SubjectType: "waker", SubjectID: waker.ID}
+		turn := work.Turn(conv, executionID, "")
 		const key = constants.WakerOnboardingStartedKey
-		if _, found, err := MainConversationService.Published(tx, work.WorkChatID, executionID, key); err != nil || found {
+		if _, found, err := MainConversationService.Published(tx, turn, key); err != nil || found {
 			return err
 		}
-		_, _, err := MainConversationService.PublishWithReceipt(tx, work.WorkChatID, executionID, key, notice, "")
+		_, _, err := MainConversationService.PublishAnswer(tx, turn, key, notice)
 		return err
 	})
 	if err != nil {
@@ -158,7 +157,7 @@ func StartWakerOnboarding(ctx context.Context, waker models.Waker, work models.M
 	}
 	intent := execution.WorkIntent{
 		ExecutionID: executionID,
-		Chat:        execution.ChatTarget{ChatID: work.WorkChatID},
+		Chat:        execution.MainConversationTarget(work, nil),
 		Input: execution.WorkInput{
 			Actor:               constants.WakerOnboardingActor,
 			Content:             agent.WakerOnboardingTask,
@@ -207,11 +206,7 @@ func onboardingEnvironment(ctx context.Context, binding *models.WakerDefaultMode
 }
 
 func finishOnboardingBeforeMainInput(ctx context.Context, item models.MainConversationInput) error {
-	conv, err := MainConversationControllerManager.Get(ctx, item.ConversationID)
-	if err != nil {
-		return err
-	}
-	work, err := MainConversationService.Source(ctx, conv.SubjectType, conv.SubjectID, item.WorkChatID)
+	work, conv, err := MainConversationService.InputSource(ctx, &item)
 	if err != nil {
 		return err
 	}

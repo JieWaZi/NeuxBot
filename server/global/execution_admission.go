@@ -7,7 +7,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
-	"github.com/JieWaZi/NeuxBot/server/internal/util"
+	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 )
 
@@ -27,13 +27,9 @@ func validateWorkIntent(ctx context.Context, intent execution.WorkIntent) error 
 }
 
 // acquireOrdinaryTeamChatInput 核对普通团队 Chat 的执行伙伴仍有资格接受后续输入。
-func acquireOrdinaryTeamChatInput(ctx context.Context, chatID string) (context.Context, func(), error) {
-	chat, err := ChatControllerManager.Get(ctx, chatID)
-	if util.HasStatusCode(err, status_error.ChatNotFound) || err == nil && chat.TeamID == "" {
+func acquireOrdinaryTeamChatInput(ctx context.Context, chat models.Chat) (context.Context, func(), error) {
+	if chat.TeamID == "" {
 		return ctx, func() {}, nil
-	}
-	if err != nil {
-		return nil, nil, err
 	}
 	locked, release, err := teamwork.Acquire(ctx, chat.TeamID)
 	if err != nil {
@@ -41,9 +37,9 @@ func acquireOrdinaryTeamChatInput(ctx context.Context, chatID string) (context.C
 	}
 	team, err := ChannelControllerManager.Get(locked, chat.TeamID)
 	if err == nil && team.LeadWakerID != chat.WakerID {
-		members, readErr := ChannelControllerManager.ListMembers(locked, team.ID)
+		_, found, readErr := ChannelControllerManager.FindMember(locked, team.ID, chat.WakerID)
 		err = readErr
-		if err == nil && !team.AuthorizesWorkActor(chat.WakerID, members) {
+		if err == nil && !found {
 			err = status_error.AgentOperationForbidden
 		}
 	}

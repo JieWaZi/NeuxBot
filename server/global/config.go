@@ -743,17 +743,9 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		Wakers: WakerControllerManager, Plugins: PluginControllerManager, Transactions: TransactionControllerManager, Commands: commands, Events: EventHub})
 	connectors := mcpconnector.New(mcpconnector.Config{Connectors: MCPConnectorControllerManager, Wakers: WakerControllerManager,
 		Categories: ResourceCategoryControllerManager, Transactions: TransactionControllerManager, Commands: commands, Events: EventHub})
-	delegationWake := make(chan struct{}, 1)
-	wakeCollaboration := func() {
-		select {
-		case delegationWake <- struct{}{}:
-		default:
-		}
-	}
 	executionCore, err := execution.New(execution.Config{
 		ResolveDelegationTarget:   ResolveWorkTicketDelegationTarget,
 		ResolveEventRule:          resolveWorkTicketEventRule,
-		WakeDelegations:           wakeCollaboration,
 		ReconcileSteeredMainInput: reconcileMainSteering,
 		CoreMemory: func(ctx context.Context, partner string) (memory.CoreSnapshot, error) {
 			if MemoryService == nil {
@@ -780,11 +772,11 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 			return WorkflowService.BindWorkflowTurn(ctx, chat, executionID, selection)
 		},
 		ValidateIntent: validateWorkIntent,
-		AcquireTeamChatInput: func(ctx context.Context, chatID string, userInput bool) (context.Context, func(), error) {
+		AcquireTeamChatInput: func(ctx context.Context, chat models.Chat, userInput bool) (context.Context, func(), error) {
 			releaseOrdinary := func() {}
 			if userInput {
 				var err error
-				ctx, releaseOrdinary, err = acquireOrdinaryTeamChatInput(ctx, chatID)
+				ctx, releaseOrdinary, err = acquireOrdinaryTeamChatInput(ctx, chat)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -792,7 +784,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 			if ChannelService == nil {
 				return ctx, releaseOrdinary, nil
 			}
-			locked, releaseHistorical, err := ChannelService.AcquireChatInput(ctx, chatID, userInput)
+			locked, releaseHistorical, err := ChannelService.AcquireChatInput(ctx, chat.ID, userInput)
 			if err != nil {
 				releaseOrdinary()
 				return nil, nil, err
@@ -814,7 +806,8 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 			}
 			return ScheduleService.AgentReportBinding(ctx, chat, executionID, runID)
 		},
-		TeamMemoryBindings: bindTeamMemory,
+		TeamMemoryBindings:       bindTeamMemory,
+		RuntimeDiscoveryBindings: environments.DiscoveryBindings(),
 		AgentBindings: func(chat models.Chat, executionID string, roots []string, automaticRunID, imReplyLinkID string) []capability.Binding {
 			var bindings []capability.Binding
 			if MemoryService != nil {
@@ -861,6 +854,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		return mapCoreError("initialize_execution_service", status_error.CoreChatInitializationFailed, err)
 	}
 	ExecutionService = executionCore
+	WorkTicketService.SetRevokedExecutionCanceler(executionCore.CancelExecution)
 	if err := agent.RecoverEphemeralScratch(workspaceGitScratchRoot(configuration)); err != nil {
 		logx.Warnf("recover workspace git scratch: error=%v", err)
 	}
@@ -1057,8 +1051,7 @@ func loadChat(ctx context.Context, configuration *Configuration, handlerFactory 
 		},
 	})
 	StorageService.Start()
-	wakeWorkTicketTransfers = wakeCollaboration
-	startWorkTicketCollaboration(ctx, delegationWake, executionCore)
+	stopWorkTicketCollaboration = StartWorkTicketCollaboration(ctx, executionCore)
 	return nil
 }
 

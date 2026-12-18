@@ -12,34 +12,11 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 )
 
-func recordWorkTicketTransferNotice(ctx context.Context, ticket models.WorkTicket, receipt *models.WorkTicketTransfer) error {
-	if ticket.OwnerKind == "team" {
-		target, err := ChannelControllerManager.Get(ctx, ticket.OwnerID)
-		if err != nil {
-			return err
-		}
-		receipt.TargetName = target.Name
-	} else {
-		target, err := WakerControllerManager.Get(ctx, ticket.OwnerWakerID)
-		if err != nil {
-			return err
-		}
-		receipt.TargetName = target.Name
-	}
-	if strings.TrimSpace(receipt.TargetName) == "" {
-		receipt.TargetName = ticket.OwnerID
-	}
-	if ticket.OriginKind != constants.WorkTicketOriginMain {
-		return nil
-	}
-	origin, err := MainConversationControllerManager.Get(ctx, ticket.OriginID)
-	if err != nil {
-		return err
-	}
-	_, _, err = MainConversationControllerManager.Append(ctx, models.MainConversationMessage{
-		ID: transferNoticeID(*receipt), ConversationID: origin.ID,
+func recordWorkTicketTransferNotice(ctx context.Context, origin models.MainConversation, receipt models.WorkTicketTransfer) error {
+	_, _, err := MainConversationControllerManager.Append(ctx, models.MainConversationMessage{
+		ID: transferNoticeID(receipt), ConversationID: origin.ID,
 		Role: string(constants.MessageRoleAssistant), Content: transferNoticeContent(receipt.TargetName),
-		ReplyToMessageID: ticket.ID, SourceWakerID: receipt.PreviousOwnerWakerID,
+		ReplyToMessageID: receipt.TicketID, SourceWakerID: receipt.PreviousOwnerWakerID,
 	}, origin.SubjectType, origin.SubjectID)
 	return err
 }

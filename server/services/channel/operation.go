@@ -32,7 +32,7 @@ func (s *service) startThreadExecution(ctx context.Context, thread models.Channe
 }
 
 func applyWorkflowWorkerOptions(options *execution.WorkOptions, worker *models.ChannelWorkflowWorker) {
-	domains := []string{"memory", "interaction"}
+	domains := []string{"memory", "interaction", constants.RuntimeDiscoveryDomain}
 	options.AllowedAgentDomains = &domains
 	options.WorkspaceReadOnly = worker.WorkspaceReadOnly
 }

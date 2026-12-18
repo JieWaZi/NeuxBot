@@ -71,7 +71,7 @@ func (m *service) readWakerProfileForEdit(ctx context.Context, wakerID string) (
 	if waker.OnboardingStatus == constants.WakerOnboardingStatusPending {
 		return wakerProfileEditSnapshot{}, status_error.WakerOnboardingIncomplete
 	}
-	documents, err := m.profileController.ListWakerDocuments(ctx, waker.ID)
+	documents, err := m.profileController.WakerInstructionDocuments(ctx, waker.ID)
 	if err != nil {
 		return wakerProfileEditSnapshot{}, err
 	}

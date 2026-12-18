@@ -278,7 +278,7 @@ func TestDispatchHistoryKeepsHandoffIdentityAndFindsOtherUnansweredInput(t *test
 	if body, err := store.VisibleMessageContent(ctx, "main", "assignment", 0, 100); err != nil || body != "" {
 		t.Fatalf("read handoff body: %q, %v", body, err)
 	}
-	if accepted, err := store.HasDispatchResponse(ctx, "main", "default", "execution", true); err != nil || accepted {
+	if accepted, err := store.HasWorkerDispatch(ctx, "main", "default", "execution"); err != nil || accepted {
 		t.Fatalf("assignment without a queue receipt counted as accepted: %t, %v", accepted, err)
 	}
 	queued := models.MainConversationInput{ConversationID: "main", PublicMessageID: "assignment", PublicReplyID: "first", WorkChatID: "worker", ExecutionID: "worker-run", Status: constants.MainConversationInputQueued}
@@ -293,13 +293,13 @@ func TestDispatchHistoryKeepsHandoffIdentityAndFindsOtherUnansweredInput(t *test
 			t.Fatal(err)
 		}
 		want := status != constants.MainConversationInputFailed && status != constants.MainConversationInputUncertain
-		for _, acceptedOnly := range []bool{true, false} {
-			if accepted, err := store.HasDispatchResponse(ctx, "main", "default", "execution", acceptedOnly); err != nil || accepted != want {
+		for _, check := range []func(context.Context, string, string, string) (bool, error){store.HasWorkerDispatch, store.HasDispatchResponse} {
+			if accepted, err := check(ctx, "main", "default", "execution"); err != nil || accepted != want {
 				t.Fatalf("queue status %s accepted=%t, err=%v", status, accepted, err)
 			}
 		}
 	}
-	if accepted, err := store.HasDispatchResponse(ctx, "main", "default", "execution", true); err != nil || !accepted {
+	if accepted, err := store.HasWorkerDispatch(ctx, "main", "default", "execution"); err != nil || !accepted {
 		t.Fatalf("the first input's dispatch is missing: accepted=%t, %v", accepted, err)
 	}
 	target, err := store.UndeliveredDispatchInput(ctx, "main", "default", "execution")

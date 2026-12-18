@@ -23,9 +23,8 @@ func ResumeEventWork(ctx context.Context, core Service, ticket models.WorkTicket
 	if ticket.ID != delivery.TicketID || ticket.CurrentExecutionID != previous.ID || ticket.WorkChatID != previous.ChatID {
 		return status_error.WorkTicketAttemptUnavailable
 	}
-	options := WorkOptions{EntryPoint: WorkbenchEntryPoint, RuntimeID: previous.RuntimeID, AccountID: previous.AccountID,
-		Model: previous.Model, Reasoning: previous.Reasoning, Fast: previous.Fast, ContextWindow: previous.ContextWindow,
-		ConfigurationResolved: true, PermissionLevel: previous.PermissionLevel, WorkspaceReadOnly: previous.WorkspaceReadOnly}
+	options := ContinuationOptions(previous)
+	options.EntryPoint = WorkbenchEntryPoint
 	if ticket.OriginKind == constants.WorkTicketOriginMain {
 		options.EntryPoint = MainConversationSourceEntryPoint
 	} else {
@@ -46,7 +45,7 @@ func ResumeEventWork(ctx context.Context, core Service, ticket models.WorkTicket
 			ContextInstructions: []workinput.Instruction{{Name: "Verified source event", Content: string(body)}}},
 		ExecutionID: executionID, UserMessageID: collaborationSourceInputID(executionID, ticket.WorkChatID),
 		Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
-		Ticket: WorkTicketInput{ResumeTicket: ticket, EventDelivery: &delivery,
+		Ticket: WorkTicketInput{ResumeTicket: ticket, Previous: &previous, EventDelivery: &delivery,
 			Address:   workticket.Address{Kind: ticket.OriginKind, ID: ticket.OriginID},
 			OwnerKind: ticket.OwnerKind, OwnerID: ticket.OwnerID, PublicMessageID: executionID, MainConversation: main},
 	})

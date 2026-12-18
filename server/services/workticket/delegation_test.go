@@ -9,9 +9,19 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
+	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/workticket"
+	"github.com/shrewx/ginx/pkg/dbhelper"
 )
+
+// fixedDelegation 模拟宿主在同一事务内预留的工作地址。权限和回件测试仍使用真实 SQLite 数据。
+func fixedDelegation(conversationID, actor, chatID string) workticket.DelegationTargetResolver {
+	return func(context.Context, string, string, string, capability.WorkModelSelection) (workticket.DelegationTarget, error) {
+		return workticket.DelegationTarget{Work: models.MainConversationWork{ConversationID: conversationID, WakerID: actor, WorkChatID: chatID}}, nil
+	}
+}
 
 func TestDelegationReturnsOnlyToDirectParentsAndFencesConclusion(t *testing.T) {
 	ctx := t.Context()
@@ -33,7 +43,7 @@ func TestDelegationReturnsOnlyToDirectParentsAndFencesConclusion(t *testing.T) {
 	}
 	makeChild := func(parent workticket.Binding, input workticket.DelegationInput) models.WorkTicket {
 		t.Helper()
-		child, err := service.Delegate(ctx, parent, input)
+		child, _, err := service.Delegate(ctx, parent, input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,35 +59,38 @@ func TestDelegationReturnsOnlyToDirectParentsAndFencesConclusion(t *testing.T) {
 			ExecutionID: child.ID, SubmissionID: child.ID, SubmissionHash: "original", OwnerKind: child.OwnerKind, OwnerID: child.OwnerID,
 			OwnerWakerID: child.OwnerWakerID, PermissionLevel: child.PermissionLevel})
 	}
-	bInput := workticket.DelegationInput{RequestID: "b", Target: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: "main-b"},
-		OwnerKind: "team", OwnerID: "b", OwnerWakerID: "b-lead", WorkChatID: "work-b", Content: "Coordinate the fixture findings."}
-	bInput.Model = &models.WakerDefaultModel{RuntimeID: "codex", AccountID: "system", Model: "complex-model", Reasoning: "high"}
-	requestedB := workticket.DelegationInput{RequestID: bInput.RequestID, OwnerKind: bInput.OwnerKind, OwnerID: bInput.OwnerID, Content: bInput.Content, Difficulty: "complex"}
-	requestedB.ResolveTarget = func(context.Context) (workticket.DelegationInput, error) { return bInput, nil }
+	bInput := workticket.DelegationTarget{Work: models.MainConversationWork{ConversationID: "main-b", WakerID: "b-lead", WorkChatID: "work-b"},
+		Model: &models.WakerDefaultModel{RuntimeID: "codex", AccountID: "system", Model: "complex-model", Reasoning: "high"}}
+	requestedB := workticket.DelegationInput{RequestID: "b", OwnerKind: "team", OwnerID: "b", Content: "Coordinate the fixture findings.", Difficulty: "complex"}
+	requestedB.ResolveTarget = func(context.Context, string, string, string, capability.WorkModelSelection) (workticket.DelegationTarget, error) {
+		return bInput, nil
+	}
 	b := makeChild(root, requestedB)
 	if b.DelegationDifficulty != "complex" || b.DelegationModel == nil || *b.DelegationModel != *bInput.Model {
 		t.Fatalf("configured tier was not frozen: %+v", b)
 	}
-	requestedB.ResolveTarget = func(context.Context) (workticket.DelegationInput, error) {
+	requestedB.ResolveTarget = func(context.Context, string, string, string, capability.WorkModelSelection) (workticket.DelegationTarget, error) {
 		t.Error("replay resolved the team again after the original acceptance")
-		return workticket.DelegationInput{}, status_error.ChannelLeadInvalid
+		return workticket.DelegationTarget{}, status_error.ChannelLeadInvalid
 	}
-	if duplicate := makeChild(root, requestedB); duplicate.ID != b.ID || duplicate.OwnerWakerID != bInput.OwnerWakerID || duplicate.DelegationModel == nil || *duplicate.DelegationModel != *bInput.Model {
+	if duplicate, replayed, err := service.Delegate(ctx, root, requestedB); err != nil || !replayed || duplicate.ID != b.ID || duplicate.OwnerWakerID != bInput.Work.WakerID || duplicate.DelegationModel == nil || *duplicate.DelegationModel != *bInput.Model {
 		t.Fatal("same delegation did not return the original acceptance")
 	}
 	conflict := requestedB
 	conflict.Content = "Changed task"
-	if _, err := service.Delegate(ctx, root, conflict); !errors.Is(err, status_error.CreateRequestConflict) {
+	if _, _, err := service.Delegate(ctx, root, conflict); !errors.Is(err, status_error.CreateRequestConflict) {
 		t.Fatalf("changed payload reused receipt: %v", err)
 	}
 	conflict = requestedB
 	conflict.Difficulty = "extreme"
-	if _, err := service.Delegate(ctx, root, conflict); !errors.Is(err, status_error.CreateRequestConflict) {
+	if _, _, err := service.Delegate(ctx, root, conflict); !errors.Is(err, status_error.CreateRequestConflict) {
 		t.Fatalf("changed difficulty reused receipt: %v", err)
 	}
 	bindingB := start(b)
-	cInput := workticket.DelegationInput{RequestID: "c", Target: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: "main-c"},
-		OwnerKind: "waker", OwnerID: "c", OwnerWakerID: "c", WorkChatID: "work-c", Content: "Return the fixture observation.", PermissionLevel: constants.PermissionLevelAuto}
+	cInput := workticket.DelegationInput{RequestID: "c", OwnerKind: "waker", OwnerID: "c", Content: "Return the fixture observation.",
+		ResolveTarget: func(context.Context, string, string, string, capability.WorkModelSelection) (workticket.DelegationTarget, error) {
+			return workticket.DelegationTarget{Work: models.MainConversationWork{ConversationID: "main-c", WakerID: "c", WorkChatID: "work-c"}, PermissionLevel: constants.PermissionLevelAuto}, nil
+		}}
 	c := makeChild(bindingB, cInput)
 	queuedChildren, err := service.PendingDelegations(ctx, "", 10)
 	if err != nil || len(queuedChildren) != 1 || queuedChildren[0].Ticket.ID != c.ID || queuedChildren[0].Ticket.PermissionLevel != constants.PermissionLevelAuto {
@@ -85,8 +98,8 @@ func TestDelegationReturnsOnlyToDirectParentsAndFencesConclusion(t *testing.T) {
 	}
 	bindingC := start(c)
 	cycle := cInput
-	cycle.Target.ID, cycle.OwnerID, cycle.OwnerWakerID, cycle.WorkChatID, cycle.RequestID = "main-a", "owner", "owner", "work-a", "cycle"
-	if _, err := service.Delegate(ctx, bindingC, cycle); !errors.Is(err, status_error.WorkTicketCannotContinue) {
+	cycle.OwnerID, cycle.RequestID, cycle.ResolveTarget = "owner", "cycle", fixedDelegation("main-a", "owner", "work-a")
+	if _, _, err := service.Delegate(ctx, bindingC, cycle); !errors.Is(err, status_error.WorkTicketCannotContinue) {
 		t.Fatalf("delegation loop allowed: %v", err)
 	}
 	result := workticket.ReportInput{RequestID: "done", Kind: "completed", Content: "Verified result."}
@@ -118,18 +131,21 @@ func TestDelegationReturnsOnlyToDirectParentsAndFencesConclusion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.ReplyToDelegation(ctx, root, "outside-question", question.ID, "wrong parent"); !errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
+	if _, _, err := service.ReplyToDelegation(ctx, root, "outside-question", question.ID, "wrong parent"); !errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
 		t.Fatalf("grandparent could answer a child question: %v", err)
 	}
-	answer, err := service.ReplyToDelegation(ctx, bindingB, "answer-c", question.ID, "Use fixture Alpha")
-	if err != nil {
-		t.Fatal(err)
+	answer, replayed, err := service.ReplyToDelegation(ctx, bindingB, "answer-c", question.ID, "Use fixture Alpha")
+	if err != nil || replayed {
+		t.Fatalf("first reply replayed=%t err=%v", replayed, err)
 	}
-	if replay, err := service.ReplyToDelegation(ctx, bindingB, "answer-c", question.ID, answer.Content); err != nil || replay.ID != answer.ID {
+	if replay, replayed, err := service.ReplyToDelegation(ctx, bindingB, "answer-c", question.ID, answer.Content); err != nil || !replayed || replay.ID != answer.ID {
 		t.Fatalf("private answer retry changed the pending receipt: %+v %v", replay, err)
 	}
-	if _, err := service.ReplyToDelegation(ctx, bindingB, "answer-c", question.ID, "a different answer"); !errors.Is(err, status_error.CreateRequestConflict) {
+	if _, _, err := service.ReplyToDelegation(ctx, bindingB, "answer-c", question.ID, "a different answer"); !errors.Is(err, status_error.CreateRequestConflict) {
 		t.Fatalf("a changed answer reused the known request key: %v", err)
+	}
+	if _, _, err := service.ReplyToDelegation(ctx, bindingB, "another-key", question.ID, answer.Content); !errors.Is(err, status_error.CreateRequestConflict) {
+		t.Fatalf("the same question accepted a second answer under another key: %v", err)
 	}
 	var launches []workticket.DelegationReplyLaunch
 	collect := func(launch workticket.DelegationReplyLaunch) error {
@@ -142,15 +158,36 @@ func TestDelegationReturnsOnlyToDirectParentsAndFencesConclusion(t *testing.T) {
 	if err := service.FinishTurn(ctx, bindingC, constants.ExecutionStatusCompleted); err != nil {
 		t.Fatal(err)
 	}
+	reads := &delegationReads{WorkTicketStore: controllers.NewWorkTicketController(db), tickets: map[string]int{}, sources: map[string]int{},
+		inputs: map[string]int{}, reports: map[string]int{}}
+	service = workticket.New(reads, controllers.NewTransactionController(dbhelper.NewGormTransactionManager(db)), nil, nil)
 	if err := service.ReadyDelegationReplies(ctx, collect); err != nil || len(launches) != 1 || launches[0].Reply.ID != answer.ID {
 		t.Fatalf("original child answer not ready: %+v %v", launches, err)
 	}
+	t.Logf("reply pickup: reply lookups=%d", reads.reports[answer.ID])
+	if reads.reports[answer.ID] != 0 {
+		t.Errorf("pickup reloaded the reply just read from the pending list")
+	}
+	clear(reads.sources)
+	clear(reads.inputs)
+	clear(reads.reports)
 	prior := bindingC
 	child := launches[0].Ticket
-	bindingC = admit(t, service, workticket.Admission{Address: cInput.Target, TicketID: child.ID, WorkChatID: child.WorkChatID,
+	bindingC = admit(t, service, workticket.Admission{Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: "main-c"}, TicketID: child.ID, WorkChatID: child.WorkChatID,
 		MessageID: answer.ID, SourceMessageID: "private-answer-input", ExecutionID: answer.ID, SubmissionID: answer.ID, SubmissionHash: "answer-input",
 		OwnerKind: child.OwnerKind, OwnerID: child.OwnerID, OwnerWakerID: child.OwnerWakerID, PermissionLevel: child.PermissionLevel,
 		ResumeAfterExecutionID: prior.ExecutionID, DelegationReplyID: answer.ID})
+	// 预留和原生日志确认分别授权一次。确认只消费已绑定的答复，不重新装载旧轮次、原问题或父链。
+	t.Logf("reply admission: previous=%d reply=%d question=%d root=%d parent=%d child=%d", reads.inputs[prior.ExecutionID],
+		reads.reports[answer.ID], reads.reports[question.ID], reads.sources[root.Ticket.ID], reads.sources[b.ID], reads.sources[c.ID])
+	if reads.inputs[prior.ExecutionID] != 1 || reads.reports[answer.ID] != 1 || reads.reports[question.ID] != 0 {
+		t.Errorf("unexpected repeated inputs or reports: %v %v", reads.inputs, reads.reports)
+	}
+	for _, ticketID := range []string{root.Ticket.ID, b.ID, c.ID} {
+		if reads.sources[ticketID] != 2 {
+			t.Errorf("authorization count for %s: %d", ticketID, reads.sources[ticketID])
+		}
+	}
 	if err := service.ReadyDelegationReplies(ctx, collect); err != nil || len(launches) != 1 {
 		t.Fatalf("confirmed answer remained queued again: %+v %v", launches, err)
 	}
@@ -196,8 +233,7 @@ func TestDelegationFailureSchedulesDirectParent(t *testing.T) {
 			}
 		}
 		address := workticket.Address{Kind: constants.WorkTicketOriginMain, ID: "private-target"}
-		child, err := service.Delegate(ctx, root, workticket.DelegationInput{RequestID: "direct", Target: address,
-			OwnerKind: "waker", OwnerID: "other", OwnerWakerID: "other", WorkChatID: "private-work", Content: "Inspect fixture", QuestionOnly: questionOnly})
+		child, _, err := service.Delegate(ctx, root, workticket.DelegationInput{RequestID: "direct", OwnerKind: "waker", OwnerID: "other", ResolveTarget: fixedDelegation(address.ID, "other", "private-work"), Content: "Inspect fixture", QuestionOnly: questionOnly})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +249,7 @@ func TestDelegationFailureSchedulesDirectParent(t *testing.T) {
 			t.Fatalf("waiting question did not reach the direct parent: %+v %v", returns, err)
 		}
 		if mode == "reply startup rejected" {
-			if _, err := service.ReplyToDelegation(ctx, root, "answer", returns[0].ID, "Use fixture Alpha."); err != nil {
+			if _, _, err := service.ReplyToDelegation(ctx, root, "answer", returns[0].ID, "Use fixture Alpha."); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -306,8 +342,7 @@ func TestDelegationParallelRequiredChildFailurePreventsParentCompletion(t *testi
 			}
 		}
 		address := workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conversationID}
-		child, err := service.Delegate(ctx, parent, workticket.DelegationInput{RequestID: owner, Target: address,
-			OwnerKind: "waker", OwnerID: owner, OwnerWakerID: owner, WorkChatID: chatID, Content: "Verify the fixture."})
+		child, _, err := service.Delegate(ctx, parent, workticket.DelegationInput{RequestID: owner, OwnerKind: "waker", OwnerID: owner, ResolveTarget: fixedDelegation(address.ID, owner, chatID), Content: "Verify the fixture."})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -384,8 +419,7 @@ func TestDelegationRetryDoesNotReceivePreviouslyConsumedFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		child, err := service.Delegate(ctx, parent, workticket.DelegationInput{RequestID: key, Target: target,
-			OwnerKind: "waker", OwnerID: "member", OwnerWakerID: "member", WorkChatID: workChat, Content: "Verify the fixture."})
+		child, _, err := service.Delegate(ctx, parent, workticket.DelegationInput{RequestID: key, OwnerKind: "waker", OwnerID: "member", ResolveTarget: fixedDelegation(target.ID, "member", workChat), Content: "Verify the fixture."})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -476,8 +510,7 @@ func checkDelegationLaunchRejection(t *testing.T, cause error, reason string) {
 		}
 	}
 	root := admit(t, service, ticketInput(origin, "parent"))
-	child, err := service.Delegate(ctx, root, workticket.DelegationInput{RequestID: "rejected", Target: target,
-		OwnerKind: "waker", OwnerID: "recipient", OwnerWakerID: "recipient", WorkChatID: "reserved-child", Content: "Inspect the fixture."})
+	child, _, err := service.Delegate(ctx, root, workticket.DelegationInput{RequestID: "rejected", OwnerKind: "waker", OwnerID: "recipient", ResolveTarget: fixedDelegation(target.ID, "recipient", "reserved-child"), Content: "Inspect the fixture."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,8 +592,7 @@ func TestDelegationWakeNativeFailurePublishesOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	child, err := service.Delegate(ctx, parent, workticket.DelegationInput{RequestID: "child", Target: target,
-		OwnerKind: "waker", OwnerID: "recipient", OwnerWakerID: "recipient", WorkChatID: "child-work", Content: "Inspect the fixture."})
+	child, _, err := service.Delegate(ctx, parent, workticket.DelegationInput{RequestID: "child", OwnerKind: "waker", OwnerID: "recipient", ResolveTarget: fixedDelegation(target.ID, "recipient", "child-work"), Content: "Inspect the fixture."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,8 +625,7 @@ func TestDelegationWakeNativeFailurePublishesOnce(t *testing.T) {
 	}
 	// 另一张独立父单仍可正常接纳续跑，接纳后失败沿自己的新执行交付。
 	parent = admit(t, service, ticketInput(origin, "independent-parent"))
-	child, err = service.Delegate(ctx, parent, workticket.DelegationInput{RequestID: "child", Target: target,
-		OwnerKind: "waker", OwnerID: "recipient", OwnerWakerID: "recipient", WorkChatID: "child-work", Content: "Inspect the fixture."})
+	child, _, err = service.Delegate(ctx, parent, workticket.DelegationInput{RequestID: "child", OwnerKind: "waker", OwnerID: "recipient", ResolveTarget: fixedDelegation(target.ID, "recipient", "child-work"), Content: "Inspect the fixture."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,8 +671,7 @@ func TestDelegationResumeFindsFinalBeyondReportHistoryLimit(t *testing.T) {
 		}
 	}
 	address := workticket.Address{Kind: constants.WorkTicketOriginMain, ID: "private-target"}
-	child, err := service.Delegate(ctx, root, workticket.DelegationInput{RequestID: "direct", Target: address,
-		OwnerKind: "waker", OwnerID: "other", OwnerWakerID: "other", WorkChatID: "private-work", Content: "Inspect fixture"})
+	child, _, err := service.Delegate(ctx, root, workticket.DelegationInput{RequestID: "direct", OwnerKind: "waker", OwnerID: "other", ResolveTarget: fixedDelegation(address.ID, "other", "private-work"), Content: "Inspect fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +709,18 @@ func TestDelegationResumeFindsFinalBeyondReportHistoryLimit(t *testing.T) {
 	}
 }
 
+// TestTeamMainDelegationRequiresCurrentMembership 验证撤销中间成员后，下游不能接单或回件，其他分支仍可结算。
 func TestTeamMainDelegationRequiresCurrentMembership(t *testing.T) {
+	for _, state := range []string{"等待接纳", "已开始执行", "上游仍在执行", "根单执行人离队", "等待上级答复", "接纳中无来源回执", "接纳中已有来源回执"} {
+		t.Run(state, func(t *testing.T) { testRevokedTeamBranch(t, state) })
+	}
+}
+
+func testRevokedTeamBranch(t *testing.T, state string) {
+	reserved := state == "接纳中无来源回执" || state == "接纳中已有来源回执"
+	revokedRoot := state == "根单执行人离队"
+	parentRunning := state == "上游仍在执行"
+	started := revokedRoot || parentRunning || state == "已开始执行" || state == "等待上级答复"
 	ctx := t.Context()
 	db, service, _ := newTicketChat(t, nil)
 	const main = constants.WorkTicketOriginMain
@@ -696,27 +737,227 @@ func TestTeamMainDelegationRequiresCurrentMembership(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root := admit(t, service, workticket.Admission{Address: workticket.Address{Kind: main, ID: "team-main"}, WorkChatID: "root-work", MessageID: "team-root", SourceMessageID: "source", ExecutionID: "run", SubmissionID: "sub", SubmissionHash: "digest", OwnerKind: "team", OwnerID: "team", OwnerWakerID: "owner", PermissionLevel: constants.PermissionLevelAuto})
-	in := workticket.DelegationInput{RequestID: "request", Target: workticket.Address{Kind: main, ID: "member-main"}, OwnerKind: "waker", OwnerID: "member", OwnerWakerID: "member", WorkChatID: "member-work", Content: "Check the fixture"}
-	if _, err := service.Delegate(ctx, root, in); !errors.Is(err, status_error.AgentOperationForbidden) {
+	root := admit(t, service, workticket.Admission{
+		Address: workticket.Address{Kind: main, ID: "team-main"}, WorkChatID: "root-work",
+		MessageID: "team-root", SourceMessageID: "source", ExecutionID: "run", SubmissionID: "sub", SubmissionHash: "digest",
+		OwnerKind: "team", OwnerID: "team", OwnerWakerID: "owner", PermissionLevel: constants.PermissionLevelAuto,
+	})
+	in := workticket.DelegationInput{
+		RequestID: "request", OwnerKind: "waker", OwnerID: "member", ResolveTarget: fixedDelegation("member-main", "member", "member-work"), Content: "Check the fixture",
+	}
+	if _, _, err := service.Delegate(ctx, root, in); !errors.Is(err, status_error.AgentOperationForbidden) {
 		t.Fatalf("out of team assignment: %v", err)
 	}
 	member := models.ChannelMember{ChannelID: "team", WakerID: "member"}
 	if err := db.Create(&member).Error; err != nil {
 		t.Fatal(err)
 	}
-	child, err := service.Delegate(ctx, root, in)
+	child, _, err := service.Delegate(ctx, root, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if child.PermissionLevel != constants.PermissionLevelFullAccess {
 		t.Fatalf("new delegation uses unexpected permission: %v", child.PermissionLevel)
 	}
-	if err := db.Delete(&member).Error; err != nil {
+
+	for _, row := range []any{
+		&models.Chat{ID: "member-work", WakerID: "member", HiddenFromWakerHistory: true},
+		&models.Waker{ID: "leaf", Name: "Leaf"},
+		&models.ChannelMember{ChannelID: "team", WakerID: "leaf"},
+		&models.MainConversation{ID: "leaf-main", SubjectType: "waker", SubjectID: "leaf"},
+		&models.MainConversationWork{ConversationID: "leaf-main", WorkChatID: "leaf-work", WakerID: "leaf", ScopeKey: "leaf"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	admission := func(ticket models.WorkTicket) workticket.Admission {
+		return workticket.Admission{
+			Address:  workticket.Address{Kind: main, ID: ticket.OriginID},
+			TicketID: ticket.ID, WorkChatID: ticket.WorkChatID, MessageID: ticket.ID, SourceMessageID: ticket.ID,
+			ExecutionID: ticket.ID, SubmissionID: ticket.ID, SubmissionHash: ticket.ID,
+			OwnerKind: ticket.OwnerKind, OwnerID: ticket.OwnerID, OwnerWakerID: ticket.OwnerWakerID, PermissionLevel: ticket.PermissionLevel,
+		}
+	}
+	childBinding := admit(t, service, admission(child))
+	leafInput := workticket.DelegationInput{
+		RequestID: "next", OwnerKind: "waker", OwnerID: "leaf", ResolveTarget: fixedDelegation("leaf-main", "leaf", "leaf-work"), Content: "Review the result",
+	}
+	leaf, _, err := service.Delegate(ctx, childBinding, leafInput)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Delegation(ctx, child.ID); !errors.Is(err, status_error.AgentOperationForbidden) {
-		t.Fatalf("removed member can still launch: %v", err)
+	var leafBinding workticket.Binding
+	if reserved {
+		leafBinding, err = service.PrepareAdmission(ctx, admission(leaf))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if started {
+		if err := db.Create(&models.Chat{ID: leaf.WorkChatID, WakerID: "leaf", HiddenFromWakerHistory: true}).Error; err != nil {
+			t.Fatal(err)
+		}
+		leafBinding = admit(t, service, admission(leaf))
+		if state == "等待上级答复" {
+			if _, err := service.Report(ctx, leafBinding, workticket.ReportInput{RequestID: "ask", Kind: "waiting", Content: "Which source?"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.FinishTurn(ctx, leafBinding, constants.ExecutionStatusCompleted); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	canceled := make(map[string]string)
+	service.SetRevokedExecutionCanceler(func(chatID, executionID string) {
+		ticketID := executionID
+		if executionID == root.ExecutionID {
+			ticketID = root.Ticket.ID
+		}
+		committed, err := controllers.NewWorkTicketController(db).Ticket(ctx, ticketID)
+		if err != nil || committed.Status != constants.WorkTicketStatusBlocked || committed.WorkChatID != chatID {
+			t.Errorf("未提交撤权或取消了不匹配的执行 %s %s %v", chatID, executionID, err)
+		}
+		canceled[chatID] = executionID
+	})
+	// 同一位伙伴还独立承接根单的另一项任务。只有经过被移除成员的分支失效。
+	if err := db.Create(&models.MainConversationWork{ConversationID: "leaf-main", WorkChatID: "direct", WakerID: "leaf", ScopeKey: "direct"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	directInput := leafInput
+	directInput.ResolveTarget, directInput.RequestID = fixedDelegation("leaf-main", "leaf", "direct"), "sibling"
+	sibling, _, err := service.Delegate(ctx, root, directInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishParents := func() {
+		t.Helper()
+		for _, binding := range []workticket.Binding{root, childBinding} {
+			if err := service.FinishTurn(ctx, binding, constants.ExecutionStatusCompleted); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !parentRunning {
+		finishParents()
+	}
+	team := models.Channel{ID: "team", Name: "Team", LeadWakerID: "owner"}
+	members := []models.ChannelMember{{ChannelID: "team", WakerID: "owner"}, {ChannelID: "team", WakerID: "leaf"}}
+	if revokedRoot {
+		team.LeadWakerID = "member"
+		members[0].WakerID = "member"
+	}
+	if err := controllers.NewChannelController(db).Update(ctx, team, members); err != nil {
+		t.Fatal(err)
+	}
+	if revokedRoot {
+		ready, err := service.ReadyDelegationParents(ctx, "", 10)
+		if err != nil || len(ready) != 0 || canceled[leaf.WorkChatID] != leafBinding.ExecutionID {
+			t.Fatalf("原执行人已离队，不能继续分派或保留下游执行，取消 %v，续跑 %v，错误 %v", canceled, ready, err)
+		}
+		store := controllers.NewWorkTicketController(db)
+		for _, id := range []string{root.Ticket.ID, child.ID, leaf.ID, sibling.ID} {
+			row, err := store.Ticket(ctx, id)
+			if err != nil || row.Status != constants.WorkTicketStatusBlocked || row.AwaitingDelegationReturns || !strings.Contains(row.Summary, "permission") {
+				t.Fatalf("无权继续的工单未正常结束 %+v %v", row, err)
+			}
+		}
+		return
+	}
+	for _, id := range []string{child.ID, leaf.ID} {
+		if _, err := service.Delegation(ctx, id); !errors.Is(err, status_error.AgentOperationForbidden) {
+			t.Fatalf("失效分支仍有权限 %s %v", id, err)
+		}
+	}
+	report := workticket.ReportInput{RequestID: "done", Kind: "completed", Content: "Verified result"}
+	if parentRunning {
+		ready, err := service.ReadyDelegationParents(ctx, "", 10)
+		if err != nil || len(ready) != 0 || canceled[leaf.WorkChatID] != leafBinding.ExecutionID || canceled[child.WorkChatID] != childBinding.ExecutionID {
+			t.Fatalf("父回合结束前应立即终止撤权分支且不提前续跑父单，取消 %v，续跑 %v，错误 %v", canceled, ready, err)
+		}
+		finishParents()
+	} else if state == "已开始执行" {
+		if _, err := service.Report(ctx, leafBinding, report, nil); !errors.Is(err, status_error.AgentOperationForbidden) {
+			t.Fatalf("撤权后仍可回件 %v", err)
+		}
+	} else if reserved {
+		if _, err := service.PrepareAdmission(ctx, admission(leaf)); !errors.Is(err, status_error.AgentOperationForbidden) {
+			t.Fatalf("撤权后允许重投未确认的预留 %v", err)
+		}
+		if err := service.ConfirmAdmission(ctx, leafBinding); !errors.Is(err, status_error.AgentOperationForbidden) {
+			t.Fatalf("撤权后允许启动 %v", err)
+		}
+		if _, err := service.ReadyDelegationParents(ctx, "", 10); !errors.Is(err, status_error.CreateRequestInProgress) || len(canceled) > 0 {
+			t.Fatalf("来源回执未明时提前阻断分支 %v %v", err, canceled)
+		}
+		store := controllers.NewWorkTicketController(db)
+		observed, err := store.Ticket(ctx, leaf.ID)
+		if err != nil || observed.PendingExecutionID != leaf.ID {
+			t.Fatalf("原执行预留丢失 %v", err)
+		}
+		if err := service.ReconcileDelegationAdmission(ctx, observed, func(context.Context, string, string) (*models.Execution, error) {
+			return &models.Execution{ID: leaf.ID, ChatID: leaf.WorkChatID, SubmissionHash: "wrong"}, nil
+		}); !errors.Is(err, status_error.ChatLogCorrupted) || len(canceled) > 0 {
+			t.Fatalf("错误的来源摘要不应释放原预留或取消执行 %v", err)
+		}
+		accepted := state == "接纳中已有来源回执"
+		if err := service.ReconcileDelegationAdmission(ctx, observed, func(_ context.Context, chatID, key string) (*models.Execution, error) {
+			if chatID != leaf.WorkChatID || key != leaf.ID {
+				t.Fatal("核对了错误的工作来源")
+			}
+			if !accepted {
+				return nil, nil
+			}
+			return &models.Execution{ID: leaf.ID, ChatID: leaf.WorkChatID, SubmissionHash: leaf.ID, Status: constants.ExecutionStatusFailed}, nil
+		}); err != nil {
+			t.Fatalf("撤权后未能核对接纳 %v", err)
+		}
+		if accepted {
+			// 对账接纳与回收原生终态是协作工作者的两个独立步骤。
+			if err := service.FinishTurn(ctx, leafBinding, constants.ExecutionStatusFailed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		input, err := store.Input(ctx, leaf.ID)
+		if err != nil || (input.ConfirmedAt != nil) != accepted || (input.FinishedAt != nil) != accepted || (!accepted && input.ExecutionID != "") {
+			t.Fatalf("原接纳事实不符 %+v %v", input, err)
+		}
+	} else if !started {
+		if _, err := service.PrepareAdmission(ctx, admission(leaf)); !errors.Is(err, status_error.AgentOperationForbidden) {
+			t.Fatalf("撤权后仍可接纳 %v", err)
+		}
+	}
+	pending, err := service.PendingDelegations(ctx, "", 10)
+	if err != nil || len(pending) != 1 || pending[0].Ticket.ID != sibling.ID {
+		t.Fatalf("只有有效的直属分支应待接纳 %+v %v", pending, err)
+	}
+	if err := db.Create(&models.Chat{ID: sibling.WorkChatID, WakerID: "leaf", HiddenFromWakerHistory: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	siblingBinding := admit(t, service, admission(sibling))
+	if _, err := service.Report(ctx, siblingBinding, report, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.FinishTurn(ctx, siblingBinding, constants.ExecutionStatusCompleted); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := service.ReadyDelegationParents(ctx, "", 10)
+	if err != nil || len(ready) != 1 || ready[0].Ticket.ID != root.Ticket.ID || len(ready[0].Reports) != 2 {
+		t.Fatalf("根单未收到两条分支回件 %+v %v", ready, err)
+	}
+	if canceled[root.WorkChatID] != "" || canceled[sibling.WorkChatID] != "" || ((started || state == "接纳中已有来源回执") && canceled[leaf.WorkChatID] != leafBinding.ExecutionID) {
+		t.Fatalf("撤权取消执行的范围不符 %v", canceled)
+	}
+	inactive, err := controllers.NewWorkTicketController(db).Ticket(ctx, leaf.ID)
+	if err != nil || inactive.Status != constants.WorkTicketStatusBlocked || !inactive.DelegationFailed || inactive.AwaitingDelegationReturns {
+		t.Fatalf("失效分支仍未结算，状态 %s，等待回件 %t，错误 %v", inactive.Status, inactive.AwaitingDelegationReturns, err)
+	}
+	for _, result := range ready[0].Reports {
+		if (result.TicketID == child.ID && result.Status != constants.WorkTicketStatusBlocked) ||
+			(result.TicketID == sibling.ID && result.Status != constants.WorkTicketStatusCompleted) {
+			t.Fatalf("撤权影响了错误的分支 %+v", result)
+		}
 	}
 }
 
@@ -737,7 +978,7 @@ func TestDelegationSettlesChildTerminals(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			child, err := ticketService.Delegate(ctx, parent, workticket.DelegationInput{RequestID: "ask", Target: target, OwnerKind: "waker", OwnerID: "recipient", OwnerWakerID: "recipient", WorkChatID: "child-work", Content: "Inspect fixture."})
+			child, _, err := ticketService.Delegate(ctx, parent, workticket.DelegationInput{RequestID: "ask", OwnerKind: "waker", OwnerID: "recipient", ResolveTarget: fixedDelegation(target.ID, "recipient", "child-work"), Content: "Inspect fixture."})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -769,7 +1010,7 @@ func TestDelegationSettlesChildTerminals(t *testing.T) {
 				}
 				transfer, err := ticketService.Transfer(ctx, workticket.TransferInput{Address: target, TicketID: child.ID,
 					ExpectedGeneration: 0, RequestID: "reassign", OwnerKind: "waker", OwnerID: "replacement",
-					OwnerWakerID: "replacement", WorkChatID: "replacement-work", Content: "Continue the inspection."})
+					ResolveTarget: fixedTransfer(models.MainConversationWork{ConversationID: "replacement-main", WakerID: "replacement", WorkChatID: "replacement-work"}), Content: "Continue the inspection."})
 				if err != nil || transfer.Generation != 1 {
 					t.Fatalf("unstarted delegation could not be reassigned: %+v %v", transfer, err)
 				}
@@ -869,7 +1110,7 @@ func TestDelegationDoesNotPoisonQueueOnMembershipRevocation(t *testing.T) {
 	}
 	root := admit(t, svc, workticket.Admission{Address: workticket.Address{Kind: main, ID: "team-main"}, WorkChatID: "root-work", MessageID: "team-root", SourceMessageID: "source", ExecutionID: "run", SubmissionID: "sub", SubmissionHash: "digest", OwnerKind: "team", OwnerID: "team", OwnerWakerID: "owner", PermissionLevel: constants.PermissionLevelAuto})
 	address := workticket.Address{Kind: main, ID: "member-main"}
-	child, err := svc.Delegate(ctx, root, workticket.DelegationInput{RequestID: "request", Target: address, OwnerKind: "waker", OwnerID: "member", OwnerWakerID: "member", WorkChatID: "member-work", Content: "Check the fixture"})
+	child, _, err := svc.Delegate(ctx, root, workticket.DelegationInput{RequestID: "request", OwnerKind: "waker", OwnerID: "member", ResolveTarget: fixedDelegation(address.ID, "member", "member-work"), Content: "Check the fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -894,4 +1135,92 @@ func TestDelegationDoesNotPoisonQueueOnMembershipRevocation(t *testing.T) {
 		ready[0].Reports[0].Status != constants.WorkTicketStatusBlocked || !strings.Contains(ready[0].Reports[0].Content, "no longer has permission") {
 		t.Fatalf("revoked child did not return the host blocker: %+v %v", ready, err)
 	}
+
+	// 负责人预留了消费回合，但日志回执返回前他也被替换。重试不能替原执行人取得新授权。
+	wake := workticket.Admission{
+		Address: workticket.Address{Kind: main, ID: "team-main"}, TicketID: root.Ticket.ID, WorkChatID: root.WorkChatID,
+		OwnerKind: "team", OwnerID: "team", OwnerWakerID: "owner", PermissionLevel: constants.PermissionLevelAuto,
+		ExecutionID: "resume", MessageID: "resume", SourceMessageID: "resume-source", SubmissionID: "resume", SubmissionHash: "resume-digest",
+		ResumeAfterExecutionID: root.ExecutionID,
+	}
+	pending, err := svc.PrepareAdmission(ctx, wake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&models.Channel{}).Where("id = ?", "team").UpdateColumn("lead_waker_id", "member").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PrepareAdmission(ctx, wake); err == nil {
+		t.Error("原负责人失去资格后仍可重投未确认的消费回合")
+	}
+	if err := svc.ConfirmAdmission(ctx, pending); err == nil {
+		t.Error("原负责人失去资格后仍可激活消费回合")
+	}
+	store := controllers.NewWorkTicketController(db)
+	reserved, err := store.Ticket(ctx, root.Ticket.ID)
+	if err != nil || reserved.PendingExecutionID != wake.ExecutionID {
+		t.Fatalf("消费预留丢失 %+v %v", reserved, err)
+	}
+	err = svc.ReconcileDelegationAdmission(ctx, reserved, func(_ context.Context, chatID, key string) (*models.Execution, error) {
+		return &models.Execution{ID: wake.ExecutionID, ChatID: chatID, SubmissionID: key, SubmissionHash: wake.SubmissionHash}, nil
+	})
+	if err != nil {
+		t.Fatalf("无法补齐失效执行人的接纳记录 %v", err)
+	}
+	blocked, err := store.Ticket(ctx, root.Ticket.ID)
+	if err != nil || blocked.Status != constants.WorkTicketStatusBlocked || blocked.PendingExecutionID != "" ||
+		blocked.AwaitingDelegationReturns || blocked.CurrentExecutionID != wake.ExecutionID || blocked.DelegationFailed {
+		t.Fatalf("失效执行人仍在等待或错误创建了子单回件 %+v %v", blocked, err)
+	}
+}
+
+// delegationReads 按工单记录仓储访问，验证同一事务内的授权复用和跨事务的重新核验。
+type delegationReads struct {
+	// WorkTicketStore 保留真实 SQLite 读写和事务行为。
+	controllers.WorkTicketStore
+	// tickets 记录按标识读取的次数。
+	tickets map[string]int
+	// sources 记录每张工单执行来源的核对次数。
+	sources map[string]int
+	// inputs 记录单条执行输入读取，批量查询不计入。
+	inputs map[string]int
+	// reports 记录单条问题与答复的读取。
+	reports map[string]int
+	// attempts 记录按代次重新读取的执行尝试数。
+	attempts int
+	// denyOnce 模拟读页时已撤权，写事务开始前权限恢复。
+	denyOnce string
+}
+
+func (r *delegationReads) Attempt(ctx context.Context, id string, generation int64) (models.WorkTicketAttempt, error) {
+	r.attempts++
+	return r.WorkTicketStore.Attempt(ctx, id, generation)
+}
+
+func (r *delegationReads) Input(ctx context.Context, id string) (models.WorkTicketInput, error) {
+	if r.inputs != nil {
+		r.inputs[id]++
+	}
+	return r.WorkTicketStore.Input(ctx, id)
+}
+
+func (r *delegationReads) Report(ctx context.Context, id string) (models.WorkTicketReport, error) {
+	if r.reports != nil {
+		r.reports[id]++
+	}
+	return r.WorkTicketStore.Report(ctx, id)
+}
+
+func (r *delegationReads) Ticket(ctx context.Context, id string) (models.WorkTicket, error) {
+	r.tickets[id]++
+	return r.WorkTicketStore.Ticket(ctx, id)
+}
+
+func (r *delegationReads) Authorizes(ctx context.Context, ticket models.WorkTicket, allowMissingChat bool) (bool, error) {
+	r.sources[ticket.ID]++
+	if ticket.ID == r.denyOnce && r.denyOnce != "" {
+		r.denyOnce = ""
+		return false, nil
+	}
+	return r.WorkTicketStore.Authorizes(ctx, ticket, allowMissingChat)
 }

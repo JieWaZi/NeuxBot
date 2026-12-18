@@ -21,6 +21,7 @@ func init() {
 	Router.Register(&ChangePartnerConversationHistory{})
 	Router.Register(&ChangeTeamConversationHistory{})
 	Router.Register(&GetMainConversationSource{})
+	Router.Register(&GetMainConversationDefaultSourceExecutionTrace{})
 	Router.Register(&SetMainConversationSourceModel{})
 	Router.Register(&SendMainConversationSourceMessage{})
 	Router.Register(&ResolveMainConversationSourceApproval{})

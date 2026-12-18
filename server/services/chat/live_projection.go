@@ -9,12 +9,49 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
-// projectChatCursor 先窄更新本批事实，遇到并发写入时按权威日志补齐到同一边界。
+// projectStartedMessage 依据已提交的 Chat 状态投影本轮接纳，原生与普通入口共用同一处理。
+func (m *service) projectStartedMessage(ctx context.Context, isNew bool, chat models.Chat, after int64) {
+	if isNew {
+		m.queryIndexes.writeInitialIndexes(ctx, chat)
+		return
+	}
+	m.projectChatUpdate(ctx, chat.ID, after, chat.LatestSequence, map[string]any{
+		"last_activity_at":          chat.LastActivityAt,
+		"active_execution_id":       chat.ActiveExecutionID,
+		"last_execution_started_at": chat.LastExecutionStartedAt,
+		"last_runtime_id":           chat.LastRuntimeID,
+		"last_account_id":           chat.LastAccountID,
+		"last_model":                chat.LastModel,
+		"last_reasoning":            chat.LastReasoning,
+		"last_fast":                 chat.LastFast,
+		"last_context_window":       chat.LastContextWindow,
+		"last_permission_level":     chat.LastPermissionLevel,
+		"updated_at":                chat.UpdatedAt,
+	})
+}
+
+// projectChatCursor 只推进本批事件的游标、更新时间与有效工作活动。
 func (m *service) projectChatCursor(chatID string, records []eventlog.Record) {
-	ctx := context.Background()
-	err := m.queryIndexes.indexChatCursor(ctx, chatID, records)
+	last := records[len(records)-1]
+	fields := map[string]any{"updated_at": last.RecordedAt}
+	var activity int64
+	for _, record := range records {
+		if contributesWorkActivity(record) {
+			activity = max(activity, record.RecordedAt)
+		}
+	}
+	if activity > 0 {
+		fields["last_activity_at"] = activity
+	}
+	m.projectChatUpdate(context.Background(), chatID, records[0].Sequence-1, last.Sequence, fields)
+}
+
+// projectChatUpdate 只在游标连续时写入本批字段。并发提交或前批尚未投影时，从权威日志补齐到本批末尾。
+func (m *service) projectChatUpdate(ctx context.Context, chatID string, after, through int64, fields map[string]any) {
+	fields["latest_sequence"] = through
+	err := m.queryIndexes.advanceChatReading(ctx, chatID, after, fields, nil)
 	if hasStatusErrorCode(err, status_error.Conflict.Code()) {
-		err = m.catchUpProjectionThrough(ctx, chatID, records[len(records)-1].Sequence)
+		err = m.catchUpProjectionThrough(ctx, chatID, through)
 	}
 	if err != nil {
 		m.queryIndexes.reportProjectionFailure(chatID, err)
@@ -151,6 +188,7 @@ func chatProjectionFields(current models.Chat) map[string]any {
 		"waiting_elicitation": current.WaitingElicitation, "pending_elicitations": string(marshalData(current.PendingElicitations)),
 		"retention_protected": current.RetentionProtected, "last_activity_at": current.LastActivityAt,
 		"latest_sequence": current.LatestSequence, "updated_at": current.UpdatedAt,
+		"last_execution_started_at":   current.LastExecutionStartedAt,
 		"last_ended_execution_id":     current.LastEndedExecutionID,
 		"last_ended_execution_status": current.LastEndedExecutionStatus,
 		"last_ended_execution_at":     current.LastEndedExecutionAt,

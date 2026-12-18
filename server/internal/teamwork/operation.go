@@ -31,6 +31,27 @@ func IsMemberReplyRoute(ctx context.Context) bool {
 	return marked
 }
 
+// mainAdmissionKey 将接纳结果限定在同一团队、工作 Chat 和执行伙伴。
+type mainAdmissionKey struct {
+	// teamID 是接单团队。
+	teamID string
+	// chatID 是本次提交的工作来源。
+	chatID string
+	// wakerID 是已获准接单的伙伴。
+	wakerID string
+}
+
+// WithMainAdmission 只用于团队操作锁内的同步提交。工单预留和开工说明沿用入口已核对的名册。
+func WithMainAdmission(ctx context.Context, teamID, chatID, wakerID, leadID string) context.Context {
+	return context.WithValue(ctx, mainAdmissionKey{teamID, chatID, wakerID}, leadID)
+}
+
+// MainAdmissionLead 返回本次接纳时的负责人。独立的工具调用、调度与恢复没有这份接纳结果。
+func MainAdmissionLead(ctx context.Context, teamID, chatID, wakerID string) (string, bool) {
+	lead, ok := ctx.Value(mainAdmissionKey{teamID, chatID, wakerID}).(string)
+	return lead, ok
+}
+
 // operationLock 为同一团队提供可取消等待的互斥令牌。
 type operationLock struct {
 	// token 容量为一的令牌只覆盖同步接纳，不覆盖 Runtime 的执行时间。

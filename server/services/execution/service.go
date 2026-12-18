@@ -123,6 +123,8 @@ type service struct {
 	agentEndpoint string
 	// systemSkillDirectory 是初始化时发布的不可变系统技能目录。
 	systemSkillDirectory string
+	// runtimeDiscoveryBindings 由普通会话和协调会话共用，查询时才读取本地目录。
+	runtimeDiscoveryBindings []capability.Binding
 	// agentBindings 提供伙伴当前普通业务能力的领域绑定。
 	agentBindings func(models.Chat, string, []string, string, string) []capability.Binding
 	// conversationRuleBindings 仅为宿主认定的用户交办入口签发规则管理。
@@ -138,7 +140,7 @@ type service struct {
 	// bindLocalWorkflowTurn 为本地伙伴和创作回合提供同一套工作流工具。
 	bindLocalWorkflowTurn func(context.Context, models.Chat, string, *workinput.WorkflowReference, string) (WorkflowTurnBinding, error)
 	// acquireTeamChatInput 将团队成员 Chat 的直接输入纳入团队聚合接纳边界。
-	acquireTeamChatInput func(context.Context, string, bool) (context.Context, func(), error)
+	acquireTeamChatInput func(context.Context, models.Chat, bool) (context.Context, func(), error)
 	// coreMemory 读取已授权归属的有界核心记忆快照。
 	coreMemory func(context.Context, string) (memory.CoreSnapshot, error)
 	// teamMemoryBindings 核验工作归属并返回已绑定的团队记忆范围和能力。
@@ -158,11 +160,9 @@ type service struct {
 	// workTickets 管理已接纳工单、尝试和报告结算。
 	workTickets *workticket.Service
 	// resolveDelegationTarget 在宿主分配独立目标工作源，不沿用父单的目录。
-	resolveDelegationTarget DelegationTargetResolver
+	resolveDelegationTarget workticket.DelegationTargetResolver
 	// resolveEventRule 验证工单可引用的已观察事件和等待授权。
 	resolveEventRule WorkTicketEventRuleResolver
-	// wakeDelegations 唤醒持久委派启动和直接回件消费。
-	wakeDelegations func()
 	// reconcileSteeredMainInput 在公开终答前补齐同轮已被原生回合消费的追加输入。
 	reconcileSteeredMainInput func(context.Context, string, string) error
 	// dormantChats 批量建立尚无消息和执行的独立 Chat。
@@ -229,6 +229,8 @@ type Config struct {
 	AgentEndpoint string
 	// AgentBinary 是应用提供的 CLI 绝对路径。
 	AgentBinary string
+	// RuntimeDiscoveryBindings 提供只读 CLI 与模型查询。
+	RuntimeDiscoveryBindings []capability.Binding
 	// AgentBindings 按伙伴、目录与受信工作来源签发普通能力。
 	AgentBindings func(models.Chat, string, []string, string, string) []capability.Binding
 	// ConversationRuleBindings 按真实主体与执行配置签发本轮定时规则管理工具。
@@ -240,7 +242,7 @@ type Config struct {
 	// ValidateIntent 校验入口无关的领域接纳约束；为空时不增加额外限制。
 	ValidateIntent func(context.Context, WorkIntent) error
 	// AcquireTeamChatInput 保护团队成员直接输入，普通 Chat 通过不持锁。
-	AcquireTeamChatInput func(context.Context, string, bool) (context.Context, func(), error)
+	AcquireTeamChatInput func(context.Context, models.Chat, bool) (context.Context, func(), error)
 	// CoreMemory 提供本地核心记忆读取；为空时跳过本轮上下文。
 	CoreMemory func(context.Context, string) (memory.CoreSnapshot, error)
 	// TeamMemoryBindings 根据 Chat、执行、团队和旧线程身份签发共享记忆能力。
@@ -258,11 +260,9 @@ type Config struct {
 	// WorkTickets 保存显式交办的业务责任并核验工作报告。
 	WorkTickets *workticket.Service
 	// ResolveDelegationTarget 将本地伙伴或团队身份约束到独立受管工作来源。
-	ResolveDelegationTarget DelegationTargetResolver
+	ResolveDelegationTarget workticket.DelegationTargetResolver
 	// ResolveEventRule 核对工单主体的真实事件规则及来源授权。
 	ResolveEventRule WorkTicketEventRuleResolver
-	// WakeDelegations 唤醒持久委派协调器。
-	WakeDelegations func()
 	// ReconcileSteeredMainInput 按来源和实际执行补齐已证实的公开追加。
 	ReconcileSteeredMainInput func(context.Context, string, string) error
 	// DormantChats 批量建立团队首发所需的独立空闲 Chat。
@@ -384,6 +384,7 @@ func New(config Config) (Core, error) {
 		events:                     config.Events,
 		agentEndpoint:              config.AgentEndpoint,
 		systemSkillDirectory:       systemSkillDirectory,
+		runtimeDiscoveryBindings:   config.RuntimeDiscoveryBindings,
 		agentBindings:              config.AgentBindings,
 		conversationRuleBindings:   config.ConversationRuleBindings,
 		automaticReportBinding:     config.AutomaticReportBinding,
@@ -397,7 +398,6 @@ func New(config Config) (Core, error) {
 		workTickets:                config.WorkTickets,
 		resolveDelegationTarget:    config.ResolveDelegationTarget,
 		resolveEventRule:           config.ResolveEventRule,
-		wakeDelegations:            config.WakeDelegations,
 		reconcileSteeredMainInput:  config.ReconcileSteeredMainInput,
 		acquireTeamChatInput:       config.AcquireTeamChatInput,
 		threads:                    config.Threads,

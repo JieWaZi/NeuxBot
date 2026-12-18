@@ -40,7 +40,7 @@ func (m *service) ReadInitialExecution(ctx context.Context, chatID string) (Init
 	if err := ctx.Err(); err != nil {
 		return InitialExecutionState{}, chatContextStatus(err)
 	}
-	window, err := m.readExecutionWindow(ctx, chatID, "", "")
+	window, err := m.readExecutionWindow(ctx, chatID, "")
 	if err != nil {
 		return InitialExecutionState{}, err
 	}
@@ -66,7 +66,12 @@ func (m *service) ReadSubmission(ctx context.Context, chatID, submissionID strin
 	if strings.TrimSpace(submissionID) == "" {
 		return nil, status_error.BadRequest
 	}
-	window, err := m.readExecutionWindow(ctx, chatID, "", submissionID)
+	// 索引与权威尾部都无匹配时，读取会话头无法产生回执。命中时仍须从原始事实核对身份。
+	location, covered, err := m.locateExecution(ctx, chatID, "", submissionID)
+	if err != nil || location == nil {
+		return nil, err
+	}
+	window, err := m.readLocatedExecution(chatID, location, covered)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +184,7 @@ func (m *service) ReadExecutionOutcome(ctx context.Context, chatID, executionID 
 	if strings.TrimSpace(executionID) == "" {
 		return ExecutionOutcome{}, status_error.BadRequest
 	}
-	window, err := m.readExecutionWindow(ctx, chatID, executionID, "")
+	window, err := m.readExecutionWindow(ctx, chatID, executionID)
 	if err != nil {
 		return ExecutionOutcome{}, err
 	}

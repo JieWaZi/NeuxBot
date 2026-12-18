@@ -26,7 +26,7 @@ func (t *ExecutionTrace) AppendMember(name string, member ExecutionTrace) {
 	t.Spans = append(t.Spans, &TraceSpan{ID: base, Title: name, Kind: constants.TraceSpanKindSubagent, Status: member.Status, StartedAt: member.StartedAt, EndedAt: member.EndedAt})
 	for _, span := range member.Spans {
 		step := *span
-		step.ToolInput, step.ToolOutput = "", ""
+		step.ToolInput, step.ToolOutput, step.ThinkingText = "", "", ""
 		step.ID = base + ":" + span.ID
 		step.ParentID = base
 		if span.ParentID != "" {

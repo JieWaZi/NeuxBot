@@ -178,6 +178,10 @@ type MessageQuestion struct {
 
 // Message 是从权威事件重放出的聊天消息视图。
 type Message struct {
+	// EventDeliveryFailed 标记仅带通用错误提示的事件交付失败，供来源历史核对正式答复。
+	EventDeliveryFailed bool `json:"-"`
+	// NativeCompleted 表示同一执行持有正常结束的原生回执，不覆盖业务终态。
+	NativeCompleted bool `json:"-"`
 	// MainConversationTriggerID 供已授权的来源历史核对原公开输入，不进入通用聊天协议。
 	MainConversationTriggerID string `json:"-"`
 	// 接续执行标识

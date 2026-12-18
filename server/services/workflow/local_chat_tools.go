@@ -45,7 +45,8 @@ func (s *Service) BindLocalWorkflowTurn(ctx context.Context, chat models.Chat, e
 	}
 	ids := append(append([]string{}, workflowAuthoringOperations...), workflowRunOperations...)
 	ids = append(ids, "workflow.runs.list", "workflow.runs.repeat")
-	if scope.DefaultWorkflowID == "" {
+	// 普通 Chat 的选择只改变本轮目标，工具名保持稳定。已有创作会话继续限定在原草稿。
+	if creationSessionID == "" || scope.DefaultWorkflowID == "" {
 		ids = append(ids, "workflow.definitions.create")
 	}
 	bound.Capability = &execution.ToolCapability{ID: "workflow.local", Name: "工作流", Bindings: s.agentBindings(scope, ids)}

@@ -484,6 +484,7 @@ func replayChatState(records []eventlog.Record) (chatState, error) {
 				state.initialExecution = activeExecution
 			}
 			state.chat.ActiveExecutionID = record.ExecutionID
+			state.chat.LastExecutionStartedAt = record.RecordedAt
 			state.chat.LastAccountID = executionData.AccountID
 			state.chat.LastRuntimeID = executionData.RuntimeID
 			state.chat.LastModel = executionData.Model
@@ -495,6 +496,7 @@ func replayChatState(records []eventlog.Record) (chatState, error) {
 			if activeExecution == nil || activeExecution.ID != record.ExecutionID {
 				return chatState{}, status_error.ChatLogCorrupted
 			}
+			state.chat.LastExecutionStartedAt = record.RecordedAt
 			activeExecution.Status = constants.ExecutionStatusRunning
 			activeExecution.Revision++
 			activeExecution.UpdatedAt = record.RecordedAt
@@ -506,8 +508,8 @@ func replayChatState(records []eventlog.Record) (chatState, error) {
 			if err := json.Unmarshal(record.Data, &requested); err != nil {
 				return chatState{}, status_error.ChatLogCorrupted
 			}
-			if requested.ApprovalID == "" || requested.ToolCallID == "" ||
-				len(requested.Options) == 0 {
+			// MCP 表单审批没有工具调用标识，请求和结果通过审批标识配对。
+			if requested.ApprovalID == "" || len(requested.Options) == 0 {
 				return chatState{}, status_error.ChatLogCorrupted
 			}
 			state.chat.PendingApprovals = append(

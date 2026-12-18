@@ -30,7 +30,7 @@ func TestDefaultWorkChangesOnlyForConfirmedCorruption(t *testing.T) {
 		&chatstorage.LogReadError{Cause: status_error.ChatLogCorrupted},
 		&chatstorage.LogReadError{ChatID: "another-chat", Cause: status_error.ChatLogCorrupted},
 	} {
-		work, err := s.ReserveUsableDefaultWork(ctx, conv, actor, false, func(context.Context, string) (models.Chat, error) {
+		work, _, err := s.ReserveUsableDefaultWork(ctx, conv, actor, false, func(context.Context, string) (models.Chat, error) {
 			return models.Chat{}, readErr
 		})
 		want := readErr
@@ -41,7 +41,7 @@ func TestDefaultWorkChangesOnlyForConfirmedCorruption(t *testing.T) {
 			t.Fatalf("source change for %v: %+v %v", readErr, work, err)
 		}
 	}
-	replacement, err := s.ReserveUsableDefaultWork(ctx, conv, actor, false, func(context.Context, string) (models.Chat, error) {
+	replacement, _, err := s.ReserveUsableDefaultWork(ctx, conv, actor, false, func(context.Context, string) (models.Chat, error) {
 		return models.Chat{}, status_error.ChatLogCorrupted
 	})
 	if err != nil || replacement.WorkChatID == first.WorkChatID {
@@ -131,17 +131,18 @@ func TestTeamSourceLifetime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, more, err := s.WorkMessages(ctx, w.WorkChatID, 0, 1)
+	turn := w.Turn(models.MainConversation{ID: w.ConversationID, SubjectType: "team", SubjectID: "t"}, "e", "")
+	rows, more, err := s.WorkMessages(ctx, turn, 0, 1)
 	if err != nil || more || len(rows) != 1 || rows[0].ID != posted.ID {
 		t.Fatalf("member public page: %#v %t %v", rows, more, err)
 	}
 	if err := teams.RemoveMember(ctx, "t", "a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.WorkMessages(ctx, w.WorkChatID, 0, 1); !errors.Is(err, status_error.AgentOperationForbidden) {
+	if _, _, err := s.WorkMessages(ctx, turn, 0, 1); !errors.Is(err, status_error.AgentOperationForbidden) {
 		t.Fatalf("revoked team history: %v", err)
 	}
-	if _, _, err := s.Published(ctx, w.WorkChatID, "e", "sent"); !errors.Is(err, status_error.AgentOperationForbidden) {
+	if _, _, err := s.Published(ctx, turn, "sent"); !errors.Is(err, status_error.AgentOperationForbidden) {
 		t.Fatalf("revoked member receipt: %v", err)
 	}
 	if _, err := s.Source(ctx, "team", "t", w.WorkChatID); err != nil {

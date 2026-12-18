@@ -19,21 +19,19 @@ func PrepareTransferredWorkContinuation(ctx context.Context, address workticket.
 	if ticket.CurrentExecutionID == "" || ticket.PendingExecutionID != "" || ticket.Status == constants.WorkTicketStatusStopped {
 		return execution.WorkIntent{}, status_error.WorkTicketCannotContinue
 	}
-	if err := ValidateWorkTicketOrigin(ctx, address); err != nil {
-		return execution.WorkIntent{}, err
-	}
 	options, err := delegatedWorkOptions(ctx, ticket)
 	if err != nil {
 		return execution.WorkIntent{}, err
 	}
-	noInheritedCapabilities := []string{}
+	discoveryOnly := []string{constants.RuntimeDiscoveryDomain}
 	options.EntryPoint, options.PermissionLevel = execution.MainConversationSourceEntryPoint, ticket.PermissionLevel
-	options.AllowedAgentDomains = &noInheritedCapabilities
+	options.AllowedAgentDomains = &discoveryOnly
 	input.ReplyToMessageID = ""
 	return execution.WorkIntent{
 		Chat: execution.ChatTarget{ChatID: ticket.WorkChatID}, Input: input, Options: options,
 		Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
 		Ticket: execution.WorkTicketInput{Address: address, PublicReplyID: replyID, PublicMessageID: publicMessageID,
+			Reference: models.WorkTicketMessageView{MessageID: replyID, Ticket: ticket},
 			OwnerKind: ticket.OwnerKind, OwnerID: ticket.OwnerID, MainConversation: MainConversationService},
 	}, nil
 }
@@ -48,17 +46,18 @@ func dispatchTransferredMainConversationInput(ctx context.Context, origin models
 		ticket.PendingExecutionID != "" || ticket.CurrentExecutionID == "" || ticket.Status == constants.WorkTicketStatusStopped {
 		return models.Execution{}, status_error.WorkTicketCannotContinue
 	}
-	if err := ValidateWorkTicketOrigin(ctx, address); err != nil {
+	if err := ValidateWorkTicketSubject(ctx, origin.SubjectType, origin.SubjectID); err != nil {
 		return models.Execution{}, err
 	}
 	options := queuedMainConversationOptions(item.Options)
-	noInheritedCapabilities := []string{}
-	options.EntryPoint, options.AllowedAgentDomains = execution.MainConversationSourceEntryPoint, &noInheritedCapabilities
+	discoveryOnly := []string{constants.RuntimeDiscoveryDomain}
+	options.EntryPoint, options.AllowedAgentDomains = execution.MainConversationSourceEntryPoint, &discoveryOnly
 	result, err := ExecutionService.Start(ctx, execution.WorkIntent{
 		Chat: execution.ChatTarget{ChatID: item.WorkChatID}, Input: item.Input, Options: options,
 		ExecutionID: item.ExecutionID, UserMessageID: item.SourceMessageID,
 		Admission: constants.ExecutionAdmissionCommitAtQueuedNativeGate, BeforeQueuedNativeCommit: mark,
 		Ticket: execution.WorkTicketInput{Address: address, PublicReplyID: item.TicketReplyID, PublicMessageID: item.PublicMessageID,
+			Reference: models.WorkTicketMessageView{MessageID: item.TicketReplyID, Ticket: ticket},
 			OwnerKind: ticket.OwnerKind, OwnerID: ticket.OwnerID, MainConversation: MainConversationService},
 		AdmissionBoundary: TransferredMainConversationAdmission(origin, ticket, item),
 	})
@@ -68,11 +67,7 @@ func dispatchTransferredMainConversationInput(ctx context.Context, origin models
 // TransferredMainConversationAdmission preserves the user's reply address through a direct or queued admission.
 func TransferredMainConversationAdmission(origin models.MainConversation, ticket models.WorkTicket, item models.MainConversationInput) execution.AdmissionBoundary {
 	return func(ctx context.Context, commit func(context.Context) error) error {
-		_, err := MainConversationService.AdmitTransferredUser(ctx, origin, ticket, models.MainConversationMessage{
-			AdmissionSubmissionID: item.Input.SubmissionID, Content: item.PublicContent, ReplyToMessageID: item.PublicReplyID, InputDigest: item.RequestHash,
-			SourceChatID: item.WorkChatID, SourceExecutionID: item.ExecutionID, SourceMessageID: item.SourceMessageID, SourceReadOnly: true,
-			DefaultConversation: item.DefaultConversation,
-		}, commit)
+		_, err := MainConversationService.AdmitTransferredUser(ctx, origin, ticket, item, commit)
 		return err
 	}
 }

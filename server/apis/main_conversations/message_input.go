@@ -9,6 +9,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
+	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
 )
 
 // workInput 保留原执行正文和附件，并为公开交办生成仅含文件名的摘要。
@@ -88,7 +89,7 @@ func richSourceMessageID(publicID string, input execution.WorkInput) string {
 	if len(input.Attachments) == 0 && len(input.CodeReferences) == 0 {
 		return ""
 	}
-	return (requestidempotency.Identity{ID: publicID}).ResourceID("main-conversation-user-input")
+	return mainconversation.SourceMessageID(publicID)
 }
 
 func publicFilename(value string) string {

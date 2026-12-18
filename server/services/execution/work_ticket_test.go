@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,12 +27,40 @@ import (
 	"github.com/shrewx/ginx/pkg/dbhelper"
 )
 
+type executionPartnerReads struct {
+	// WakerController 复用测试库中的实际伙伴。
+	controllers.WakerController
+	// reads 统计本轮创建、准备和工具授权读取资料的总次数。
+	reads atomic.Int32
+}
+
+func (c *executionPartnerReads) Get(ctx context.Context, id string) (models.Waker, error) {
+	c.reads.Add(1)
+	return c.WakerController.Get(ctx, id)
+}
+
+type ticketProjectReads struct {
+	// ProjectController 按实际项目目录配置返回数据。
+	controllers.ProjectController
+	// reads 记录同一轮从创建来源到交办接纳读取目录的次数。
+	reads int
+}
+
+func (c *ticketProjectReads) ListDirectories(ctx context.Context, id string) ([]models.ProjectDirectory, error) {
+	c.reads++
+	return c.ProjectController.ListDirectories(ctx, id)
+}
+
 func TestRegularWorkTicketUsesOriginalChatAcrossTurns(t *testing.T) {
 	ctx := t.Context()
 	manager := newTicketExecutionFixture(t)
 	core := manager.execution.(*service)
 	options := WorkOptions{EntryPoint: WorkbenchEntryPoint, RuntimeID: "codex", PermissionLevel: constants.PermissionLevelAuto}
 	projectID := ticketExecutionProject(t, manager)
+	projects := &ticketProjectReads{ProjectController: core.projectController}
+	core.projectController = projects
+	partners := &executionPartnerReads{WakerController: core.wakerController}
+	core.wakerController = partners
 	first := WorkIntent{
 		ClientRequestID: "first-ticket", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: "waker-1", ProjectID: projectID}},
 		Input: WorkInput{Actor: "user", Content: "Prepare report A"}, Options: options, Ticket: WorkTicketInput{Start: true},
@@ -48,6 +77,12 @@ func TestRegularWorkTicketUsesOriginalChatAcrossTurns(t *testing.T) {
 		return accepted
 	}
 	a := start(first, true)
+	if reads := partners.reads.Load(); reads != 1 {
+		t.Errorf("partner profiles=%d, want one profile shared by creation and tools", reads)
+	}
+	if projects.reads != 1 {
+		t.Errorf("project directory loads=%d, want one scope shared by creation and admission", projects.reads)
+	}
 	address := workticket.Address{Kind: constants.WorkTicketOriginChat, ID: a.Chat.ID}
 	ticketFor := func(messageID string) models.WorkTicket {
 		t.Helper()
@@ -182,10 +217,17 @@ func TestRegularWorkTicketUsesOriginalChatAcrossTurns(t *testing.T) {
 	}
 }
 
+// TestMainWorkTicketReportsBackToTheOriginalPublicRequest 核对个人工单首轮的委派候选与续办的回件地址。
 func TestMainWorkTicketReportsBackToTheOriginalPublicRequest(t *testing.T) {
 	ctx := t.Context()
 	manager := newTicketExecutionFixture(t)
 	core := manager.execution.(*service)
+	core.resolveDelegationTarget = func(context.Context, string, string, string, capability.WorkModelSelection) (workticket.DelegationTarget, error) {
+		return workticket.DelegationTarget{}, status_error.AgentOperationForbidden
+	}
+	if err := manager.wakers.Create(ctx, models.Waker{ID: "reviewer", Name: "Reviewer"}); err != nil {
+		t.Fatal(err)
+	}
 	publisher := mainconversation.New(controllers.NewMainConversationController(manager.db),
 		controllers.NewTransactionController(dbhelper.NewGormTransactionManager(manager.db)), manager.wakers, controllers.NewChannelController(manager.db))
 	conversation, err := publisher.Ensure(ctx, "waker", "waker-1")
@@ -204,12 +246,15 @@ func TestMainWorkTicketReportsBackToTheOriginalPublicRequest(t *testing.T) {
 			ExecutionID: publicID, Input: WorkInput{Actor: "user", SubmissionID: submission, Content: content},
 			Chat: ChatTarget{ChatID: work.WorkChatID}, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
 			Options: WorkOptions{EntryPoint: MainConversationEntryPoint, RuntimeID: "codex", PermissionLevel: constants.PermissionLevelAuto,
-				ToolCapabilities: MainConversationTools(work.WorkChatID, publicID, publicID, publisher)},
+				ToolCapabilities: MainConversationTools(work.Turn(models.MainConversation{ID: work.ConversationID, SubjectType: "waker", SubjectID: work.WakerID}, publicID, publicID), publisher)},
 			Ticket: WorkTicketInput{Start: first, Address: address, OwnerKind: "waker", OwnerID: "waker-1", PublicMessageID: publicID,
 				PublicReplyID: quote, MainConversation: publisher},
 			AdmissionBoundary: func(ctx context.Context, commit func(context.Context) error) error {
-				_, err := publisher.AdmitUser(ctx, "waker", "waker-1", submission, content, quote, work.WorkChatID, publicID, "", "", "", commit,
-					mainconversation.UserAdmissionOptions{DefaultConversation: !first})
+				_, err := publisher.AdmitUser(ctx, "waker", "waker-1", models.MainConversationInput{
+					ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: publicID,
+					Input: WorkInput{SubmissionID: submission}, PublicContent: content, PublicReplyID: quote,
+					DefaultConversation: !first,
+				}, commit)
 				return err
 			},
 		}
@@ -224,6 +269,10 @@ func TestMainWorkTicketReportsBackToTheOriginalPublicRequest(t *testing.T) {
 	}
 	origin := send("original-main", "Review the work and report.", "", true)
 	waitForChatTerminal(t, manager, work.WorkChatID)
+	turns := manager.nativeCalls(t, "turn/start")
+	if len(turns) != 1 || strings.Count(string(turns[0]), "Authorized delegation candidates") != 1 || !strings.Contains(string(turns[0]), "reviewer") {
+		t.Fatal("首轮应仅附加一次个人委派候选")
+	}
 	beforeReport, _, err := publisher.Messages(ctx, conversation.ID, 0, 10)
 	if err != nil || len(beforeReport) != 2 || beforeReport[0].ID != origin.Execution.ID ||
 		beforeReport[1].Content != "fixture reply" || beforeReport[1].ReplyToMessageID != origin.Execution.ID {
@@ -258,8 +307,8 @@ func TestMainTeamWorkTicketContinuationUsesCurrentDelegationCandidates(t *testin
 	ctx := t.Context()
 	manager := newTicketExecutionFixture(t)
 	core := manager.execution.(*service)
-	core.resolveDelegationTarget = func(context.Context, string, string, string, string) (workticket.DelegationInput, error) {
-		return workticket.DelegationInput{}, status_error.AgentOperationForbidden
+	core.resolveDelegationTarget = func(context.Context, string, string, string, capability.WorkModelSelection) (workticket.DelegationTarget, error) {
+		return workticket.DelegationTarget{}, status_error.AgentOperationForbidden
 	}
 	for id, name := range map[string]string{"member-z": "Lumi", "member-a": "Mira", "outsider": "Nova"} {
 		if err := manager.wakers.Create(ctx, models.Waker{ID: id, Name: name}); err != nil {
@@ -289,11 +338,14 @@ func TestMainTeamWorkTicketContinuationUsesCurrentDelegationCandidates(t *testin
 		intent := WorkIntent{ExecutionID: id, Input: WorkInput{Actor: "user", SubmissionID: submission, Content: content},
 			Chat: ChatTarget{ChatID: work.WorkChatID}, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
 			Options: WorkOptions{EntryPoint: MainConversationEntryPoint, RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.PermissionLevelAuto,
-				ToolCapabilities: MainConversationTools(work.WorkChatID, id, id, publisher)},
+				ToolCapabilities: MainConversationTools(work.Turn(conv, id, id), publisher)},
 			Ticket: WorkTicketInput{Start: reply == "", Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conv.ID},
 				OwnerKind: "team", OwnerID: team.ID, PublicMessageID: id, PublicReplyID: reply, MainConversation: publisher},
 			AdmissionBoundary: func(ctx context.Context, commit func(context.Context) error) error {
-				_, err := publisher.AdmitUser(ctx, "team", team.ID, submission, content, reply, work.WorkChatID, id, "", "", "", commit)
+				_, err := publisher.AdmitUser(ctx, "team", team.ID, models.MainConversationInput{
+					ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: id,
+					Input: WorkInput{SubmissionID: submission}, PublicContent: content, PublicReplyID: reply,
+				}, commit)
 				return err
 			},
 		}

@@ -134,6 +134,8 @@ type Chat struct {
 	LatestSequence int64 `gorm:"column:latest_sequence;not null;default:0" json:"latestSequence"`
 	// LatestReadableSequence 是已索引公开消息的最大展示序号，用于快速排除无未读的会话。
 	LatestReadableSequence int64 `gorm:"not null;default:0" json:"-"`
+	// LastExecutionStartedAt 是最近一轮的启动时间（Unix 毫秒），启动前取接纳时间，结束后保留供等待回件使用。
+	LastExecutionStartedAt int64 `gorm:"not null;default:0" json:"-"`
 	// ActiveExecutionID 是当前活跃执行标识，没有活跃执行时为空。
 	ActiveExecutionID string `gorm:"index:idx_chat_board_terminal_count,priority:6,where:active_execution_id = '';column:active_execution_id;type:varchar(32);not null;default:'';index" json:"activeExecutionId,omitempty"`
 	// WaitingApproval 表示当前活跃执行正在等待至少一个工具审批。

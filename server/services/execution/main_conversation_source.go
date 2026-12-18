@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/projectsource"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
@@ -87,71 +88,69 @@ func readProjectScope(ctx context.Context, projects controllers.ProjectControlle
 	return &MainProjectScope{Project: project, directories: directories}, nil
 }
 
-// admissionWaker 确定接纳锁对应的伙伴：预留来源尚无工作日志，其余目标沿用已有 Chat 或首发规格。
-func (m *service) admissionWaker(ctx context.Context, target ChatTarget) (string, error) {
-	if source := target.MainConversationSource; source != nil {
-		if target.ChatID == "" || target.Create != nil || source.WakerID == "" {
-			return "", status_error.BadRequest
-		}
-		return source.WakerID, nil
-	}
-	if target.ChatID != "" {
-		chat, err := m.journal.LoadExecutionChat(ctx, target.ChatID)
-		return chat.WakerID, err
-	}
-	if target.Create != nil {
-		return strings.TrimSpace(target.Create.WakerID), nil
-	}
-	return "", nil
+// MainConversationTarget 将入口已取得的工作来源交给执行层，首次物化还需传入创建规格。
+func MainConversationTarget(work models.MainConversationWork, create *CreateChatSpec) ChatTarget {
+	return ChatTarget{ChatID: work.WorkChatID, mainWakerID: work.WakerID, MainConversationSource: create}
 }
 
-// ensureMainConversationSource 在伙伴和 Chat 接纳锁内将宿主预留的来源写入原生工作日志。
-func (m *service) ensureMainConversationSource(ctx context.Context, intent WorkIntent) error {
-	scope := intent.Chat.MainConversationSource
-	if scope == nil {
-		return nil
+// admissionChat 只提取团队准入和接纳锁需要的永久归属。执行状态要等上一轮交出位置后再读。
+func (m *service) admissionChat(ctx context.Context, target ChatTarget, request *pendingMessage) (models.Chat, error) {
+	if source := target.MainConversationSource; source != nil {
+		if target.ChatID == "" || target.Create != nil || source.WakerID == "" {
+			return models.Chat{}, status_error.BadRequest
+		}
+		return models.Chat{ID: target.ChatID, WakerID: source.WakerID}, nil
 	}
-	id := intent.Chat.ChatID
+	if target.ChatID != "" {
+		origin, err := m.journal.LoadExecutionOrigin(ctx, target.ChatID)
+		if err != nil {
+			return models.Chat{}, err
+		}
+		// 只在打开日志时核对持有者。主会话无须再按 ChatID 查绑定或历史团队线程。
+		if target.mainWakerID != "" && (!origin.HiddenFromWakerHistory || origin.WakerID != target.mainWakerID) {
+			return models.Chat{}, status_error.ChatDirectoryOwnershipInvalid
+		}
+		request.origin = origin
+		return models.Chat{ID: target.ChatID, WakerID: origin.WakerID, TeamID: origin.TeamID}, nil
+	}
+	if target.Create != nil {
+		return models.Chat{WakerID: strings.TrimSpace(target.Create.WakerID)}, nil
+	}
+	return models.Chat{}, status_error.BadRequest
+}
+
+// mainConversationSource 在删除边界内核对预留来源与实际日志的归属。只有确实不存在时才允许创建。
+func (m *service) mainConversationSource(ctx context.Context, id string, scope *CreateChatSpec) (*eventlog.ChatCreatedData, error) {
 	if scope.ProjectID != "" || scope.ProjectScope != nil {
-		snapshot := scope.ProjectScope
-		if snapshot == nil || snapshot.Project.ID != scope.ProjectID {
-			return status_error.ChatDirectoryOwnershipInvalid
+		if scope.ProjectScope == nil || scope.ProjectScope.Project.ID != scope.ProjectID {
+			return nil, status_error.ChatDirectoryOwnershipInvalid
 		}
 	}
-	chat, err := m.journal.LoadExecutionChat(ctx, id)
-	if err == nil {
-		if !chat.HiddenFromWakerHistory || chat.WakerID != scope.WakerID || chat.ProjectID != scope.ProjectID {
-			return status_error.ChatDirectoryOwnershipInvalid
-		}
-		return nil
+	chat, err := m.journal.LoadExecutionOrigin(ctx, id)
+	if util.HasStatusCode(err, status_error.ChatNotFound) {
+		return nil, nil
 	}
-	if !util.HasStatusCode(err, status_error.ChatNotFound) {
-		return err
+	if err != nil {
+		return nil, err
 	}
-	if m.dormantChats == nil {
+	if !chat.HiddenFromWakerHistory || chat.WakerID != scope.WakerID || chat.ProjectID != scope.ProjectID {
+		return nil, status_error.ChatDirectoryOwnershipInvalid
+	}
+	return chat, nil
+}
+
+// createMainConversationSource 只有取得创建占位且输入通过检查后才创建隐藏 Chat，执行仍由正式接纳流程启动。
+func (m *service) createMainConversationSource(ctx context.Context, request *pendingMessage, scope *CreateChatSpec) error {
+	if m.dormantChats == nil || m.threads == nil {
 		return status_error.RuntimeUnavailable
 	}
-	if !m.createRequests.reserve(id) {
-		return status_error.CreateRequestInProgress
-	}
-	defer m.createRequests.release(id)
-	// 创建锁内重新读取，避免并发物化把先提交的来源日志当作失败草稿。
-	chat, err = m.journal.LoadExecutionChat(ctx, id)
-	if err == nil {
-		if !chat.HiddenFromWakerHistory || chat.WakerID != scope.WakerID || chat.ProjectID != scope.ProjectID {
-			return status_error.ChatDirectoryOwnershipInvalid
-		}
-		return nil
-	}
-	if !util.HasStatusCode(err, status_error.ChatNotFound) {
+	if _, err := m.runtimeInstructionFile(request.runtime.RuntimeID); err != nil {
 		return err
 	}
-	state, err := m.resolveMessageChat(ctx, pendingMessage{
-		createChatID: id,
+	state, err := m.newMessageChat(ctx, pendingMessage{
+		createChatID: request.chatID,
 		create:       &pendingChat{wakerID: scope.WakerID, projectID: scope.ProjectID, projectScope: scope.ProjectScope, workingDirectory: scope.WorkingDirectory, hiddenFromWakerHistory: true},
-		runtime:      runtimeSelection{RuntimeID: intent.Options.RuntimeID},
-		entryPoint:   intent.Options.EntryPoint,
-		message:      userMessage{Actor: intent.Input.Actor, Text: intent.Input.Content},
+		entryPoint:   request.entryPoint, message: request.message,
 	}, "")
 	if err != nil {
 		return err
@@ -159,6 +158,12 @@ func (m *service) ensureMainConversationSource(ctx context.Context, intent WorkI
 	if err := ensureInitialExecutionWorkspace(state.workspaceDirectory, state.chat.ID, state.chat.WakerID, false); err != nil {
 		return status_error.ChatDirectoryOwnershipInvalid
 	}
-	_, err = m.dormantChats.CreateDormantChats(ctx, []chatservice.DormantChat{{Chat: state.chat, ProjectSources: state.projectSources}})
-	return err
+	created, err := m.dormantChats.CreateDormantChats(ctx, []chatservice.DormantChat{{Chat: state.chat, ProjectSources: state.projectSources}})
+	if err != nil {
+		return err
+	}
+	// 创建回执已包含日志位置和时间。首次执行沿用刚解析的目录、伙伴和创建记录。
+	state.chat, state.isNew = created[0], false
+	request.createdSource = &state
+	return nil
 }

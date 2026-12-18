@@ -72,14 +72,8 @@ func TestWorkTicketTransferKeepsFrozenMemberOrBlocksRevokedMember(t *testing.T) 
 			if err := global.ChannelControllerManager.Update(ctx, team, members); err != nil {
 				t.Fatal(err)
 			}
-			workerCtx, stopWorker := context.WithCancel(ctx)
-			workerDone := make(chan struct{})
-			wake := make(chan struct{}, 1)
-			go func() {
-				defer close(workerDone)
-				global.RunWorkTicketCollaboration(workerCtx, wake, global.ExecutionService)
-			}()
-			defer func() { stopWorker(); <-workerDone }()
+			stopWorker := global.StartWorkTicketCollaboration(ctx, global.ExecutionService)
+			defer stopWorker()
 			wait := func(desired constants.WorkTicketStatus) models.WorkTicket {
 				t.Helper()
 				tick := time.NewTicker(10 * time.Millisecond)
@@ -129,7 +123,6 @@ func TestWorkTicketTransferKeepsFrozenMemberOrBlocksRevokedMember(t *testing.T) 
 			if err != nil || recovery.Generation != blocked.Generation+1 || recovery.ExecutionID == receipt.ExecutionID {
 				t.Fatalf("original user could not redirect blocked transfer: %+v %v", recovery, err)
 			}
-			wake <- struct{}{}
 			if ticket := wait(constants.WorkTicketStatusCompleted); ticket.OwnerWakerID != team.LeadWakerID || ticket.CurrentExecutionID != recovery.ExecutionID {
 				t.Fatalf("new transfer did not settle under the selected owner: %+v", ticket)
 			}

@@ -28,14 +28,12 @@ type InputQueueOptions struct {
 	ReadSteeredInput func(context.Context, models.MainConversationInput) (bool, error)
 	// ConfirmBootAbsence 在确认原提交不存在后，进一步核对上一 Core 是否已写入原执行。
 	ConfirmBootAbsence func(context.Context, models.MainConversationInput) (bool, error)
-	// Dispatch 重建已授权工作意图，在实际写入来源日志前登记原生提交门。
+	// Dispatch 在写来源日志前登记提交门。成功启动返回已持久接纳的执行，同轮追加没有独立执行。
 	Dispatch func(context.Context, models.MainConversationInput, func(context.Context) error) (models.Execution, error)
 	// PrepareOnboarding 等待伙伴建档完成，期间队列持有原输入与附件。
 	PrepareOnboarding func(context.Context, models.MainConversationInput) error
 	// PublishOnboardingInput 在队列接纳的事务内保存已发送的主会话消息。
 	PublishOnboardingInput func(context.Context, models.MainConversationInput) error
-	// PublishDispatchedInput records the assistant's assignment with its durable queue receipt.
-	PublishDispatchedInput func(context.Context, models.MainConversationInput) error
 	// ReadRoutedPublication 在重新判断前查验同一输入已提交的直接答复。
 	ReadRoutedPublication func(context.Context, models.MainConversationInput) (bool, error)
 	// Route 在原生输入提交前登记边界，随后发布直接答复或在事务中交给工作来源。
@@ -54,7 +52,7 @@ type InputQueue struct {
 	store *controllers.MainConversationInputController
 	// options 提供核心依赖与原记录读写能力。
 	options InputQueueOptions
-	// mu 保护启动、唤醒与进程内上传占位。
+	// mu 保护队列生命周期、来源唤醒和重启接管记录。
 	mu sync.Mutex
 	// ctx 是 Core 拥有的队列处理期。
 	ctx context.Context
@@ -66,8 +64,6 @@ type InputQueue struct {
 	lanes map[mainInputLane]bool
 	// backgroundTurns 约束所有主会话的自动 Worker 回合，用户输入沿各自来源队列执行。
 	backgroundTurns chan struct{}
-	// submissions 对同一公开消息的上传暂存串行占位。
-	submissions map[string]chan struct{}
 	// bootClaims 只记录本轮 Core 启动前登记过原生提交门的来源输入。
 	bootClaims map[int64]struct{}
 }
@@ -84,7 +80,7 @@ func NewInputQueue(store *controllers.MainConversationInputController, options I
 	return &InputQueue{
 		store: store, options: options, lanes: make(map[mainInputLane]bool),
 		backgroundTurns: make(chan struct{}, constants.MainConversationBackgroundTurnLimit),
-		submissions:     make(map[string]chan struct{}), bootClaims: make(map[int64]struct{}),
+		bootClaims:      make(map[int64]struct{}),
 	}
 }
 
@@ -157,95 +153,129 @@ func DispatchFailureSubmissionID(executionID, originalInputID string) string {
 	return (requestidempotency.Identity{ID: executionID}).ResourceID(models.MainConversationDispatchFailure, originalInputID)
 }
 
-// Enqueue 持久接纳输入，在原生准备前返回稳定回执。
-func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationInput, claim func(*workinput.Input) (func(bool), error)) (models.MainConversationInputReceipt, error) {
-	submission := strings.TrimSpace(input.Input.SubmissionID)
-	directDefault := input.Options.PreviousDefaultChatID != ""
-	if submission == "" || len(submission) > constants.InputSubmissionIDMaximumLength ||
-		input.ConversationID == "" || input.ExecutionID == "" ||
-		(directDefault && (input.WorkChatID != "" || input.StartWork || input.PrivateSource || input.PublicReplyID != "")) ||
-		(input.WorkChatID == "" && (input.RouterWakerID == "" || q.options.Route == nil || q.options.ReadRoutedPublication == nil ||
-			(!directDefault && HasWorkResources(input.Input)))) ||
-		input.PublicMessageID != UserMessageID(input.ConversationID, submission) || input.RequestHash == "" ||
-		input.Input.SteerExecutionID != "" {
-		return models.MainConversationInputReceipt{}, status_error.BadRequest
-	}
-	input.Input.SubmissionID = submission
-	release, err := q.acquireSubmission(ctx, input.PublicMessageID)
-	if err != nil {
-		return models.MainConversationInputReceipt{}, err
-	}
-	defer release()
-	stored, found, err := q.store.Get(ctx, input.ConversationID, input.PublicMessageID)
-	if err != nil {
-		return models.MainConversationInputReceipt{}, err
-	}
-	if found {
-		if err := validateMainInputReplay(input, stored); err != nil {
-			return models.MainConversationInputReceipt{}, err
-		}
-		events.AfterCommit(ctx, func() { q.WakeReceipt(stored.Receipt()) })
-		return stored.Receipt(), nil
-	}
-	if input.Input.Workflow != nil {
-		if q.options.FreezeWorkflow == nil {
-			return models.MainConversationInputReceipt{}, status_error.WorkflowCapabilityUnsupported
-		}
-		input.Input.Workflow, err = q.options.FreezeWorkflow(ctx, input.Input.Workflow)
-		if err != nil {
-			return models.MainConversationInputReceipt{}, err
-		}
-	}
-	if q.options.Layout != nil && len(input.Input.Attachments) != 0 {
-		release, err := chatstorage.AcquireReferences(q.options.Layout.Root(), input.AttachmentChatID())
-		if err != nil {
-			return models.MainConversationInputReceipt{}, err
-		}
-		defer release()
-	}
-	finish, err := q.stageAttachments(&input, claim)
-	if err != nil {
-		return models.MainConversationInputReceipt{}, err
+// Enqueue 持久接纳输入，在原生准备前返回稳定回执和重放标记。
+func (q *InputQueue) Enqueue(ctx context.Context, input models.MainConversationInput, claim func(*workinput.Input) (func(bool), error)) (models.MainConversationInputReceipt, bool, error) {
+	// 派工和来信只能由对应的业务事务创建，不能通过普通输入指定内部身份。
+	if input.IsAssistantDispatch() || input.IsPartnerInbox() {
+		return models.MainConversationInputReceipt{}, false, status_error.AgentOperationForbidden
 	}
 	var publish func(context.Context, models.MainConversationInput) error
 	if input.Options.OnboardingLanguage != "" {
 		publish = q.options.PublishOnboardingInput
 	}
-	if input.RoutedSource != nil && input.RoutedSource.DispatchOriginID != "" {
-		if q.options.PublishDispatchedInput == nil {
-			finish(false, false)
-			return models.MainConversationInputReceipt{}, status_error.AgentOperationForbidden
-		}
-		publish = q.options.PublishDispatchedInput
+	return q.enqueue(ctx, input, claim, publish)
+}
+
+func (q *InputQueue) enqueue(ctx context.Context, input models.MainConversationInput, claim func(*workinput.Input) (func(bool), error), publish func(context.Context, models.MainConversationInput) error) (models.MainConversationInputReceipt, bool, error) {
+	// 1. 只核对输入结构。来源授权和公开交办与首次写入一起提交。
+	if err := q.normalizeInput(&input); err != nil {
+		return models.MainConversationInputReceipt{}, false, err
 	}
-	stored, err = q.store.InsertWithPublication(ctx, input, publish)
-	if err != nil {
-		if isMainInputRetryable(err) {
-			// A failed response can follow an applied transaction. Never remove the only staged
-			// copy while the stored admission is uncertain.
-			settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			recovered, found, readErr := q.store.Get(settle, input.ConversationID, input.PublicMessageID)
-			cancel()
-			if readErr == nil && found {
-				stored, err = recovered, nil
-			} else {
-				finish(false, readErr != nil)
-				return models.MainConversationInputReceipt{}, err
+
+	// 2. 文本可直接竞争唯一键。只有暂存上传和选择工作流修订需要在副作用之前排除重投。
+	if len(input.Input.Attachments) != 0 || input.Input.Workflow != nil {
+		release, err := requestidempotency.LockSubmission(ctx, "queue-resources", input.ConversationID, input.PublicMessageID)
+		if err != nil {
+			return models.MainConversationInputReceipt{}, false, err
+		}
+		defer release()
+		stored, found, err := q.store.Get(ctx, input.ConversationID, input.PublicMessageID)
+		if err != nil {
+			return models.MainConversationInputReceipt{}, false, err
+		}
+		if found {
+			if err := validateMainInputReplay(&input, &stored); err != nil {
+				return models.MainConversationInputReceipt{}, false, err
 			}
-		} else {
+			return q.committedReceipt(ctx, &stored), true, nil
+		}
+	}
+	if input.Input.Workflow != nil {
+		if q.options.FreezeWorkflow == nil {
+			return models.MainConversationInputReceipt{}, false, status_error.WorkflowCapabilityUnsupported
+		}
+		frozen, err := q.options.FreezeWorkflow(ctx, input.Input.Workflow)
+		if err != nil {
+			return models.MainConversationInputReceipt{}, false, err
+		}
+		input.Input.Workflow = frozen
+	}
+	if q.options.Layout != nil && len(input.Input.Attachments) != 0 {
+		release, err := chatstorage.AcquireReferences(q.options.Layout.Root(), input.AttachmentChatID())
+		if err != nil {
+			return models.MainConversationInputReceipt{}, false, err
+		}
+		defer release()
+	}
+	finish, err := q.stageAttachments(&input, claim)
+	if err != nil {
+		return models.MainConversationInputReceipt{}, false, err
+	}
+
+	// 3. 唯一键决定本次是新接纳还是重放。只有匹配原身份的提交才能接管上传和唤醒工作者。
+	return q.commitInput(ctx, input, finish, publish)
+}
+
+func (q *InputQueue) normalizeInput(input *models.MainConversationInput) error {
+	submission := strings.TrimSpace(input.Input.SubmissionID)
+	if submission == "" || len(submission) > constants.InputSubmissionIDMaximumLength || input.Input.SteerExecutionID != "" ||
+		input.ConversationID == "" || input.ExecutionID == "" || input.RequestHash == "" ||
+		input.PublicMessageID != UserMessageID(input.ConversationID, submission) {
+		return status_error.BadRequest
+	}
+	input.Input.SubmissionID = submission
+	directDefault := input.Options.PreviousDefaultChatID != ""
+	if directDefault && (input.WorkChatID != "" || input.StartWork || input.PrivateSource || input.PublicReplyID != "") {
+		return status_error.BadRequest
+	}
+	if input.WorkChatID == "" {
+		if input.RouterWakerID == "" || q.options.Route == nil || q.options.ReadRoutedPublication == nil {
+			return status_error.BadRequest
+		}
+		if !directDefault && HasWorkResources(input.Input) {
+			return status_error.BadRequest
+		}
+	}
+	return nil
+}
+
+// commitInput 只在写入结果不明时按原键对账。查证失败保留唯一的暂存副本，交给重启恢复清理。
+func (q *InputQueue) commitInput(ctx context.Context, input models.MainConversationInput, finish func(bool, bool), publish func(context.Context, models.MainConversationInput) error) (models.MainConversationInputReceipt, bool, error) {
+	stored, replayed, err := q.store.InsertWithPublication(ctx, input, publish)
+	if err != nil {
+		if !isMainInputRetryable(err) {
 			finish(false, false)
-			return models.MainConversationInputReceipt{}, err
+			return models.MainConversationInputReceipt{}, false, err
+		}
+		settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		recovered, found, readErr := q.store.Get(settle, input.ConversationID, input.PublicMessageID)
+		cancel()
+		if readErr != nil || !found {
+			finish(false, readErr != nil)
+			return models.MainConversationInputReceipt{}, false, err
+		}
+		stored, replayed = recovered, true
+	}
+	if replayed {
+		if err := validateMainInputReplay(&input, &stored); err != nil {
+			// 归还本次上传。若已接纳的一方也引用同一暂存目录，不能删除它的文件。
+			keep := len(stored.Input.Attachments) != 0 && stored.AttachmentChatID() == input.AttachmentChatID()
+			finish(false, keep)
+			return models.MainConversationInputReceipt{}, false, err
 		}
 	}
 	finish(true, true)
-	if err := validateMainInputReplay(input, stored); err != nil {
-		return models.MainConversationInputReceipt{}, err
-	}
-	events.AfterCommit(ctx, func() { q.WakeReceipt(stored.Receipt()) })
-	return stored.Receipt(), nil
+	return q.committedReceipt(ctx, &stored), replayed, nil
 }
 
-func validateMainInputReplay(input, stored models.MainConversationInput) error {
+// committedReceipt 把同一份回执交给调用方与工作者。外层事务回滚时不会产生提前唤醒。
+func (q *InputQueue) committedReceipt(ctx context.Context, stored *models.MainConversationInput) models.MainConversationInputReceipt {
+	receipt := stored.Receipt()
+	events.AfterCommit(ctx, func() { q.WakeReceipt(receipt) })
+	return receipt
+}
+
+func validateMainInputReplay(input, stored *models.MainConversationInput) error {
 	if (input.RouterWakerID == "" && input.WorkChatID != stored.WorkChatID) || input.ExecutionID != stored.ExecutionID {
 		return status_error.CreateRequestConflict
 	}
@@ -255,29 +285,19 @@ func validateMainInputReplay(input, stored models.MainConversationInput) error {
 
 // Receipt 按原提交查找稳定回执，包括已交接记录。
 func (q *InputQueue) Receipt(ctx context.Context, conversationID, submissionID string) (models.MainConversationInputReceipt, error) {
-	row, found, err := q.store.Get(ctx, conversationID, UserMessageID(conversationID, strings.TrimSpace(submissionID)))
-	if err == nil && !found {
-		err = status_error.ChatMessageNotFound
-	}
-	if err != nil {
-		return models.MainConversationInputReceipt{}, err
-	}
-	return row.Receipt(), nil
+	return q.store.Receipt(ctx, conversationID, UserMessageID(conversationID, strings.TrimSpace(submissionID)))
 }
 
-// DispatchAssignmentTicket 从已公开的派工回执定位原工单，首次执行尚未接纳时也有效。
-func (q *InputQueue) DispatchAssignmentTicket(ctx context.Context, assignment models.MainConversationMessage) (string, error) {
+// CheckAssignment 只在引用尚无工单的交办时读取队列，避免接续一条已经派发失败的输入。
+func (q *InputQueue) CheckAssignment(ctx context.Context, assignment models.MainConversationMessage) error {
 	receipt, err := q.Receipt(ctx, assignment.ConversationID, assignment.AdmissionSubmissionID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if receipt.PublicMessageID != assignment.ID || receipt.WorkChatID != assignment.SourceChatID || receipt.Status == constants.MainConversationInputFailed {
-		return "", status_error.WorkTicketCannotContinue
+		return status_error.WorkTicketCannotContinue
 	}
-	if receipt.TicketReplyID != "" {
-		return receipt.TicketReplyID, nil
-	}
-	return receipt.PublicMessageID, nil
+	return nil
 }
 
 // List 按升序读取一页未交接输入，可按来源过滤。
@@ -294,15 +314,7 @@ func (q *InputQueue) list(ctx context.Context, conversationID, workChatID string
 	if conversationID == "" || after < 0 || limit < 1 || limit > 100 {
 		return nil, status_error.BadRequest
 	}
-	rows, err := q.store.List(ctx, conversationID, workChatID, after, limit, failed, defaultConversation)
-	if err != nil {
-		return nil, err
-	}
-	receipts := make([]models.MainConversationInputReceipt, 0, len(rows))
-	for _, row := range rows {
-		receipts = append(receipts, row.Receipt())
-	}
-	return receipts, nil
+	return q.store.List(ctx, conversationID, workChatID, after, limit, failed, defaultConversation)
 }
 
 // Wake 唤醒指定来源 Chat 的输入处理。
@@ -336,30 +348,6 @@ func (q *InputQueue) wake(lane mainInputLane) {
 	}
 	q.lanes[lane] = false
 	q.workers.Go(func() { q.run(q.ctx, lane) })
-}
-
-func (q *InputQueue) acquireSubmission(ctx context.Context, id string) (func(), error) {
-	for ctx.Err() == nil {
-		q.mu.Lock()
-		pending := q.submissions[id]
-		if pending == nil {
-			pending = make(chan struct{})
-			q.submissions[id] = pending
-			q.mu.Unlock()
-			return func() {
-				q.mu.Lock()
-				defer q.mu.Unlock()
-				delete(q.submissions, id)
-				close(pending)
-			}, nil
-		}
-		q.mu.Unlock()
-		select {
-		case <-pending:
-		case <-ctx.Done():
-		}
-	}
-	return nil, status_error.OperationCanceled
 }
 
 func (q *InputQueue) run(ctx context.Context, lane mainInputLane) {
@@ -457,15 +445,7 @@ func (q *InputQueue) advanceRouting(ctx context.Context, input models.MainConver
 		if input.CommitStarted {
 			return nil
 		}
-		marked, err := q.store.MarkCommitting(submitCtx, input.Sequence)
-		if err != nil {
-			return err
-		}
-		if !marked {
-			return status_error.CreateRequestInProgress
-		}
-		input.CommitStarted = true
-		return nil
+		return q.markCommitting(submitCtx, &input)
 	}, func(tx context.Context, routed models.MainConversationInput) error {
 		promoted, err := q.store.PromoteRoute(tx, routed)
 		if err != nil {
@@ -507,19 +487,23 @@ func (q *InputQueue) advanceRouting(ctx context.Context, input models.MainConver
 	}
 }
 
+// 路由与来源共用提交标记。只有持久更新成功后，原生进程才可以接收输入。
+func (q *InputQueue) markCommitting(ctx context.Context, input *models.MainConversationInput) error {
+	claimed, err := q.store.MarkCommitting(ctx, input.Sequence)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return status_error.CreateRequestInProgress
+	}
+	input.CommitStarted = true
+	return nil
+}
+
+// 派发前先查原日志。只在没有回执且确认可以重试时才领取队首。
 func (q *InputQueue) advance(ctx context.Context, input models.MainConversationInput) (mainInputDrainStep, error) {
-	receipt, err := q.readReceipt(ctx, input)
-	switch {
-	case util.HasStatusCode(err, status_error.RuntimePolicyUnsupported) && input.CommitStarted:
-		return q.settle(ctx, input, constants.MainConversationInputQueued, "")
-	case util.HasStatusCode(err, status_error.ConversationInputUnconfirmed):
-		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
-	case util.HasStatusCode(err, status_error.ChatNotFound):
-		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ChatNotFound.Key())
-	case err != nil:
-		return q.unreadableReceipt(ctx, input, err)
-	case receipt:
-		return q.settle(ctx, input, constants.MainConversationInputAccepted, "")
+	if found, err := q.readReceipt(ctx, input); found || err != nil {
+		return q.reconcileReceipt(ctx, input, err)
 	}
 	if input.CommitStarted && q.isBootClaim(input.Sequence) {
 		absent, err := q.options.ConfirmBootAbsence(ctx, input)
@@ -535,8 +519,7 @@ func (q *InputQueue) advance(ctx context.Context, input models.MainConversationI
 	case input.Status == constants.MainConversationInputUncertain || input.CommitStarted:
 		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
 	case input.Status == constants.MainConversationInputDispatching:
-		// A previous process could prepare native resources before this marker.
-		// The original journal commit and actual prompt cannot run until it persists.
+		// 上一个进程只领取了队首，未越过提交标记，可以安全重新排队。
 		return q.settle(ctx, input, constants.MainConversationInputQueued, "")
 	}
 	claimed, err := q.store.Claim(ctx, input.Sequence)
@@ -547,24 +530,17 @@ func (q *InputQueue) advance(ctx context.Context, input models.MainConversationI
 	return q.dispatch(ctx, input)
 }
 
+// dispatch 处理已领取的队首。建档失败、启动未接纳和已接纳但响应丢失有不同的恢复入口。
 func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversationInput) (mainInputDrainStep, error) {
+	// 1. 建档期间仍由队列保留用户输入，不能提前占用后台派工名额。
 	if q.options.PrepareOnboarding != nil && input.Options.OnboardingLanguage != "" {
 		if err := q.options.PrepareOnboarding(ctx, input); err != nil {
-			if ctx.Err() != nil {
-				return mainInputDrainStop, ctx.Err()
-			}
-			if util.HasStatusCode(err, status_error.RuntimeSessionRestoreFailed) {
-				return q.retryRestore(ctx, input, err)
-			}
-			if isMainInputRetryable(err) {
-				return mainInputDrainRetryDispatch, err
-			}
-			// 建档终止后保留原消息和失败原因。后续输入可以用当前设置重新接纳建档。
-			return q.settle(ctx, input, constants.MainConversationInputFailed, util.ErrorCode(err, status_error.WakerOnboardingIncomplete.Key()))
+			return q.onboardingFailed(ctx, input, err)
 		}
 	}
-	background := input.RoutedSource != nil && input.RoutedSource.DispatchOriginID != "" && q.options.WaitForIdle != nil
-	admitted := false
+
+	// 2. 前台输入不等待后台名额。派工只在本轮确认接纳后才持有名额到执行结束。
+	background := input.IsAssistantDispatch() && q.options.WaitForIdle != nil
 	if background {
 		select {
 		case q.backgroundTurns <- struct{}{}:
@@ -573,48 +549,62 @@ func (q *InputQueue) dispatch(ctx context.Context, input models.MainConversation
 		}
 		defer func() {
 			if background {
-				if admitted {
-					_ = q.options.WaitForIdle(ctx, input.WorkChatID)
-				}
 				<-q.backgroundTurns
 			}
 		}()
 	}
 	run, dispatchErr := q.options.Dispatch(ctx, input, func(commitCtx context.Context) error {
-		claimed, err := q.store.MarkCommitting(commitCtx, input.Sequence)
-		if err != nil {
-			return err
-		}
-		if !claimed {
-			return status_error.CreateRequestInProgress
-		}
-		input.CommitStarted = true
-		return nil
+		return q.markCommitting(commitCtx, &input)
 	})
-	admitted = run.ID == input.ExecutionID
 	if ctx.Err() != nil {
 		return mainInputDrainStop, ctx.Err()
 	}
-	receipt, readErr := q.readReceipt(ctx, input)
+
+	// 3. 正常启动核对返回的持久执行。追加、响应丢失或调用报错按原提交读取来源日志。
+	var confirmed bool
+	var receiptErr error
+	if input.CommitStarted && dispatchErr == nil && run.ID != "" {
+		receiptErr = validateExecutionReceipt(&input, &run)
+		confirmed = receiptErr == nil
+	} else {
+		confirmed, receiptErr = q.readReceipt(ctx, input)
+	}
+	if confirmed || receiptErr != nil {
+		if background && confirmed {
+			// 先结算回执，再等本轮结束，最后归还名额。
+			defer q.options.WaitForIdle(ctx, input.WorkChatID)
+		}
+		return q.reconcileReceipt(ctx, input, receiptErr)
+	}
+
+	// 4. 没有接纳依据。等待其他回合结束或退避重试前，先让其他来源使用名额。
+	if background {
+		<-q.backgroundTurns
+		background = false
+	}
+	return q.unconfirmedDispatch(ctx, input, dispatchErr)
+}
+
+func (q *InputQueue) onboardingFailed(ctx context.Context, input models.MainConversationInput, err error) (mainInputDrainStep, error) {
+	if ctx.Err() != nil {
+		return mainInputDrainStop, ctx.Err()
+	}
+	if util.HasStatusCode(err, status_error.RuntimeSessionRestoreFailed) {
+		return q.retryRestore(ctx, input, err)
+	}
+	if isMainInputRetryable(err) {
+		return mainInputDrainRetryDispatch, err
+	}
+	// 建档终止后保留原消息和失败原因。后续输入可以用当前设置重新接纳建档。
+	return q.settle(ctx, input, constants.MainConversationInputFailed, util.ErrorCode(err, status_error.WakerOnboardingIncomplete.Key()))
+}
+
+// unconfirmedDispatch 只有提交门前明确失败才能重试。越过提交门却没有接纳证据时禁止重发。
+func (q *InputQueue) unconfirmedDispatch(ctx context.Context, input models.MainConversationInput, dispatchErr error) (mainInputDrainStep, error) {
 	switch {
-	case util.HasStatusCode(readErr, status_error.RuntimePolicyUnsupported) && input.CommitStarted:
-		return q.settle(ctx, input, constants.MainConversationInputQueued, "")
-	case util.HasStatusCode(readErr, status_error.ConversationInputUnconfirmed):
-		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
-	case util.HasStatusCode(readErr, status_error.ChatNotFound):
-		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ChatNotFound.Key())
-	case readErr != nil:
-		return q.unreadableReceipt(ctx, input, readErr)
-	case receipt:
-		admitted = true
-		return q.settle(ctx, input, constants.MainConversationInputAccepted, "")
 	case input.CommitStarted || dispatchErr == nil:
 		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
 	case util.HasStatusCode(dispatchErr, status_error.ChatHasActiveExecution):
-		if background {
-			<-q.backgroundTurns
-			background = false
-		}
 		if _, err := q.settle(ctx, input, constants.MainConversationInputQueued, ""); err != nil {
 			return mainInputDrainStop, err
 		}
@@ -671,11 +661,34 @@ func (q *InputQueue) readReceipt(ctx context.Context, input models.MainConversat
 		}
 		return false, nil
 	}
+	err = validateExecutionReceipt(&input, receipt)
+	return err == nil, err
+}
+
+// validateExecutionReceipt 用同一份身份约束核对启动结果和恢复读出的日志回执。
+func validateExecutionReceipt(input *models.MainConversationInput, receipt *models.Execution) error {
 	if receipt.ID != input.ExecutionID || receipt.ChatID != input.WorkChatID || receipt.SubmissionID != input.Input.SubmissionID ||
 		(input.SourceMessageID != "" && receipt.UserMessageID != input.SourceMessageID) || receipt.IMReplyLinkID != input.Input.IMReplyLinkID {
-		return false, status_error.ChatLogCorrupted
+		return status_error.ChatLogCorrupted
 	}
-	return true, nil
+	return nil
+}
+
+// 派发前后和重启恢复对同一份回执使用相同结论。只有找到回执或读取出错才进入这里。
+func (q *InputQueue) reconcileReceipt(ctx context.Context, input models.MainConversationInput, err error) (mainInputDrainStep, error) {
+	switch {
+	case err == nil:
+		return q.settle(ctx, input, constants.MainConversationInputAccepted, "")
+	case input.CommitStarted && util.HasStatusCode(err, status_error.RuntimePolicyUnsupported):
+		// 同轮追加已被明确拒绝，这条输入可以独立开始一轮。
+		return q.settle(ctx, input, constants.MainConversationInputQueued, "")
+	case util.HasStatusCode(err, status_error.ConversationInputUnconfirmed):
+		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ConversationInputUnconfirmed.Key())
+	case util.HasStatusCode(err, status_error.ChatNotFound):
+		return q.settle(ctx, input, constants.MainConversationInputFailed, status_error.ChatNotFound.Key())
+	default:
+		return q.unreadableReceipt(ctx, input, err)
+	}
 }
 
 func (q *InputQueue) unreadableReceipt(ctx context.Context, input models.MainConversationInput, err error) (mainInputDrainStep, error) {

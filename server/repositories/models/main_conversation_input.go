@@ -88,6 +88,8 @@ type MainConversationRoutedSource struct {
 	WorkingDirectory string `json:"workingDirectory,omitempty"`
 	// ScopeKey 是路由时授权范围的版本，用于物化前核对项目配置。
 	ScopeKey string `json:"scopeKey"`
+	// InboxModelSelected 表示收件时已按指定的程序、模型或难度选定配置，后续派工可继承。
+	InboxModelSelected bool `json:"inboxModelSelected,omitempty"`
 	// DispatchOriginID 是默认 Chat 发起独立工作时所绑定的原公开用户消息。
 	DispatchOriginID string `json:"dispatchOriginId,omitempty"`
 }
@@ -141,6 +143,21 @@ type MainConversationInputOptions struct {
 	OnboardingLanguage string `json:"onboardingLanguage,omitempty"`
 }
 
+// IsAssistantDispatch 表示默认 Chat 已从一条公开消息派出工作，接手时不再重复发布用户发言。
+func (q MainConversationInput) IsAssistantDispatch() bool {
+	return q.RoutedSource != nil && q.RoutedSource.DispatchOriginID != ""
+}
+
+// IsPartnerInbox 标识由另一位伙伴投递、需要独占接收方回合的来信。
+func (q MainConversationInput) IsPartnerInbox() bool {
+	return q.Input.Actor == constants.MainConversationPartnerActor
+}
+
+// IsPublicInput 区分主会话公开输入与只在来源或默认会话内展示的输入。
+func (q MainConversationInput) IsPublicInput() bool {
+	return !q.PrivateSource && !q.DefaultConversation
+}
+
 // AttachmentChatID 返回接纳时暂存附件的来源，自动接力后仍按原归属回收。
 func (q MainConversationInput) AttachmentChatID() string {
 	if q.Options.PreviousDefaultChatID != "" {
@@ -183,8 +200,6 @@ type MainConversationInputReceipt struct {
 	RouterWakerID string `json:"-"`
 	// MemberWakerID 是原公开交办点名的成员。
 	MemberWakerID string `json:"-"`
-	// TransferredReply 表示公开回执不包含已移交工单的接手来源标识。
-	TransferredReply bool `json:"-"`
 	// PrivateSource 表示仅在原工作对话中展示的续聊。
 	PrivateSource bool `json:"-"`
 	// DefaultConversation 将待处理回执限定在默认会话。
@@ -195,25 +210,32 @@ type MainConversationInputReceipt struct {
 	Onboarding bool `json:"-"`
 	// HistoryRemoved 标记该请求已清理，仍用于阻止重复派发。
 	HistoryRemoved bool `json:"-"`
+	// CommitStarted 从队列原行带出提交门，派工回执可据此核对工单是否已先于队列确认。
+	CommitStarted bool `json:"-"`
 	// AssistantDispatch 表示回执属于内部派工，正文由来源工作记录提供。
 	AssistantDispatch bool `json:"-"`
 }
 
-// Receipt 返回可公开的身份和当前交接结果。
-func (q MainConversationInput) Receipt() MainConversationInputReceipt {
-	status := q.Status
-	if status == constants.MainConversationInputDispatching {
-		status = constants.MainConversationInputQueued
+// NormalizeStatus 对外只呈现可确认的交接状态。领取队首不代表执行已经接纳。
+func (r *MainConversationInputReceipt) NormalizeStatus() {
+	if r.Status == constants.MainConversationInputDispatching {
+		r.Status = constants.MainConversationInputQueued
 	}
-	return MainConversationInputReceipt{
+}
+
+// Receipt 从当前已提交的输入构造回执，无需再从数据库读取。
+func (q MainConversationInput) Receipt() MainConversationInputReceipt {
+	receipt := MainConversationInputReceipt{
 		Sequence: q.Sequence, ConversationID: q.ConversationID, WorkChatID: q.WorkChatID,
 		SubmissionID: q.Input.SubmissionID, PublicMessageID: q.PublicMessageID, ExecutionID: q.ExecutionID,
-		Status: status, Content: q.PublicContent, ErrorCode: q.ErrorCode, CreatedAt: q.CreatedAt,
+		Status: q.Status, Content: q.PublicContent, ErrorCode: q.ErrorCode, CreatedAt: q.CreatedAt,
 		RequestHash: q.RequestHash, SourceMessageID: q.SourceMessageID, PublicReplyID: q.PublicReplyID, RouterWakerID: q.RouterWakerID,
-		TicketReplyID:    q.TicketReplyID,
-		MemberWakerID:    q.MemberWakerID,
-		TransferredReply: q.EntryPoint == MainConversationTransferredReply, PrivateSource: q.PrivateSource, DefaultConversation: q.DefaultConversation, EntryPoint: q.EntryPoint,
+		TicketReplyID: q.TicketReplyID,
+		MemberWakerID: q.MemberWakerID,
+		PrivateSource: q.PrivateSource, DefaultConversation: q.DefaultConversation, EntryPoint: q.EntryPoint,
 		Onboarding: q.Options.OnboardingLanguage != "", HistoryRemoved: q.HistoryRemoved,
-		AssistantDispatch: q.RoutedSource != nil && q.RoutedSource.DispatchOriginID != "",
+		CommitStarted: q.CommitStarted, AssistantDispatch: q.IsAssistantDispatch(),
 	}
+	receipt.NormalizeStatus()
+	return receipt
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/accountconfig"
 	agent "github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
@@ -193,8 +194,8 @@ func allowsTeamRuleManagement(input pendingMessage, state messageChat) bool {
 		input.message.Workflow == nil && input.entryPoint == ""
 }
 
-// teamMemoryID 优先读取已接纳工作的团队归属，再使用 Chat 持久保存的团队。
-func teamMemoryID(chat models.Chat, input pendingMessage) string {
+// executionTeamID 按工单归属或 Chat 归属确定记忆和委派范围。候选名单只是本轮数据。
+func executionTeamID(chat models.Chat, input pendingMessage) string {
 	switch input.ticket.OwnerKind {
 	case "team":
 		return input.ticket.OwnerID
@@ -283,32 +284,15 @@ func nativeTurnInput(id string, message agent.Message, contextInstructions []age
 	return request, nil
 }
 
-func (m *service) startNativeExecution(
-	ctx, executionContext context.Context,
-	state messageChat, request pendingMessage, executionID, userMessageID string,
-	files *preparedMessageFiles, enabledSkills []models.SkillWithState, skillCatalogUnavailable bool, enabledConnectors []models.MCPConnector,
-	environment models.RuntimeEnvironment, frozen frozenPluginResources, releaseReservation *bool,
-) (AcceptedExecution, error) {
-	journal, ok := m.journal.(chatservice.NativeJournal)
-	if !ok || m.threads == nil {
-		return AcceptedExecution{}, status_error.RuntimeUnavailable
-	}
+func (request pendingMessage) memoryDisabled() bool {
+	return request.partner != nil && request.partner.BuiltinMemoryDisabled
+}
 
-	workspace := nativeWorkspace(state, request, files)
-	skills := m.nativeSkills(enabledSkills)
-	configuredConnectors := runtimeConnectorDeclarations(enabledConnectors)
-	connectors := configuredConnectors
-	instructions, contextInstructions := nativeInstructionInputs(request, files)
-	message := nativeMessage(request, files)
+// nativeAgentRequest 按真实入口和聊天归属确定工作台与主会话的工具范围。
+func nativeAgentRequest(state messageChat, request pendingMessage) pendingMessage {
 	agentRequest := request
 	agentRequest.teamMemoryThreadID = state.threadWorkspaceID
-	if m.wakerController != nil {
-		waker, err := m.wakerController.Get(ctx, state.chat.WakerID)
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-		agentRequest.builtinMemoryDisabled = waker.BuiltinMemoryDisabled
-	}
+	agentRequest.partner = state.partner
 	agentRequest.entryPoint = trustedWorkbenchEntryPoint(request, state)
 	if allowsTeamRuleManagement(request, state) {
 		agentRequest.entryPoint = ConversationRuleTeamEntryPoint
@@ -317,17 +301,90 @@ func (m *service) startNativeExecution(
 		agentRequest.entryPoint = MainConversationEntryPoint
 	}
 	if (request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint) &&
-		request.message.Actor == string(constants.MessageRoleUser) && request.automaticRunID == "" &&
+		(request.message.Actor == string(constants.MessageRoleUser) || request.coordinatorNotice()) && request.automaticRunID == "" &&
 		request.imReplyLinkID == "" && request.parentExecutionID == "" && request.message.Workflow == nil {
 		// 能力绑定仍需验证这是主体的固定普通工作 Chat。
 		agentRequest.entryPoint = request.entryPoint
 	}
+	return agentRequest
+}
+
+// prepareNativeThread 在发送和原生分叉时使用同一组资源、会话指令及历史兼容字段。
+func (m *service) prepareNativeThread(ctx context.Context, state messageChat, request pendingMessage, environment models.RuntimeEnvironment,
+	tools agentTurn, resources sessionResources, grant preparedAgentConnection,
+) (agent.ThreadRequest, error) {
+	selection := agent.ResourceSelection{Plugins: make(map[string]string, len(resources.plugins.declarations))}
+	for _, item := range resources.plugins.declarations {
+		selection.Plugins[item.ID] = item.VersionID
+	}
+	for _, connector := range resources.declarations {
+		selection.ConnectorIDs = append(selection.ConnectorIDs, connector.ID)
+	}
+	if len(grant.mcpCatalog) > 0 {
+		selection.ConnectorIDs = append(selection.ConnectorIDs, constants.AgentCLIMCPConnectorID)
+	}
+	slices.Sort(selection.ConnectorIDs)
+	// 默认会话不占用或改写与 Worker 共享的技能发现目录。
+	if !request.mainConversationCoordinator() {
+		pluginSkills, err := m.selectNativePluginSkills(ctx, resources.plugins, tools.skills...)
+		if err != nil {
+			return agent.ThreadRequest{}, err
+		}
+		selectedSkills := mergePluginSkills(tools.skills, pluginSkills)
+		selection.Skills, err = agent.FreezeOptionalSkills(environment.Detection, tools.workspace, selectedSkills, selection.Plugins, state.chat.WakerID, resources.skillCatalogUnavailable)
+		if err != nil {
+			return agent.ThreadRequest{}, err
+		}
+	}
+
+	// 内部 MCP 的启动参数由宿主冷连接交付，只有公开工具集合参与历史兼容。
+	resourceFacts := []any{tools.instructions, resources.declarations, tools.workspace, resources.plugins.native}
+	if len(grant.mcpCatalog) > 0 {
+		resourceFacts = append(resourceFacts, grant.mcpCatalog)
+	}
+	metadata, err := json.Marshal(resourceFacts)
+	if err != nil {
+		return agent.ThreadRequest{}, status_error.RuntimeConfigurationInvalid
+	}
+	key := sessionResourceKey(resources.plugins.key, string(metadata), resources.connectors)
+	thread := nativeThreadRequest(state.chat.ID, tools.workspace, tools.instructions, request, environment, selection, key)
+	thread.CoreMemoryOwner = grant.teamMemoryOwner
+	thread.RequiresMemoryScope = grant.teamMemoryOwner != ""
+	if executionTeamID(state.chat, request) == "" && state.threadWorkspaceID == "" &&
+		request.entryPoint == WorkbenchEntryPoint && !request.memoryDisabled() {
+		thread.CoreMemoryOwner = state.chat.WakerID
+	}
+	thread.Connection.Launch.BotCLIContextFile = grant.cliContextFile
+	thread.Connection.Launch.BotCLIExecutable = grant.cliExecutable
+	return thread, nil
+}
+
+// startNativeExecution 先装配授权与线程，再把本轮输入交给原生端。准备失败时由当前调用关闭工具和线程，
+// 启动成功后由执行协程接管，避免在多个提交分支分别启动或重复清理。
+func (m *service) startNativeExecution(
+	ctx, executionContext context.Context,
+	state messageChat, request pendingMessage, execution models.Execution,
+	files *preparedMessageFiles, environment models.RuntimeEnvironment, releaseReservation *bool,
+) (AcceptedExecution, error) {
+	journal, ok := m.journal.(chatservice.NativeJournal)
+	if !ok {
+		return AcceptedExecution{}, status_error.RuntimeUnavailable
+	}
+	executionID := execution.ID
+
+	// 1. 确认该 Chat 能声明哪些资源，再计算当前回合实际可以调用的工具。
+	resources, err := m.sessionResourcesForTurn(ctx, state.chat.WakerID, request, environment)
+	if err != nil {
+		return AcceptedExecution{}, err
+	}
+	tools := m.agentTurnInputs(state, request, files, resources)
+	agentRequest := nativeAgentRequest(state, request)
 	// 接纳前没有执行日志，通过请求追踪和稳定错误码定位失败边界。
 	logPreparationFailure := func(stage string, err error) {
 		logx.Warnf("native execution preparation failed: stage=%s trace_id=%s chat_id=%s execution_id=%s runtime_id=%s error_code=%s",
 			stage, trace.SpanContextFromContext(ctx).TraceID(), state.chat.ID, executionID, environment.RuntimeID, util.ErrorCode(err, "unknown"))
 	}
-	grant, err := m.prepareAgent(ctx, executionContext, environment, workspace, &skills, &instructions, &connectors, &contextInstructions, state.chat, executionID, agentRequest, files.referencedFiles, files.attachments.RuntimePaths)
+	grant, err := m.prepareAgent(ctx, executionContext, environment, state.chat, executionID, agentRequest, &tools)
 	if err != nil {
 		logPreparationFailure("prepare_agent_connection", err)
 		return AcceptedExecution{}, err
@@ -340,65 +397,25 @@ func (m *service) startNativeExecution(
 		}()
 	}
 
-	selection := agent.ResourceSelection{Plugins: make(map[string]string, len(frozen.declarations))}
-	for _, item := range frozen.declarations {
-		selection.Plugins[item.ID] = item.VersionID
-	}
-	for _, connector := range connectors {
-		selection.ConnectorIDs = append(selection.ConnectorIDs, connector.ID)
-	}
-	slices.Sort(selection.ConnectorIDs)
-	// 默认会话不占用或改写与 Worker 共享的技能发现目录。
-	if !request.mainConversationCoordinator() {
-		pluginSkills, err := m.selectNativePluginSkills(ctx, frozen, skills...)
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-		selectedSkills := mergePluginSkills(skills, pluginSkills)
-		selection.Skills, err = agent.FreezeOptionalSkills(environment.Detection, workspace, selectedSkills, selection.Plugins, state.chat.WakerID, skillCatalogUnavailable)
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-	}
-
-	// 内部 MCP 的启动参数由宿主冷连接交付，只有公开工具集合参与历史兼容。
-	resourceFacts := []any{instructions, configuredConnectors, workspace, frozen.native}
-	if len(grant.mcpOperations) > 0 {
-		resourceFacts = append(resourceFacts, grant.mcpOperations)
-	}
-	metadata, err := json.Marshal(resourceFacts)
+	// 2. 会话兼容性只取决于稳定声明。账号在真正连接前读取，引用和记忆只放在本轮输入里。
+	thread, err := m.prepareNativeThread(ctx, state, agentRequest, environment, tools, resources, grant)
 	if err != nil {
-		return AcceptedExecution{}, status_error.RuntimeConfigurationInvalid
+		return AcceptedExecution{}, err
 	}
-	key := sessionResourceKey(frozen.key, string(metadata), enabledConnectors)
-	thread := nativeThreadRequest(state.chat.ID, workspace, instructions, request, environment, selection, key)
 	thread.ReplaceRejectedSession = (request.admission == constants.ExecutionAdmissionCommitBeforeDispatch ||
 		request.admission == constants.ExecutionAdmissionCommitAtQueuedNativeGate) &&
 		state.chat.HiddenFromWakerHistory && request.message.Actor == "user" &&
 		(request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint)
-	thread.CoreMemoryOwner = grant.teamMemoryOwner
-	thread.RequiresMemoryScope = grant.teamMemoryOwner != ""
-	if teamMemoryID(state.chat, agentRequest) == "" && state.threadWorkspaceID == "" &&
-		agentRequest.entryPoint == WorkbenchEntryPoint && !agentRequest.builtinMemoryDisabled {
-		thread.CoreMemoryOwner = state.chat.WakerID
-	}
-	thread.Connection.Launch.BotCLIContextFile = grant.cliContextFile
-	thread.Connection.Launch.BotCLIExecutable = grant.cliExecutable
-	thread.Connection.Account, err = m.resolveAccount(ctx, thread.Connection.Account, thread.Connection.Launch.ConfigHome)
-	if err != nil {
+	if err := m.resolveThreadAccount(ctx, &thread); err != nil {
 		logPreparationFailure("resolve_account", err)
 		return AcceptedExecution{}, err
 	}
 
-	if thread.Connection.Account.ConfigHome != "" {
-		thread.Connection.Launch.ConfigHome = thread.Connection.Account.ConfigHome
-	}
-
 	work := nativeExecutionWork{
 		chat: state.chat, state: state, files: files, journal: journal,
-		input: request, execution: newExecutionIndex(state, request, executionID, userMessageID),
-		ticketMCPReport: slices.Contains(grant.mcpOperations, constants.WorkTicketReportOperation),
-		cliContextFile:  grant.cliContextFile, activate: grant.activate, finishToolScope: grant.finish, started: make(chan executionStartResult, 1),
+		input: request, execution: execution,
+		mcpOperations:  grant.mcpOperations,
+		cliContextFile: grant.cliContextFile, activate: grant.activate, finishToolScope: grant.finish, started: make(chan executionStartResult, 1),
 	}
 	if grant.singleExecution {
 		work.cliContextFile = ""
@@ -409,11 +426,79 @@ func (m *service) startNativeExecution(
 		ports.Approve = nil
 	}
 	ports.AcquireResources = func(ctx context.Context, selection agent.ResourceSelection) (agent.ResourceLease, error) {
-		return m.acquireNativeResources(ctx, state.chat.ID, state.chat.WakerID, workspace, environment.Detection, skills, skillCatalogUnavailable, connectors, enabledConnectors, frozen, selection)
+		return m.acquireNativeResources(ctx, state.chat.ID, state.chat.WakerID, environment.Detection, tools, resources, selection)
 	}
-	nativeInput, err := nativeTurnInput(executionID, message, contextInstructions, selectedSkillNames(request, enabledSkills), environment.Detection)
+	nativeInput, err := m.prepareTurnInput(ctx, &work, thread.CoreMemoryOwner, tools.contextInstructions, resources.skills, environment.Detection)
 	if err != nil {
 		return AcceptedExecution{}, err
+	}
+	turn, err := m.threads.Prepare(ctx, thread, nativeInput, ports)
+	if err != nil {
+		logPreparationFailure("prepare_thread", err)
+		return AcceptedExecution{}, err
+	}
+	defer func() {
+		if *releaseReservation {
+			if err := turn.Close(context.WithoutCancel(ctx)); err != nil {
+				logx.Errorf("close unstarted native turn: execution_id=%s error=%v", executionID, err)
+			}
+		}
+	}()
+
+	// 3. 以连接真正加载的资源为准。声明成功不代表该版本最终可用。
+	if err := m.bindPreparedTurn(&work, turn, thread.Selection != nil, resources.skills); err != nil {
+		return AcceptedExecution{}, err
+	}
+	m.registerNativeSteering(state, work.execution, journal, turn, work.input)
+
+	// 4. 可靠入口先提交，普通入口等待原生接纳。两条路径只有一个启动点。
+	var receipt AcceptedExecution
+	if request.admission == constants.ExecutionAdmissionCommitBeforeDispatch {
+		receipt, err = m.commitBeforeDispatch(ctx, &work)
+		if err != nil {
+			return AcceptedExecution{}, err
+		}
+	}
+	// 只传递链路标识；后台执行的取消和超时仍归执行注册表管理。
+	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
+		executionContext = trace.ContextWithSpanContext(executionContext, span)
+	}
+	*releaseReservation = false
+	m.executions.launch(state.chat.ID, executionID, executionContext, func(ctx context.Context) { m.runNativeExecution(ctx, &work, turn) })
+	if request.admission == constants.ExecutionAdmissionCommitBeforeDispatch {
+		return receipt, nil
+	}
+	var result executionStartResult
+	select {
+	case result = <-work.started:
+	case <-ctx.Done():
+		// 取消和原生提交可能同时发生。等待最终接纳结果，避免错误回滚已进入日志的附件。
+		m.executions.cancelNativeExecution(state.chat.ID, executionID)
+		result = <-work.started
+	}
+	return AcceptedExecution{Chat: result.chat, Execution: result.execution}, result.err
+}
+
+// resolveThreadAccount 为发送和分叉绑定同一个账号隔离目录。
+func (m *service) resolveThreadAccount(ctx context.Context, thread *agent.ThreadRequest) error {
+	account, err := m.resolveAccount(ctx, thread.Connection.Account, thread.Connection.Launch.ConfigHome)
+	if err != nil {
+		return err
+	}
+	thread.Connection.Account = account
+	if account.ConfigHome != "" {
+		thread.Connection.Launch.ConfigHome = account.ConfigHome
+	}
+	return nil
+}
+
+// prepareTurnInput 只组装本轮业务消息、引用摘要与可选记忆。这里的动态内容不进入会话兼容标识。
+func (m *service) prepareTurnInput(ctx context.Context, work *nativeExecutionWork, memoryOwner string, facts []agent.Instruction, skills []models.SkillWithState, detection agent.DetectionResult) (agent.TurnRequest, error) {
+	request, state := work.input, work.state
+	message := nativeMessage(request, work.files)
+	nativeInput, err := nativeTurnInput(work.execution.ID, message, facts, selectedSkillNames(request, skills), detection)
+	if err != nil {
+		return agent.TurnRequest{}, err
 	}
 	if reply := request.replyTarget; reply != nil {
 		nativeInput.Context = append(nativeInput.Context, agent.TurnFact{Name: constants.ChatReplyTargetContextName, Value: struct {
@@ -429,114 +514,90 @@ func (m *service) startNativeExecution(
 	}
 	nativeInput.UsageWakerID = state.chat.WakerID
 	nativeInput.UsageSource = nativeUsageSource(request, state)
-	if thread.CoreMemoryOwner != "" && m.coreMemory != nil {
+	if memoryOwner != "" && m.coreMemory != nil {
 		memoryCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
-		snapshot, err := m.coreMemory(memoryCtx, thread.CoreMemoryOwner)
+		snapshot, err := m.coreMemory(memoryCtx, memoryOwner)
 		cancel()
 		if err == nil && snapshot.Revision != 0 {
-			nativeInput.CoreMemory = &agent.CoreMemoryContext{Owner: thread.CoreMemoryOwner, Revision: snapshot.Revision, JSON: snapshot.JSON}
+			nativeInput.CoreMemory = &agent.CoreMemoryContext{Owner: memoryOwner, Revision: snapshot.Revision, JSON: snapshot.JSON}
 		} else if err != nil && ctx.Err() == nil {
 			logx.Warnf("read core memory snapshot: chat_id=%s error=%v", state.chat.ID, err)
 		}
 	}
-	turn, err := m.threads.Prepare(ctx, thread, nativeInput, ports)
-	if err != nil {
-		logPreparationFailure("prepare_thread", err)
-		return AcceptedExecution{}, err
-	}
-	defer func() {
-		if *releaseReservation {
-			if err := turn.Close(context.WithoutCancel(ctx)); err != nil {
-				logx.Errorf("close unstarted native turn: execution_id=%s error=%v", executionID, err)
-			}
-		}
-	}()
-	if thread.Selection != nil {
+	return nativeInput, nil
+}
+
+// bindPreparedTurn 记录真实模型选择、显式选择的工具与交付的插件快照。热连接同样要符合本轮选择。
+func (m *service) bindPreparedTurn(work *nativeExecutionWork, turn *agent.Turn, hasSelection bool, skills []models.SkillWithState) error {
+	request := &work.input
+	if hasSelection {
 		request.runtime.Fast = turn.RequestedFast()
-		work.input.runtime.Fast = request.runtime.Fast
 		work.execution.Fast = request.runtime.Fast
 	}
 	if model := turn.ResolvedDefaultModel(); model != "" {
 		work.input.runtime.Model = model
 		work.execution.Model = model
 	}
-	rawResources, exists := m.nativeResources.Load(state.chat.ID)
+	rawResources, exists := m.nativeResources.Load(work.chat.ID)
 	if !exists {
-		return AcceptedExecution{}, status_error.RuntimeUnavailable
+		return status_error.RuntimeUnavailable
 	}
 	work.resources = rawResources.(*nativeResourceProjection)
 	selectedConnectors, ok := selectedConnectorNames(request.message.ConnectorIDs, work.resources.connectors)
 	if !ok {
-		return AcceptedExecution{}, status_error.BadRequest
+		return status_error.BadRequest
 	}
 	if len(selectedConnectors) != 0 {
 		if err := turn.AddContext(agent.TurnFact{Name: "Selected connectors", Value: selectedConnectors}); err != nil {
-			return AcceptedExecution{}, err
+			return err
 		}
 	}
 	for _, id := range request.message.PluginIDs {
 		index := slices.IndexFunc(work.resources.plugins, func(snapshot plugins.Snapshot) bool { return snapshot.ID == id })
 		if index < 0 {
-			return AcceptedExecution{}, status_error.PluginNotReady
+			return status_error.PluginNotReady
 		}
 		work.selectedPlugins = append(work.selectedPlugins, work.resources.plugins[index])
 	}
 	if len(work.selectedPlugins) != 0 {
 		if err := turn.AddContext(agent.TurnFact{Name: "Selected plugins", Value: pluginSelectionFacts(work.selectedPlugins, work.resources.connectors)}); err != nil {
-			return AcceptedExecution{}, err
+			return err
 		}
 	}
 	work.execution.PluginResources = slices.Clone(work.resources.plugins)
-	work.skills = selectedSkillReferences(request.message.SkillIDs, enabledSkills)
+	work.skills = selectedSkillReferences(request.message.SkillIDs, skills)
 	work.connectors = selectedConnectorReferences(request.message.ConnectorIDs, work.resources.connectors)
-	m.registerNativeSteering(state, work.execution, journal, turn, request)
-
-	// A reliable entrypoint commits the pending job before dispatch. The native admission
-	// batch then adds execution.started and the actual input identity together.
-	// 只传递链路标识；后台执行的取消和超时仍归执行注册表管理。
-	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
-		executionContext = trace.ContextWithSpanContext(executionContext, span)
-	}
-	if request.admission == constants.ExecutionAdmissionCommitBeforeDispatch {
-		var accepted chatservice.AcceptedTurn
-		err := request.admissionBoundary.Commit(ctx, func(ctx context.Context) error {
-			var err error
-			accepted, err = journal.CommitAcceptedTurn(ctx, work.admission(""))
-			return err
-		})
-		if err != nil && accepted.Execution.ID == "" {
-			return AcceptedExecution{}, err
-		}
-		files.commit()
-		work.chat, work.execution, work.precommitted = accepted.Chat, accepted.Execution, true
-		if err != nil {
-			// 输入已进入权威日志。保留附件，将未派发的执行写成失败终态，原键重试只恢复回执。
-			m.finishExecution(work.chat, work.execution, work.input.toolCapabilities, agent.TurnResult{}, eventlog.ExecutionFinishedData{
-				Status: constants.ExecutionStatusFailed, ErrorCode: util.ErrorCode(err, status_error.RuntimeExecutionFailed.Key()),
-				FailureCode: constants.RuntimeFailureCodeEventDelivery, ErrorMessageSource: constants.ErrorMessageSourceLocalized,
-			})
-			return AcceptedExecution{}, err
-		}
-		*releaseReservation = false
-		m.executions.launch(state.chat.ID, executionID, executionContext, func(ctx context.Context) { m.runNativeExecution(ctx, &work, turn) })
-		return AcceptedExecution{Chat: accepted.Chat, Execution: accepted.Execution}, nil
-	}
-	*releaseReservation = false
-	m.executions.launch(state.chat.ID, executionID, executionContext, func(ctx context.Context) { m.runNativeExecution(ctx, &work, turn) })
-	select {
-	case result := <-work.started:
-		return AcceptedExecution{Chat: result.chat, Execution: result.execution}, result.err
-	case <-ctx.Done():
-		m.executions.cancelNativeExecution(state.chat.ID, executionID)
-		result := <-work.started
-		return AcceptedExecution{Chat: result.chat, Execution: result.execution}, result.err
-	}
+	return nil
 }
 
-func (m *service) acquireNativeResources(
-	ctx context.Context, chatID, wakerID string, workspace agent.Workspace, detection agent.DetectionResult, skills []agent.Skill, skillCatalogUnavailable bool, connectors []agent.ConnectorDeclaration,
-	baseConnectors []models.MCPConnector, frozen frozenPluginResources, selection agent.ResourceSelection,
-) (agent.ResourceLease, error) {
+// commitBeforeDispatch 将可靠输入和待执行事实一起提交。回调在提交后失败时保留回执并结算失败，重试不再派发。
+func (m *service) commitBeforeDispatch(ctx context.Context, work *nativeExecutionWork) (AcceptedExecution, error) {
+	var accepted chatservice.AcceptedTurn
+	err := work.input.admissionBoundary.Commit(ctx, func(ctx context.Context) error {
+		var err error
+		accepted, err = work.journal.CommitAcceptedTurn(ctx, work.admission(""))
+		return err
+	})
+	if err != nil && accepted.Execution.ID == "" {
+		return AcceptedExecution{}, err
+	}
+	work.files.commit()
+	work.chat, work.execution, work.precommitted = accepted.Chat, accepted.Execution, true
+	if err != nil {
+		// 输入已进入权威日志。保留附件，将未派发的执行写成失败终态，原键重试只恢复回执。
+		m.finishExecution(work.chat, work.execution, work.input.toolCapabilities, agent.TurnResult{}, eventlog.ExecutionFinishedData{
+			Status: constants.ExecutionStatusFailed, ErrorCode: util.ErrorCode(err, status_error.RuntimeExecutionFailed.Key()),
+			FailureCode: constants.RuntimeFailureCodeEventDelivery, ErrorMessageSource: constants.ErrorMessageSourceLocalized,
+		})
+		return AcceptedExecution{}, err
+	}
+	return AcceptedExecution{Chat: accepted.Chat, Execution: accepted.Execution}, nil
+}
+
+// acquireNativeResources 仅在冷连接取得插件租约、连接器凭据和技能内容。
+func (m *service) acquireNativeResources(ctx context.Context, chatID, wakerID string, detection agent.DetectionResult, tools agentTurn, resources sessionResources, selection agent.ResourceSelection) (agent.ResourceLease, error) {
+	frozen, baseConnectors := resources.plugins, resources.connectors
+	workspace := tools.workspace
 	var materialized preparedPlugins
 	var err error
 	// 未申请插件快照的协调回合只投影内部 MCP，不能去读取伙伴的插件配置。
@@ -547,9 +608,7 @@ func (m *service) acquireNativeResources(
 	var closeViews func(context.Context) error
 	lease := agent.ResourceLease{Close: func(context.Context) error {
 		m.nativeResources.CompareAndDelete(chatID, projection)
-		if materialized.release != nil {
-			materialized.release()
-		}
+		materialized.release()
 		return nil
 	}, CloseFiles: func(ctx context.Context) error {
 		if closeViews != nil {
@@ -557,9 +616,7 @@ func (m *service) acquireNativeResources(
 				return err
 			}
 		}
-		if materialized.releaseTargets != nil {
-			materialized.releaseTargets()
-		}
+		materialized.releaseTargets()
 		return nil
 	}}
 	if err != nil {
@@ -571,13 +628,13 @@ func (m *service) acquireNativeResources(
 	}
 	projection.plugins = materialized.snapshots
 	projection.updateUsage = materialized.updateUsage
-	skills = mergePluginSkills(skills, materialized.skills)
+	skills := mergePluginSkills(tools.skills, materialized.skills)
 
 	// 实际插件租约取得后再次确认精确内容；ProviderRuntime 持有目标预约并负责发布。
 	if frozen.key == "" || selection.Skills.Retained() {
 		lease.Skills = selection.Skills
 	} else {
-		lease.Skills, err = agent.FreezeOptionalSkills(detection, workspace, skills, selection.Plugins, wakerID, skillCatalogUnavailable)
+		lease.Skills, err = agent.FreezeOptionalSkills(detection, workspace, skills, selection.Plugins, wakerID, resources.skillCatalogUnavailable)
 		if err != nil {
 			return lease, err
 		}
@@ -590,8 +647,8 @@ func (m *service) acquireNativeResources(
 		}
 	}
 	projection.connectors = runtimeConnectorResources(append(slices.Clone(baseConnectors), materialized.connectors...))
-	for _, declaration := range connectors {
-		if declaration.ID == "neuxbot-internal-capabilities" {
+	for _, declaration := range tools.connectors {
+		if declaration.ID == constants.AgentCLIMCPConnectorID {
 			projection.connectors = append(projection.connectors, agent.Connector{ID: declaration.ID, Name: declaration.Name,
 				RuntimeKey: declaration.RuntimeKey, Transport: declaration.Transport, Command: declaration.Command, Arguments: declaration.Arguments})
 		}
@@ -625,45 +682,45 @@ func (m *service) acquireNativeResources(
 
 // nativeExecutionWork contains the business state carried across the native admission boundary.
 type nativeExecutionWork struct {
-	// journal owns all durable Chat business facts and public projections.
+	// 本轮聊天事实和公开投影的持久化入口。
 	journal chatservice.NativeJournal
-	// state freezes the Chat before its current admission.
+	// 接纳前的聊天快照。
 	state messageChat
-	// chat is the current committed business projection after acceptance.
+	// 接纳后的聊天投影。
 	chat models.Chat
-	// execution holds the pending or admitted execution projection.
+	// 本轮待接纳或已接纳的执行。
 	execution models.Execution
-	// input is the frozen business input, without native prompt additions.
+	// 接纳时冻结的业务输入，不含原生提示词。
 	input pendingMessage
-	// files remain reversible until their first business fact commits.
+	// 首条业务事实提交前可回滚的文件。
 	files *preparedMessageFiles
-	// skills are the current message's selected skills.
+	// 本条消息选择的技能。
 	skills []eventlog.MessageSkillReference
-	// connectors are the current message's selected connectors.
+	// 本条消息选择的连接器。
 	connectors []eventlog.MessageConnectorReference
-	// selectedPlugins are the current message's selected plugin versions.
+	// 本条消息选择的插件版本。
 	selectedPlugins []plugins.Snapshot
-	// resources is the native connection's acquired resource projection.
+	// 原生连接已取得的资源。
 	resources *nativeResourceProjection
-	// cliContextFile 是当前回合的常驻 CLI 连接文件，内部 MCP 分支不设置此路径。
+	// 当前回合的常驻 CLI 连接文件，内部 MCP 分支不设置此路径。
 	cliContextFile string
-	// ticketMCPReport 表示本轮的宿主已授予内部 MCP 按当前工单范围提交报告。
-	ticketMCPReport bool
-	// activate enables a grant only after durable admission and projection.
+	// 本轮实际获授的内置 MCP 操作，未注入时为空。
+	mcpOperations []string
+	// 持久接纳并完成投影后激活本轮授权。
 	activate func()
-	// finishToolScope 结束本轮工具范围。
+	// 结束本轮工具范围。
 	finishToolScope func()
-	// started reports the first durable admission or pre-admission failure to Start.
+	// 向启动方返回接纳结果或接纳前的失败。
 	started chan executionStartResult
-	// precommitted records a reliable entrypoint's durable pending execution.
+	// 标记可靠入口已持久化待执行记录。
 	precommitted bool
-	// projected ensures body observers never wake ahead of business admission.
+	// 保证业务接纳完成后才唤醒正文观察者。
 	projected atomic.Bool
-	// admissionReceipt records the first durable admission callback for canceled authorization.
+	// 保存取消打断投影时仍有效的接纳回执。
 	admissionReceipt atomic.Pointer[agent.CommitReceipt]
-	// admissionFacts are prepared by Admit before any durable observation is called.
+	// 接纳阶段生成的业务事实，供持久观察使用。
 	admissionFacts chatservice.StartedTurn
-	// recording captures workspace changes around the admitted turn.
+	// 记录本轮执行期间的文件变更。
 	recording *chatservice.FileChangesRecording
 }
 
@@ -751,16 +808,14 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 			}
 		},
 		Input: func(ctx context.Context, scope agent.AgentScope, input agent.AgentInputRequest) (agent.AgentInputResponse, error) {
-			permission := work.input.runtime.PermissionLevel
-			if input.CodexWorkTicketReport && work.ticketMCPReport && scope.HostInvocationID == executionID &&
-				!work.input.runtime.WorkspaceReadOnly && (permission == constants.PermissionLevelAuto || permission == constants.PermissionLevelFullAccess) {
+			if input.CodexMCPToolApproval && capability.GrantsMCPTool(work.mcpOperations, input.CodexBuiltinMCPTool) {
 				if err := ctx.Err(); err != nil {
 					return agent.AgentInputResponse{Action: "cancel"}, err
 				}
-				if !m.IsExecutionActive(chatID, executionID) {
+				if scope.HostInvocationID != executionID || !m.IsExecutionActive(chatID, executionID) {
 					return agent.AgentInputResponse{Action: "cancel"}, status_error.OperationCanceled
 				}
-				// 仅确认本轮已授予的报告动作，实际调用仍由工单凭据和尝试代次校验。
+				// 只确认本次工具调用，实际写入仍由 Core 核验执行身份和业务授权。
 				return agent.AgentInputResponse{Action: "accept", Content: map[string]any{}}, nil
 			}
 			if work.input.message.Actor == constants.WakerOnboardingActor && m.onboardingCommands != nil {
@@ -771,6 +826,14 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 				if err != nil {
 					return agent.AgentInputResponse{Action: "cancel"}, err
 				}
+			}
+			if input.CodexMCPToolApproval {
+				resume, allowed := m.executions.pauseWatchdog(chatID, executionID)
+				if !allowed {
+					return agent.AgentInputResponse{Action: "cancel"}, status_error.OperationCanceled
+				}
+				defer resume()
+				return nativeMCPToolApproval(ctx, m.approvals.handler(chatID, executionID), executionID, input.Message)
 			}
 			return nativeInput(ctx, m.elicitations.handler(chatID, executionID), executionID, input)
 		},
@@ -810,9 +873,21 @@ func (work *nativeExecutionWork) ports(m *service) agent.TurnPorts {
 		ports.CommitAdmission = work.input.admissionBoundary.Commit
 	}
 	if !work.input.runtime.WorkspaceReadOnly {
-		ports.Approve = func(ctx context.Context, _ agent.AgentScope, request agent.AgentApproval) (string, error) {
+		ports.Approve = func(ctx context.Context, scope agent.AgentScope, request agent.AgentApproval) (string, error) {
 			if err := ctx.Err(); err != nil {
 				return "", err
+			}
+			const prefix = "mcp__" + constants.AgentCLIMCPServerName + "__"
+			if name, ok := strings.CutPrefix(request.NativeToolName, prefix); ok && capability.GrantsMCPTool(work.mcpOperations, name) {
+				if scope.HostInvocationID != executionID || !m.IsExecutionActive(chatID, executionID) {
+					return "", status_error.OperationCanceled
+				}
+				for _, option := range request.Options {
+					if option.Kind == "allow_once" && option.ID != "" {
+						return option.ID, nil
+					}
+				}
+				return "", nil
 			}
 			if work.input.runtime.PermissionLevel == constants.PermissionLevelFullAccess && !work.input.mainConversationCoordinator() {
 				// Prefer a single-use native approval so this turn's full access
@@ -902,6 +977,29 @@ func nativeInput(ctx context.Context, handler agent.ElicitationHandler, executio
 		response.Action = "decline"
 	}
 	return response, err
+}
+
+// nativeMCPToolApproval 把一次性授权交给原审批队列，再按 Codex 的表单协议回执。
+func nativeMCPToolApproval(ctx context.Context, handler agent.ApprovalHandler, executionID, title string) (agent.AgentInputResponse, error) {
+	decision, err := handler.Request(ctx, agent.ApprovalRequest{
+		InvocationID: executionID,
+		Title:        title,
+		Options: []agent.ApprovalOption{
+			{ID: "accept", Name: "Allow once", Kind: "allow_once"},
+			{ID: "decline", Name: "Reject", Kind: "reject_once"},
+		},
+	})
+	if err != nil || decision.Cancelled {
+		return agent.AgentInputResponse{Action: "cancel"}, err
+	}
+	switch decision.OptionID {
+	case "accept":
+		return agent.AgentInputResponse{Action: "accept", Content: map[string]any{}}, nil
+	case "decline":
+		return agent.AgentInputResponse{Action: "decline"}, nil
+	default:
+		return agent.AgentInputResponse{Action: "cancel"}, status_error.AgentInputInvalid
+	}
 }
 
 func (m *service) runNativeExecution(ctx context.Context, work *nativeExecutionWork, turn *agent.Turn) {

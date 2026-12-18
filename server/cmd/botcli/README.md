@@ -59,15 +59,26 @@ botcli knowledge pages search --library-id library-example --query "部署流程
 
 <!-- botcli-operations:start -->
 
+### CLI 与模型
+
+需要确认标识时才查询。两个操作均支持 `query`、`pageSize` 和 `cursor`，后续页传上次返回的 `nextCursor`。模型查询用 `runtimeId` 指定 CLI，读取默认账号的本地记录。`state` 和 `detectedAt` 描述上次发现的结果，当前登录和实际可用性以执行结果为准。
+
+| 操作标识 | 用途 | 影响 | 完成语义 |
+| --- | --- | --- | --- |
+| `runtimes.list` | 查询已启用的 CLI 和自定义配置、默认模型及目录状态。 | `read` | `immediate` |
+| `runtimes.models.list` | 查询指定 CLI 下的模型标识、显示名和推理强度。 | `read` | `immediate` |
+
 ### 主会话消息
 
-接到主会话交办的工作 Chat 可按需读取同一主会话已公开的历史，每页按先后顺序返回。使用 `nextBeforeSequence` 作为下一次的 `beforeSequence` 向前翻页。工作 Chat 可以发送多条独立消息。每次提交提供完整的 `content`，由宿主确定发送者、主会话和引用的交办。来自主会话与来源工作记录的用户消息都进入同一主会话。模型通过此操作发送直接回答与阶段结果。正常结束且全程未用工具、未请求审批或补充输入、未尝试发言的回合，宿主可以送达适配器确认的直接答案。工具过程与旁白保存在工作记录。每条新消息使用新的请求标识，重试同一条复用原标识。
+默认 Chat 用 `post` 直接答复公开输入，用 `send` 联系另一位伙伴，用 `dispatch` 派发独立工作。工作 Chat 可分次发表结果。宿主绑定发言者和回址，工具过程与旁白留在工作记录。公开用户输入需要交付回执，伙伴来信的终答补发遵循[回信规则](../../../docs/architecture/chat-and-execution-cn.md#主会话与工单的职责边界)。每项新操作使用新的请求标识，重试复用原标识和参数。历史按先后顺序返回，使用 `nextBeforeSequence` 作为下一次的 `beforeSequence` 向前翻页。
 
 | 操作标识                     | 用途                                   | 影响       | 完成语义    |
 | ---------------------------- | -------------------------------------- | ---------- | ----------- |
 | `conversations.messages.list` | 分页读取当前工作绑定的公开主会话消息。 | `read` | `immediate` |
 | `conversations.messages.get` | 按消息标识和字节游标读取公开消息正文。 | `read` | `immediate` |
 | `conversations.messages.post` | 立即向当前工作绑定的公开主会话发送一条发言，可选择引用原输入。 | `mutation` | `immediate` |
+| `conversations.partners.list` | 在个人默认 Chat 按名称或职责查找可联系的伙伴。 | `read` | `immediate` |
+| `conversations.messages.send` | 将来信交给目标伙伴的主会话，回执确认双方记录和收件队列已提交。 | `mutation` | `accepted` |
 | `conversations.work.dispatch` | 从默认 Chat 接纳一项独立工作或续办指定工单。 | `mutation` | `accepted` |
 
 ### Router 提案

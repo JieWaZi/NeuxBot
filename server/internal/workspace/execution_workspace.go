@@ -212,20 +212,19 @@ func isSafeFileName(value string) bool {
 	return value != "" && filepath.Base(value) == value && value != "." && value != ".." && !strings.ContainsAny(value, "/\\\x00\r\n")
 }
 
-// ReadProjectRootInstructions 读取项目根目录中与当前 Runtime 匹配的指令文件，不递归子目录。
-func ReadProjectRootInstructions(root string, fileNames []string) (map[string]string, error) {
-	contents := make(map[string]string, len(fileNames))
-	for _, name := range fileNames {
-		content, err := os.ReadFile(filepath.Join(root, name))
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return nil, status_error.ProjectSourceUnavailable
-		}
-		contents[name] = string(content)
+// ReadProjectRootInstruction 只读当前运行时指定的根文件。文件缺失与显式空文件区别保留给调用者。
+func ReadProjectRootInstruction(root, name string) (string, bool, error) {
+	if !isSafeFileName(name) {
+		return "", false, status_error.ProjectSourceUnavailable
 	}
-	return contents, nil
+	content, err := os.ReadFile(filepath.Join(root, name))
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, status_error.ProjectSourceUnavailable
+	}
+	return string(content), true, nil
 }
 
 // ExecutionWorkspaceOwner 保存受管执行工作区 marker 解析出的归属信息。
@@ -390,6 +389,11 @@ type ProjectEntry struct {
 	Path string `json:"path"`
 }
 
+// Entry 描述当前 Chat 的项目入口。分叉只需要声明，发送时才校验并物化链接。
+func (project ProjectLink) Entry(chatID string) ProjectEntry {
+	return ProjectEntry{SourcePath: project.SourcePath, Path: filepath.ToSlash(filepath.Join(constants.ProjectEntriesDirectoryName, chatID, project.EntryName))}
+}
+
 // PrepareProjectEntries 仅物化当前 Chat 的项目入口，保留其他 Chat 与用户管理的文件。
 func PrepareProjectEntries(root, chatID string, projects []ProjectLink) ([]ProjectEntry, func() error, error) {
 	noop := func() error { return nil }
@@ -463,7 +467,8 @@ func PrepareProjectEntries(root, chatID string, projects []ProjectLink) ([]Proje
 			_ = rollback()
 			return nil, noop, status_error.ProjectSourceUnavailable
 		}
-		entries = append(entries, ProjectEntry{SourcePath: source, Path: filepath.ToSlash(filepath.Join(constants.ProjectEntriesDirectoryName, chatID, project.EntryName))})
+		project.SourcePath = source
+		entries = append(entries, project.Entry(chatID))
 	}
 	return entries, rollback, nil
 }

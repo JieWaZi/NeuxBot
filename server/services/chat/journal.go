@@ -21,14 +21,8 @@ import (
 type ExecutionContext struct {
 	// Chat 是追平权威日志后的当前身份与执行摘要。
 	Chat models.Chat
-	// ProfileOptimization 表示 Chat 冻结的用途是优化伙伴档案。
-	ProfileOptimization bool
 	// LastExecutionID 是最近助手执行或继承消息的原续接游标。
 	LastExecutionID string
-	// ProjectSources 是 Chat 创建时冻结的项目来源映射。
-	ProjectSources []eventlog.ProjectSourceSnapshot
-	// ThreadWorkspaceID 非空时表示 Chat 绑定 thread 级共享执行工作区。
-	ThreadWorkspaceID string
 }
 
 // StartedTurn 描述原生提交门禁或可靠入口需要原子接纳的首批事实和投影。
@@ -110,8 +104,12 @@ type Journal interface {
 	ForkChat(ctx context.Context, input ForkInput, fork NativeFork) (string, error)
 	// LoadExecutionChat 返回追平权威日志后的 Chat 身份和当前执行状态，不加载历史消息。
 	LoadExecutionChat(ctx context.Context, chatID string) (models.Chat, error)
-	// LoadExecutionContext 返回已有 Chat 的权威执行准备快照。
+	// LoadExecutionOrigin 只读创建事实，为工作区、接纳锁和团队入口提供永久归属。
+	LoadExecutionOrigin(ctx context.Context, chatID string) (*eventlog.ChatCreatedData, error)
+	// LoadExecutionContext 在取得执行位置后读取当前状态和续接游标。
 	LoadExecutionContext(ctx context.Context, chatID string) (ExecutionContext, error)
+	// InheritedExecutionID 定位还没有本地执行的分叉所继承的原生游标。
+	InheritedExecutionID(ctx context.Context, chatID string) (string, error)
 	// CommitAcceptedTurn 在可靠入口派发前提交 pending Execution 和输入事实。
 	CommitAcceptedTurn(ctx context.Context, turn StartedTurn) (AcceptedTurn, error)
 	// ReadExecutionRecords 返回 Chat 创建记录和指定执行的完整权威事实。
@@ -211,6 +209,9 @@ func (m *service) CommitAcceptedTurn(
 	last := records[len(records)-1]
 	chat := turn.Chat
 	for _, r := range records {
+		if r.Type == constants.ChatEventTypeExecutionCreated || r.Type == constants.ChatEventTypeExecutionStarted {
+			chat.LastExecutionStartedAt = r.RecordedAt
+		}
 		if contributesWorkActivity(r) {
 			chat.LastActivityAt = max(chat.LastActivityAt, r.RecordedAt)
 		}
@@ -225,13 +226,7 @@ func (m *service) CommitAcceptedTurn(
 	chat.LastContextWindow = turn.Execution.ContextWindow
 	chat.LastPermissionLevel = turn.Execution.PermissionLevel
 	chat.UpdatedAt = last.RecordedAt
-	m.queryIndexes.indexStartedMessage(
-		ctx,
-		turn.NewChat,
-		chat,
-		turn.Execution,
-		records[0].Sequence-1,
-	)
+	m.projectStartedMessage(ctx, turn.NewChat, chat, records[0].Sequence-1)
 	m.eventCommitter.publishCommitted(records)
 	return AcceptedTurn{Chat: chat, Execution: turn.Execution}, nil
 }
@@ -254,65 +249,73 @@ func (m *service) LoadExecutionChat(ctx context.Context, chatID string) (models.
 	return state.chat, nil
 }
 
-// LoadExecutionContext 返回已有 Chat 的权威执行准备快照。
-func (m *service) LoadExecutionContext(
-	ctx context.Context,
-	chatID string,
-) (ExecutionContext, error) {
-	chat, err := m.LoadExecutionChat(ctx, chatID)
-	if err != nil {
-		return ExecutionContext{}, err
+// LoadExecutionOrigin 只读取首条创建事实，不提前捕获仍在变化的上一轮状态。
+func (m *service) LoadExecutionOrigin(ctx context.Context, chatID string) (*eventlog.ChatCreatedData, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, chatContextStatus(err)
 	}
 	records, err := m.logStore.ReadAfter(chatID, 0, 1)
 	if err != nil {
-		return ExecutionContext{}, err
+		return nil, err
 	}
 	var created eventlog.ChatCreatedData
-	if len(records) != 1 || json.Unmarshal(records[0].Data, &created) != nil {
-		return ExecutionContext{}, status_error.ChatLogCorrupted
+	if len(records) != 1 || records[0].Type != constants.ChatEventTypeCreated || json.Unmarshal(records[0].Data, &created) != nil || created.WakerID == "" {
+		return nil, status_error.ChatLogCorrupted
+	}
+	return &created, nil
+}
+
+// LoadExecutionContext 在取得执行位置后读取当前状态，避免把之前看到的活跃执行误判为未结算日志。
+func (m *service) LoadExecutionContext(ctx context.Context, chatID string) (ExecutionContext, error) {
+	chat, err := m.LoadExecutionChat(ctx, chatID)
+	if err != nil {
+		return ExecutionContext{}, err
 	}
 	lastID := chat.ActiveExecutionID
 	if lastID == "" {
 		lastID = chat.LastEndedExecutionID
 	}
 	if lastID == "" && chat.ForkSourceChatID != "" {
-		// 继承页同时包含用户消息；只有保存原生分叉结果的消息才是执行续接边界。
-		for before := int64(0); ; {
-			window, err := m.logStore.ReadCompletedHistoryCandidates(chatID, before, 128)
-			if err != nil {
-				return ExecutionContext{}, err
-			}
-			for _, candidate := range window.Resources {
-				if !candidate.Inherited {
-					continue
-				}
-				records, err := m.logStore.ReadAfter(chatID, candidate.Sequence-1, 1)
-				if err != nil {
-					return ExecutionContext{}, err
-				}
-				var inherited messageview.InheritedMessage
-				if len(records) != 1 || json.Unmarshal(records[0].Data, &inherited) != nil {
-					return ExecutionContext{}, status_error.ChatLogCorrupted
-				}
-				if inherited.ForkBoundary != nil {
-					if inherited.ForkBoundary.Session.Provider == "" || inherited.ForkBoundary.Session.SessionID == "" {
-						return ExecutionContext{}, status_error.ChatLogCorrupted
-					}
-					lastID = candidate.MessageID
-					break
-				}
-			}
-			if lastID != "" || !window.HasMore {
-				break
-			}
-			before = window.NextBeforeSequence
-		}
+		lastID, err = m.InheritedExecutionID(ctx, chatID)
 	}
-	return ExecutionContext{
-		Chat: chat, ProfileOptimization: created.ProfileOptimization, LastExecutionID: lastID,
-		ProjectSources:    append([]eventlog.ProjectSourceSnapshot(nil), created.ProjectSources...),
-		ThreadWorkspaceID: strings.TrimSpace(created.ThreadWorkspaceID),
-	}, nil
+	return ExecutionContext{Chat: chat, LastExecutionID: lastID}, err
+}
+
+// InheritedExecutionID 跳过继承页中的普通消息，只接受带原生分叉结果的边界。
+func (m *service) InheritedExecutionID(ctx context.Context, chatID string) (string, error) {
+	for before := int64(0); ; {
+		if err := ctx.Err(); err != nil {
+			return "", chatContextStatus(err)
+		}
+		window, err := m.logStore.ReadCompletedHistoryCandidates(chatID, before, 128)
+		if err != nil {
+			return "", err
+		}
+		for _, candidate := range window.Resources {
+			if !candidate.Inherited {
+				continue
+			}
+			records, err := m.logStore.ReadAfter(chatID, candidate.Sequence-1, 1)
+			if err != nil {
+				return "", err
+			}
+			var inherited messageview.InheritedMessage
+			if len(records) != 1 || json.Unmarshal(records[0].Data, &inherited) != nil {
+				return "", status_error.ChatLogCorrupted
+			}
+			if inherited.ForkBoundary == nil {
+				continue
+			}
+			if inherited.ForkBoundary.Session.Provider == "" || inherited.ForkBoundary.Session.SessionID == "" {
+				return "", status_error.ChatLogCorrupted
+			}
+			return candidate.MessageID, nil
+		}
+		if !window.HasMore {
+			return "", nil
+		}
+		before = window.NextBeforeSequence
+	}
 }
 
 // ReadHistoryCandidates 只在明确冷交接时定位最近成功轮，失败执行整体跳过。
@@ -488,7 +491,7 @@ func (m *service) CommitTerminal(
 
 // readCommittedTerminal 通过定位索引读取同一 Execution 的终态，避免重读消息正文。
 func (m *service) readCommittedTerminal(ctx context.Context, chatID, executionID string) (eventlog.Record, error) {
-	window, err := m.readExecutionWindow(ctx, chatID, executionID, "")
+	window, err := m.readExecutionWindow(ctx, chatID, executionID)
 	if err != nil {
 		return eventlog.Record{}, err
 	}

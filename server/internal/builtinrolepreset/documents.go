@@ -152,15 +152,17 @@ func ResolveWakerAgents(wakerID string, stored []models.WakerDocument, updatedAt
 		Kind: constants.ProfileDocumentKindAgents, FileName: constants.ProfileDocumentAgentsFileName,
 		Editable: true, UpdatedAt: updatedAt,
 	}
-	legacy := make(map[constants.ProfileDocumentKind]string, 3)
-	if definition, exists := DefinitionByWakerID(wakerID); exists {
-		legacy = cloneDocuments(definition.Documents)
-	}
 	for _, document := range stored {
 		if document.Kind == constants.ProfileDocumentKindAgents {
 			result.Content, result.UpdatedAt = document.Content, document.UpdatedAt
 			return result
 		}
+	}
+	legacy := make(map[constants.ProfileDocumentKind]string, 3)
+	if definition, exists := DefinitionByWakerID(wakerID); exists {
+		legacy = cloneDocuments(definition.Documents)
+	}
+	for _, document := range stored {
 		if isEditableProfileKind(document.Kind) {
 			legacy[document.Kind] = document.Content
 			result.UpdatedAt = max(result.UpdatedAt, document.UpdatedAt)

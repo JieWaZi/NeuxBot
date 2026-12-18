@@ -77,6 +77,23 @@ type MainConversationWork struct {
 	ScopeKey string `gorm:"not null;uniqueIndex:ux_main_work_scope,priority:3" json:"-"`
 }
 
+// MainConversationTurn 是宿主为本轮工具绑定的公开地址、工作来源和执行。只在内存传递。
+type MainConversationTurn struct {
+	// Conversation 限定可见的时间线及通知对象。
+	Conversation MainConversation
+	// Work 是本轮已预留的工作来源和实际执行人。
+	Work MainConversationWork
+	// ExecutionID 是本轮发言与工具回执的作用域。
+	ExecutionID string
+	// PublicMessageID 是默认回复的公开输入，私有追问为空。
+	PublicMessageID string
+}
+
+// Turn 将已解析的工作来源与本轮输入绑定。工具请求只能指定本轮获准处理的消息。
+func (w MainConversationWork) Turn(conv MainConversation, executionID, publicID string) MainConversationTurn {
+	return MainConversationTurn{Conversation: conv, Work: w, ExecutionID: executionID, PublicMessageID: publicID}
+}
+
 // MainConversationDefaultScope identifies the persisted Chat shared by unscoped turns of one subject and partner.
 const MainConversationDefaultScope = "main:default"
 
@@ -130,7 +147,7 @@ type MainConversationMessage struct {
 	PartnerWakerID string `gorm:"size:32;not null;default:''" json:"partnerWakerId,omitempty"`
 	// 对端消息
 	PartnerMessageID string `gorm:"size:32;not null;default:''" json:"partnerMessageId,omitempty"`
-	// PartnerConversationID 固定来信的回址，回复时不能按最近打开的会话重新选址。
+	// PartnerConversationID 保存往来会话地址。受托方的本地答复沿用来信回址，发起方收到的正文留空。
 	PartnerConversationID string `gorm:"size:32;not null;default:''" json:"-"`
 	// 点名成员
 	MemberWakerID string `gorm:"size:32;not null;default:''" json:"memberWakerId,omitempty"`
@@ -205,9 +222,14 @@ func (m MainConversationMessage) IsDispatchAssignment() bool {
 	return m.Role == string(constants.MessageRoleAssistant) && m.ProgressOnly && m.AdmissionSubmissionID != ""
 }
 
-// IsReadablePublication 判断伙伴发言是否仍可在主会话阅读。
-func (m MainConversationMessage) IsReadablePublication() bool {
+// IsPublicAnswer 判断公开发言能否用于交付、引用和来源跳转。
+func (m MainConversationMessage) IsPublicAnswer() bool {
 	return m.Role == string(constants.MessageRoleAssistant) && m.RemovedAt == 0 && !m.IsDispatchAssignment()
+}
+
+// IsReadablePublication 判断发言是否计入本会话的用户阅读边界。来信处理记录只在原发起方提醒。
+func (m MainConversationMessage) IsReadablePublication() bool {
+	return m.IsPublicAnswer() && m.PartnerConversationID == ""
 }
 
 // 主会话阅读游标
@@ -271,4 +293,12 @@ type MainConversationActivity struct {
 	WaitingElicitation bool `json:"waitingElicitation,omitempty"`
 	// RequestCount 是等待请求数量，仅用于执行主体活动摘要。
 	RequestCount int64 `json:"-"`
+}
+
+// PendingPartnerMessage 待回信的发件
+type PendingPartnerMessage struct {
+	// 发件标识
+	MessageID string `json:"messageId"`
+	// 对方执行中
+	Running bool `json:"running"`
 }

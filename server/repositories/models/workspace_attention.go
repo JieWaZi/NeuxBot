@@ -72,8 +72,26 @@ type MarkViewedResult struct {
 	SkippedDeleted int `json:"skippedDeleted"`
 }
 
+// SidebarChat 是伙伴侧栏中活动或刚结束的独立会话，执行结果沿用所属会话摘要。
+type SidebarChat struct {
+	// 自动运行标识
+	AutomaticRunID string `json:"automaticRunId,omitempty"`
+	// 自动任务名称
+	Name string `json:"name,omitempty"`
+	// 智能体标识
+	RuntimeID string `json:"runtimeId,omitempty"`
+	// 创建时间
+	CreatedAt int64 `json:"createdAt"`
+	// 本轮开始时间
+	RoundStartedAt int64 `json:"roundStartedAt,omitempty"`
+	// 执行结束时间
+	EndedAt int64 `json:"endedAt,omitempty"`
+}
+
 // ExecutorAttentionChat 供伙伴和团队侧栏直接定位公开会话和请求。
 type ExecutorAttentionChat struct {
+	// 侧栏会话
+	SidebarChat *SidebarChat `json:"sidebarChat,omitempty"`
 	// Work 是公开容器身份。
 	Work WorkRef `json:"work"`
 	// Title 是公开会话的原名称。
@@ -104,6 +122,8 @@ type MainConversationPreview struct {
 
 // ExecutorAttentionSummary 是指定伙伴或团队的独立阅读和待办指标。
 type ExecutorAttentionSummary struct {
+	// 主会话运行中
+	MainConversationRunning bool `json:"mainConversationRunning,omitempty"`
 	// 主会话待继续工作
 	MainConversationPending bool `json:"mainConversationPending,omitempty"`
 	// ExecutorID 是请求的原伙伴或团队。

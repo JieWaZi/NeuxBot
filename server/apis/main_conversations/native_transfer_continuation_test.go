@@ -71,13 +71,8 @@ func TestOrdinaryChatContinuesTransferredTicketFromOriginalAndReportQuotes(t *te
 		t.Fatal(err)
 	}
 	receipt := rawReceipt.(work_tickets.TransferWorkTicketResponse)
-	workerCtx, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		global.RunWorkTicketCollaboration(workerCtx, nil, global.ExecutionService)
-	}()
-	defer func() { stop(); <-done }()
+	stopWorker := global.StartWorkTicketCollaboration(ctx, global.ExecutionService)
+	defer stopWorker()
 	wait(func() bool {
 		ticket := readTicket()
 		return ticket.CurrentExecutionID == receipt.ExecutionID && ticket.Status == constants.WorkTicketStatusCompleted &&

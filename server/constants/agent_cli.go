@@ -17,8 +17,16 @@ const (
 	AgentCLIBinaryEnvironment = "BOTCLI_BINARY_PATH"
 	// AgentCLIContextEnvironment 是宿主交给原生进程的能力连接文件路径。
 	AgentCLIContextEnvironment = "BOTCLI_CONTEXT_FILE"
+	// AgentCLIMCPConnectorID 是宿主能力在原生资源选择中的固定连接器标识。
+	AgentCLIMCPConnectorID = "neuxbot-internal-capabilities"
 	// AgentCLIMCPServerName 是本轮宿主能力在原生 Runtime 中的固定服务器标识。
 	AgentCLIMCPServerName = "bot_capabilities"
+	// AgentCLIMCPCapabilitiesTool 列出本轮可调用的操作。
+	AgentCLIMCPCapabilitiesTool = "capabilities"
+	// AgentCLIMCPGuideTool 读取已授权的任务指南。
+	AgentCLIMCPGuideTool = "guide"
+	// AgentCLIMCPReceiptTool 查询原请求的操作回执。
+	AgentCLIMCPReceiptTool = "receipts_get"
 	// AgentCLICodexThreadEnvironment 是 Codex 为实际 Shell 调用提供的原生线程标识。
 	AgentCLICodexThreadEnvironment = "CODEX_THREAD_ID"
 	// AgentCLIContextDirectory 在 Core 数据根内保存受管连接。

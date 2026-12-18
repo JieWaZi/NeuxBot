@@ -13,6 +13,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
@@ -85,8 +86,13 @@ func TestAutomaticReportsUseOneWorkBoardReadingTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		summary := value.(WorkBoardSummary)
-		if summary.AwaitingViewWorkCount != int64(len(want)) || len(summary.AwaitingViewPreview) != len(want) {
+		if summary.AwaitingViewWorkCount != int64(len(want)) || summary.UnreadMessageCount != int64(len(want)) || len(summary.AwaitingViewPreview) != len(want) {
 			t.Fatalf("summary did not match targets: %+v", summary)
+		}
+		for _, row := range summary.AwaitingViewPreview {
+			if row.UnreadMessageCount != 1 || row.FirstUnreadMessageID != want[row.OwnerID] {
+				t.Fatalf("wrong unread range: %+v, expected %v", row, want)
+			}
 		}
 	}
 	checkTargets(map[string]string{delivered.ChatID: delivered.ExecutionID, quiet.ChatID: quiet.ExecutionID, unavailable.ChatID: unavailable.ExecutionID})
@@ -218,7 +224,10 @@ func TestMainConversationPublishedReportsUsePublicReadingBoundary(t *testing.T) 
 	if err := db.Create(&models.ChatReadableMessage{ChatID: source.ID, MessageID: "source-only", OrderSequence: 4, Kind: "answer"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.AdmitUser(ctx, "waker", actor.ID, "submission", "用户交办", "", source.ID, "", "", "", "", func(context.Context) error { return nil }); err != nil {
+	if _, err := service.AdmitUser(ctx, "waker", actor.ID, models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID,
+		Input: workinput.Input{SubmissionID: "submission"}, PublicContent: "用户交办",
+	}, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := callBoard(t, &workspace_attention.GetWorkspaceAttention{}, "", nil, nil)

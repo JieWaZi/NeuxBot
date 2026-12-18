@@ -18,6 +18,8 @@ type ChannelController interface {
 	Create(ctx context.Context, channel models.Channel, members []models.ChannelMember) error
 	// Get 按标识返回团队主体。
 	Get(ctx context.Context, id string) (models.Channel, error)
+	// FindMember 按团队和伙伴查当前成员，缺席时返回 false。
+	FindMember(ctx context.Context, channelID, wakerID string) (models.ChannelMember, bool, error)
 	// ListMembers 按配置顺序返回团队当前成员默认值。
 	ListMembers(ctx context.Context, channelID string) ([]models.ChannelMember, error)
 	// List 分页返回符合搜索条件的团队。
@@ -120,6 +122,16 @@ func (c *channelController) Get(ctx context.Context, id string) (models.Channel,
 		)
 	}
 	return models.Channel{}, databaseError("get_channel", "channel_id="+id, err)
+}
+
+// FindMember 用复合主键读取单个执行者的配置，整份名册只在需要排序或列举时加载。
+func (c *channelController) FindMember(ctx context.Context, channelID, wakerID string) (models.ChannelMember, bool, error) {
+	var member models.ChannelMember
+	result := controllerDB(ctx, c.db).Where("channel_id = ? AND waker_id = ?", channelID, wakerID).Limit(1).Find(&member)
+	if result.Error != nil {
+		return member, false, databaseError("find_channel_member", "channel_id="+channelID, result.Error)
+	}
+	return member, result.RowsAffected != 0, nil
 }
 
 // ListMembers 按配置顺序返回团队当前成员默认值。

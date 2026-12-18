@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
@@ -15,10 +16,11 @@ import (
 	acp "github.com/JieWaZi/acp-go-sdk"
 )
 
-// ExecutionTraceReader 只读取指定回合的检查点、授权工具快照和规范原生终态元数据。
+// ExecutionTraceReader 只读取指定回合的检查点、授权展示正文和规范原生终态元数据。
 type ExecutionTraceReader interface {
 	ReadTurn(context.Context, string, string) ([]agent.ConversationRecord, error)
 	ReadToolSnapshots(context.Context, []agent.NativeFragmentRange, int) ([]agent.MessageChange, error)
+	ReadThinkingFragments(context.Context, []agent.NativeFragmentRange) ([]string, error)
 	ReadNativeResultMetadata(context.Context, agent.NativeResultKey) (agent.NativeResult, error)
 }
 
@@ -54,6 +56,8 @@ type TraceSpan struct {
 	Title string `json:"title"`
 	// 安全摘要
 	Summary string `json:"summary,omitempty"`
+	// 可见思考正文
+	ThinkingText string `json:"thinkingText,omitempty"`
 	// 工具输入预览
 	ToolInput string `json:"toolInput,omitempty"`
 	// 工具输出预览
@@ -66,8 +70,8 @@ type TraceSpan struct {
 	EndedAt int64 `json:"endedAt,omitempty"`
 }
 
-// ReadExecutionTrace 投影已提交的观测。工具正文只有直接获准读取的工作会话可见。
-func ReadExecutionTrace(ctx context.Context, reader ExecutionTraceReader, chatID, executionID string, includeToolDetails bool) (ExecutionTrace, error) {
+// ReadExecutionTrace 投影已提交的观测。原会话可展示的思考正文和工具预览只在直接获准读取时可见。
+func ReadExecutionTrace(ctx context.Context, reader ExecutionTraceReader, chatID, executionID string, includeSourceDetails bool) (ExecutionTrace, error) {
 	rows, err := reader.ReadTurn(ctx, chatID, executionID)
 	if err != nil {
 		return ExecutionTrace{}, err
@@ -138,15 +142,20 @@ func ReadExecutionTrace(ctx context.Context, reader ExecutionTraceReader, chatID
 	}
 	runtime := &TraceSpan{ID: "runtime", Kind: constants.TraceSpanKindRuntime, Title: "Run", StartedAt: started, EndedAt: ended, Status: trace.Status}
 	trace.Spans = append(trace.Spans, runtime)
-	var details map[*TraceSpan]traceToolRef
-	if includeToolDetails {
-		details = make(map[*TraceSpan]traceToolRef)
+	var details *traceSourceDetails
+	if includeSourceDetails {
+		details = &traceSourceDetails{tools: make(map[*TraceSpan]traceToolRef)}
 	}
 	if err := trace.projectSteps(rows, runtime, details); err != nil {
 		return ExecutionTrace{}, err
 	}
-	if err := trace.readToolDetails(ctx, reader, details); err != nil {
-		return ExecutionTrace{}, err
+	if details != nil {
+		if err := trace.readToolDetails(ctx, reader, details.tools); err != nil {
+			return ExecutionTrace{}, err
+		}
+		if err := details.readThinking(ctx, reader); err != nil {
+			return ExecutionTrace{}, err
+		}
 	}
 	if key != nil && trace.EndedAt > 0 && key.Session == input.Session {
 		result, err := reader.ReadNativeResultMetadata(ctx, *key)
@@ -177,9 +186,58 @@ type traceLane struct {
 	id string
 }
 
-func (t *ExecutionTrace) projectSteps(rows []agent.ConversationRecord, runtime *TraceSpan, details map[*TraceSpan]traceToolRef) error {
+type traceThinkingRef struct {
+	// span 是引用所处的原观测阶段。
+	span *TraceSpan
+	// ref 仅定位已链接到原会话的思考片段。
+	ref agent.NativeFragmentRange
+}
+
+type traceSourceDetails struct {
+	// tools 为每个工具保留最后一次已提交快照。
+	tools map[*TraceSpan]traceToolRef
+	// thinking 按公开检查点顺序保存思考引用和所属阶段。
+	thinking []traceThinkingRef
+}
+
+func (d *traceSourceDetails) readThinking(ctx context.Context, reader ExecutionTraceReader) error {
+	if len(d.thinking) == 0 {
+		return nil
+	}
+	refs := make([]agent.NativeFragmentRange, len(d.thinking))
+	for index, entry := range d.thinking {
+		refs[index] = entry.ref
+	}
+	texts, err := reader.ReadThinkingFragments(ctx, refs)
+	if err != nil {
+		return err
+	}
+	if len(texts) != len(refs) {
+		return status_error.ChatLogCorrupted
+	}
+	bySpan := make(map[*TraceSpan]*strings.Builder)
+	for index, text := range texts {
+		if text == "" {
+			continue
+		}
+		span := d.thinking[index].span
+		builder := bySpan[span]
+		if builder == nil {
+			builder = &strings.Builder{}
+			bySpan[span] = builder
+		}
+		builder.WriteString(text)
+	}
+	for span, builder := range bySpan {
+		span.ThinkingText = builder.String()
+	}
+	return nil
+}
+
+func (t *ExecutionTrace) projectSteps(rows []agent.ConversationRecord, runtime *TraceSpan, details *traceSourceDetails) error {
 	tools := make(map[traceLane]*TraceSpan)
 	texts := make(map[traceLane]*TraceSpan)
+	observedThinking := make(map[agent.NativeFragmentRange]struct{})
 	waits := make(map[string]*TraceSpan)
 	// 请求只有工具标识。跨调用复用的标识不能用时间先后推断归属。
 	uniqueTools := make(map[string]*TraceSpan)
@@ -218,7 +276,7 @@ func (t *ExecutionTrace) projectSteps(rows []agent.ConversationRecord, runtime *
 				}
 				if details != nil {
 					// 原生工具更新在入库时已经合并，只保留本轮最后一个已提交快照的引用。
-					details[tool] = traceToolRef{ref: *msg.Fragments, id: o.ToolCallID}
+					details.tools[tool] = traceToolRef{ref: *msg.Fragments, id: o.ToolCallID}
 				}
 				if tool.Title == "Use tool" {
 					tool.Title = traceToolTitle(o.ToolKind)
@@ -237,6 +295,12 @@ func (t *ExecutionTrace) projectSteps(rows []agent.ConversationRecord, runtime *
 			switch o.ContentType {
 			case constants.RuntimeEventTypeThinkingDelta:
 				kind, title = constants.TraceSpanKindThinking, "Think"
+				if msg.Fragments.First > 0 && msg.MessageID == t.ExecutionID {
+					if _, duplicate := observedThinking[*msg.Fragments]; duplicate {
+						continue
+					}
+					observedThinking[*msg.Fragments] = struct{}{}
+				}
 			case constants.RuntimeEventTypeCommentaryDelta:
 				kind, title = constants.TraceSpanKindCommentary, "Commentary"
 			case constants.RuntimeEventTypeTextDelta:
@@ -247,11 +311,14 @@ func (t *ExecutionTrace) projectSteps(rows []agent.ConversationRecord, runtime *
 			if span != nil && span.Kind != constants.TraceSpanKindThinking && kind != constants.TraceSpanKindThinking {
 				span.Kind, span.Title = kind, title
 			}
-			if span == nil || span.Kind != kind || span != current && !o.Complete {
+			if span == nil || span.Kind != kind || span != current && (!o.Complete || kind == constants.TraceSpanKindThinking) {
 				finishText(constants.TraceStatusCompleted)
 				span = &TraceSpan{ID: id, ParentID: runtime.ID, Kind: kind, Title: title, StartedAt: o.StartedAt, Status: constants.TraceStatusRunning}
 				texts[lane] = span
 				t.Spans = append(t.Spans, span)
+			}
+			if details != nil && kind == constants.TraceSpanKindThinking && msg.Kind == agent.MessageNativeFragment && msg.MessageID == t.ExecutionID {
+				details.thinking = append(details.thinking, traceThinkingRef{span: span, ref: *msg.Fragments})
 			}
 			if span.EndedAt == 0 {
 				current, last = span, o.LastAt

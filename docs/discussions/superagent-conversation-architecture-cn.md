@@ -204,7 +204,7 @@ flowchart LR
 | --- | --- | --- |
 | 点击伙伴或团队，另开普通会话 | 侧栏点主体直接解析唯一主会话。主会话随主体存在，历史菜单和自动清理都须识别其身份。手动新建仍归一个主体。 | 现有伙伴和团队的导航、普通会话历史、页签与新建入口。[当前选择逻辑](../../packages/frontend/src/app/layout/app-shell.tsx) |
 | 在 Bot 聊天回复发现，点头像追查 | 按后端发布的消息逐条渲染、引用。有来源的消息头像打开真实来源工作会话，返回原聊天时恢复阅读位置和输入草稿。来源不再可读时原公开消息仍可阅读。 | 现有回复控件、耗时和步骤折叠。伙伴资料里的「工作记录」展示统计，消息头像需要多回合时间线。[消息与步骤](../../packages/frontend/src/modules/chat/components/chat-thread.tsx) · [现有统计](../../packages/frontend/src/modules/waker/components/waker-work-record-section.tsx) |
-| 建立、编辑、检查事件规则 | 自动任务的筛选和表单接入事件类型与来源字段，详情分别显示来源检查状态、运行历史和已送达的报告。 | 现有规则列表、启停和分页历史。[自动任务列表](../../packages/frontend/src/modules/automatic-task/pages/automatic-task-list-page.tsx) · [规则详情](../../packages/frontend/src/modules/automatic-task/pages/automatic-task-detail-page.tsx) |
+| 建立、编辑、检查事件规则 | 自动任务的筛选和表单接入事件类型与来源字段，详情分别显示来源检查状态、运行历史和已送达的报告。 | 任务日历、启停和分页历史。[自动任务页面](../../packages/frontend/src/modules/automatic-task/pages/automatic-task-page.tsx) · [规则详情](../../packages/frontend/src/modules/automatic-task/pages/automatic-task-detail-page.tsx) |
 | 在主会话答复委派问题、从看板或通知打开结果 | 待决卡按原请求身份提交；未读按实际投递到公开会话的消息计算，后台步骤和空轮询不增加聊天未读。会话交办的工作流在原处交付，画布手动运行由画布展示。 | 原审批和提问控件、工作流运行详情、工作看板和共享实时订阅。[通知与阅读归属](../architecture/notifications-and-work-board-cn.md) |
 
 已确认的产品口径如下。首条实现链路覆盖新数据上的主会话、分段发言、引用和来源工作记录。事件配置与工作流投递开关在后续接入。

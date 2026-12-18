@@ -3,6 +3,7 @@ package knowledge
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -37,6 +38,9 @@ func (s *Service) maintenanceChatLink(ctx context.Context, chatID string) (*mode
 	return &link, nil
 }
 
+// maintenanceDomains 保留问答与本地目录读取，禁用其他继承能力。
+func maintenanceDomains() []string { return []string{"interaction", constants.RuntimeDiscoveryDomain} }
+
 // ValidateWorkIntent 防止普通续聊和原生重试丢弃维护聊天的冻结权限与工具范围。
 func (s *Service) ValidateWorkIntent(ctx context.Context, intent execution.WorkIntent) error {
 	chatID := strings.TrimSpace(intent.Chat.ChatID)
@@ -57,7 +61,7 @@ func (s *Service) ValidateWorkIntent(ctx context.Context, intent execution.WorkI
 		validPermissions = !options.WorkspaceReadOnly && options.PermissionLevel == constants.PermissionLevelFullAccess
 	}
 	if !validPermissions ||
-		options.AllowedAgentDomains == nil || len(*options.AllowedAgentDomains) != 1 || (*options.AllowedAgentDomains)[0] != "interaction" ||
+		options.AllowedAgentDomains == nil || !slices.Equal(*options.AllowedAgentDomains, maintenanceDomains()) ||
 		options.AllowedConnectorIDs == nil || len(*options.AllowedConnectorIDs) != 0 ||
 		len(options.ToolCapabilities) != 1 || options.ToolCapabilities[0].ID != "knowledge.maintenance" || len(options.ToolCapabilities[0].Bindings) == 0 {
 		return status_error.KnowledgeForbidden

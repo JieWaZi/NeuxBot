@@ -337,7 +337,7 @@ func TestTeamStopCancelsMemberInputStillPreparing(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForChatTerminal(t, manager, first.Chat.ID)
-	core.acquireTeamChatInput = func(ctx context.Context, _ string, _ bool) (context.Context, func(), error) {
+	core.acquireTeamChatInput = func(ctx context.Context, _ models.Chat, _ bool) (context.Context, func(), error) {
 		return teamwork.Acquire(ctx, "fixture-team")
 	}
 	lookup := core.runtimeEnvironments
@@ -517,6 +517,11 @@ func TestChatKeepsOriginalWhitespaceInHistoryAndNativeInput(t *testing.T) {
 }
 
 func TestCreateChatReplaysAcceptedUploadAfterStagingIsGone(t *testing.T) {
+	t.Run("create", func(t *testing.T) { checkUploadReplay(t, false) })
+	t.Run("continue", func(t *testing.T) { checkUploadReplay(t, true) })
+}
+
+func checkUploadReplay(t *testing.T, continuation bool) {
 	manager := newMessageTestService(t, t.TempDir())
 	staging, err := uploads.New(t.TempDir())
 	if err != nil {
@@ -551,6 +556,19 @@ func TestCreateChatReplaysAcceptedUploadAfterStagingIsGone(t *testing.T) {
 		},
 	}
 
+	wantTurns := 1
+	if continuation {
+		seed, err := manager.execution.Start(ctx, WorkIntent{ClientRequestID: "seed", Chat: intent.Chat, Input: WorkInput{Actor: "user", Content: "hello"}, Options: intent.Options})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForChatTerminal(t, manager, seed.Chat.ID)
+		intent.Chat = ChatTarget{ChatID: seed.Chat.ID}
+		intent.ClientRequestID = ""
+		intent.Input.SubmissionID = "stable-upload-continuation"
+		intent.Options.EntryPoint = WorkbenchEntryPoint
+		wantTurns++
+	}
 	claimSubject = "web:another"
 	if _, err := manager.execution.Start(ctx, intent); !errors.Is(err, status_error.MessageAttachmentInvalid) {
 		t.Fatalf("fresh admission crossed the upload's subject boundary: %v", err)
@@ -588,11 +606,15 @@ func TestCreateChatReplaysAcceptedUploadAfterStagingIsGone(t *testing.T) {
 	if _, err := manager.execution.Start(ctx, changed); !errors.Is(err, status_error.CreateRequestConflict) {
 		t.Fatalf("different permissions reused the accepted request: %v", err)
 	}
-	if claims != 3 || len(manager.nativeCalls(t, "turn/start")) != 1 {
+	if claims != 3 || len(manager.nativeCalls(t, "turn/start")) != wantTurns {
 		t.Fatalf("replay invoked attachment or native work: claims = %d", claims)
 	}
 	absent := intent
-	absent.ClientRequestID = "unknown-upload-create"
+	if continuation {
+		absent.Input.SubmissionID = "unknown-upload-continuation"
+	} else {
+		absent.ClientRequestID = "unknown-upload-create"
+	}
 	if _, err := manager.execution.Start(ctx, absent); !errors.Is(err, status_error.MessageAttachmentInvalid) {
 		t.Fatalf("expired upload with no accepted receipt = %v", err)
 	}
@@ -692,7 +714,11 @@ func TestPrepareMessageFilesKeepsUnchangedProfileInstructionsStable(t *testing.T
 	}
 	waitForChatTerminal(t, manager, accepted.Chat.ID)
 	core := manager.execution.(*service)
-	state, err := core.resolveMessageChat(ctx, pendingMessage{chatID: accepted.Chat.ID}, util.New())
+	state, err := core.openMessageChat(ctx, accepted.Chat.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = availableMessageWorkspace(state, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1255,9 +1281,18 @@ func (r recordedRun) prompt() string {
 func (r recordedRun) turnRequest(id string, detection agent.DetectionResult) (agent.TurnRequest, error) {
 	return nativeTurnInput(id, r.Message, r.ContextInstructions, r.SelectedSkills, detection)
 }
+
+// prepareTools 捕获真实装配结果，供测试分别检查会话指令、工具目录和本轮事实。
+func (r *recordedRun) prepareTools(ctx context.Context, m *service, chat models.Chat, id string, request pendingMessage, paths []string) (preparedAgentConnection, error) {
+	tools := agentTurn{workspace: r.Workspace, skills: r.Skills, instructions: r.Instructions, connectors: r.Connectors, contextInstructions: r.ContextInstructions, referencedFiles: paths}
+	grant, err := m.prepareAgent(ctx, ctx, models.RuntimeEnvironment{Detection: r.Detection}, chat, id, request, &tools)
+	r.Skills, r.Instructions, r.Connectors, r.ContextInstructions = tools.skills, tools.instructions, tools.connectors, tools.contextInstructions
+	return grant, err
+}
+
 func (r *recordedRun) prepare(m *service, chat models.Chat, id string, capabilities []ToolCapability, domains *[]string, paths []string) (func(), func(), error) {
 	r.Runtime.WorkspaceReadOnly = r.ReadOnly
-	grant, err := m.prepareAgent(context.Background(), context.Background(), models.RuntimeEnvironment{Detection: r.Detection}, r.Workspace, &r.Skills, &r.Instructions, &r.Connectors, &r.ContextInstructions, chat, id, pendingMessage{runtime: r.Runtime, toolCapabilities: capabilities, allowedAgentDomains: domains}, paths, nil)
+	grant, err := r.prepareTools(context.Background(), m, chat, id, pendingMessage{runtime: r.Runtime, toolCapabilities: capabilities, allowedAgentDomains: domains}, paths)
 	r.CLIContextFile = grant.cliContextFile
 	return grant.activate, grant.finish, err
 }

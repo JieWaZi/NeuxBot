@@ -10,6 +10,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
@@ -37,7 +38,10 @@ func TestPublicationsAdvanceOnlyTheirOwnReadingFacts(t *testing.T) {
 	defer board.Close()
 	entity := hub.Subscribe("entities", events.Resource{Kind: "waker", ID: "a"})
 	defer entity.Close()
-	input, err := service.AdmitUser(ctx, "waker", "a", "request", "mine", "", work.WorkChatID, "execution", "", "", "", func(context.Context) error { return nil })
+	input, err := service.AdmitUser(ctx, "waker", "a", models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: "execution",
+		Input: workinput.Input{SubmissionID: "request"}, PublicContent: "mine",
+	}, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

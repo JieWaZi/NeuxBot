@@ -40,26 +40,32 @@ type finalReplyPublisher struct {
 	finalReceipt bool
 }
 
-func (p *finalReplyPublisher) HasAutomaticTaskReceipt(_ context.Context, chatID, executionID string) (bool, error) {
+func fixtureMainTurn(chatID, executionID, messageID string) models.MainConversationTurn {
+	work := models.MainConversationWork{WorkChatID: chatID, ConversationID: "main", WakerID: "partner"}
+	return work.Turn(models.MainConversation{ID: "main", SubjectType: "waker", SubjectID: "partner"}, executionID, messageID)
+}
+
+func (p *finalReplyPublisher) HasAutomaticTaskReceipt(_ context.Context, turn models.MainConversationTurn) (bool, error) {
+	chatID, executionID := turn.Work.WorkChatID, turn.ExecutionID
 	return p.automaticReceipt && chatID == p.chatID && executionID == p.executionID, nil
 }
 
-func (p *finalReplyPublisher) HasWorkReply(_ context.Context, chatID, executionID string) (bool, error) {
-	return p.hasReply && chatID == p.chatID && executionID == p.executionID, nil
-}
-
-func (p *finalReplyPublisher) HasDispatchResponse(_ context.Context, chatID, executionID string, _ bool) (bool, error) {
-	return p.openDispatchInput != "" && chatID == p.chatID && executionID == p.executionID, nil
-}
-
-func (p *finalReplyPublisher) UndeliveredDispatchInput(_ context.Context, chatID, executionID string) (string, error) {
-	if chatID != p.chatID || executionID != p.executionID {
-		return "", errors.New("wrong dispatch scope")
+func (p *finalReplyPublisher) PendingMainReply(_ context.Context, turn models.MainConversationTurn, key string) (string, error) {
+	chatID, executionID, originalID := turn.Work.WorkChatID, turn.ExecutionID, turn.PublicMessageID
+	if chatID != p.chatID || executionID != p.executionID || key != defaultMainAnswerReceipt {
+		return "", errors.New("wrong final reply scope")
 	}
-	return p.openDispatchInput, nil
+	if p.finalReceipt || p.hasReply {
+		return "", nil
+	}
+	if p.openDispatchInput != "" {
+		return p.openDispatchInput, nil
+	}
+	return originalID, nil
 }
 
-func (p *finalReplyPublisher) Published(_ context.Context, chatID, executionID, key string) (models.MainConversationMessage, bool, error) {
+func (p *finalReplyPublisher) Published(_ context.Context, turn models.MainConversationTurn, key string) (models.MainConversationMessage, bool, error) {
+	chatID, executionID := turn.Work.WorkChatID, turn.ExecutionID
 	if chatID != p.chatID || executionID != p.executionID {
 		return models.MainConversationMessage{}, false, errors.New("wrong receipt scope")
 	}
@@ -88,22 +94,29 @@ func (p *finalReplyPublisher) PublishWithReceipt(ctx context.Context, chatID, ex
 	return models.MainConversationMessage{ID: "post"}, false, nil
 }
 
-func (p *finalReplyPublisher) PublishProgressWithReceipt(ctx context.Context, chatID, executionID, key, content, replyID string, _ bool) (models.MainConversationMessage, bool, error) {
+func (p *finalReplyPublisher) PublishAnswer(ctx context.Context, turn models.MainConversationTurn, key, content string) (models.MainConversationMessage, bool, error) {
+	return p.PublishWithReceipt(ctx, turn.Work.WorkChatID, turn.ExecutionID, key, content, turn.PublicMessageID)
+}
+
+func (p *finalReplyPublisher) PublishToolMessage(ctx context.Context, turn models.MainConversationTurn, req capability.Request, _ bool) (models.MainConversationMessage, bool, error) {
+	chatID, executionID, replyID := turn.Work.WorkChatID, turn.ExecutionID, turn.PublicMessageID
 	hasReply := p.hasReply
-	row, replayed, err := p.PublishWithReceipt(ctx, chatID, executionID, key, content, replyID)
-	p.hasReply = hasReply
+	row, replayed, err := p.PublishWithReceipt(ctx, chatID, executionID, req.RequestID, req.Params["content"].(string), replyID)
+	if req.Params["progressOnly"] == true {
+		p.hasReply = hasReply
+	}
 	return row, replayed, err
 }
 
-func (p *finalReplyPublisher) PublishReportWithReceipt(ctx context.Context, chatID, executionID, key, content, replyID string, _ bool) (models.MainConversationMessage, bool, error) {
-	return p.PublishWithReceipt(ctx, chatID, executionID, key, content, replyID)
+func (p *finalReplyPublisher) PublishReportWithReceipt(ctx context.Context, ticket models.WorkTicket, key, content, replyID string, _ bool) (models.MainConversationMessage, bool, error) {
+	return p.PublishWithReceipt(ctx, ticket.WorkChatID, ticket.CurrentExecutionID, key, content, replyID)
 }
 
 func TestMainConversationFinalUsesOnlyUnpublishedAnswer(t *testing.T) {
 	for _, attempt := range []string{"none", "posted", "progress", "denied", "invalid"} {
 		t.Run(attempt, func(t *testing.T) {
 			publisher := &finalReplyPublisher{chatID: "source", executionID: "work"}
-			grant := MainConversationTools("source", "work", "input", publisher)[0]
+			grant := MainConversationTools(fixtureMainTurn("source", "work", "input"), publisher)[0]
 			for _, op := range grant.Bindings {
 				if op.Operation != constants.ConversationMessagePostOperation || attempt == "none" {
 					continue
@@ -143,7 +156,7 @@ func TestMainConversationFinalUsesOnlyUnpublishedAnswer(t *testing.T) {
 
 func TestMainConversationFinalDeliversOtherInputAfterDispatch(t *testing.T) {
 	publisher := &finalReplyPublisher{chatID: "source", executionID: "work", openDispatchInput: "steered"}
-	grant := MainConversationTools("source", "work", "dispatched", publisher)[0]
+	grant := MainConversationTools(fixtureMainTurn("source", "work", "dispatched"), publisher)[0]
 	if err := grant.publishFinal(t.Context(), func(context.Context) (string, error) { return "answer", nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +173,7 @@ func TestMainConversationFinalDeliversOtherInputAfterDispatch(t *testing.T) {
 
 func TestMainConversationFinalAcceptsACommittedRuleReceiptWithoutText(t *testing.T) {
 	publisher := &finalReplyPublisher{chatID: "source", executionID: "work", automaticReceipt: true}
-	grant := MainConversationTools("source", "work", "input", publisher)[0]
+	grant := MainConversationTools(fixtureMainTurn("source", "work", "input"), publisher)[0]
 	if err := grant.publishFinal(t.Context(), func(context.Context) (string, error) { return "", nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +199,7 @@ func TestMainConversationDeliversNativeFinalAfterSuccessfulAdmission(t *testing.
 	_, err := manager.execution.Start(t.Context(), WorkIntent{
 		Chat:        ChatTarget{ChatID: chatID, MainConversationSource: &CreateChatSpec{WakerID: "waker-1", WorkingDirectory: t.TempDir()}},
 		Input:       WorkInput{Actor: "user", Content: "inspect-temp-files", SubmissionID: "input"},
-		Options:     WorkOptions{RuntimeID: "codex", EntryPoint: MainConversationEntryPoint, PermissionLevel: constants.PermissionLevelAuto, ToolCapabilities: MainConversationTools(chatID, executionID, "input", publisher)},
+		Options:     WorkOptions{RuntimeID: "codex", EntryPoint: MainConversationEntryPoint, PermissionLevel: constants.PermissionLevelAuto, ToolCapabilities: MainConversationTools(fixtureMainTurn(chatID, executionID, "input"), publisher)},
 		ExecutionID: executionID, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
 	})
 	if err != nil {
@@ -229,7 +242,7 @@ func TestMainConversationReportsUndeliveredNativeFinal(t *testing.T) {
 	_, err := manager.execution.Start(t.Context(), WorkIntent{
 		Chat:        ChatTarget{ChatID: chatID, MainConversationSource: &CreateChatSpec{WakerID: "waker-1", WorkingDirectory: t.TempDir()}},
 		Input:       WorkInput{Actor: "user", Content: "inspect-temp-files", SubmissionID: "input"},
-		Options:     WorkOptions{RuntimeID: "codex", EntryPoint: MainConversationEntryPoint, PermissionLevel: constants.PermissionLevelAuto, ToolCapabilities: MainConversationTools(chatID, executionID, "input", publisher)},
+		Options:     WorkOptions{RuntimeID: "codex", EntryPoint: MainConversationEntryPoint, PermissionLevel: constants.PermissionLevelAuto, ToolCapabilities: MainConversationTools(fixtureMainTurn(chatID, executionID, "input"), publisher)},
 		ExecutionID: executionID, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
 	})
 	if err != nil {

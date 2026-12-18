@@ -332,8 +332,9 @@ func startWaitingWorkflowFromChat(t *testing.T, s *workflowFixture, definition m
 		t.Fatal(err)
 	}
 	sourceChat := models.Chat{ID: util.New(), WakerID: "fixture-waker", Title: "来源对话", WorkspaceDirectory: directory, AdditionalWorkingDirectories: []string{directory}}
+	var work models.MainConversationWork
 	if len(publicScope) > 0 {
-		work, err := s.main.ReserveWork(ctx, "waker", sourceChat.WakerID, sourceChat.WakerID, publicScope[0])
+		work, err = s.main.ReserveWork(ctx, "waker", sourceChat.WakerID, sourceChat.WakerID, publicScope[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +361,10 @@ func startWaitingWorkflowFromChat(t *testing.T, s *workflowFixture, definition m
 		return err
 	}
 	if sourceChat.HiddenFromWakerHistory {
-		_, err = s.main.AdmitUser(ctx, "waker", sourceChat.WakerID, sourceExecution.SubmissionID, "运行人工关卡", "", sourceChat.ID, sourceExecution.ID, sourceExecution.UserMessageID, "", "", commit)
+		_, err = s.main.AdmitUser(ctx, "waker", sourceChat.WakerID, models.MainConversationInput{
+			ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: sourceExecution.ID, SourceMessageID: sourceExecution.UserMessageID,
+			Input: workinput.Input{SubmissionID: sourceExecution.SubmissionID}, PublicContent: "运行人工关卡",
+		}, commit)
 	} else {
 		err = commit(ctx)
 	}

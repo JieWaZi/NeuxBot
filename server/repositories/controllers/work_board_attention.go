@@ -40,13 +40,32 @@ func (c *workBoardController) attentionPageFacts(ctx context.Context, at int64, 
 			owners = append(owners, models.WorkBoardEntry{OwnerKind: key.OwnerKind, OwnerID: key.OwnerID})
 		}
 	}
+	var operationIDs []string
 	err := c.walkAttention(ctx, at, boardAttentionScope{owners: owners}, true, func(f models.WorkBoardAttention) error {
 		if i, ok := positions[f.ID]; ok {
 			facts[i] = f
+			if f.Kind == constants.WorkBoardRequestKindApproval && f.ChatID == "" && f.RunID != "" {
+				operationIDs = append(operationIDs, f.RequestID)
+			}
 		}
 		return nil
 	})
-	return facts, err
+	if err != nil || len(operationIDs) == 0 {
+		return facts, err
+	}
+	// 操作描述仅跟随当前页的审批返回，不进入计数、侧栏和桌面通知。
+	db := controllerDB(ctx, c.db).Model(&models.WorkflowOperationRequest{}).Where("status = ?", constants.WorkflowStepStatusWaiting)
+	operations, err := readRelatedRows[models.WorkflowOperationRequest](db, "id", "*", operationIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range operations {
+		operation := &operations[i]
+		if index, ok := positions["approval:"+operation.ID]; ok && facts[index].RunID == operation.RunID {
+			facts[index].Operation = operation
+		}
+	}
+	return facts, nil
 }
 
 const pendingChatPredicate = "active_execution_id<>'' AND (waiting_approval=1 OR waiting_elicitation=1)"
@@ -117,7 +136,10 @@ func (c *workBoardController) walkAttention(ctx context.Context, at int64, scope
 		operations = operations.Where("run_id IN (?)", runs)
 	}
 	emit := func(chats []models.Chat, humans []models.WorkflowHumanRequest, operations []models.WorkflowOperationRequest) error {
-		facts, err := c.attentionBatch(ctx, at, chats, humans, operations, details)
+		facts, err := c.attentionBatch(ctx, at, chats, humans, operations, boardAttentionDetails{
+			names:     details,
+			approvals: details && scope.owners != nil,
+		})
 		if err != nil {
 			return err
 		}
@@ -139,13 +161,20 @@ func (c *workBoardController) walkAttention(ctx context.Context, at int64, scope
 
 const unboundWorkerEffect = "chat_id='' AND json_extract(boundary,'$.primitive')='worker'"
 
+type boardAttentionDetails struct {
+	// names 补齐实际处理请求的伙伴名称。
+	names bool
+	// approvals 仅供看板展示当前可操作的工具审批。
+	approvals bool
+}
+
 // attentionBatch 只为当前候选批补齐归属，在 Go 中统一解析生命周期与真实请求身份。
-func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chats []models.Chat, humans []models.WorkflowHumanRequest, operations []models.WorkflowOperationRequest, details bool) ([]models.WorkBoardAttention, error) {
+func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chats []models.Chat, humans []models.WorkflowHumanRequest, operations []models.WorkflowOperationRequest, details boardAttentionDetails) ([]models.WorkBoardAttention, error) {
 	db := controllerDB(ctx, c.db)
 	chatIDs, wakerIDs, runIDs, definitionIDs := []string{}, []string{}, []string{}, []string{}
 	for _, v := range chats {
 		chatIDs = append(chatIDs, v.ID)
-		if details {
+		if details.names {
 			wakerIDs = append(wakerIDs, v.WakerID)
 		}
 	}
@@ -271,7 +300,7 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 			continue
 		}
 		main, hasMain := mainTargets[chat.ID]
-		if hasMain && (main.Title == nil || main.Work.WakerID != chat.WakerID || !chat.HiddenFromWakerHistory || hasEffect || hasCreation) {
+		if hasMain && (!main.Authorized || main.Work.WakerID != chat.WakerID || !chat.HiddenFromWakerHistory || hasEffect || hasCreation) {
 			continue
 		}
 		if !hasMain && !hasEffect && !hasCreation && chat.HiddenFromWakerHistory && chatSources[chat.ID] == "" {
@@ -298,7 +327,7 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 		a.Source = source(a.Source, chatSources[chat.ID], runSources[root.ID])
 		if hasMain {
 			a.OwnerKind = constants.WorkOwnerKindMainConversation
-			a.OwnerID, a.ExecutorID, a.WorkTitle = main.Owner.ID, main.Owner.SubjectID, *main.Title
+			a.OwnerID, a.ExecutorID, a.WorkTitle = main.Owner.ID, main.Owner.SubjectID, main.Title
 			a.ConversationID = main.Owner.ScopeID
 			a.Source = "chat"
 			if main.Owner.SubjectType == "team" {
@@ -306,11 +335,15 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 			}
 		}
 		if chat.WaitingApproval {
-			for _, r := range chat.PendingApprovals {
+			for i, r := range chat.PendingApprovals {
 				v := a
 				v.ID = "approval:" + chat.ID + ":" + chat.ActiveExecutionID + ":" + r.ApprovalID
 				v.RequestID, v.ExecutionID, v.RequestSequence = r.ApprovalID, chat.ActiveExecutionID, r.RequestedSequence
 				v.Kind = constants.WorkBoardRequestKindApproval
+				// 执行服务按 Chat 的到达顺序受理审批，后续请求仍可跳转查看。
+				if details.approvals && i == 0 {
+					v.Approval = &r
+				}
 				v.Title = r.Title
 				v.CreatedAt = r.RequestedAt
 				facts = append(facts, v)

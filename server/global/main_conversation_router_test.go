@@ -113,8 +113,8 @@ func TestMainConversationRouterUsesSelectedCLIInPrivateScratch(t *testing.T) {
 		RuntimeID: definition.ID, PermissionLevel: constants.PermissionLevelFullAccess,
 		SupplementalInstructions: []agent.Instruction{{Name: "worker instruction", Content: "for-worker-only"}},
 	}
-	answer, firstErr := GenerateMainConversationRoute(ctx, "conversation-a", "owner-waker", options, instruction, input, false, nil)
-	second, secondErr := GenerateMainConversationRoute(ctx, "conversation-a", "owner-waker", options, instruction, followUp, false, nil)
+	answer, firstErr := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "conversation-a"}, "owner-waker", options, instruction, input, false, nil)
+	second, secondErr := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "conversation-a"}, "owner-waker", options, instruction, followUp, false, nil)
 	if err := AgentThreads.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -126,13 +126,13 @@ func TestMainConversationRouterUsesSelectedCLIInPrivateScratch(t *testing.T) {
 	t.Cleanup(reopened.Close)
 	AgentThreads = agent.NewThreadLifecycle(providers, reopened)
 	t.Cleanup(func() { _ = AgentThreads.Close(context.WithoutCancel(ctx)) })
-	third, thirdErr := GenerateMainConversationRoute(ctx, "conversation-a", "owner-waker", options, instruction,
+	third, thirdErr := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "conversation-a"}, "owner-waker", options, instruction,
 		`{"content":"router-after-restart","history":[{"content":"do-not-replay-resumed-history"}]}`, false, nil)
-	replayed, replayErr := GenerateMainConversationRoute(ctx, "conversation-a", "owner-waker", options, instruction,
+	replayed, replayErr := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "conversation-a"}, "owner-waker", options, instruction,
 		`{"content":"router-after-interrupted-publication","history":[{"content":"canonical-history-after-interruption"}]}`, true, nil)
-	other, otherErr := GenerateMainConversationRoute(ctx, "conversation-a", "another-waker", options, instruction,
+	other, otherErr := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "conversation-a"}, "another-waker", options, instruction,
 		`{"content":"new-responsible-partner","history":[{"content":"canonical-history-for-new-partner"}]}`, false, nil)
-	_, staleErr := GenerateMainConversationRoute(ctx, "conversation-a", "departed-waker", options, instruction,
+	_, staleErr := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "conversation-a"}, "departed-waker", options, instruction,
 		`{"content":"forbidden-stale-input"}`, false, func(context.Context) error { return status_error.ChatReplyTargetUnavailable })
 	wire, wireErr := os.ReadFile(trace)
 	if firstErr != nil || answer != decision || secondErr != nil || second != decision || thirdErr != nil || third != decision ||
@@ -210,7 +210,7 @@ func TestMainConversationRouterUsesSelectedCLIInPrivateScratch(t *testing.T) {
 		implicit := options
 		implicit.ConfigurationResolved = true
 		implicit.Reasoning = "high"
-		answer, err := GenerateMainConversationRoute(ctx, "implicit-model", "owner-waker", implicit,
+		answer, err := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "implicit-model"}, "owner-waker", implicit,
 			"router-implicit-model-fixture", input, false, nil)
 		if err != nil || answer != decision {
 			t.Fatalf("Router did not use an advertised model for its implicit selection: answer=%q error=%v", answer, err)
@@ -233,19 +233,40 @@ func TestMainConversationRouterUsesSelectedCLIInPrivateScratch(t *testing.T) {
 	t.Run("reports an unavailable explicit model without switching it", func(t *testing.T) {
 		explicit := options
 		explicit.Model = "unavailable-explicit-model"
-		_, err := GenerateMainConversationRoute(ctx, "explicit-model", "owner-waker", explicit, instruction, input, false, nil)
+		_, err := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "explicit-model"}, "owner-waker", explicit, instruction, input, false, nil)
 		if !errors.Is(err, status_error.RuntimeModelSelectionFailed) {
 			t.Fatalf("Router must keep an explicit model rejection: %v", err)
 		}
 	})
 	t.Run("reports a native deadline as timeout", func(t *testing.T) {
-		_, err := GenerateMainConversationRoute(ctx, "native-timeout", "owner-waker", options, instruction, input, false,
+		_, err := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "native-timeout"}, "owner-waker", options, instruction, input, false,
 			func(context.Context) error { return context.DeadlineExceeded })
 		if !errors.Is(err, status_error.OperationTimeout) {
 			t.Fatalf("Router deadline lost its timeout status: %v", err)
 		}
 		if !strings.Contains(timingLogs.String(), "error_code=OperationTimeout") {
 			t.Fatal("Router timing did not retain the timeout status")
+		}
+	})
+	t.Run("history reset starts one fresh routing session", func(t *testing.T) {
+		conv := models.MainConversation{ID: "conversation-a", HistoryGeneration: 2}
+		for _, payload := range []string{
+			`{"content":"after-reset","history":[{"content":"canonical-reset-history"}]}`,
+			`{"content":"hot-after-reset","history":[{"content":"do-not-replay-reset-history"}]}`,
+		} {
+			answer, err := GenerateMainConversationRoute(ctx, conv, "owner-waker", options, instruction, payload, false, nil)
+			if err != nil || answer != decision {
+				t.Fatalf("routing after reset = %q, %v", answer, err)
+			}
+		}
+		frames, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := string(frames)
+		if strings.Count(log, "canonical-reset-history") != 1 || strings.Contains(log, "do-not-replay-reset-history") ||
+			!strings.Contains(log, "hot-after-reset") {
+			t.Fatalf("history must be supplied only to the new generation: %s", log)
 		}
 	})
 	t.Run("Cursor retains and restores its private session", func(t *testing.T) {
@@ -257,7 +278,7 @@ func TestMainConversationRouterUsesSelectedCLIInPrivateScratch(t *testing.T) {
 		cursorOptions := execution.WorkOptions{RuntimeID: cursorDefinition.ID, PermissionLevel: constants.PermissionLevelDefault}
 		send := func(owner, payload string, forceNew bool) {
 			t.Helper()
-			if answer, err := GenerateMainConversationRoute(ctx, "cursor-conversation", owner, cursorOptions, instruction, payload, forceNew, nil); err != nil || answer != decision {
+			if answer, err := GenerateMainConversationRoute(ctx, models.MainConversation{ID: "cursor-conversation"}, owner, cursorOptions, instruction, payload, forceNew, nil); err != nil || answer != decision {
 				t.Fatalf("Cursor Router result = %q, %v", answer, err)
 			}
 		}

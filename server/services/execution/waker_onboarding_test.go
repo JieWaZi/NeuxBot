@@ -90,8 +90,12 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 		elicitations:           newElicitationCoordinator(journal, hub),
 	}
 	var stable, transient []agent.Instruction
-	setup := pendingMessage{message: userMessage{Actor: constants.WakerOnboardingActor}, entryPoint: MainConversationEntryPoint}
-	bindings, err := core.prepareWakerOnboarding(ctx, chat, "first", setup, &stable, &transient)
+	partner, err := wakers.Get(ctx, chat.WakerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := pendingMessage{message: userMessage{Actor: constants.WakerOnboardingActor}, entryPoint: MainConversationEntryPoint, partner: &partner}
+	bindings, err := core.prepareWakerOnboarding(chat, "first", setup, &stable, &transient)
 	if err != nil || len(bindings) != 2 || len(stable) != 1 || !strings.Contains(stable[0].Content, "An overview") || len(transient) != 0 {
 		t.Fatalf("initial setup scope = %+v, instructions = %+v %+v, error = %v", bindings, stable, transient, err)
 	}
@@ -201,8 +205,12 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	core.elicitations = newElicitationCoordinator(journal, hub)
+	partner, err = wakers.Get(ctx, chat.WakerID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stable, transient = nil, nil
-	bindings, err = core.prepareWakerOnboarding(ctx, chat, "next", setup, &stable, &transient)
+	bindings, err = core.prepareWakerOnboarding(chat, "next", setup, &stable, &transient)
 	if err != nil || len(bindings) != 2 || len(transient) != 1 ||
 		!strings.Contains(transient[0].Content, `"role":["review","sources"]`) ||
 		!strings.Contains(transient[0].Content, "Check release notes") ||
@@ -262,7 +270,11 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 	default:
 	}
 	stable, transient = nil, nil
-	bindings, err = core.prepareWakerOnboarding(ctx, chat, "normal", pendingMessage{}, &stable, &transient)
+	partner, err = wakers.Get(ctx, chat.WakerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindings, err = core.prepareWakerOnboarding(chat, "normal", pendingMessage{partner: &partner}, &stable, &transient)
 	if err != nil || len(bindings) != 0 || len(stable) != 0 || len(transient) != 0 {
 		t.Fatalf("completed onboarding still affects ordinary work: %+v, %v", bindings, err)
 	}
@@ -281,8 +293,7 @@ func TestWakerOnboardingSavesAfterInterviewWithoutConfirmation(t *testing.T) {
 			return []capability.Binding{agentPreparationBinding(t, "memory.entries.search")}
 		}
 		run := recordedRun{Runtime: runtimeSelection{RuntimeID: "unsupported"}}
-		grant, err := manager.prepareAgent(ctx, ctx, models.RuntimeEnvironment{}, run.Workspace, &run.Skills, &run.Instructions, &run.Connectors, &run.ContextInstructions,
-			chat, "turn", pendingMessage{admission: constants.ExecutionAdmissionCommitOnRuntimeAccept, message: userMessage{Actor: "user"}}, nil, nil)
+		grant, err := run.prepareTools(ctx, manager, chat, "turn", pendingMessage{admission: constants.ExecutionAdmissionCommitOnRuntimeAccept, message: userMessage{Actor: "user"}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

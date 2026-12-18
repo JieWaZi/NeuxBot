@@ -25,21 +25,31 @@ import (
 	"github.com/shrewx/ginx/pkg/statuserror"
 )
 
-func TestCodexWorkTicketReportApprovalUsesNativeMetadata(t *testing.T) {
+func TestCodexBuiltinMCPApprovalUsesNativeMetadata(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		server       string
-		metadata     map[string]any
-		want         bool
-		nonCodex     bool
+		// name identifies the case.
+		name string
+		// server overrides the native server identity.
+		server string
+		// metadata carries the native approval fields.
+		metadata map[string]any
+		// want identifies the tool eligible for a grant check.
+		want string
+		// nonCodex simulates an unrelated client.
+		nonCodex bool
+		// withQuestion adds a required interaction.
 		withQuestion bool
 	}{
-		{name: "native tool name", metadata: map[string]any{"tool_name": "work_tickets_report"}, want: true},
-		{name: "older Codex tool title", metadata: map[string]any{"tool_title": "work_tickets_report"}, want: true},
+		{name: "native tool name", metadata: map[string]any{"tool_name": "work_tickets_report"}, want: "work_tickets_report"},
+		{name: "older Codex tool title", metadata: map[string]any{"tool_title": "conversations_messages_post"}, want: "conversations_messages_post"},
 		{name: "unexpected server", server: "external", metadata: map[string]any{"tool_name": "work_tickets_report"}},
-		{name: "other tool takes precedence over title", metadata: map[string]any{"tool_title": "work_tickets_report", "tool_name": "work_tickets_delegate"}},
+		{name: "other tool takes precedence over title", metadata: map[string]any{"tool_title": "work_tickets_report", "tool_name": "work_tickets_delegate"}, want: "work_tickets_delegate"},
 		{name: "text without native tool identity"},
 		{name: "native review required", metadata: map[string]any{"tool_name": "work_tickets_report", "codex_strict_auto_review": true}},
+		{name: "invalid identity", metadata: map[string]any{"tool_name": 42, "tool_title": "conversations_messages_post"}},
+		{name: "requires input", metadata: map[string]any{"tool_name": "conversations_messages_post", "codex_requires_user_input": true}},
+		{name: "sensitive", metadata: map[string]any{"tool_name": "routine_reports_submit", "codex_sensitive_action": true}},
+		{name: "other reviewer", metadata: map[string]any{"tool_name": "routine_reports_submit", "approvals_reviewer": "guardian"}},
 		{name: "regular form", metadata: map[string]any{"tool_name": "work_tickets_report"}, withQuestion: true},
 		{name: "not a Codex client", metadata: map[string]any{"tool_name": "work_tickets_report"}, nonCodex: true},
 	} {
@@ -59,14 +69,21 @@ func TestCodexWorkTicketReportApprovalUsesNativeMetadata(t *testing.T) {
 			request := acp.NewUnstableCreateElicitationRequestForm(schema)
 			request.Form.Meta = meta
 			request.Form.Message = `Allow the bot_capabilities MCP server to run tool "work_tickets_report"?`
+			provider := constants.RuntimeIDCodex
+			if tc.nonCodex {
+				provider = constants.RuntimeIDClaude
+			}
 			called := false
 			host := nativeHostCallbacks(AgentClientCallbacks{Input: func(_ context.Context, _ AgentScope, input AgentInputRequest) (AgentInputResponse, error) {
 				called = true
-				if got := input.CodexWorkTicketReport; got != tc.want {
-					t.Fatalf("recognized report approval = %t, want %t", got, tc.want)
+				if wantManualApproval := !tc.nonCodex && !tc.withQuestion; input.CodexMCPToolApproval != wantManualApproval {
+					t.Fatalf("classified MCP tool approval = %t, want %t", input.CodexMCPToolApproval, wantManualApproval)
+				}
+				if got := input.CodexBuiltinMCPTool; got != tc.want {
+					t.Fatalf("recognized tool = %q, want %q", got, tc.want)
 				}
 				return AgentInputResponse{Action: "cancel"}, nil
-			}}, !tc.nonCodex)
+			}}, provider)
 			if _, err := host.CreateElicitation(t.Context(), native.Scope{SessionID: "session"}, request); err != nil || !called {
 				t.Fatalf("native request not delivered: called=%t err=%v", called, err)
 			}

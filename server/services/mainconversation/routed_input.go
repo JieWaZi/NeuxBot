@@ -3,6 +3,7 @@ package mainconversation
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -21,6 +22,11 @@ const DefaultWorkScope = models.MainConversationDefaultScope
 // legacyRouterClarificationLimit 限制历史澄清记录的逐轮回溯次数。
 const legacyRouterClarificationLimit = 8
 
+// WorkflowQuoteScopeKey 让引用公开消息的工作流单独接收上下文，后续追问不应被识别为工单续办。
+func WorkflowQuoteScopeKey(publicMessageID string) string {
+	return "workflow:" + publicMessageID
+}
+
 // RoutedWorkScopeKey 为独立交办生成专属工作 Chat 的范围标识。
 func RoutedWorkScopeKey(publicMessageID, scope string) string {
 	return models.MainConversationRoutedScopePrefix + publicMessageID + ":" + scope
@@ -35,6 +41,18 @@ func RoutedWorkTicketID(scope string) string {
 	return ""
 }
 
+// MatchRoutedInput 用原始输入摘要判断已接纳的路由是否属于本次提交，以及当时是否接续了澄清。
+func MatchRoutedInput(input models.MainConversationInput, digest string) (routed, continued bool) {
+	switch digest {
+	case RoutedInputDigest(input.PublicMessageID, input.InputDigest, input.PublicReplyID, false):
+		return true, false
+	case RoutedInputDigest(input.PublicMessageID, input.InputDigest, input.PublicReplyID, true):
+		return true, true
+	default:
+		return false, false
+	}
+}
+
 // ReadRoutedPublication 在恢复路由前核对该输入是否已有直答回执。
 func (s *Service) ReadRoutedPublication(ctx context.Context, input models.MainConversationInput) (bool, error) {
 	message, err := s.Message(ctx, input.ConversationID, input.PublicMessageID)
@@ -44,34 +62,27 @@ func (s *Service) ReadRoutedPublication(ctx context.Context, input models.MainCo
 	if err != nil {
 		return false, err
 	}
-	newDigest := RoutedInputDigest(input.PublicMessageID, input.InputDigest, input.PublicReplyID, false)
-	continuedDigest := RoutedInputDigest(input.PublicMessageID, input.InputDigest, input.PublicReplyID, true)
-	if message.DefaultConversation != input.DefaultConversation || message.SourceChatID != "" || message.Content != input.PublicContent || (message.InputDigest != newDigest && message.InputDigest != continuedDigest) {
+	routed, _ := MatchRoutedInput(input, message.InputDigest)
+	if message.DefaultConversation != input.DefaultConversation || message.SourceChatID != "" || message.Content != input.PublicContent || !routed {
 		return false, status_error.CreateRequestConflict
 	}
 	return true, nil
 }
 
-// ValidateRouterActor 核对原会话和执行伙伴仍然匹配，供原生输入提交边界复核。
+// ValidateRouterActor 使用已解析的会话地址。个人会话由本人处理，团队以本次授权的负责人为准。
 func (s *Service) ValidateRouterActor(ctx context.Context, conv models.MainConversation, actor string) error {
-	return s.tx.Transaction(ctx, func(tx context.Context) error {
-		return s.checkRouterActor(tx, conv, actor)
-	})
-}
-
-func (s *Service) checkRouterActor(ctx context.Context, conv models.MainConversation, actor string) error {
-	currentActor, err := s.subjectActor(ctx, conv.SubjectType, conv.SubjectID)
-	if err != nil {
-		return err
+	owner := conv.SubjectID
+	if conv.SubjectType != "waker" && conv.SubjectType != "team" {
+		return status_error.BadRequest
 	}
-	if currentActor != actor {
-		return status_error.ChatReplyTargetUnavailable
+	if conv.SubjectType == "team" {
+		team, err := s.teams.Get(ctx, owner)
+		if err != nil {
+			return err
+		}
+		owner = team.LeadWakerID
 	}
-	current, err := s.store.Get(ctx, conv.ID)
-	if err != nil {
-		return err
-	}
-	if current.SubjectType != conv.SubjectType || current.SubjectID != conv.SubjectID {
+	if owner == "" || owner != actor {
 		return status_error.ChatReplyTargetUnavailable
 	}
 	return nil
@@ -100,51 +111,33 @@ func (s *Service) ProcessRoutedInput(ctx context.Context, projects controllers.P
 			return err
 		}
 	}
-	history, pending, err := s.RouterContext(ctx, conv.ID, 0, quote, input.DefaultConversation)
+	history, err := s.RouterContext(ctx, conv.ID, 0, quote, input.DefaultConversation)
 	if err != nil {
 		return err
 	}
 	allowContinuation := input.Options.SessionPolicy != constants.RuntimeSessionPolicyNew && input.Options.HistorySourceChatID == ""
-	route, err := s.PlanInput(ctx, projects, conv, actor, model, input.Input, input.StartWork, history, quote, pending, allowContinuation, input.DefaultConversation)
+	partner, err := s.wakers.Get(ctx, actor)
 	if err != nil {
 		return err
 	}
-	input.InputDigest = RoutedInputDigest(input.PublicMessageID, input.InputDigest, input.PublicReplyID, route.ContinuePrevious)
-	if route.ContinuePrevious {
-		if pending.Request == "" || pending.QuestionID == "" {
-			return status_error.ChatReplyTargetUnavailable
-		}
-		if !input.DefaultConversation && input.PublicReplyID == "" {
-			input.ClarificationQuestionID = pending.QuestionID
-		}
-		input.Input.ContextInstructions = append(input.Input.ContextInstructions, UnresolvedAssignment(pending.Request))
-	}
-	admission := UserAdmissionOptions{DefaultConversation: input.DefaultConversation, ClarificationQuestionID: input.ClarificationQuestionID}
-	route, err = CompleteRuleRoute(ctx, route, input.Input.SubmissionID, input.PublicContent)
+	route, err := s.ResolveInputRoute(ctx, projects, conv, partner, model, &input, history, allowContinuation)
 	if err != nil {
 		return err
 	}
-	if route.Message != "" || len(route.AutomaticTaskReceipts) != 0 {
-		_, err := s.PublishRoute(ctx, conv, actor, input.Input.SubmissionID, input.PublicReplyID, input.PublicContent, input.InputDigest, input.Input, route, admission)
+	if route.HasReply() {
+		_, err := s.PublishRoute(ctx, conv, actor, input, route)
 		return err
 	}
-	if route.ResumeTicket.ID != "" {
-		return s.tx.Transaction(ctx, func(tx context.Context) error {
-			if err := s.checkRouterActor(tx, conv, actor); err != nil {
-				return err
-			}
-			work, ticket, err := s.ResumeRoutedWork(tx, conv, route.ResumeTicket.ID, input.DefaultConversation)
-			if err != nil {
-				return err
-			}
-			input.WorkChatID, input.TicketReplyID, input.StartWork = work.WorkChatID, ticket.ID, false
-			return promote(tx, input)
-		})
+	if ticket := route.ResumeTicket; ticket.ID != "" {
+		// 候选已由宿主按会话和可见范围构建，模型只返回序号。出队时才需要读取原执行配置。
+		input.WorkChatID, input.TicketReplyID, input.StartWork = ticket.WorkChatID, ticket.ID, false
+		// 来源交接与读取待唤醒队列必须同事务完成，失败时保留原路由位置。
+		return s.tx.Transaction(ctx, func(tx context.Context) error { return promote(tx, input) })
 	}
 	source, err := freeze(ctx, actor, route.ProjectID, route.WorkingDirectory)
 	if util.HasStatusCode(err, status_error.ProjectNotFound) || util.HasStatusCode(err, status_error.ProjectSourceUnavailable) {
 		question := ProjectRoute{Message: ProjectRoutingQuestion(input.Input.Content), Clarification: true}
-		_, err := s.PublishRoute(ctx, conv, actor, input.Input.SubmissionID, input.PublicReplyID, input.PublicContent, input.InputDigest, input.Input, question, admission)
+		_, err := s.PublishRoute(ctx, conv, actor, input, question)
 		return err
 	}
 	if err != nil {
@@ -158,12 +151,17 @@ func (s *Service) ProcessRoutedInput(ctx context.Context, projects controllers.P
 	if err := s.BindRoutedInput(ctx, conv, input, source, projects, readDefault, renewDefault, promote); err != nil {
 		if util.HasStatusCode(err, status_error.MainConversationProjectRequired) {
 			question := ProjectRoute{Message: ProjectRoutingQuestion(input.Input.Content), Clarification: true}
-			_, err := s.PublishRoute(ctx, conv, actor, input.Input.SubmissionID, input.PublicReplyID, input.PublicContent, input.InputDigest, input.Input, question, admission)
+			_, err := s.PublishRoute(ctx, conv, actor, input, question)
 			return err
 		}
 		return err
 	}
 	return nil
+}
+
+// HasReply 表示路由结果已能直接交付，后续无需选择工作来源。
+func (r ProjectRoute) HasReply() bool {
+	return r.Message != "" || len(r.AutomaticTaskReceipts) != 0
 }
 
 // BindRoutedInput 原子绑定已确定的工作范围和队列输入，空闲默认来源可随输入一同接力。
@@ -177,7 +175,7 @@ func (s *Service) BindRoutedInput(ctx context.Context, conv models.MainConversat
 	var defaultBefore models.MainConversationWork
 	var renewalNote string
 	if source.Shared {
-		defaultBefore, err = s.ReserveUsableDefaultWork(ctx, conv, actor, false, readDefault)
+		defaultBefore, _, err = s.ReserveUsableDefaultWork(ctx, conv, actor, false, readDefault)
 		if err != nil {
 			return err
 		}
@@ -200,28 +198,33 @@ func (s *Service) BindRoutedInput(ctx context.Context, conv models.MainConversat
 		if err := ValidateRoutedProjectSelection(tx, projects, conv, actor, source.ProjectID); err != nil {
 			return err
 		}
-		work, err := s.ReserveConversationWork(tx, conv, actor, SourceScopeKey(input.PublicMessageID, source.ScopeKey, source.Shared), false)
-		if err != nil {
-			return err
+		// 共享来源已在读取历史前预留。只有独立工作需要在本事务分配新地址。
+		work := defaultBefore
+		if !source.Shared {
+			scope := RoutedWorkScopeKey(input.PublicMessageID, source.ScopeKey)
+			var err error
+			work, err = s.ReserveConversationWork(tx, conv, actor, scope, false)
+			if err != nil {
+				return err
+			}
 		}
-		if work.ConversationID != conv.ID {
-			return status_error.ChatReplyTargetUnavailable
-		}
-		if renewalNote != "" && work.WorkChatID == defaultBefore.WorkChatID {
+		// 每次数据库重试都从原始输入开始，回滚的交接内容不能带到下一次尝试。
+		next := input
+		if renewalNote != "" {
 			if err := s.store.GuardPartnerQueue(tx, conv.ID, work.WorkChatID); err == nil {
 				work, err = s.store.ReplaceDefaultWork(tx, work)
 				if err != nil {
 					return err
 				}
-				input.Input.ContextInstructions = append(input.Input.ContextInstructions, workinput.Instruction{Name: "Previous default conversation handoff", Content: renewalNote})
+				next.Input.ContextInstructions = append(slices.Clip(input.Input.ContextInstructions), workinput.Instruction{Name: "Previous default conversation handoff", Content: renewalNote})
 				s.store.PublishPartnerDefaultChanged(tx, conv)
 			} else if !util.HasStatusCode(err, status_error.ChatHasActiveExecution) {
 				return err
 			}
 		}
-		input.WorkChatID, input.StartWork = work.WorkChatID, !source.Shared
-		input.RoutedSource = &source
-		return promote(tx, input)
+		next.WorkChatID, next.StartWork = work.WorkChatID, !source.Shared
+		next.RoutedSource = &source
+		return promote(tx, next)
 	})
 }
 
@@ -233,12 +236,13 @@ func SourceScopeKey(messageID, frozenScope string, shared bool) string {
 	return RoutedWorkScopeKey(messageID, frozenScope)
 }
 
-// PlanInput lets the Router answer, clarify, or request work without a language-specific intent gate.
-func (s *Service) PlanInput(ctx context.Context, projectsStore controllers.ProjectController, conv models.MainConversation, actor string, model ProjectRoutingModel, input workinput.Input, startWork bool, history []models.MainConversationMessage, quote models.MainConversationMessage, pending PendingRouterClarification, allowContinuation bool, defaultConversation ...bool) (ProjectRoute, error) {
-	partner, err := s.wakers.Get(ctx, actor)
-	if err != nil {
-		return ProjectRoute{}, err
-	}
+// ResolveInputRoute 从已读取的会话记录选择工作范围，并把澄清关系与重试摘要写回本次输入。
+// 队列和同步发送只在如何交给工作来源上有区别，二者使用同一份路由结果。
+func (s *Service) ResolveInputRoute(ctx context.Context, projectsStore controllers.ProjectController, conv models.MainConversation, partner models.Waker,
+	model ProjectRoutingModel, item *models.MainConversationInput, history RouteHistory, allowContinuation bool,
+) (ProjectRoute, error) {
+	actor := partner.ID
+	var err error
 	// 使用当前会话主体的项目选用关系，候选范围与实际接纳使用同一归属。
 	var projects []models.Project
 	if conv.SubjectType == "team" {
@@ -249,14 +253,15 @@ func (s *Service) PlanInput(ctx context.Context, projectsStore controllers.Proje
 	if err != nil {
 		return ProjectRoute{}, err
 	}
+	input, quote := item.Input, history.Quote
 	content := input.Content
 	if input.AttachmentOnly || input.CodeReferenceOnly {
 		content = ""
 	}
-	workRequested := startWork || HasWorkResources(input)
+	workRequested := item.StartWork || HasWorkResources(input)
 	var recentWork []routableWork
 	if allowContinuation && !workRequested {
-		recentWork, err = s.recentRoutableWork(ctx, conv, actor, len(defaultConversation) != 0 && defaultConversation[0])
+		recentWork, err = s.recentRoutableWork(ctx, conv, actor, item.DefaultConversation)
 		if err != nil {
 			return ProjectRoute{}, err
 		}
@@ -269,26 +274,32 @@ func (s *Service) PlanInput(ctx context.Context, projectsStore controllers.Proje
 			return ProjectRoute{}, err
 		}
 		if original.Role == string(constants.MessageRoleUser) && original.SourceChatID == "" &&
-			(!original.DefaultConversation || len(defaultConversation) != 0 && defaultConversation[0]) &&
+			(!original.DefaultConversation || item.DefaultConversation) &&
 			original.RemovedAt == 0 && !original.AdmissionPending && original.Sequence < quote.Sequence {
 			quoteInput = original
 		}
 	}
+	pending := history.Pending
 	route, err := RouteProject(ctx, model, ProjectRoutingInput{
-		Content: content, Partner: partner, Team: conv.SubjectType == "team", History: history, Quote: quote, QuoteInput: quoteInput,
+		Content: content, Partner: partner, Team: conv.SubjectType == "team", History: history.Messages, Quote: quote, QuoteInput: quoteInput,
 		PreviousRequest: pending.Request, PendingQuestion: pending.Question,
 		Projects: projects, WorkRequested: workRequested, RecentWork: recentWork,
 	})
-	if err != nil || route.ProjectID == "" {
-		return route, err
-	}
-	// 模型判断期间可能取消选用。绑定来源时还需在写入事务内复核。
-	if err := ValidateRoutedProjectSelection(ctx, projectsStore, conv, actor, route.ProjectID); util.HasStatusCode(err, status_error.MainConversationProjectRequired) {
-		return ProjectRoute{Message: ProjectRoutingQuestion(content), Clarification: true, ContinuePrevious: route.ContinuePrevious}, nil
-	} else if err != nil {
+	if err != nil {
 		return ProjectRoute{}, err
 	}
-	return route, nil
+	// 模型只能选择本轮候选。项目选用权限由接纳事务统一检查。
+	if route.ContinuePrevious {
+		if pending.Request == "" || pending.QuestionID == "" {
+			return ProjectRoute{}, status_error.ChatReplyTargetUnavailable
+		}
+		if !item.DefaultConversation && item.PublicReplyID == "" {
+			item.ClarificationQuestionID = pending.QuestionID
+		}
+		item.Input.ContextInstructions = append(item.Input.ContextInstructions, UnresolvedAssignment(pending.Request))
+	}
+	item.InputDigest = RoutedInputDigest(item.PublicMessageID, item.InputDigest, item.PublicReplyID, route.ContinuePrevious)
+	return CompleteRuleRoute(ctx, route, item.Input.SubmissionID, item.PublicContent)
 }
 
 // ValidateRoutedProjectSelection 验证自动路由选中的项目仍在当前会话主体的选用列表中。
@@ -325,15 +336,21 @@ type PendingRouterClarification struct {
 	QuestionID string
 }
 
+// RouteHistory 是选择工作范围时读取的一次会话快照。模型只会看到允许公开的历史和引用。
+type RouteHistory struct {
+	// Messages 是清除上下文分隔线之后的近期消息。
+	Messages []models.MainConversationMessage
+	// Quote 是这次输入显式引用的消息，可早于近期历史窗口。
+	Quote models.MainConversationMessage
+	// Pending 是尚未作答的范围问题及其原交办。
+	Pending PendingRouterClarification
+}
+
 // RouterContext 从最后一次交互或显式引用恢复待确认的工作对象或范围。只有本次输入可授予新范围。
-func (s *Service) RouterContext(ctx context.Context, conversationID string, before int64, quote models.MainConversationMessage, defaultConversation ...bool) ([]models.MainConversationMessage, PendingRouterClarification, error) {
-	var history []models.MainConversationMessage
-	var pending PendingRouterClarification
-	privateInput := len(defaultConversation) != 0 && defaultConversation[0]
+func (s *Service) RouterContext(ctx context.Context, conversationID string, before int64, quote models.MainConversationMessage, defaultConversation bool) (RouteHistory, error) {
+	var result RouteHistory
 	err := s.tx.Transaction(ctx, func(tx context.Context) error {
-		pending = PendingRouterClarification{}
-		var err error
-		history, _, err = s.Messages(tx, conversationID, before, ProjectRoutingHistoryLimit, defaultConversation...)
+		history, _, err := s.Messages(tx, conversationID, before, ProjectRoutingHistoryLimit, defaultConversation)
 		if err != nil {
 			return err
 		}
@@ -343,13 +360,14 @@ func (s *Service) RouterContext(ctx context.Context, conversationID string, befo
 				break
 			}
 		}
-		pending, err = s.pendingRouterClarification(tx, conversationID, before, quote, privateInput)
-		return err
+		pending, err := s.pendingRouterClarification(tx, conversationID, before, quote, defaultConversation)
+		if err != nil {
+			return err
+		}
+		result = RouteHistory{Messages: history, Quote: quote, Pending: pending}
+		return nil
 	})
-	if err != nil {
-		return nil, PendingRouterClarification{}, err
-	}
-	return history, pending, nil
+	return result, err
 }
 
 // HasPendingRouterClarification 保留范围路由已经发出且尚未作答的澄清。
@@ -429,13 +447,13 @@ func (s *Service) routerClarificationInput(ctx context.Context, conversationID s
 }
 
 func isRouterClarificationInput(message models.MainConversationMessage, before int64, privateInput bool) bool {
-	return message.Role == string(constants.MessageRoleUser) && message.RemovedAt == 0 && !message.AdmissionPending &&
+	return message.Role == string(constants.MessageRoleUser) && message.PartnerWakerID == "" && message.RemovedAt == 0 && !message.AdmissionPending &&
 		message.Sequence < before && (!message.DefaultConversation || privateInput) &&
 		(message.SourceChatID == "" || (!message.DefaultConversation && message.SourceExecutionID != ""))
 }
 
 func isRouterQuestion(message models.MainConversationMessage) bool {
-	return message.SourceChatID == "" && message.IsReadablePublication() && message.ReplyToMessageID != "" &&
+	return message.SourceChatID == "" && message.IsPublicAnswer() && message.ReplyToMessageID != "" &&
 		message.ID == routerReplyID(message.ReplyToMessageID, true)
 }
 
@@ -447,24 +465,18 @@ func routerReplyID(userMessageID string, clarification bool) string {
 	return (requestidempotency.Identity{ID: userMessageID}).ResourceID("main-conversation-router-reply", kind)
 }
 
-// PublishDispatchScopeQuestion 就原公开输入向用户询问可用的项目或工作目录。
-func (s *Service) PublishDispatchScopeQuestion(ctx context.Context, chatID, executionID, publicID string) (models.MainConversationMessage, error) {
+// PublishDispatchScopeQuestion 沿已授权的用户原话追问，伙伴来信由收件回合自行答复。
+func (s *Service) PublishDispatchScopeQuestion(ctx context.Context, from DispatchOrigin) (models.MainConversationMessage, error) {
+	conv, origin := from.Conversation, from.Message
+	if from.actor == "" || origin.PartnerWakerID != "" {
+		return models.MainConversationMessage{}, status_error.AgentOperationForbidden
+	}
 	var question models.MainConversationMessage
 	err := s.tx.Transaction(ctx, func(tx context.Context) error {
-		conv, origin, err := s.DefaultDispatchOrigin(tx, chatID, executionID, publicID)
-		if err != nil {
-			return err
-		}
-		if origin.RemovedAt != 0 {
-			return status_error.AgentOperationForbidden
-		}
-		work, _, err := s.authorizedWork(tx, chatID)
-		if err != nil {
-			return err
-		}
+		var err error
 		question, _, err = s.store.Append(tx, models.MainConversationMessage{
 			ID: routerReplyID(origin.ID, true), ConversationID: conv.ID, Role: string(constants.MessageRoleAssistant),
-			Content: dispatchScopeQuestion(origin.Content), ReplyToMessageID: origin.ID, SourceWakerID: work.WakerID,
+			Content: dispatchScopeQuestion(origin.Content), ReplyToMessageID: origin.ID, SourceWakerID: from.actor,
 			RouterClarificationOriginID: origin.ID,
 		}, conv.SubjectType, conv.SubjectID)
 		return err
@@ -473,14 +485,10 @@ func (s *Service) PublishDispatchScopeQuestion(ctx context.Context, chatID, exec
 }
 
 // PublishRoute 在一次提交中发布无工作来源的问答，并保留同一发送的幂等回执。
-func (s *Service) PublishRoute(ctx context.Context, conv models.MainConversation, actor, submissionID, replyID, content, digest string, input workinput.Input, route ProjectRoute, options ...UserAdmissionOptions) (models.MainConversationMessage, error) {
+func (s *Service) PublishRoute(ctx context.Context, conv models.MainConversation, actor string, item models.MainConversationInput, route ProjectRoute) (models.MainConversationMessage, error) {
 	var result models.MainConversationMessage
-	var opt UserAdmissionOptions
-	if len(options) != 0 {
-		opt = options[0]
-	}
-	privateInput := opt.DefaultConversation
-	if HasWorkResources(input) {
+	privateInput := item.DefaultConversation
+	if HasWorkResources(item.Input) {
 		// 没有来源日志可保存原输入时，调用方保留附件和能力选择。
 		return result, status_error.MainConversationProjectRequired
 	}
@@ -493,11 +501,11 @@ func (s *Service) PublishRoute(ctx context.Context, conv models.MainConversation
 		ctx = locked
 	}
 	err := s.tx.Transaction(ctx, func(tx context.Context) error {
-		if err := s.checkRouterActor(tx, conv, actor); err != nil {
+		if err := s.ValidateRouterActor(tx, conv, actor); err != nil {
 			return err
 		}
 		var clarificationOriginID string
-		if targetID := cmp.Or(opt.ClarificationQuestionID, replyID); targetID != "" {
+		if targetID := cmp.Or(item.ClarificationQuestionID, item.PublicReplyID); targetID != "" {
 			quote, err := s.store.Message(tx, conv.ID, targetID)
 			if err != nil {
 				return err
@@ -515,9 +523,9 @@ func (s *Service) PublishRoute(ctx context.Context, conv models.MainConversation
 			}
 		}
 		message := models.MainConversationMessage{
-			ID: UserMessageID(conv.ID, submissionID), ConversationID: conv.ID, Role: string(constants.MessageRoleUser),
-			Content: content, ReplyToMessageID: replyID, InputDigest: digest, DefaultConversation: privateInput,
-			ClarificationQuestionID: opt.ClarificationQuestionID,
+			ID: UserMessageID(conv.ID, item.Input.SubmissionID), ConversationID: conv.ID, Role: string(constants.MessageRoleUser),
+			Content: item.PublicContent, ReplyToMessageID: item.PublicReplyID, InputDigest: item.InputDigest, DefaultConversation: privateInput,
+			ClarificationQuestionID: item.ClarificationQuestionID,
 		}
 		saved, replay, err := s.store.Append(tx, message, conv.SubjectType, conv.SubjectID)
 		if err != nil {
@@ -561,18 +569,15 @@ func UnresolvedAssignment(content string) workinput.Instruction {
 // PrivateSourceInstruction 标记当前输入的来源，并指引同一主会话的答复回投。
 func PrivateSourceInstruction() workinput.Instruction {
 	return workinput.Instruction{
-		Name: "Input origin",
-		Content: "Keep this work conversation's input and execution details here. " +
-			"If it continues the main conversation or its work, use the granted conversations.messages.post tool (conversations_messages_post over MCP) to send the user-facing reply or outcome there, even for brief chat. " +
-			"Respect requests to reply only here.",
+		Name:    "Input origin",
+		Content: "Private input. If continuing the main conversation, send the user-facing reply or outcome there via conversations.messages.post, even for brief chat. Respect requests to reply only here.",
 	}
 }
 
 // DispatchAcknowledgmentInstruction avoids repeating the plan already provided by the Router.
 func DispatchAcknowledgmentInstruction() workinput.Instruction {
 	return workinput.Instruction{
-		Name: "Public delivery for this turn",
-		Content: "The Router already told the user what you will do first. Do not post another acknowledgment. " +
-			"Publish each verified, independently useful result as soon as it is ready.",
+		Name:    "Public delivery for this turn",
+		Content: "Plan already public. Do not post another acknowledgment.",
 	}
 }

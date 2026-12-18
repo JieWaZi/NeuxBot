@@ -65,6 +65,9 @@ func TestWakerControllerListByIDsKeepsRequestedProfilesAndBatchesReads(t *testin
 	if err := db.Migrator().DropTable(&models.Waker{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := controller.CheckExists(ctx, ids[0]); !errors.Is(err, status_error.DatabaseError) {
+		t.Fatalf("身份核验应保留数据库错误, got %v", err)
+	}
 	if _, err := controller.ListByIDs(ctx, []string{ids[0]}); !errors.Is(err, status_error.DatabaseError) {
 		t.Fatalf("数据库故障被伪装成伙伴缺失: %v", err)
 	}
@@ -153,14 +156,12 @@ func TestWakerControllerCRUD(t *testing.T) {
 	if err := controller.Delete(ctx, waker.ID); err != nil {
 		t.Fatalf("delete waker: %v", err)
 	}
-	if _, err := controller.Get(ctx, waker.ID); err != nil {
+	_, readErr := controller.Get(ctx, waker.ID)
+	for _, err := range []error{readErr, controller.CheckExists(ctx, waker.ID)} {
 		var commonErr statuserror.CommonError
-		if !errors.As(err, &commonErr) ||
-			commonErr.Code() != status_error.WakerNotFound.Code() {
+		if !errors.As(err, &commonErr) || commonErr.Code() != status_error.WakerNotFound.Code() {
 			t.Fatalf("deleted waker error = %v, want WakerNotFound", err)
 		}
-	} else {
-		t.Fatal("deleted waker lookup succeeded")
 	}
 }
 

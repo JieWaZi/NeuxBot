@@ -61,20 +61,24 @@ func TestMainTeamConversationListsCurrentMembers(t *testing.T) {
 		submission := util.New()
 		id := mainconversation.UserMessageID(conv.ID, submission)
 		const content = "我们有哪些伙伴？ hold-for-stream"
-		var admission mainconversation.UserAdmissionOptions
+		var member string
 		if directed {
-			admission.MemberWakerID = actor
+			member = actor
 		}
 		accepted, err := core.Start(selected, WorkIntent{
 			ExecutionID: id, Input: WorkInput{Actor: "user", SubmissionID: submission, Content: content},
 			Chat: ChatTarget{ChatID: work.WorkChatID, MainConversationSource: &CreateChatSpec{WakerID: actor}},
 			Options: WorkOptions{EntryPoint: MainConversationEntryPoint, RuntimeID: "codex", PermissionLevel: constants.PermissionLevelAuto,
-				ToolCapabilities: MainConversationTools(work.WorkChatID, id, id, conversation)},
+				ToolCapabilities: MainConversationTools(work.Turn(conv, id, id), conversation)},
 			Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
 			Ticket: WorkTicketInput{Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conv.ID},
 				OwnerKind: kind, OwnerID: owner, PublicMessageID: id, MainConversation: conversation},
-			AdmissionBoundary: conversation.WorkAdmission(kind, owner, work, !directed, func(ctx context.Context, commit func(context.Context) error) error {
-				_, err := conversation.AdmitUser(ctx, kind, owner, submission, content, "", work.WorkChatID, id, "", "", "", commit, admission)
+			AdmissionBoundary: conversation.WorkAdmission(conv, work, !directed, func(ctx context.Context, commit func(context.Context) error) error {
+				_, err := conversation.AdmitUser(ctx, kind, owner, models.MainConversationInput{
+					ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: id,
+					Input: WorkInput{SubmissionID: submission}, PublicContent: content,
+					MemberWakerID: member,
+				}, commit)
 				return err
 			}),
 		})
@@ -139,8 +143,8 @@ func TestMainTeamConversationListsCurrentMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	starts := fixture.nativeCalls(t, "thread/start")
-	if len(starts) != 3 || !strings.Contains(string(starts[0]), "team_members_list over MCP") ||
-		!strings.Contains(string(starts[1]), "team_members_list over MCP") || strings.Contains(string(starts[2]), "team_members_list over MCP") {
+	if len(starts) != 3 || !strings.Contains(string(starts[0]), "team.members.list (team_members_list)") ||
+		!strings.Contains(string(starts[1]), "team.members.list (team_members_list)") || strings.Contains(string(starts[2]), "team.members.list (team_members_list)") {
 		t.Fatal("the native roster instruction must be limited to the two team conversations")
 	}
 }
@@ -165,7 +169,7 @@ func TestAutomaticAgentReportUsesThePublicationTransport(t *testing.T) {
 	}
 	request := pendingMessage{runtime: runtimeSelection{RuntimeID: "codex"}, automaticRunID: "schedule", allowedAgentDomains: &[]string{"conversations"}}
 	work := recordedRun{Runtime: request.runtime}
-	conn, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, work.Workspace, &work.Skills, &work.Instructions, &work.Connectors, &work.ContextInstructions, source, "turn", request, nil, nil)
+	conn, err := work.prepareTools(t.Context(), manager, source, "turn", request, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +213,7 @@ func TestConversationWorkerReceivesItsPublicationTransportAndInstructions(t *tes
 			var grants []ToolCapability
 			if tc.grant {
 				chat.HiddenFromWakerHistory = true
-				grants = MainConversationTools(chat.ID, "turn", "public-input", &mainconversation.Service{})
+				grants = MainConversationTools(fixtureMainTurn(chat.ID, "turn", "public-input"), &mainconversation.Service{})
 			}
 			work := recordedRun{Runtime: runtimeSelection{RuntimeID: tc.runtime}}
 			domains := []string{}
@@ -263,7 +267,7 @@ func TestConversationPublicationGrantRejectsMovedSourceOrTurn(t *testing.T) {
 	} {
 		t.Run(tc.description, func(t *testing.T) {
 			chat.HiddenFromWakerHistory = tc.hidden
-			grants := MainConversationTools(tc.workChat, tc.execution, "public-input", publisher)
+			grants := MainConversationTools(fixtureMainTurn(tc.workChat, tc.execution, "public-input"), publisher)
 			work := recordedRun{Runtime: runtimeSelection{RuntimeID: "codex"}}
 			_, release, err := work.prepare(manager, chat, "turn", grants, &[]string{}, nil)
 			if release != nil {
@@ -283,14 +287,14 @@ func TestMainConversationAndSourceKeepStablePublicationGuidance(t *testing.T) {
 	var stable string
 	for _, origin := range []string{MainConversationEntryPoint, MainConversationSourceEntryPoint} {
 		work := recordedRun{Runtime: runtimeSelection{RuntimeID: "codex"}}
-		grants := MainConversationTools(chat.ID, origin, "", &mainconversation.Service{})
+		grants := MainConversationTools(fixtureMainTurn(chat.ID, origin, ""), &mainconversation.Service{})
 		request := pendingMessage{runtime: work.Runtime, toolCapabilities: grants, entryPoint: origin, allowedAgentDomains: &[]string{}}
 		if origin == MainConversationSourceEntryPoint {
 			destination := mainconversation.PrivateSourceInstruction()
 			request.contextInstructions = []agentapi.Instruction{{Name: destination.Name, Content: destination.Content}}
 		}
 		work.Instructions, work.ContextInstructions = nativeInstructionInputs(request, &preparedMessageFiles{})
-		conn, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, work.Workspace, &work.Skills, &work.Instructions, &work.Connectors, &work.ContextInstructions, chat, origin, request, nil, nil)
+		conn, err := work.prepareTools(t.Context(), manager, chat, origin, request, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,11 +329,11 @@ func TestMainConversationAndSourceKeepStablePublicationGuidance(t *testing.T) {
 			}
 		}
 	}
-	main, ok := mainConversationInstruction([]capability.Binding{
-		{Operation: constants.ConversationMessagePostOperation},
-		{Operation: constants.ConversationWorkDispatchOperation},
-	})
-	if !ok || !strings.Contains(main.Content, capability.ConversationMessageDeliveryGuidance) ||
+	main := mainConversationInstruction(map[string]bool{
+		constants.ConversationMessagePostOperation:  true,
+		constants.ConversationWorkDispatchOperation: true,
+	}, true, true)
+	if !strings.Contains(main.Content, capability.ConversationMessageDeliveryGuidance) ||
 		!strings.Contains(stable, capability.ConversationMessageDeliveryGuidance) ||
 		!strings.Contains(main.Content, "Use the post tool for all user-facing messages, including ordinary answers") {
 		t.Fatal("the default Chat and Worker must share publication guidance, and public direct answers must use the post tool")

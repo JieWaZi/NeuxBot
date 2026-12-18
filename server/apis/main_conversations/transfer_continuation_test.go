@@ -73,13 +73,8 @@ func TestMainConversationQuotedContinuationUsesTransferredWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		global.RunWorkTicketCollaboration(worker, nil, global.ExecutionService)
-	}()
-	defer func() { stop(); <-done }()
+	stopWorker := global.StartWorkTicketCollaboration(ctx, global.ExecutionService)
+	defer stopWorker()
 	transferred := waitTicket(handoff.Generation, constants.WorkTicketStatusCompleted)
 	rows, _, err := global.MainConversationService.Messages(ctx, address.ID, 0, 20)
 	if err != nil {
@@ -121,7 +116,7 @@ func TestMainConversationQuotedContinuationUsesTransferredWork(t *testing.T) {
 			t.Fatalf("follow-up resubmission changed receipt: %+v, %v", replay, err)
 		}
 	}
-	active, err := send("gated", "gate the initial work; fixture explicit completed", ticketID)
+	active, err := send("gated", queueFixtureGatedWork+"; fixture explicit completed", ticketID)
 	if err != nil || active.ExecutionID == "" {
 		t.Fatalf("could not start gated continuation: %+v, %v", active, err)
 	}

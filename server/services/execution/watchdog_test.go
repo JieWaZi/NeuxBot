@@ -180,12 +180,12 @@ func TestExecutionWatchdogChecksProgressAndWaitsForOriginalOwner(t *testing.T) {
 	if !errors.Is(stalled.Err(), context.Canceled) || waiting.Err() != nil || progressing.Err() != nil {
 		t.Fatalf("contexts = stalled %v, waiting %v, progressing %v", stalled.Err(), waiting.Err(), progressing.Err())
 	}
-	if _, err := registry.reserve("stalled", "next", "next-input"); !errors.Is(err, status_error.ChatHasActiveExecution) {
+	if _, err := registry.reserve(t.Context(), "stalled", "next", "next-input"); !errors.Is(err, status_error.ChatHasActiveExecution) {
 		t.Fatalf("stop request released the active execution seat: %v", err)
 	}
 	registry.finishWatchdog("stalled", "a")
 	registry.complete("stalled", "a", nil)
-	if _, err := registry.reserve("stalled", "next", "next-input"); err != nil {
+	if _, err := registry.reserve(t.Context(), "stalled", "next", "next-input"); err != nil {
 		t.Fatalf("confirmed terminal kept the seat: %v", err)
 	}
 	registry.release("stalled", "next")
@@ -286,7 +286,7 @@ func newWatchdogTestRegistry(t *testing.T) (*executionRegistry, *time.Time, *[]e
 
 func reserveWatchdogAttempt(t *testing.T, registry *executionRegistry, chatID, executionID string) context.Context {
 	t.Helper()
-	ctx, err := registry.reserve(chatID, executionID, executionID+"-input")
+	ctx, err := registry.reserve(t.Context(), chatID, executionID, executionID+"-input")
 	if err != nil {
 		t.Fatal(err)
 	}

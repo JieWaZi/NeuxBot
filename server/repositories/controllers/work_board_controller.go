@@ -76,6 +76,8 @@ type WorkBoardController interface {
 	List(context.Context, WorkBoardQuery) ([]models.WorkBoardEntry, error)
 	// Count 返回当前筛选范围的原工作容器数，不取正文或排序。
 	Count(context.Context, WorkBoardQuery) (int64, error)
+	// ActivityDays 按本地日期汇总原工作最近活动，每项工作只落在一天。
+	ActivityDays(context.Context, WorkBoardQuery) (map[string]int64, error)
 	// Counts 统计日期范围内的工作容器总数、进行中和已结束数。
 	Counts(context.Context, WorkBoardQuery) (models.WorkBoardCounts, error)
 	// Page 仅为数字跳页读取有序原身份，再批量补齐这一页。
@@ -114,18 +116,24 @@ const workBoardCurrentChat = `NOT EXISTS(SELECT 1 FROM channel_thread_members m 
 const workBoardIndependentChat = workBoardCurrentChat + `
  AND NOT EXISTS(SELECT 1 FROM workflow_effects e WHERE e.chat_id=chat.id)`
 
+// 追踪事件使用主会话的隐藏来源，Chat 只记录实际执行伙伴。看板和活动事件均以绑定的团队为准。
+const boardChatTeamID = `COALESCE(NULLIF(chat.team_id,''), CASE WHEN chat.hidden_from_waker_history THEN
+ (SELECT subject_id FROM main_conversations WHERE subject_type='team' AND removed_at=0 AND id=(
+  SELECT conversation_id FROM main_conversation_work WHERE work_chat_id=chat.id AND waker_id=chat.waker_id))
+ END,'')`
+
 const workBoardChatSelect = `SELECT 'chat' AS owner_kind, chat.id AS owner_id, chat.title,
-COALESCE(NULLIF(chat.team_id,''),chat.waker_id) AS executor_id, '' AS executor_name,
+COALESCE(NULLIF(chat.board_team_id,''),chat.waker_id) AS executor_id, '' AS executor_name,
 CASE WHEN EXISTS(SELECT 1 FROM automatic_runs a WHERE a.chat_id=chat.id AND a.thread_id='') THEN 'automatic'
  WHEN EXISTS(SELECT 1 FROM im_conversation_links im WHERE im.chat_id=chat.id AND im.thread_id='') THEN 'im'
  WHEN EXISTS(SELECT 1 FROM workflow_creation_sessions s WHERE s.chat_id=chat.id) THEN 'workflow'
  WHEN chat.team_id<>'' THEN 'team' ELSE 'chat' END AS source,
-chat.id AS chat_id, chat.team_id AS channel_id, COALESCE((SELECT definition_id FROM workflow_creation_sessions WHERE chat_id=chat.id),'') AS workflow_id, chat.waker_id,
+chat.id AS chat_id, chat.board_team_id AS channel_id, COALESCE((SELECT definition_id FROM workflow_creation_sessions WHERE chat_id=chat.id),'') AS workflow_id, chat.waker_id,
 CASE WHEN chat.active_execution_id<>'' AND (chat.waiting_approval=1 OR chat.waiting_elicitation=1) THEN 'waiting'
  WHEN chat.active_execution_id<>'' THEN 'running' ELSE 'idle' END AS activity,
 chat.last_ended_execution_status AS last_status, chat.updated_at, chat.latest_readable_sequence, chat.hidden_from_waker_history,
 0 AS approval_count,0 AS input_count,0 AS review_count
-FROM chats chat
+FROM (SELECT chat.*, ` + boardChatTeamID + ` AS board_team_id FROM chats chat) chat
 WHERE ` + workBoardIndependentChat + `
 
  AND (chat.hidden_from_waker_history=0
@@ -247,6 +255,33 @@ func (c *workBoardController) Count(ctx context.Context, query WorkBoardQuery) (
 		total += count
 	}
 	return total, nil
+}
+
+// ActivityDays 沿用历史计数的可见性和索引范围。每个来源只返回有活动的日期，不传输历史明细。
+func (c *workBoardController) ActivityDays(ctx context.Context, query WorkBoardQuery) (map[string]int64, error) {
+	db := controllerDB(ctx, c.db)
+	days := make(map[string]int64)
+	for i, branch := range workBoardBranches() {
+		kind := workBoardKinds[i]
+		if !boardKindMatchesSource(kind, query.Source) {
+			continue
+		}
+		var rows []struct {
+			// Day 是与桌面日期筛选一致的本地日历日期。
+			Day string
+			// Total 是该日最后更新的工作数。
+			Total int64
+		}
+		branch = boardCountBranch(boardNativeCandidates(branch, kind, query), kind, query)
+		base := workBoardScope(db.Table("(?) board", db.Raw(branch)), query)
+		if err := base.Select("date(updated_at / 1000, 'unixepoch', 'localtime') AS day, count(*) AS total").Group("day").Find(&rows).Error; err != nil {
+			return nil, databaseError("group_work_board_by_day", "", err)
+		}
+		for _, row := range rows {
+			days[row.Day] += row.Total
+		}
+	}
+	return days, nil
 }
 
 // Counts 让进行中和终态从正向状态集合计数，避免对全部历史反复计算活动状态。

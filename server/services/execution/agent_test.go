@@ -57,7 +57,7 @@ func reserveAgentTestExecution(t *testing.T, manager *service, chatID, execution
 		manager.executions.start(t.Context())
 		t.Cleanup(manager.executions.close)
 	}
-	if _, err := manager.executions.reserve(chatID, executionID, ""); err != nil {
+	if _, err := manager.executions.reserve(t.Context(), chatID, executionID, ""); err != nil {
 		t.Fatal(err)
 	}
 	release := sync.OnceFunc(func() { manager.executions.release(chatID, executionID) })
@@ -151,9 +151,8 @@ func TestMainConversationWorkerGetsMCPGuidanceWithoutHostPaths(t *testing.T) {
 		agentPreparationBinding(t, constants.WorkTicketReportOperation),
 	}}}
 	request := recordedRun{Runtime: runtimeSelection{RuntimeID: "codex"}}
-	grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, request.Workspace,
-		&request.Skills, &request.Instructions, &request.Connectors, &request.ContextInstructions, chat, "turn",
-		pendingMessage{entryPoint: MainConversationSourceEntryPoint, runtime: request.Runtime, toolCapabilities: bindings}, nil, nil)
+	grant, err := request.prepareTools(t.Context(), manager, chat, "turn",
+		pendingMessage{entryPoint: MainConversationSourceEntryPoint, runtime: request.Runtime, toolCapabilities: bindings}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,8 +188,7 @@ func TestDefaultChatWorkerDoesNotInheritRuleManagement(t *testing.T) {
 		run := recordedRun{Runtime: runtimeSelection{RuntimeID: "codex"}}
 		request := pendingMessage{entryPoint: MainConversationEntryPoint, message: userMessage{Actor: "user"}, runtime: run.Runtime,
 			ticket: WorkTicketInput{DispatchedByDefaultChat: dispatched}}
-		grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, run.Workspace,
-			&run.Skills, &run.Instructions, &run.Connectors, &run.ContextInstructions, chat, "turn", request, nil, nil)
+		grant, err := run.prepareTools(t.Context(), manager, chat, "turn", request, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -396,7 +394,7 @@ func TestExecutionCancellationRevokesToolsBeforeNativeSettlement(t *testing.T) {
 	manager.executions.start(t.Context())
 	t.Cleanup(manager.executions.close)
 	conversation := manager.journal.(*agentTestJournal).chat
-	executionContext, err := manager.executions.reserve(conversation.ID, "turn", "submission")
+	executionContext, err := manager.executions.reserve(t.Context(), conversation.ID, "turn", "submission")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,12 +410,10 @@ func TestExecutionCancellationRevokesToolsBeforeNativeSettlement(t *testing.T) {
 			return capability.Result{}, ctx.Err()
 		}}}}},
 	}
-	var skills []agentapi.Skill
-	var instructions, contextInstructions []agentapi.Instruction
-	var connectors []agentapi.ConnectorDeclaration
+	tools := agentTurn{workspace: agentapi.Workspace{Path: t.TempDir()}}
 	sender, senderFinished := context.WithCancel(t.Context())
 	defer senderFinished()
-	grant, err := manager.prepareAgent(sender, executionContext, models.RuntimeEnvironment{}, agentapi.Workspace{Path: t.TempDir()}, &skills, &instructions, &connectors, &contextInstructions, conversation, "turn", request, nil, nil)
+	grant, err := manager.prepareAgent(sender, executionContext, models.RuntimeEnvironment{}, conversation, "turn", request, &tools)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,19 +630,17 @@ func TestLocalWorkflowTurnsShareCredentialAndKeepTheCreationPromptLocal(t *testi
 				agentPreparationBinding(t, "workflow.source.save"), agentPreparationBinding(t, "workflow.runs.start"),
 			}}},
 		}
-		var skills []agentapi.Skill
-		var instructions, contextInstructions []agentapi.Instruction
-		var connectors []agentapi.ConnectorDeclaration
-		grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, agentapi.Workspace{Path: t.TempDir()}, &skills, &instructions, &connectors, &contextInstructions, journal.chat, journal.chat.ActiveExecutionID, request, nil, nil)
+		tools := agentTurn{workspace: agentapi.Workspace{Path: t.TempDir()}}
+		grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, journal.chat, journal.chat.ActiveExecutionID, request, &tools)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(grant.finish)
-		hasCreationGuide := slices.ContainsFunc(instructions, func(value agentapi.Instruction) bool { return value.Name == "WORKFLOW_AUTHORING.md" })
-		if hasCreationGuide != (sessionID != "") || len(connectors) != 1 || connectors[0].RuntimeKey != "bot_capabilities" {
+		hasCreationGuide := slices.ContainsFunc(tools.instructions, func(value agentapi.Instruction) bool { return value.Name == "WORKFLOW_AUTHORING.md" })
+		if hasCreationGuide != (sessionID != "") || len(tools.connectors) != 1 || tools.connectors[0].RuntimeKey != "bot_capabilities" {
 			t.Fatalf("incorrect prompt or workflow transport for %s", chatID)
 		}
-		connection, err := capability.ReadConnection(connectors[0].Arguments[3])
+		connection, err := capability.ReadConnection(tools.connectors[0].Arguments[3])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -689,22 +683,20 @@ func TestResourceManagementInstructionsFollowTrustedChatGrants(t *testing.T) {
 			request := pendingMessage{entryPoint: WorkbenchEntryPoint, message: userMessage{Actor: tc.actor}, automaticRunID: tc.automatic,
 				runtime: runtimeSelection{RuntimeID: "unsupported"}, allowedAgentDomains: tc.domains}
 			request.entryPoint = trustedWorkbenchEntryPoint(request, messageChat{chat: current})
-			var skills []agentapi.Skill
-			var instructions, contextInstructions []agentapi.Instruction
-			var connectors []agentapi.ConnectorDeclaration
-			grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, agentapi.Workspace{Path: t.TempDir()}, &skills, &instructions, &connectors, &contextInstructions, current, "turn", request, nil, nil)
+			tools := agentTurn{workspace: agentapi.Workspace{Path: t.TempDir()}}
+			grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, current, "turn", request, &tools)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if grant.finish != nil {
 				t.Cleanup(grant.finish)
 			}
-			prompt := agentapi.DeveloperInstructions(instructions)
+			prompt := agentapi.DeveloperInstructions(tools.instructions)
 			if strings.Contains(prompt, "skills.packages operations") != tc.wantSkill || strings.Contains(prompt, "mcp.connectors operations") != tc.wantMCP {
 				t.Fatalf("management guidance does not match the grant: %s", prompt)
 			}
-			if len(contextInstructions) != 0 {
-				t.Fatalf("stable management guidance was repeated in dynamic turn context: %#v", contextInstructions)
+			if len(tools.contextInstructions) != 0 {
+				t.Fatalf("stable management guidance was repeated in dynamic turn context: %#v", tools.contextInstructions)
 			}
 		})
 	}
@@ -797,10 +789,8 @@ func TestMissingSystemBundleRejectsRequiredHostToolGrants(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			request := intent
 			tc.change(&request)
-			var skills []agentapi.Skill
-			var instructions, contextInstructions []agentapi.Instruction
-			var connectors []agentapi.ConnectorDeclaration
-			grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, agentapi.Workspace{Path: t.TempDir()}, &skills, &instructions, &connectors, &contextInstructions, chat, "turn", request, nil, nil)
+			tools := agentTurn{workspace: agentapi.Workspace{Path: t.TempDir()}}
+			grant, err := manager.prepareAgent(t.Context(), t.Context(), models.RuntimeEnvironment{}, chat, "turn", request, &tools)
 			if grant.finish != nil {
 				t.Cleanup(grant.finish)
 			}

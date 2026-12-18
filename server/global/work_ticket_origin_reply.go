@@ -27,9 +27,7 @@ func TryPublishWorkTicketOriginReply(ctx context.Context, row models.WorkTicketI
 
 func wakeOriginReplyRecovery(err error) {
 	logx.Warnf("publish work ticket origin reply: error=%v", err)
-	if wakeWorkTicketTransfers != nil {
-		wakeWorkTicketTransfers()
-	}
+	WakeWorkTicketCollaboration()
 }
 
 func publishWorkTicketOriginReply(ctx context.Context, row models.WorkTicketInput) error {

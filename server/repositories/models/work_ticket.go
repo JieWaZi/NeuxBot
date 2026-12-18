@@ -69,7 +69,7 @@ type WorkTicket struct {
 	DelegationRequestDigest string `gorm:"size:64;not null;default:''" json:"-"`
 	// DelegationDifficulty 保存发起者显式选择的委派难度，空值沿用既有委派选择规则。
 	DelegationDifficulty string `gorm:"size:8;not null;default:''" json:"-"`
-	// DelegationModel 是显式选择难度时冻结的受托伙伴档位或伙伴默认配置。
+	// DelegationModel 保存用户点名运行时、模型或命中难度档位时冻结的执行选择，空值沿用受托方的继承规则。
 	DelegationModel *WakerDefaultModel `gorm:"type:text;serializer:json" json:"-"`
 	// DelegationPermissionExplicit 标记同一子单采用了伙伴配置的默认权限。
 	DelegationPermissionExplicit bool `gorm:"not null;default:false" json:"-"`
@@ -97,6 +97,19 @@ type WorkTicketDeletedOrigin struct {
 
 // TableName 返回工单表名。
 func (WorkTicket) TableName() string { return "work_tickets" }
+
+// IsTeamOwnedMainRoot 判断主会话的根单当前是否由团队负责。移交后，责任团队可以与原会话主体不同。
+func (ticket WorkTicket) IsTeamOwnedMainRoot() bool {
+	return ticket.ParentTicketID == "" && ticket.OriginKind == constants.WorkTicketOriginMain && ticket.OwnerKind == "team"
+}
+
+// TeamDelegateID 返回团队主会话可以直接授权的受托伙伴。团队受托单没有个人成员身份。
+func (ticket WorkTicket) TeamDelegateID() string {
+	if ticket.OwnerKind != "waker" {
+		return ""
+	}
+	return ticket.OwnerWakerID
+}
 
 // WorkTicketAttempt 持有一次可继续多轮的业务尝试。
 type WorkTicketAttempt struct {

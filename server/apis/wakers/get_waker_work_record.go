@@ -59,7 +59,7 @@ func (g *GetWakerWorkRecord) Output(ctx *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
-	automaticCounts, err := global.AutomaticTaskControllerManager.Counts(ctx, controllers.AutomaticTaskFilter{WakerID: g.WakerID})
+	automaticCount, err := global.AutomaticTaskControllerManager.Count(ctx, controllers.AutomaticTaskFilter{WakerID: g.WakerID})
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
@@ -94,7 +94,7 @@ func (g *GetWakerWorkRecord) Output(ctx *gin.Context) (interface{}, error) {
 		ActiveChats:         active,
 		DailyChats:          daily,
 		ActiveToday:         counts[now.Format("2006-01-02")] > 0,
-		TotalAutomaticTasks: automaticCounts.Total,
+		TotalAutomaticTasks: automaticCount,
 	}, nil
 }
 

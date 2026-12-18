@@ -2,15 +2,11 @@ package execution
 
 import (
 	"context"
-	"encoding/json"
-	"path/filepath"
-	"slices"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
-	builtinskills "github.com/JieWaZi/NeuxBot/server/internal/skills/builtin"
-	"github.com/JieWaZi/NeuxBot/server/repositories/models"
+	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
 )
 
@@ -38,11 +34,22 @@ func (m *service) prepareNativeFork(ctx context.Context, input chatservice.Nativ
 	fail := func(err error) (agent.ThreadRequest, func(context.Context, agent.ResourceSelection) (agent.ResourceLease, error), error) {
 		return agent.ThreadRequest{}, nil, err
 	}
-	if input.Boundary.HistoryIdentity == "" {
+	if input.Boundary.HistoryIdentity == "" || input.BranchChatID == "" {
 		return fail(status_error.ChatForkUnavailable)
 	}
 	config := input.Configuration
-	request := pendingMessage{chatID: input.ChatID, runtime: runtimeSelection{ConfigurationResolved: true, AccountID: config.AccountID, RuntimeID: config.RuntimeID, Model: config.Model, Reasoning: config.Reasoning, Fast: config.Fast, ContextWindow: config.ContextWindow, PermissionLevel: config.PermissionLevel, WorkspaceReadOnly: config.WorkspaceReadOnly, SessionPolicy: constants.RuntimeSessionPolicyContinue}}
+	if config.RuntimeID == "" || !constants.SelectablePermissionLevel(config.PermissionLevel) {
+		return fail(status_error.BadRequest)
+	}
+	request := pendingMessage{
+		chatID: input.ChatID, entryPoint: WorkbenchEntryPoint, message: userMessage{Actor: string(constants.MessageRoleUser)},
+		admission: constants.ExecutionAdmissionCommitOnRuntimeAccept,
+		runtime: runtimeSelection{
+			ConfigurationResolved: true, AccountID: config.AccountID, RuntimeID: config.RuntimeID,
+			Model: config.Model, Reasoning: config.Reasoning, Fast: config.Fast, ContextWindow: config.ContextWindow,
+			PermissionLevel: config.PermissionLevel, WorkspaceReadOnly: config.WorkspaceReadOnly, SessionPolicy: constants.RuntimeSessionPolicyContinue,
+		},
+	}
 	if m.runtimeEnvironments == nil {
 		return fail(status_error.RuntimeUnavailable)
 	}
@@ -56,7 +63,11 @@ func (m *service) prepareNativeFork(ctx context.Context, input chatservice.Nativ
 	if _, err := m.resolveConfiguration(ctx, ExecutionConfiguration{Resolved: true, RuntimeID: config.RuntimeID, AccountID: config.AccountID, Model: config.Model, Reasoning: config.Reasoning, PermissionLevel: config.PermissionLevel}, environment); err != nil {
 		return fail(err)
 	}
-	state, err := m.resolveMessageChat(ctx, request, "")
+	state, err := m.openMessageChat(ctx, input.ChatID)
+	if err != nil {
+		return fail(err)
+	}
+	state, err = availableMessageWorkspace(state, nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -67,84 +78,50 @@ func (m *service) prepareNativeFork(ctx context.Context, input chatservice.Nativ
 	if err != nil {
 		return fail(err)
 	}
-	workspace := nativeWorkspace(state, request, &preparedMessageFiles{executionWorkspaceDirectory: input.Workspace})
-	enabledSkills, skillCatalogUnavailable := m.enabledChatSkills(ctx, state.chat.WakerID)
-	var enabledConnectors []models.MCPConnector
-	if m.connectorController != nil {
-		enabledConnectors, err = m.connectorController.ExecutionDeclarations(ctx, state.chat.WakerID)
+	// 分支发布为独立的可见工作台 Chat。工具声明跟随子 Chat，原生分叉仍由来源线程持有。
+	state.chat.ID, state.chat.HiddenFromWakerHistory = input.BranchChatID, false
+	request.chatID = input.BranchChatID
+	state.chat.WorkspaceDirectory, state.workspaceDirectory = input.Workspace, input.Workspace
+	files := &preparedMessageFiles{executionWorkspaceDirectory: input.Workspace, instructions: instructions}
+	_, roots := messageProjectLinks(state, environment.Detection)
+	for _, root := range roots {
+		files.projectEntries = append(files.projectEntries, root.Entry(input.BranchChatID))
+	}
+	resources, err := m.sessionResourcesForTurn(ctx, state.chat.WakerID, request, environment)
+	if err != nil {
+		return fail(err)
+	}
+	// 为目录构造提供独立作用域，不复用父执行，也不注册可调用的连接。
+	scope := util.New()
+	// 仅构造普通本地对话的默认工作流目录。指定工作流的消费租约只能由真实发送创建。
+	if m.bindLocalWorkflowTurn != nil {
+		request.workflowBinding, err = m.bindLocalWorkflowTurn(ctx, state.chat, scope, nil, "")
 		if err != nil {
 			return fail(err)
 		}
+		request.localWorkflowTools = request.workflowBinding.Capability != nil
 	}
-	enabledConnectors = slices.DeleteFunc(enabledConnectors, func(c models.MCPConnector) bool {
-		supported, _ := agent.ConnectorCompatibility(nativeProvider(environment), agent.ConnectorTransport(c.Transport))
-		return !supported
-	})
-	frozen, err := m.freezePluginResources(ctx, state.chat.WakerID, request, environment.Detection)
+	request = nativeAgentRequest(state, request)
+	tools := m.agentTurnInputs(state, request, files, resources)
+	tools.preview = true
+	catalog, err := m.prepareAgent(ctx, ctx, environment, state.chat, scope, request, &tools)
 	if err != nil {
 		return fail(err)
 	}
-	skills, connectors := m.nativeSkills(enabledSkills), runtimeConnectorDeclarations(enabledConnectors)
-	// Ordinary forks acquire no execution-scoped grants because they submit no user input.
-	if m.agent != nil && availableSystemSkill(m.systemSkillDirectory) {
-		skill := m.systemSkillDirectory
-		skills = append(skills, agent.Skill{Name: constants.AgentCLISkillName, Path: skill, Digest: filepath.Base(skill)})
-		instructions = append(instructions, agent.CapabilitiesInstructions(false, builtinskills.CLIPath(skill), skill))
-	}
-	selection := agent.ResourceSelection{Plugins: make(map[string]string, len(frozen.declarations))}
-	for _, item := range frozen.declarations {
-		selection.Plugins[item.ID] = item.VersionID
-	}
-	for _, item := range connectors {
-		selection.ConnectorIDs = append(selection.ConnectorIDs, item.ID)
-	}
-	slices.Sort(selection.ConnectorIDs)
-	pluginSkills, err := m.selectNativePluginSkills(ctx, frozen, skills...)
+	thread, err := m.prepareNativeThread(ctx, state, request, environment, tools, resources, catalog)
 	if err != nil {
 		return fail(err)
 	}
-	mergedSkills := mergePluginSkills(skills, pluginSkills)
-	selection.Skills, err = agent.FreezeOptionalSkills(environment.Detection, workspace, mergedSkills, selection.Plugins, state.chat.WakerID, skillCatalogUnavailable)
-	if err != nil {
-		return fail(err)
-	}
-	metadata, err := json.Marshal([]any{instructions, connectors, workspace, frozen.native})
-	if err != nil {
-		return fail(status_error.RuntimeConfigurationInvalid)
-	}
-	key := sessionResourceKey(frozen.key, string(metadata), enabledConnectors)
-	thread := nativeThreadRequest(input.ChatID, workspace, instructions, request, environment, selection, key)
-	if state.chat.TeamID != "" && m.teamMemoryBindings != nil {
-		owner, _, err := m.teamMemoryBindings(ctx, state.chat, "", state.chat.TeamID, "")
-		if err != nil {
-			return fail(err)
-		}
-		thread.CoreMemoryOwner = owner
-	} else if config.EntryPoint == WorkbenchEntryPoint && !state.chat.HiddenFromWakerHistory && !state.profileOptimization {
-		thread.CoreMemoryOwner = state.chat.WakerID
-		if m.wakerController != nil {
-			waker, err := m.wakerController.Get(ctx, state.chat.WakerID)
-			if err != nil {
-				return fail(err)
-			}
-			if waker.BuiltinMemoryDisabled {
-				thread.CoreMemoryOwner = ""
-			}
-		}
-	}
-	thread.Connection.Account, err = m.resolveAccount(ctx, thread.Connection.Account, thread.Connection.Launch.ConfigHome)
-	if err != nil {
+	thread.ChatID = input.ChatID
+	if err := m.resolveThreadAccount(ctx, &thread); err != nil {
 		return fail(err)
 	}
 	if thread.Connection.Account.Subject != input.Boundary.Session.Subject {
 		return fail(status_error.ChatForkUnavailable)
 	}
-	if thread.Connection.Account.ConfigHome != "" {
-		thread.Connection.Launch.ConfigHome = thread.Connection.Account.ConfigHome
-	}
 	thread.Fork = &agent.AgentForkRequest{HistoryIdentity: input.Boundary.HistoryIdentity, SourceSessionID: input.Boundary.Session.SessionID, SourceCWD: input.Workspace, Position: input.Boundary.Position, ReceiptDirectory: input.ReceiptDirectory, ReconcileOnly: input.ReconcileOnly, BeforeFork: input.BeforeFork}
 	acquire := func(ctx context.Context, selection agent.ResourceSelection) (agent.ResourceLease, error) {
-		return m.acquireNativeResources(ctx, input.ChatID, state.chat.WakerID, workspace, environment.Detection, skills, skillCatalogUnavailable, connectors, enabledConnectors, frozen, selection)
+		return m.acquireNativeResources(ctx, input.ChatID, state.chat.WakerID, environment.Detection, tools, resources, selection)
 	}
 	return thread, acquire, nil
 }

@@ -115,8 +115,8 @@ func (c *chatController) chatAttentionChanges(ctx context.Context, id string, fi
 			changed = func() {
 				publishCommittedChange(ctx, c.db, "work-board", eventsResource("chat", id), entity)
 				publishCommittedChange(ctx, c.db, constants.MainConversationEventTopic, eventsResource(owner.SubjectType, owner.SubjectID))
-				if owner.SubjectType == "waker" && current.LastEndedExecutionStatus == constants.ExecutionStatusFailed && current.LastEndedExecutionID != old.LastEndedExecutionID {
-					publishInboxFailure(ctx, c.db, id, current.LastEndedExecutionID)
+				if owner.SubjectType == "waker" && (current.ActiveExecutionID != old.ActiveExecutionID || requestsChanged) {
+					publishInboxActivity(ctx, c.db, old.ActiveExecutionID, current.ActiveExecutionID)
 				}
 			}
 		}

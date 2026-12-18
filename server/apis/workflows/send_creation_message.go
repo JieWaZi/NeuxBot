@@ -376,7 +376,7 @@ func sendCreationMessage(ctx context.Context, d *workflowDependencies, command S
 			PermissionLevel: session.Defaults.PermissionLevel, SessionPolicy: sessionPolicy,
 			HistoryTurns: command.HistoryTurns, HistoryMode: command.HistoryMode,
 			SummaryModel: command.SummaryModel, SummaryReasoning: command.SummaryReasoning,
-			AllowedAgentDomains:       &[]string{"memory", "interaction"},
+			AllowedAgentDomains:       &[]string{"memory", "interaction", constants.RuntimeDiscoveryDomain},
 			WorkflowCreationSessionID: session.ID,
 		},
 		Admission: constants.ExecutionAdmissionCommitBeforeDispatch,

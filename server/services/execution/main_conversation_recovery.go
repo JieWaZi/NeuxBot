@@ -89,7 +89,12 @@ func (r SourceRecovery) recoverDefaultMainSource(ctx context.Context, source mod
 	if origin.ID == "" || origin.DefaultConversation || origin.PartnerWakerID != "" {
 		fallback = func(context.Context) (string, error) { return answer, nil }
 	}
-	if err := deliverDefaultMainAnswer(ctx, r.MainMessages, source.ID, executionID, replyID, fallback); err != nil {
+	// 重启后只剩工作来源和执行标识，补齐公开地址后沿用正常的交付路径。
+	conv, err := r.MainSources.Get(ctx, work.ConversationID)
+	if err != nil {
+		return nil, true, err
+	}
+	if err := deliverDefaultMainAnswer(ctx, r.MainMessages, work.Turn(conv, executionID, replyID), fallback); err != nil {
 		if ctx.Err() != nil || isRetryableExecutionSettlement(err) {
 			return nil, true, err
 		}

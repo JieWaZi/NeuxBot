@@ -7,6 +7,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/profile"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"gorm.io/gorm"
@@ -33,6 +34,8 @@ type ProfileDocumentController interface {
 	CreateWakerDocuments(ctx context.Context, documents []models.WakerDocument) error
 	// ListWakerDocuments 返回伙伴拥有的全部档案和记忆文档。
 	ListWakerDocuments(ctx context.Context, wakerID string) ([]models.WakerDocument, error)
+	// WakerInstructionDocuments 只读取当前有效的伙伴指令。完整档案优先，旧伙伴按三份角色文档兼容。
+	WakerInstructionDocuments(ctx context.Context, wakerID string) ([]models.WakerDocument, error)
 	// GetWakerDocument 返回伙伴的一份指定文档。
 	GetWakerDocument(
 		ctx context.Context,
@@ -166,6 +169,21 @@ func (c *profileDocumentController) ListWakerDocuments(
 		Find(&documents).Error
 	if err != nil {
 		return nil, databaseError("list_waker_documents", "waker_id="+wakerID, err)
+	}
+	return documents, nil
+}
+
+// WakerInstructionDocuments 在同一读快照内按文档是否存在选择正文。显式清空的 AGENTS.md 仍优先于旧档案。
+// 记忆由独立的本轮上下文入口读取，不能随会话指令加载。
+func (c *profileDocumentController) WakerInstructionDocuments(ctx context.Context, wakerID string) ([]models.WakerDocument, error) {
+	db := controllerDB(ctx, c.db)
+	saved := db.Model(&models.WakerDocument{}).Select("1").Where("waker_id = ? AND kind = ?", wakerID, constants.ProfileDocumentKindAgents)
+	var documents []models.WakerDocument
+	err := db.Select("kind", "content", "updated_at").Where("waker_id = ?", wakerID).
+		Where("kind = ? OR (kind IN ? AND NOT EXISTS (?))", constants.ProfileDocumentKindAgents, profile.EditableKinds(), saved).
+		Find(&documents).Error
+	if err != nil {
+		return nil, databaseError("read_waker_instruction_documents", "waker_id="+wakerID, err)
 	}
 	return documents, nil
 }

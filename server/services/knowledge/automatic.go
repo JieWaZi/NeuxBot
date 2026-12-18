@@ -164,7 +164,7 @@ func (s *Service) bindAutomaticMaintenance(ctx context.Context, intent execution
 	if err != nil {
 		return intent, err
 	}
-	domains, connectors := []string{"interaction"}, []string{}
+	domains, connectors := maintenanceDomains(), []string{}
 	intent.Options.WorkspaceReadOnly = false
 	intent.Options.PermissionLevel = constants.PermissionLevelFullAccess
 	intent.Options.AllowedAgentDomains = &domains

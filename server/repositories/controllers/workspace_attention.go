@@ -24,17 +24,17 @@ const automaticResultInHistory = `(report_state = 'quiet' OR
 const automaticReportOwnsNotification = `(` + automaticResultInHistory + ` OR (report_state = 'pending'
  AND COALESCE(json_extract(configuration, '$.reportDestination'), '') = '` + string(constants.AutomaticReportDestinationMainConversation) + `'))`
 
-// 自动任务的来源 Chat 不在普通历史中。只核对这些会话的最新可读执行，保留后续答复。
-func automaticChatResultInHistory(chatIDColumn string) string {
-	return `CASE WHEN reading.hidden_from_waker_history THEN EXISTS (SELECT 1 FROM automatic_runs
-  WHERE chat_id = ` + chatIDColumn + ` AND thread_id = '' AND ` + automaticResultInHistory + `
-   AND execution_id <> '' AND execution_id = (
-    SELECT execution_id FROM chat_readable_messages
-    WHERE chat_id = ` + chatIDColumn + ` AND order_sequence = reading.latest_readable_sequence))
- ELSE 0 END`
-}
+// 已公开或静默的首次执行不再产生来源未读。同一 Chat 后续人工续聊仍按自己的执行计数。
+const boardReadableMessage = `NOT EXISTS (SELECT 1 FROM automatic_runs
+ WHERE chat_id=chat_readable_messages.chat_id AND thread_id='' AND execution_id<>''
+ AND execution_id=chat_readable_messages.execution_id AND ` + automaticResultInHistory + `)`
 
-var unreadBoardChat = "latest_readable_sequence > through_sequence AND NOT " + automaticChatResultInHistory("reading.chat_id")
+// 自动运行是来源 Chat 的首次执行。铃铛只核对最后一条，续聊出现后再按执行过滤未读范围。
+const unreadBoardChat = `latest_readable_sequence > through_sequence AND
+ (NOT reading.hidden_from_waker_history OR EXISTS (SELECT 1 FROM chat_readable_messages
+  WHERE chat_id=reading.chat_id AND order_sequence = reading.latest_readable_sequence AND ` + boardReadableMessage + `))`
+
+const boardUnreadRange = ` FROM chat_readable_messages WHERE chat_id=reading.chat_id AND order_sequence>reading.through_sequence`
 
 func boardChatScope(db *gorm.DB, branch, reader string, q WorkBoardQuery) *gorm.DB {
 	base := workBoardScope(db.Table("(?) board", db.Raw(branch)), q)
@@ -140,7 +140,9 @@ func (c *workBoardController) ReadingMetrics(ctx context.Context, reader string,
 		Missing bool
 	}
 	columns := `COALESCE(SUM(` + unreadBoardChat + `),0) AS unread_chat_count,
-COALESCE(SUM(CASE WHEN ` + unreadBoardChat + ` THEN (SELECT COUNT(*) FROM chat_readable_messages WHERE chat_id=reading.chat_id AND order_sequence>reading.through_sequence) ELSE 0 END),0) AS unread_message_count,
+COALESCE(SUM(CASE WHEN latest_readable_sequence > through_sequence THEN
+ CASE WHEN reading.hidden_from_waker_history THEN (SELECT COUNT(*)` + boardUnreadRange + ` AND ` + boardReadableMessage + `)
+ ELSE (SELECT COUNT(*)` + boardUnreadRange + `) END ELSE 0 END),0) AS unread_message_count,
 COALESCE(SUM(activity='running'),0) AS running_chat_count,
 COALESCE(MAX(through_sequence IS NULL),0) AS missing`
 	if err := boardChatScope(db, workBoardChatSelect, reader, q).Select(columns).Scan(&row).Error; err != nil {
@@ -214,8 +216,7 @@ func (c *workBoardController) AttachReadings(ctx context.Context, reader string,
 		}
 	}
 	db := controllerDB(ctx, c.db)
-	columns := "id, CASE WHEN " + automaticChatResultInHistory("reading.id") + " THEN 0 ELSE latest_readable_sequence END AS latest_readable_sequence"
-	rows, err := readRelatedRows[models.Chat](db.Table("chats AS reading"), "id", columns, ids)
+	rows, err := readRelatedRows[models.Chat](db, "id", "id,latest_readable_sequence,hidden_from_waker_history", ids)
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +238,8 @@ func (c *workBoardController) AttachReadings(ctx context.Context, reader string,
 type MainConversationSubjectActivity struct {
 	// SubjectType 区分活动所属伙伴或团队。
 	SubjectType string
-	// RunningCount 是正在运行且没有待答请求的工作来源数。
-	RunningCount int64
+	// RunningChats 按来源去重，追踪事件也可能出现在自动任务清单中。
+	RunningChats map[string]bool
 	// HasPendingInput 表示主会话有待交接的输入或待继续的委派工作。
 	HasPendingInput bool
 }
@@ -253,6 +254,8 @@ type MainConversationSubjectUnread struct {
 
 // ExecutorAttentionFacts 保存指定执行对象的公开会话与原有效请求。
 type ExecutorAttentionFacts struct {
+	// SidebarChats 按独立会话定位正在执行或刚结束的工作。
+	SidebarChats map[string]*models.SidebarChat
 	// MainWorkCounts 按公开主体统计仍在执行的工作来源。
 	MainWorkCounts map[string]MainConversationSubjectActivity
 	// MainUnread 是各主体的主会话未读数及阅读代次。
@@ -274,8 +277,12 @@ func (c *workBoardController) ExecutorAttentionFacts(ctx context.Context, reader
 		return value, nil
 	}
 	db := controllerDB(ctx, c.db)
-	// 工作流创作会话在看板保留原入口，伙伴导航只聚合自己的会话。
-	if err := db.Table("(?) board", db.Raw(workBoardChatSelect)).Where("executor_id IN ? AND workflow_id = ''", executors).Find(&value.Chats).Error; err != nil {
+	// 先按伙伴、团队和团队工作来源的索引缩小范围，再以看板归属排除代团队执行的个人候选。
+	const candidates = workBoardChatSelect + ` AND (chat.waker_id IN ? OR chat.team_id IN ? OR chat.id IN (
+ SELECT work_chat_id FROM main_conversation_work WHERE conversation_id IN (
+  SELECT id FROM main_conversations WHERE subject_type='team' AND subject_id IN ? AND removed_at=0)))`
+	rows := db.Raw(candidates, executors, executors, executors)
+	if err := db.Table("(?) board", rows).Where("executor_id IN ? AND workflow_id = ''", executors).Find(&value.Chats).Error; err != nil {
 		return value, databaseError("list_executor_attention_chats", "", err)
 	}
 	var err error
@@ -291,6 +298,10 @@ func (c *workBoardController) ExecutorAttentionFacts(ctx context.Context, reader
 	if err != nil {
 		return value, err
 	}
+	value.SidebarChats, err = sidebarChats(db, executors, value.Chats)
+	if err != nil {
+		return value, err
+	}
 	ids := make(map[string]bool, len(executors))
 	for _, id := range executors {
 		ids[id] = true
@@ -303,6 +314,81 @@ func (c *workBoardController) ExecutorAttentionFacts(ctx context.Context, reader
 		return nil
 	})
 	return value, err
+}
+
+// sidebarChats 只补齐摘要内的个人会话。活动执行优先于上一轮结果，改名或阅读不延长保留期。
+func sidebarChats(db *gorm.DB, executors []string, chats []models.WorkBoardEntry) (map[string]*models.SidebarChat, error) {
+	cutoff := time.Now().UnixMilli() - constants.SidebarCompletedWorkMillis
+	var sources []models.Chat
+	err := db.Select("id,waker_id,created_at,last_runtime_id,active_execution_id,last_execution_started_at,last_ended_execution_id,last_ended_execution_at,last_ended_execution_status").
+		Where("waker_id IN ? AND (active_execution_id <> '' OR last_ended_execution_at > ?)", executors, cutoff).
+		Find(&sources).Error
+	if err != nil {
+		return nil, databaseError("read_sidebar_chats", "", err)
+	}
+	byChat := make(map[string]models.Chat, len(sources))
+	for _, chat := range sources {
+		if chat.ActiveExecutionID == "" {
+			if chat.LastEndedExecutionID == "" {
+				continue
+			}
+			switch chat.LastEndedExecutionStatus {
+			case constants.ExecutionStatusCompleted, constants.ExecutionStatusFailed, constants.ExecutionStatusCanceled:
+			default:
+				continue
+			}
+		}
+		byChat[chat.ID] = chat
+	}
+	result := make(map[string]*models.SidebarChat, len(byChat))
+	var automatic []string
+	for _, item := range chats {
+		chat, ok := byChat[item.ChatID]
+		if !ok || item.ChannelID != "" || item.ExecutorID != chat.WakerID {
+			continue
+		}
+		if item.Source == "automatic" {
+			automatic = append(automatic, item.ChatID)
+			continue
+		}
+		result[chat.ID] = sidebarChat(chat)
+	}
+	runs, err := readRelatedRows[models.AutomaticRun](db, "chat_id", "id,chat_id,waker_id,execution_id,configuration,created_at,admission,thread_id,workflow_run_id", automatic)
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range runs {
+		if run.Admission != constants.AutomaticRunAdmissionAccepted || run.ThreadID != "" || run.WorkflowRunID != "" {
+			continue
+		}
+		config := run.Configuration
+		if config.ChannelID != "" || config.WorkflowID != "" ||
+			(config.TargetKind != constants.AutomaticTaskTargetKindUnspecified && config.TargetKind != constants.AutomaticTaskTargetKindWaker) {
+			continue
+		}
+		chat := byChat[run.ChatID]
+		if chat.WakerID != run.WakerID || run.ExecutionID == "" {
+			continue
+		}
+		// 续聊仍打开同一个 Chat，只有原始执行显示自动任务身份。
+		row := sidebarChat(chat)
+		if chat.ActiveExecutionID == run.ExecutionID || (chat.ActiveExecutionID == "" && chat.LastEndedExecutionID == run.ExecutionID) {
+			row.AutomaticRunID, row.Name, row.CreatedAt = run.ID, config.Name, run.CreatedAt
+			if config.RuntimeID != "" {
+				row.RuntimeID = config.RuntimeID
+			}
+		}
+		result[chat.ID] = row
+	}
+	return result, nil
+}
+
+func sidebarChat(chat models.Chat) *models.SidebarChat {
+	row := &models.SidebarChat{RuntimeID: chat.LastRuntimeID, CreatedAt: chat.CreatedAt, RoundStartedAt: chat.LastExecutionStartedAt}
+	if chat.ActiveExecutionID == "" && chat.LastEndedExecutionAt != nil {
+		row.EndedAt = *chat.LastEndedExecutionAt
+	}
+	return row
 }
 
 // ResolveWorkRef 按统一可见性校验原工作身份。
@@ -404,7 +490,7 @@ func (c *workBoardController) FindPendingRequest(ctx context.Context, lookup mod
 	if err != nil {
 		return models.WorkBoardAttention{}, databaseError("find_pending_request", lookup.RequestID, err)
 	}
-	facts, err := c.attentionBatch(ctx, at, chatRows, humanRows, operationRows, true)
+	facts, err := c.attentionBatch(ctx, at, chatRows, humanRows, operationRows, boardAttentionDetails{names: true})
 	if err != nil {
 		return models.WorkBoardAttention{}, err
 	}

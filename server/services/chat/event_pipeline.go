@@ -184,13 +184,6 @@ func (p *queryIndexStore) createChatsIfMissing(ctx context.Context, chats []mode
 	})
 }
 
-// updateChatIndex 以尽力而为方式更新 Chat 查询索引。
-func (p *queryIndexStore) updateChatIndex(ctx context.Context, chatID string, afterSequence int64, fields map[string]any) {
-	if err := p.advanceChatReading(ctx, chatID, afterSequence, fields, nil); err != nil {
-		p.reportProjectionFailure(chatID, err)
-	}
-}
-
 func (p *queryIndexStore) reportProjectionFailure(chatID string, err error) {
 	logx.Errorf("update chat projection failed: chat_id=%s error=%v", chatID, err)
 	if p.failed != nil {
@@ -312,64 +305,6 @@ func (p *queryIndexStore) ensureChatState(
 			err,
 		)
 	}
-}
-
-// indexStartedMessage 以权威提交结果建立或推进本轮消息对应的查询索引。
-func (p *queryIndexStore) indexStartedMessage(
-	ctx context.Context,
-	isNew bool,
-	chat models.Chat,
-	execution models.Execution,
-	afterSequence int64,
-) {
-	if isNew {
-		p.writeInitialIndexes(ctx, chat)
-		return
-	}
-	p.updateChatIndex(ctx, chat.ID, afterSequence, map[string]any{
-		"last_activity_at":      chat.LastActivityAt,
-		"latest_sequence":       chat.LatestSequence,
-		"active_execution_id":   execution.ID,
-		"last_runtime_id":       execution.RuntimeID,
-		"last_account_id":       execution.AccountID,
-		"last_model":            execution.Model,
-		"last_reasoning":        execution.Reasoning,
-		"last_fast":             execution.Fast,
-		"last_context_window":   execution.ContextWindow,
-		"last_permission_level": execution.PermissionLevel,
-		"updated_at":            chat.UpdatedAt,
-	})
-}
-
-// indexExecutionStarted 推进执行状态和 Chat 权威游标。
-func (p *queryIndexStore) indexExecutionStarted(
-	execution models.Execution,
-	record eventlog.Record,
-) {
-	p.updateChatIndex(context.Background(), execution.ChatID, record.Sequence-1, map[string]any{
-		"latest_sequence": record.Sequence,
-		"updated_at":      record.RecordedAt,
-	})
-}
-
-// indexChatCursor 只推进不改变查询业务字段的权威事件游标。
-func (p *queryIndexStore) indexChatCursor(
-	ctx context.Context,
-	chatID string,
-	records []eventlog.Record,
-) error {
-	last := records[len(records)-1]
-	fields := map[string]any{"latest_sequence": last.Sequence, "updated_at": last.RecordedAt}
-	var activity int64
-	for _, record := range records {
-		if contributesWorkActivity(record) {
-			activity = max(activity, record.RecordedAt)
-		}
-	}
-	if activity > 0 {
-		fields["last_activity_at"] = activity
-	}
-	return p.advanceChatReading(ctx, chatID, records[0].Sequence-1, fields, nil)
 }
 
 // renameChat 保存标题查询字段和对应权威游标。

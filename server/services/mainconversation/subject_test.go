@@ -12,6 +12,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/shrewx/ginx/pkg/conf"
 	"github.com/shrewx/ginx/pkg/dbhelper"
+	"gorm.io/gorm"
 )
 
 func newTestService(t *testing.T) (*Service, controllers.WakerController, controllers.ChannelController, controllers.ChatController, *events.Hub) {
@@ -20,7 +21,7 @@ func newTestService(t *testing.T) (*Service, controllers.WakerController, contro
 	return service, wakers, teams, chats, hub
 }
 
-func newTestServiceWithInputs(t *testing.T) (*Service, controllers.WakerController, controllers.ChannelController, controllers.ChatController, *events.Hub, *controllers.MainConversationInputController) {
+func newTestServiceWithInputs(t *testing.T, trace ...func(*gorm.DB)) (*Service, controllers.WakerController, controllers.ChannelController, controllers.ChatController, *events.Hub, *controllers.MainConversationInputController) {
 	t.Helper()
 	db, err := dbhelper.NewDB(conf.DB{Type: conf.Sqlite, DBName: filepath.Join(t.TempDir(), "main.db"), Migrate: true})
 	if err != nil {
@@ -33,6 +34,14 @@ func newTestServiceWithInputs(t *testing.T) (*Service, controllers.WakerControll
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := sqlite.ProtectTransactions(db.DB); err != nil {
 		t.Fatal(err)
+	}
+	if len(trace) > 0 {
+		if err := db.DB.Callback().Query().After("gorm:query").Register("test:delivery-query", trace[0]); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.DB.Callback().Row().After("gorm:row").Register("test:delivery-row", trace[0]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	hub := events.New()
 	database := controllers.WithEventPublisher(db.DB, hub)

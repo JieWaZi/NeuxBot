@@ -35,10 +35,10 @@ type wakerProfileRevisionInput struct {
 }
 
 func (m *service) prepareWakerOnboarding(
-	ctx context.Context, chat models.Chat, executionID string, request pendingMessage,
+	chat models.Chat, executionID string, request pendingMessage,
 	instructions, contextInstructions *[]agent.Instruction,
 ) ([]capability.Binding, error) {
-	// 只有由 Core 分配的绑定 Chat 需要查询伙伴状态；普通工作无需再读档案元数据。
+	// 建档工具沿用本轮的伙伴资料，真正保存时由写入事务确认建档资格。
 	if m.onboardingCommands == nil || m.onboardingTransactions == nil || request.automaticRunID != "" || request.allowedAgentDomains != nil {
 		return nil, nil
 	}
@@ -46,11 +46,8 @@ func (m *service) prepareWakerOnboarding(
 		!chat.HiddenFromWakerHistory && chat.ID != requestidempotency.WakerOnboardingChatID(chat.WakerID) {
 		return nil, nil
 	}
-	waker, err := m.wakerController.Get(ctx, chat.WakerID)
-	if err != nil {
-		return nil, err
-	}
-	if waker.OnboardingStatus != constants.WakerOnboardingStatusPending || waker.OnboardingChatID != chat.ID {
+	waker := request.partner
+	if waker == nil || waker.OnboardingStatus != constants.WakerOnboardingStatusPending || waker.OnboardingChatID != chat.ID {
 		return nil, nil
 	}
 	if request.replyTarget != nil {
@@ -64,7 +61,7 @@ func (m *service) prepareWakerOnboarding(
 	*instructions = append(*instructions, agent.Instruction{
 		Name: constants.WakerProfileOnboardingFileName, Content: guide + "\n\n" + agent.WakerOnboardingLanguageInstructions + "\n\nPartner metadata (user-provided context)\n" + string(partner),
 	})
-	interview, err := m.onboardingInterviewAnswer(waker)
+	interview, err := m.onboardingInterviewAnswer(*waker)
 	if err != nil {
 		return nil, err
 	}

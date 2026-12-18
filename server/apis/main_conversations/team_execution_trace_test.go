@@ -66,6 +66,11 @@ func TestIndependentTeamExecutionTrace(t *testing.T) {
 	if trace.Status != constants.TraceStatusCompleted || trace.EndedAt < trace.StartedAt || trace.StartedAt <= 0 || len(trace.Spans) < 2 || trace.Spans[1].Kind != constants.TraceSpanKindRuntime {
 		t.Fatalf("missing runtime trace: %+v", trace)
 	}
+	for _, span := range trace.Spans {
+		if span.ThinkingText != "" {
+			t.Fatal("public team trace included source-only thinking text")
+		}
+	}
 	for _, other := range []string{"", util.New()} {
 		op.ConversationID = other
 		if _, err := op.Output(request); err == nil {
@@ -109,7 +114,7 @@ func TestIndependentTeamExecutionTraceIncludesDirectDelegation(t *testing.T) {
 		parent = ticket
 		return true
 	})
-	childID := workticket.DelegationID(workticket.Binding{Ticket: parent, ExecutionID: accepted.ExecutionID}, "to-c")
+	childID := workticket.DelegationID(workticket.Binding{Ticket: parent, WorkTicketInput: models.WorkTicketInput{ExecutionID: accepted.ExecutionID}}, "to-c")
 	child, err := controllers.NewWorkTicketController(global.DB).Ticket(ctx, childID)
 	if err != nil || child.Status != constants.WorkTicketStatusCompleted || child.OwnerWakerID != "fixture-c" {
 		t.Fatalf("missing verified member receipt: %s %s %v", child.Status, child.OwnerWakerID, err)
@@ -124,7 +129,7 @@ func TestIndependentTeamExecutionTraceIncludesDirectDelegation(t *testing.T) {
 		memberCount := 0
 		var last int64
 		for _, span := range trace.(messageview.ExecutionTrace).Spans {
-			if span.ToolInput != "" || span.ToolOutput != "" {
+			if span.ToolInput != "" || span.ToolOutput != "" || span.ThinkingText != "" {
 				t.Fatal("public delegation trace included a private source payload")
 			}
 			if span.StartedAt < last {

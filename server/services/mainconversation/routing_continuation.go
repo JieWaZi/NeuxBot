@@ -101,87 +101,132 @@ func reservedWorkTicket(conv models.MainConversation, row models.MainConversatio
 	}
 }
 
-// ResumeRoutedWork 复核原交办和原执行伙伴。正在接纳的首次派工只有来源身份，不能立即执行续办。
-func (s *Service) ResumeRoutedWork(ctx context.Context, conv models.MainConversation, ticketID string, defaultConversation bool) (source models.MainConversationWork, ticket models.WorkTicket, err error) {
-	err = s.tx.Transaction(ctx, func(tx context.Context) error {
-		var err error
-		source, ticket, err = s.resumeRoutedWork(tx, conv, ticketID, defaultConversation)
-		return err
-	})
-	return
-}
-
-func (s *Service) resumeRoutedWork(ctx context.Context, conv models.MainConversation, ticketID string, defaultConversation bool) (models.MainConversationWork, models.WorkTicket, error) {
-	var source models.MainConversationWork
-	if s.tickets == nil {
-		return source, models.WorkTicket{}, status_error.WorkTicketCannotContinue
+// RoutedTicket 出队或恢复未完成的提交时，来源和工单标识都已经绑定。只读取续办所需的当前工单。
+// 同一来源按输入顺序接纳，轮到续办时首次交办应当已经接纳，不能把失败的前单重新当作新任务。
+func (s *Service) RoutedTicket(ctx context.Context, conv models.MainConversation, source models.MainConversationWork, ticketID string) (models.WorkTicket, error) {
+	if s.tickets == nil || ticketID == "" || RoutedWorkTicketID(source.ScopeKey) != ticketID {
+		return models.WorkTicket{}, status_error.WorkTicketCannotContinue
 	}
 	ticket, err := s.tickets.Ticket(ctx, ticketID)
 	if err != nil {
-		return source, ticket, err
+		return models.WorkTicket{}, err
 	}
-	if ticket.ID != "" && (ticket.OriginKind != constants.WorkTicketOriginMain || ticket.OriginID != conv.ID ||
-		ticket.OwnerKind != conv.SubjectType || ticket.OwnerID != conv.SubjectID || ticket.ParentTicketID != "" ||
-		ticket.Transferred || ticket.Status == constants.WorkTicketStatusStopped) {
-		return source, ticket, status_error.WorkTicketCannotContinue
+	if !canResumeRoutedTicket(conv, ticket) || ticket.Generation == 0 || ticket.CurrentExecutionID == "" ||
+		ticket.WorkChatID != source.WorkChatID || ticket.OwnerWakerID != source.WakerID {
+		return models.WorkTicket{}, status_error.WorkTicketCannotContinue
 	}
-	var reservedScope string
-	if ticket.CurrentExecutionID == "" || ticket.Generation == 0 {
-		row, err := s.store.WorkRoutingReservation(ctx, conv.ID, ticketID, defaultConversation)
-		if err != nil {
-			return source, ticket, err
-		}
-		if row.RoutedSource == nil || row.RoutedSource.Shared {
-			return source, ticket, status_error.WorkTicketCannotContinue
-		}
-		if row.RoutedSource.DispatchOriginID != "" {
-			assignment, found, err := s.store.FindMessage(ctx, conv.ID, ticketID)
-			if err != nil {
-				return source, ticket, err
-			}
-			if !found || !assignment.IsDispatchAssignment() || assignment.RemovedAt != 0 || assignment.AdmissionPending ||
-				assignment.SourceChatID != row.WorkChatID || assignment.SourceExecutionID != row.ExecutionID ||
-				assignment.AdmissionSubmissionID != row.Input.SubmissionID || assignment.ReplyToMessageID != row.RoutedSource.DispatchOriginID {
-				return source, ticket, status_error.WorkTicketCannotContinue
-			}
-		}
-		ticket = reservedWorkTicket(conv, row)
-		reservedScope = RoutedWorkScopeKey(ticketID, row.RoutedSource.ScopeKey)
-	} else {
-		request, found, err := s.store.FindMessage(ctx, conv.ID, ticketID)
-		if err != nil {
-			return source, ticket, err
-		}
-		if !found || (request.Role != string(constants.MessageRoleUser) && !request.IsDispatchAssignment()) || request.RemovedAt != 0 ||
-			request.SourceChatID != ticket.WorkChatID || (request.DefaultConversation && !defaultConversation) {
-			return source, ticket, status_error.WorkTicketCannotContinue
-		}
+	return ticket, nil
+}
+
+func canResumeRoutedTicket(conv models.MainConversation, ticket models.WorkTicket) bool {
+	return ticket.OriginKind == constants.WorkTicketOriginMain && ticket.OriginID == conv.ID &&
+		ticket.OwnerKind == conv.SubjectType && ticket.OwnerID == conv.SubjectID &&
+		ticket.ParentTicketID == "" && !ticket.Transferred && ticket.Status != constants.WorkTicketStatusStopped
+}
+
+// ResumeRoutedWork 只接收工具传来的工单号或公开引用。与宿主选出的候选不同，工具参数必须从原会话解析。
+// 返回的专属来源同时给出根工单和接单人。队列消费时不再重复这次公开引用查询。
+func (s *Service) ResumeRoutedWork(ctx context.Context, conv models.MainConversation, queue *InputQueue, ticketID, replyID string) (source models.MainConversationWork, err error) {
+	if s.tickets == nil || (ticketID == "") == (replyID == "") {
+		return source, status_error.WorkTicketCannotContinue
 	}
-	source, original, err := s.authorizedWork(ctx, ticket.WorkChatID)
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		var err error
+		if replyID != "" {
+			source, err = s.workForDispatchReply(tx, conv, queue, replyID)
+		} else {
+			source, err = s.workForDispatchTicket(tx, conv, ticketID)
+		}
+		return err
+	})
 	if util.HasStatusCode(err, status_error.ChatNotFound) || util.HasStatusCode(err, status_error.AgentOperationForbidden) {
 		err = status_error.WorkTicketCannotContinue
 	}
+	return source, err
+}
+
+// workForDispatchReply 对公开引用只解析一次消息关联。交办已发布但首轮尚未接纳时，队列回执证明它可以接收追加。
+func (s *Service) workForDispatchReply(ctx context.Context, conv models.MainConversation, queue *InputQueue, replyID string) (models.MainConversationWork, error) {
+	ref, err := s.store.Message(ctx, conv.ID, replyID)
 	if err != nil {
-		return source, ticket, err
+		return models.MainConversationWork{}, err
 	}
-	if original.ID != conv.ID || RoutedWorkTicketID(source.ScopeKey) != ticket.ID {
-		return source, ticket, status_error.WorkTicketCannotContinue
+	if ref.AdmissionPending || ref.RemovedAt != 0 || ref.DefaultConversation || ref.SourceChatID == "" {
+		return models.MainConversationWork{}, status_error.WorkTicketCannotContinue
 	}
-	if reservedScope != "" && ticket.OwnerWakerID == "" {
-		ticket.OwnerWakerID = source.WakerID
+	views, err := s.tickets.TicketsForMessages(ctx, constants.WorkTicketOriginMain, conv.ID, []string{ref.ID})
+	if err != nil {
+		return models.MainConversationWork{}, err
 	}
-	if source.WakerID != ticket.OwnerWakerID {
-		return source, ticket, status_error.WorkTicketCannotContinue
+	if len(views) != 0 {
+		return s.dispatchedWork(ctx, conv, views[0].Ticket, ref.SourceChatID)
 	}
-	if reservedScope != "" {
-		if source.ScopeKey != reservedScope {
-			return source, ticket, status_error.WorkTicketCannotContinue
+	if !ref.IsDispatchAssignment() {
+		return models.MainConversationWork{}, status_error.WorkTicketCannotContinue
+	}
+	if err := queue.CheckAssignment(ctx, ref); err != nil {
+		return models.MainConversationWork{}, err
+	}
+	return s.waitingWork(ctx, conv, ref.SourceChatID)
+}
+
+// workForDispatchTicket 按外部传入的工单号定位公开交办。尚未接纳的任务只有一条来源预留。
+func (s *Service) workForDispatchTicket(ctx context.Context, conv models.MainConversation, ticketID string) (models.MainConversationWork, error) {
+	ticket, err := s.tickets.Ticket(ctx, ticketID)
+	if err != nil {
+		return models.MainConversationWork{}, err
+	}
+	if ticket.CurrentExecutionID == "" || ticket.Generation == 0 {
+		if ticket.ID != "" && !canResumeRoutedTicket(conv, ticket) {
+			return models.MainConversationWork{}, status_error.WorkTicketCannotContinue
 		}
-		return source, ticket, nil
+		row, err := s.store.WorkRoutingReservation(ctx, conv.ID, ticketID, false)
+		if err != nil {
+			return models.MainConversationWork{}, err
+		}
+		if row.RoutedSource == nil || row.RoutedSource.Shared {
+			return models.MainConversationWork{}, status_error.WorkTicketCannotContinue
+		}
+		return s.waitingWork(ctx, conv, row.WorkChatID)
+	}
+	request, found, err := s.store.FindMessage(ctx, conv.ID, ticketID)
+	if err != nil {
+		return models.MainConversationWork{}, err
+	}
+	if !found || (request.Role != string(constants.MessageRoleUser) && !request.IsDispatchAssignment()) ||
+		request.RemovedAt != 0 || request.AdmissionPending || request.DefaultConversation {
+		return models.MainConversationWork{}, status_error.WorkTicketCannotContinue
+	}
+	return s.dispatchedWork(ctx, conv, ticket, request.SourceChatID)
+}
+
+func (s *Service) dispatchedWork(ctx context.Context, conv models.MainConversation, ticket models.WorkTicket, chatID string) (models.MainConversationWork, error) {
+	if !canResumeRoutedTicket(conv, ticket) || ticket.WorkChatID != chatID {
+		return models.MainConversationWork{}, status_error.WorkTicketCannotContinue
+	}
+	source, err := s.ConversationSource(ctx, conv.ID, chatID)
+	if err != nil {
+		return source, err
+	}
+	if RoutedWorkTicketID(source.ScopeKey) != ticket.ID || source.WakerID != ticket.OwnerWakerID {
+		return source, status_error.WorkTicketCannotContinue
 	}
 	allowed, err := s.tickets.Authorizes(ctx, ticket, false)
 	if err == nil && !allowed {
 		err = status_error.WorkTicketCannotContinue
 	}
-	return source, ticket, err
+	return source, err
+}
+
+// waitingWork 在工单形成前只认专属来源，不允许把追加任务投到默认会话。
+func (s *Service) waitingWork(ctx context.Context, conv models.MainConversation, chatID string) (models.MainConversationWork, error) {
+	source, err := s.ConversationSource(ctx, conv.ID, chatID)
+	if err != nil {
+		return source, err
+	}
+	if RoutedWorkTicketID(source.ScopeKey) == "" {
+		return source, status_error.WorkTicketCannotContinue
+	}
+	_, err = s.authorizeWorkOwner(ctx, conv, source.WakerID)
+	return source, err
 }

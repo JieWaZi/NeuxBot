@@ -52,6 +52,8 @@ type Service interface {
 	IsolatedReadingIDs() []string
 	// PublicReadingMessage 返回指定持久公开消息。
 	PublicReadingMessage(context.Context, string, string) (*messageview.Message, error)
+	// PublicUserInputs 按一页公开来源标识批量读取同一 Chat 的原用户消息。
+	PublicUserInputs(context.Context, string, []string) (map[string]*messageview.Message, error)
 	// ReadExecutionMessages 返回指定执行的公开消息。
 	ReadExecutionMessages(context.Context, string, string) ([]messageview.Message, error)
 	// ReadExecutionQuestionMessages 按回合返回原日志中的安全问答投影及其创建位置。

@@ -85,10 +85,36 @@ func (c *MainConversationController) Append(ctx context.Context, msg models.Main
 	db := controllerDB(ctx, c.db)
 	// 当前事务读取会话最后位置。并发写者由业务事务的 SQLite busy 重试重新取位。
 	var last models.MainConversationMessage
-	if err := db.Select("sequence").Where("conversation_id = ?", msg.ConversationID).Order("sequence DESC").Limit(1).Find(&last).Error; err != nil {
+	if err := mainMessageTail(db, msg.ConversationID).Find(&last).Error; err != nil {
 		return models.MainConversationMessage{}, false, databaseError("main_message_position", msg.ConversationID, err)
 	}
 	msg.Sequence = last.Sequence + 1
+	return c.insertMessage(ctx, db, msg, kind, id)
+}
+
+func mainMessageTail(db *gorm.DB, conversationID string) *gorm.DB {
+	return db.Model(&models.MainConversationMessage{}).Select("sequence").Where("conversation_id = ?", conversationID).Order("sequence DESC").Limit(1)
+}
+
+// AppendPartnerReply 直接按发件位置取会话尾序号。用户已清空这条发件记录时只保留收件方本地结果。
+func (c *MainConversationController) AppendPartnerReply(ctx context.Context, senderID string, reply models.MainConversationMessage) error {
+	db := controllerDB(ctx, c.db)
+	var last models.MainConversationMessage
+	position := db.Select("(?) AS sequence", mainMessageTail(db, reply.ConversationID)).
+		Where("id = ? AND conversation_id = ? AND partner_waker_id = ? AND removed_at = 0", reply.ReplyToMessageID, reply.ConversationID, reply.SourceWakerID).
+		Limit(1).Find(&last)
+	if position.Error != nil {
+		return databaseError("partner_reply_position", reply.ConversationID, position.Error)
+	}
+	if position.RowsAffected == 0 {
+		return nil
+	}
+	reply.Sequence = last.Sequence + 1
+	_, _, err := c.insertMessage(ctx, db, reply, "waker", senderID)
+	return err
+}
+
+func (c *MainConversationController) insertMessage(ctx context.Context, db *gorm.DB, msg models.MainConversationMessage, kind, id string) (models.MainConversationMessage, bool, error) {
 	res := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(&msg)
 	if res.Error != nil {
 		return models.MainConversationMessage{}, false, databaseError("append_main_message", msg.ConversationID, res.Error)
@@ -110,7 +136,7 @@ func (c *MainConversationController) Append(ctx context.Context, msg models.Main
 		}
 		return msg, false, nil
 	}
-	prev, found, err := c.FindAppendReceipt(ctx, msg)
+	prev, found, err := c.FindAppendReceipt(ctx, msg, false)
 	if err != nil {
 		return models.MainConversationMessage{}, false, err
 	}
@@ -132,18 +158,20 @@ func (c *MainConversationController) publishReadableMessage(ctx context.Context,
 }
 
 // FindAppendReceipt 核对重投的原始请求，并返回首次提交的发言。
-func (c *MainConversationController) FindAppendReceipt(ctx context.Context, msg models.MainConversationMessage) (models.MainConversationMessage, bool, error) {
+func (c *MainConversationController) FindAppendReceipt(ctx context.Context, msg models.MainConversationMessage, implicitReply bool) (models.MainConversationMessage, bool, error) {
 	prev, found, err := c.FindMessage(ctx, msg.ConversationID, msg.ID)
 	if err != nil || !found {
 		return prev, found, err
 	}
 	isDispatchAcknowledgment := prev.SourceExecutionID != "" && prev.ID == models.MainConversationDispatchAcknowledgmentID(prev.ConversationID, prev.SourceChatID, prev.SourceExecutionID)
+	// 发件和来信由调用方指定对端。答复的回址由宿主在首次发布时解析，重试复用原回执。
+	checkAddress := msg.Role == constants.MainConversationPartnerSentRole || msg.Role == string(constants.MessageRoleUser)
 	if prev.Content != msg.Content || prev.Role != msg.Role ||
 		(prev.Role == string(constants.MessageRoleUser) && prev.DefaultConversation != msg.DefaultConversation) ||
 		(prev.MemberWakerID != "" && prev.MemberWakerID != msg.MemberWakerID) ||
-		prev.PartnerMessageID != msg.PartnerMessageID || prev.PartnerWakerID != msg.PartnerWakerID || prev.PartnerConversationID != msg.PartnerConversationID ||
+		prev.PartnerMessageID != msg.PartnerMessageID || prev.PartnerWakerID != msg.PartnerWakerID || (checkAddress && prev.PartnerConversationID != msg.PartnerConversationID) ||
 		prev.SourceWakerID != msg.SourceWakerID || prev.SourceChatID != msg.SourceChatID || prev.SourceMessageID != msg.SourceMessageID || prev.SourceReadOnly != msg.SourceReadOnly ||
-		(prev.SourceExecutionID != "" && prev.SourceExecutionID != msg.SourceExecutionID) || prev.ReplyToMessageID != msg.ReplyToMessageID || prev.RequestedQuote() != msg.RequestedQuote() ||
+		(prev.SourceExecutionID != "" && prev.SourceExecutionID != msg.SourceExecutionID) || (!implicitReply && prev.ReplyToMessageID != msg.ReplyToMessageID) || prev.RequestedQuote() != msg.RequestedQuote() ||
 		prev.ClarificationQuestionID != msg.ClarificationQuestionID || prev.RouterClarificationOriginID != msg.RouterClarificationOriginID ||
 		!sameOptionalValue(prev.OriginalWork, msg.OriginalWork) || !sameOptionalValue(prev.WorkflowRun, msg.WorkflowRun) ||
 		!slices.Equal(prev.AutomaticTaskReceipts, msg.AutomaticTaskReceipts) ||
@@ -198,9 +226,9 @@ func (c *MainConversationController) FindPublishedBody(ctx context.Context, conv
 // ConfirmWorkReportPublication 将新证实的同一份工单交付保留在原发言位置，并刷新关注状态。
 func (c *MainConversationController) ConfirmWorkReportPublication(ctx context.Context, message models.MainConversationMessage, kind, id string) (models.MainConversationMessage, error) {
 	result := controllerDB(ctx, c.db).Model(&models.MainConversationMessage{}).
-		Where("id = ? AND conversation_id = ? AND source_chat_id = ? AND source_execution_id = ? AND progress_only = 1 AND "+mainReadablePublication,
+		Where("id = ? AND conversation_id = ? AND source_chat_id = ? AND source_execution_id = ? AND progress_only = 1 AND "+mainPublicAnswer,
 			message.ID, message.ConversationID, message.SourceChatID, message.SourceExecutionID).
-		UpdateColumn("progress_only", false)
+		Updates(map[string]any{"progress_only": false, "partner_conversation_id": message.PartnerConversationID})
 	if result.Error != nil {
 		return message, databaseError("confirm_work_report_publication", message.ID, result.Error)
 	}
@@ -209,7 +237,9 @@ func (c *MainConversationController) ConfirmWorkReportPublication(ctx context.Co
 	}
 	message.ProgressOnly = false
 	publishCommittedChange(ctx, c.db, constants.MainConversationEventTopic, eventsResource(kind, id))
-	c.publishReadableMessage(ctx, message, kind, id)
+	if message.IsReadablePublication() {
+		c.publishReadableMessage(ctx, message, kind, id)
+	}
 	return message, nil
 }
 
@@ -240,41 +270,99 @@ func mainDispatchReceipt(db *gorm.DB) *gorm.DB {
 		})
 }
 
-// HasDispatchResponse 核对本轮公开输入是否已有发件、持久派工回执或范围问题。
-func (c *MainConversationController) HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string, acceptedOnly bool) (bool, error) {
-	db := controllerDB(ctx, c.db)
-	inputs := mainPublicExecutionInputs(db, conversationID, chatID, executionID).Select("id")
+// mainInputResponses 先按本轮输入的回址找记录，再核对是哪一种交付。origin 由 mainPublicExecutionInputs 限定。
+func mainInputResponses(db, condition *gorm.DB) *gorm.DB {
+	return db.Table("main_conversation_messages INDEXED BY idx_main_conversation_messages_reply_to_message_id").Select("1").
+		Where("reply_to_message_id = origin.id AND conversation_id = origin.conversation_id AND admission_pending = 0").
+		Where(condition)
+}
+
+func workerDispatchCondition(db *gorm.DB) *gorm.DB {
+	return db.Where("("+models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?))", mainDispatchReceipt(db))
+}
+
+// dispatchResponseCondition 伙伴发信和本地澄清可结算原话。旧版本的本地澄清没有送达发件伙伴。
+func dispatchResponseCondition(db *gorm.DB) *gorm.DB {
+	return workerDispatchCondition(db).
+		Or("role = ? AND source_chat_id = origin.source_chat_id AND source_execution_id = origin.source_execution_id", constants.MainConversationPartnerSentRole).
+		Or("role = ? AND origin.partner_waker_id = '' AND source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id", constants.MessageRoleAssistant)
+}
+
+func hasInputResponse(db *gorm.DB, conversationID, chatID, executionID string, condition *gorm.DB) (bool, error) {
 	var row models.MainConversationMessage
-	response := db.Select("id").
-		Where("conversation_id = ? AND reply_to_message_id IN (?) AND admission_pending = 0", conversationID, inputs)
-	covered := db.Where("role = ? AND source_chat_id = ? AND source_execution_id = ?", constants.MainConversationPartnerSentRole, chatID, executionID).
-		Or("("+models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?))", mainDispatchReceipt(db))
-	if !acceptedOnly {
-		covered = covered.Or("role = ? AND source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id", constants.MessageRoleAssistant)
-	}
-	response = response.Where(covered)
-	err := response.Limit(1).Find(&row).Error
+	err := mainPublicExecutionInputs(db, conversationID, chatID, executionID).
+		Select("id").Where("EXISTS (?)", mainInputResponses(db, condition)).Limit(1).Find(&row).Error
 	if err != nil {
 		return false, databaseError("find_main_dispatch_response", executionID, err)
 	}
 	return row.ID != "", nil
 }
 
-// UndeliveredDispatchInput 定位派工回合内尚未澄清、派工或答复的最新公开输入。
-func (c *MainConversationController) UndeliveredDispatchInput(ctx context.Context, conversationID, chatID, executionID string) (string, error) {
+// HasWorkerDispatch 只有已提交的交办和队列回执才能限制默认会话后续发言。
+func (c *MainConversationController) HasWorkerDispatch(ctx context.Context, conversationID, chatID, executionID string) (bool, error) {
 	db := controllerDB(ctx, c.db)
-	covered := db.Model(&models.MainConversationMessage{}).Select("reply_to_message_id").
-		Where("conversation_id = ? AND role IN ? AND reply_to_message_id <> '' AND admission_pending = 0", conversationID, []string{string(constants.MessageRoleAssistant), constants.MainConversationPartnerSentRole}).
-		Where("("+models.MainConversationDispatchAssignmentPredicate+" AND EXISTS (?)) OR "+
-			"(source_chat_id = '' AND router_clarification_origin_id = reply_to_message_id) OR "+
-			"(source_chat_id = ? AND source_execution_id = ? AND progress_only = 0)", mainDispatchReceipt(db), chatID, executionID)
-	var row models.MainConversationMessage
-	err := mainPublicExecutionInputs(db, conversationID, chatID, executionID).
-		Select("id").Where("id NOT IN (?)", covered).Order("sequence DESC").Limit(1).Find(&row).Error
+	return hasInputResponse(db, conversationID, chatID, executionID, workerDispatchCondition(db))
+}
+
+// HasDispatchResponse 核对本轮是否需要按每条公开输入分别结算。
+func (c *MainConversationController) HasDispatchResponse(ctx context.Context, conversationID, chatID, executionID string) (bool, error) {
+	db := controllerDB(ctx, c.db)
+	return hasInputResponse(db, conversationID, chatID, executionID, dispatchResponseCondition(db))
+}
+
+// DefaultReplyTarget 为未指定原话的首次发言查找唯一回址，先答后派时只绑定本轮。
+func (c *MainConversationController) DefaultReplyTarget(ctx context.Context, msg models.MainConversationMessage) (string, error) {
+	var extra models.MainConversationMessage
+	err := mainPublicExecutionInputs(controllerDB(ctx, c.db), msg.ConversationID, msg.SourceChatID, msg.SourceExecutionID).
+		Select("id").Where("id <> ?", msg.ReplyToMessageID).Limit(1).Find(&extra).Error
 	if err != nil {
-		return "", databaseError("find_undelivered_main_dispatch_input", executionID, err)
+		return "", databaseError("find_additional_public_input", msg.SourceExecutionID, err)
 	}
-	return row.ID, nil
+	if extra.ID == "" {
+		return msg.ReplyToMessageID, nil
+	}
+	pending, err := c.pendingDispatchInputs(ctx, msg.ConversationID, msg.SourceChatID, msg.SourceExecutionID)
+	if err != nil || len(pending) != 1 {
+		return "", err
+	}
+	return pending[0].ID, nil
+}
+
+// UndeliveredDispatchInput 结算派工回合。未指定引用的同轮直答只能覆盖唯一剩余的公开输入。
+func (c *MainConversationController) UndeliveredDispatchInput(ctx context.Context, conversationID, chatID, executionID string) (string, error) {
+	pending, err := c.pendingDispatchInputs(ctx, conversationID, chatID, executionID)
+	if err != nil || len(pending) == 0 {
+		return "", err
+	}
+	if len(pending) == 1 {
+		var answers []models.MainConversationMessage
+		db := controllerDB(ctx, c.db).Table("main_conversation_messages INDEXED BY idx_main_conversation_messages_source_execution_id")
+		err = mainPublicationQuery(db, conversationID, chatID, executionID).
+			Select("id").Where("sequence > ? AND reply_to_message_id = '' AND progress_only = 0 AND default_conversation = 0", pending[0].Sequence).
+			Where("source_read_only = 0 AND automatic_task_receipts IS NULL AND workflow_run IS NULL").
+			Limit(2).Find(&answers).Error
+		if err != nil {
+			return "", databaseError("find_main_turn_answer", executionID, err)
+		}
+		if len(answers) == 1 {
+			return "", nil
+		}
+	}
+	return pending[0].ID, nil
+}
+
+// pendingDispatchInputs 最多读取两条未澄清、未派工且没有明确答复的公开输入，以判断回址是否唯一。
+func (c *MainConversationController) pendingDispatchInputs(ctx context.Context, conversationID, chatID, executionID string) ([]models.MainConversationMessage, error) {
+	db := controllerDB(ctx, c.db)
+	covered := dispatchResponseCondition(db).
+		Or("role = ? AND source_chat_id = origin.source_chat_id AND source_execution_id = origin.source_execution_id AND progress_only = 0", constants.MessageRoleAssistant)
+	var rows []models.MainConversationMessage
+	err := mainPublicExecutionInputs(db, conversationID, chatID, executionID).
+		Select("id", "sequence").Where("NOT EXISTS (?)", mainInputResponses(db, covered)).Order("sequence DESC").Limit(2).Find(&rows).Error
+	if err != nil {
+		return nil, databaseError("find_undelivered_main_dispatch_input", executionID, err)
+	}
+	return rows, nil
 }
 
 // PublicExecutionInputs 最多读取两条本轮公开输入，用于判断派工是否必须指定原消息。
@@ -288,7 +376,7 @@ func (c *MainConversationController) PublicExecutionInputs(ctx context.Context, 
 }
 
 func mainPublicExecutionInputs(db *gorm.DB, conversationID, chatID, executionID string) *gorm.DB {
-	return db.Model(&models.MainConversationMessage{}).
+	return db.Table("main_conversation_messages AS origin INDEXED BY idx_main_conversation_messages_source_execution_id").
 		Where("conversation_id = ? AND source_chat_id = ? AND source_execution_id = ? AND role = ? AND default_conversation = 0 AND admission_pending = 0",
 			conversationID, chatID, executionID, constants.MessageRoleUser)
 }
@@ -328,47 +416,49 @@ func (c *MainConversationController) RemoveMessage(ctx context.Context, conversa
 	return nil
 }
 
-// ConfirmUserAdmission 公开已由来源日志确认接纳的交办，并在提交后发送事件。
-func (c *MainConversationController) ConfirmUserAdmission(ctx context.Context, conversationID, messageID string) (row models.MainConversationMessage, err error) {
+// ConfirmUserAdmission 使用预留回执确认公开交办。只有把待确认改为已确认的写者才能发送事件。
+func (c *MainConversationController) ConfirmUserAdmission(ctx context.Context, pending models.MainConversationMessage, kind, id string) (row models.MainConversationMessage, err error) {
+	if !pending.AdmissionPending {
+		return pending, nil
+	}
+	if pending.Role != string(constants.MessageRoleUser) {
+		return pending, status_error.BadRequest
+	}
 	err = c.transaction.Transaction(ctx, func(tx context.Context) error {
-		var err error
-		row, err = c.Message(tx, conversationID, messageID)
-		if err != nil || !row.AdmissionPending {
-			return err
-		}
-		if row.Role != string(constants.MessageRoleUser) {
-			return status_error.BadRequest
-		}
-		owner, err := c.Get(tx, conversationID)
-		if err != nil {
-			return err
-		}
+		row = pending
 		db := controllerDB(tx, c.db)
-		// 更晚的公开消息可能已进入历史页。延迟接纳的交办从最新一页进入时间线。
-		later, err := c.HasVisibleMessageAfter(tx, conversationID, row.Sequence)
+		// 公开顺序只在确认时决定。已有更新的可见消息时，把延迟接纳的交办放到最新一页。
+		later, err := c.HasVisibleMessageAfter(tx, row.ConversationID, row.Sequence)
 		if err != nil {
 			return err
 		}
 		if later {
 			var last models.MainConversationMessage
-			if err := db.Select("sequence").Where("conversation_id = ?", conversationID).Order("sequence DESC").Limit(1).Find(&last).Error; err != nil {
-				return databaseError("read_main_admission_position", conversationID, err)
+			if err := db.Select("sequence").Where("conversation_id = ?", row.ConversationID).Order("sequence DESC").Limit(1).Find(&last).Error; err != nil {
+				return databaseError("read_main_admission_position", row.ConversationID, err)
 			}
 			row.Sequence = last.Sequence + 1
 		}
-		if err := db.Model(&models.MainConversationMessage{}).Where("id = ? AND conversation_id = ?", messageID, conversationID).
-			Updates(map[string]any{"admission_pending": false, "sequence": row.Sequence}).Error; err != nil {
-			return databaseError("confirm_main_admission", messageID, err)
+		result := db.Model(&models.MainConversationMessage{}).
+			Where("id = ? AND conversation_id = ? AND admission_pending = 1", row.ID, row.ConversationID).
+			Updates(map[string]any{"admission_pending": false, "sequence": row.Sequence})
+		if result.Error != nil {
+			return databaseError("confirm_main_admission", row.ID, result.Error)
+		}
+		if result.RowsAffected == 0 {
+			// 回复和重启恢复可以先于原调用完成，重放只取首次确认的位置。
+			row, err = c.Message(tx, pending.ConversationID, pending.ID)
+			return err
 		}
 		row.AdmissionPending = false
-		if owner.SubjectType == "team" && !row.DefaultConversation {
+		if kind == "team" && !row.DefaultConversation {
 			if err := touchTeamConversation(db, row); err != nil {
 				return err
 			}
 		}
-		publishCommittedChange(tx, c.db, constants.MainConversationEventTopic, eventsResource(owner.SubjectType, owner.SubjectID))
+		publishCommittedChange(tx, c.db, constants.MainConversationEventTopic, eventsResource(kind, id))
 		if !row.DefaultConversation {
-			c.publishReadingAttention(tx, owner.ID, owner.SubjectType, owner.SubjectID)
+			c.publishReadingAttention(tx, row.ConversationID, kind, id)
 		}
 		return nil
 	})
@@ -378,7 +468,8 @@ func (c *MainConversationController) ConfirmUserAdmission(ctx context.Context, c
 // PendingUserAdmissions 有界读取仍需核对来源日志的交办。
 func (c *MainConversationController) PendingUserAdmissions(ctx context.Context, conversationID, after string, limit int) ([]models.MainConversationMessage, error) {
 	var rows []models.MainConversationMessage
-	query := controllerDB(ctx, c.db).Select("id", "conversation_id", "source_chat_id", "source_execution_id", "admission_pending", "admission_submission_id").
+	query := controllerDB(ctx, c.db).Select("id", "conversation_id", "source_chat_id", "source_execution_id", "admission_pending", "admission_submission_id",
+		"role", "sequence", "default_conversation", "created_at", "content").
 		Where("admission_pending = 1 AND removed_at = 0 AND id > ?", after)
 	if conversationID != "" {
 		// 前台只补齐当前主体已活动或刚结算的工作。启动恢复核对全部未确认记录。
@@ -597,7 +688,7 @@ func (c *MainConversationController) WorkInputTriggers(ctx context.Context, work
 	var rows []models.MainConversationMessage
 	err := controllerDB(ctx, c.db).
 		Table("main_conversation_messages INDEXED BY sqlite_autoindex_main_conversation_messages_1").
-		Select("id", "content", "source_message_id", "admission_submission_id", "admission_pending", "removed_at", "default_conversation").
+		Select("id", "content", "source_execution_id", "source_message_id", "admission_submission_id", "admission_pending", "removed_at", "default_conversation").
 		Where("id IN ? AND conversation_id = ? AND source_chat_id = ? AND role = ?", inputIDs, work.ConversationID, work.WorkChatID, constants.MessageRoleUser).
 		Find(&rows).Error
 	if err != nil {

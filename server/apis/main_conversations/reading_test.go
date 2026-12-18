@@ -12,6 +12,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
@@ -54,7 +55,10 @@ func TestMainReadingOperatorsScopePublicBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input, err := service.AdmitUser(ctx, "waker", "a", "submit", "own input", "", work.WorkChatID, "execution", "", "", "", func(context.Context) error { return nil })
+	input, err := service.AdmitUser(ctx, "waker", "a", models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: "execution",
+		Input: workinput.Input{SubmissionID: "submit"}, PublicContent: "own input",
+	}, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

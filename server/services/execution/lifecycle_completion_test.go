@@ -84,7 +84,7 @@ func TestFinishExecutionReleasesReservationAndPublishesDurableTerminal(t *testin
 	t.Cleanup(registry.close)
 	journal := &terminalJournal{published: make(chan struct{}, 1)}
 	executionCore := &service{journal: journal, executions: registry}
-	if _, err := registry.reserve(chatID, executionID, ""); err != nil {
+	if _, err := registry.reserve(t.Context(), chatID, executionID, ""); err != nil {
 		t.Fatalf("first reserve() error = %v", err)
 	}
 
@@ -102,7 +102,7 @@ func TestFinishExecutionReleasesReservationAndPublishesDurableTerminal(t *testin
 	if journal.terminal.Status != constants.ExecutionStatusCompleted {
 		t.Fatalf("terminal status = %q", journal.terminal.Status)
 	}
-	if _, err := registry.reserve(
+	if _, err := registry.reserve(t.Context(),
 		chatID,
 		"22222222222222222222222222222222",
 		"",
@@ -132,7 +132,7 @@ func TestFinishExecutionReleasesBeforePublishingAfterPermanentTerminalWriteFailu
 	})
 	journal := &terminalJournal{commitErr: status_error.ChatLogRecordInvalid, published: make(chan struct{}, 1)}
 	core := &service{journal: journal, executions: registry}
-	if _, err := registry.reserve(chatID, executionID, ""); err != nil {
+	if _, err := registry.reserve(t.Context(), chatID, executionID, ""); err != nil {
 		t.Fatal(err)
 	}
 	notified := false
@@ -159,7 +159,7 @@ func TestFinishExecutionKeepsRetryOwnerUntilCoreCloses(t *testing.T) {
 	t.Cleanup(registry.close)
 	journal := &terminalJournal{commitErr: status_error.ChatLogError, attempted: make(chan struct{}, 1), published: make(chan struct{}, 1)}
 	core := &service{journal: journal, executions: registry}
-	runContext, err := registry.reserve(chatID, executionID, "")
+	runContext, err := registry.reserve(t.Context(), chatID, executionID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestFinishExecutionGatesSharedAnswerOnSteeringPublication(t *testing.T) {
 			registry := newExecutionRegistry()
 			registry.start(t.Context())
 			t.Cleanup(registry.close)
-			if _, err := registry.reserve(chatID, executionID, ""); err != nil {
+			if _, err := registry.reserve(t.Context(), chatID, executionID, ""); err != nil {
 				t.Fatal(err)
 			}
 			defer registry.release(chatID, executionID)

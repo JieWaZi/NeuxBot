@@ -44,6 +44,10 @@ type Service struct {
 	publishDeletedOrigin DeletedOriginPublisher
 	// enqueueDispatchFailure 持久接纳由默认会话模型处理的派工失败事实。
 	enqueueDispatchFailure func(context.Context, models.WorkTicketInput, eventlog.ExecutionFinishedData) error
+	// cancelRevokedExecution 在撤权事务提交后按来源和原执行身份通知执行层取消。
+	cancelRevokedExecution func(chatID, executionID string)
+	// collaborationWake 合并本服务未消费的变更提示。要处理的工作始终从持久记录读取。
+	collaborationWake chan struct{}
 	// settlements 串行同一工单的回报、执行结束和人为停止，包括普通聊天的日志写入。
 	settlements [64]sync.Mutex
 }
@@ -53,9 +57,17 @@ func (s *Service) SetDispatchFailureEnqueuer(enqueue func(context.Context, model
 	s.enqueueDispatchFailure = enqueue
 }
 
+// SetRevokedExecutionCanceler 在协作启动前绑定执行层的精确取消入口。
+func (s *Service) SetRevokedExecutionCanceler(cancel func(chatID, executionID string)) {
+	s.cancelRevokedExecution = cancel
+}
+
 // New 将工单状态机连接到持久化与提交后通知端口。
 func New(store controllers.WorkTicketStore, tx controllers.TransactionController, changed func(context.Context, Address), publishDeletedOrigin DeletedOriginPublisher) *Service {
-	return &Service{store: store, tx: tx, changed: changed, publishDeletedOrigin: publishDeletedOrigin}
+	return &Service{
+		store: store, tx: tx, changed: changed, publishDeletedOrigin: publishDeletedOrigin,
+		collaborationWake: make(chan struct{}, 1),
+	}
 }
 
 func (s *Service) lockSettlement(ticketID string) func() {
@@ -65,10 +77,26 @@ func (s *Service) lockSettlement(ticketID string) func() {
 	return lock.Unlock
 }
 
-func (s *Service) notify(ctx context.Context, address Address) {
-	if s.changed != nil {
-		events.AfterCommit(ctx, func() { s.changed(ctx, address) })
+// WakeCollaboration 提醒唯一的协作工作者重新读取已提交的工单和团队权限。已有提示时无需再排一个。
+func (s *Service) WakeCollaboration() {
+	select {
+	case s.collaborationWake <- struct{}{}:
+	default:
 	}
+}
+
+// CollaborationWake 返回该服务实例的只读唤醒通道。工作者与服务一同启动和关闭。
+func (s *Service) CollaborationWake() <-chan struct{} {
+	return s.collaborationWake
+}
+
+func (s *Service) notify(ctx context.Context, address Address) {
+	events.AfterCommit(ctx, func() {
+		if s.changed != nil {
+			s.changed(ctx, address)
+		}
+		s.WakeCollaboration()
+	})
 }
 
 // PublishNativeStart 通知已接纳工单的实际原生执行开始，保持来源和接收方状态同步。
@@ -76,10 +104,8 @@ func (s *Service) PublishNativeStart(ctx context.Context, binding Binding) {
 	if binding.Ticket.ID == "" || binding.Ticket.OriginKind != constants.WorkTicketOriginMain {
 		return
 	}
-	ticket, err := s.store.Ticket(ctx, binding.Ticket.ID)
-	if err == nil && ticket.CurrentExecutionID == binding.ExecutionID && ticket.Generation == binding.Generation {
-		s.store.PublishActivityChange(ctx, ticket)
-	}
+	// 开始通知只定位需要刷新的会话。接纳绑定已有归属，实际运行状态由订阅方读取。
+	s.store.PublishActivityChange(ctx, binding.Ticket)
 }
 
 func ticketTime(ticket models.WorkTicket) int64 {
@@ -122,13 +148,17 @@ func (s *Service) ForSourceMessage(ctx context.Context, address Address, workCha
 		return row, false, nil
 	}
 	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		row, found = models.WorkTicket{}, false
 		input, err := s.store.SourceInput(tx, workChatID, messageID)
 		if err != nil || input.ExecutionID == "" || input.OriginKind != address.Kind || input.OriginID != address.ID {
 			return err
 		}
-		row, err = s.store.Ticket(tx, input.TicketID)
-		found = row.ID != "" && ticketAddress(row) == address && row.WorkChatID == workChatID
-		return err
+		ticket, err := s.store.Ticket(tx, input.TicketID)
+		if err != nil || ticket.ID == "" || ticketAddress(ticket) != address || ticket.WorkChatID != workChatID {
+			return err
+		}
+		row, found = ticket, true
+		return nil
 	})
 	return row, found, err
 }

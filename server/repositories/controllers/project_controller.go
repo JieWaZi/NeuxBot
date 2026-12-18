@@ -25,6 +25,8 @@ type ProjectController interface {
 	Count(ctx context.Context, search string, ids []string) (int64, error)
 	// ListSelected 按名称分页读取指定伙伴显式选用的项目。
 	ListSelected(ctx context.Context, wakerID, search string, ids []string, limit, offset int) ([]models.Project, error)
+	// SelectedProjectNames 读取个人或团队已选项目的标识和名称，派工匹配无需加载简介。
+	SelectedProjectNames(ctx context.Context, kind, subjectID string) ([]models.Project, error)
 	// CountSelected 返回指定伙伴符合筛选条件的已选项目数。
 	CountSelected(ctx context.Context, wakerID, search string, ids []string) (int64, error)
 	// SelectedIDs 返回给定的项目中指定伙伴已经选用的标识。
@@ -102,6 +104,24 @@ func (c *projectController) List(
 
 func (c *projectController) ListSelected(ctx context.Context, wakerID, search string, ids []string, limit, offset int) ([]models.Project, error) {
 	return c.list(selectedProjectQuery(controllerDB(ctx, c.db), wakerID), search, ids, limit, offset)
+}
+
+// SelectedProjectNames 保留全部已选名称，供原话中的重叠名称和大小写冲突检查使用。
+func (c *projectController) SelectedProjectNames(ctx context.Context, kind, subjectID string) ([]models.Project, error) {
+	db := controllerDB(ctx, c.db)
+	switch kind {
+	case "waker":
+		db = selectedProjectQuery(db, subjectID)
+	case "team":
+		db = teamSelectedProjectQuery(db, subjectID)
+	default:
+		return nil, status_error.BadRequest
+	}
+	var names []models.Project
+	if err := db.Select("id", "name").Find(&names).Error; err != nil {
+		return nil, databaseError("read_selected_project_names", "subject_id="+subjectID, err)
+	}
+	return names, nil
 }
 
 func (c *projectController) list(db *gorm.DB, search string, ids []string, limit, offset int) ([]models.Project, error) {

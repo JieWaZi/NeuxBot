@@ -15,6 +15,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/internal/projectsource"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
@@ -546,9 +547,33 @@ func TestDefaultMainSingleTurnStreamsAndDispatchesIndependentWorkers(t *testing.
 			t.Fatalf("invalid %s result lineage: assignment=%+v result=%+v ticket=%+v err=%v", name, assignment, result, ticket, err)
 		}
 	}
-	execution, err := global.ChatService.ReadExecution(ctx, answer.WorkChatID, dispatch.ID)
-	if err != nil || execution.Model != "fixture-alternate" || !global.ExecutionService.IsExecutionActive(answer.WorkChatID, dispatch.ID) {
-		t.Fatalf("dispatch must use the saved model and return both reports within the still active main turn: %+v %v", execution, err)
+	run, err := global.ChatService.ReadExecution(ctx, answer.WorkChatID, dispatch.ID)
+	if err != nil || run.Model != "fixture-alternate" || !global.ExecutionService.IsExecutionActive(answer.WorkChatID, dispatch.ID) {
+		t.Fatalf("dispatch must use the saved model and return both reports within the still active main turn: %+v %v", run, err)
+	}
+	// 模拟派工已提交但工具响应丢失，重新签发的绑定没有原进程的内存状态。
+	resumedSource, err := global.ChatService.LoadExecutionChat(ctx, dispatch.WorkChatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedWork, resumedConversation, err := global.MainConversationService.AuthorizeWorkActorSource(ctx, resumedSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebound := execution.MainCoordinatorTools(resumedWork.Turn(resumedConversation, dispatch.ID, dispatch.ID), global.MainConversationService,
+		capability.Binding{Operation: constants.ConversationWorkDispatchOperation})
+	bindings := rebound[0].Bindings
+	post := slices.IndexFunc(bindings, func(b capability.Binding) bool { return b.Operation == constants.ConversationMessagePostOperation })
+	if post < 0 {
+		t.Fatal("missing post binding after reconnect")
+	}
+	for _, progress := range []bool{false, true} {
+		_, err := bindings[post].Call(ctx, capability.Request{RequestID: "duplicate-handoff", Params: map[string]any{
+			"content": fixtureUnverifiedDispatch, "progressOnly": progress,
+		}})
+		if !util.HasStatusCode(err, status_error.AgentInputInvalid) {
+			t.Fatalf("rebound coordinator posted a second handoff: progress=%t err=%v", progress, err)
+		}
 	}
 	writeGate("finish-dispatch")
 	waitMainQueueFixture(t, ctx, func() bool { return !global.ExecutionService.IsExecutionActive(dispatch.WorkChatID, dispatch.ID) })
@@ -881,6 +906,29 @@ func TestDefaultMainCanQueueContinuationBeforeWorkerAdmission(t *testing.T) {
 			return err == nil && outcome.Execution.Status == constants.ExecutionStatusCompleted
 		})
 	}
+
+	// 追加交办完成后，队列已经清理临时参数。引用追加交办仍须接回同一根工单。
+	waitMainQueueFixture(t, ctx, func() bool {
+		receipt, err := queue.Receipt(ctx, followUp.ConversationID, followUp.AdmissionSubmissionID)
+		return err == nil && receipt.Status == constants.MainConversationInputAccepted && receipt.TicketReplyID == ""
+	})
+	raw, err = (&SendMainConversationMessage{SubjectType: "waker", SubjectID: partner, Body: MainConversationInput{
+		SubmissionID: "reply-after-settlement", Content: "fixture direct worker follow-up", ReplyToMessageID: followUp.ID,
+	}}).Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := raw.(MainConversationAcceptance).QueuedInput
+	if again == nil || again.WorkChatID != assignment.SourceChatID {
+		t.Fatalf("reply to completed follow-up lost worker: %+v", raw)
+	}
+	waitMainQueueFixture(t, ctx, func() bool {
+		current, found, err := global.WorkTicketService.ForMessage(ctx, address, again.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && current.ID == assignment.ID && current.Generation == 4 && current.Status == constants.WorkTicketStatusCompleted
+	})
 }
 
 type pendingWorkerExecution struct {

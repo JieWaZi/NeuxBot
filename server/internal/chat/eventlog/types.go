@@ -372,7 +372,7 @@ type ApprovalLocationData struct {
 type ApprovalRequestedData struct {
 	// ApprovalID 是 NeuxBot 为本次 ACP 回调生成的稳定交互标识。
 	ApprovalID string `json:"approvalId"`
-	// ToolCallID 是 ACP Session 内对应工具调用的稳定标识。
+	// ToolCallID 关联对应工具调用，MCP 表单审批时为空。
 	ToolCallID string `json:"toolCallId"`
 	// Title 是 ACP Agent 提供的安全操作标题。
 	Title string `json:"title"`
@@ -392,7 +392,7 @@ type ApprovalRequestedData struct {
 type ApprovalResolvedData struct {
 	// ApprovalID 是被处理的 NeuxBot 审批标识。
 	ApprovalID string `json:"approvalId"`
-	// ToolCallID 是对应 ACP 工具调用标识。
+	// ToolCallID 关联对应工具调用，MCP 表单审批时为空。
 	ToolCallID string `json:"toolCallId"`
 	// OptionID 是用户选择的 ACP 选项标识，取消或失效时为空。
 	OptionID string `json:"optionId,omitempty"`

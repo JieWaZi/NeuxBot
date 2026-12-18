@@ -61,8 +61,10 @@ func (s *Service) subjectActor(ctx context.Context, kind, id string) (string, er
 	}
 	switch kind {
 	case "waker":
-		w, err := s.wakers.Get(ctx, id)
-		return w.ID, err
+		if err := s.wakers.CheckExists(ctx, id); err != nil {
+			return "", err
+		}
+		return id, nil
 	case "team":
 		t, err := s.teams.Get(ctx, id)
 		return t.LeadWakerID, err
@@ -71,28 +73,60 @@ func (s *Service) subjectActor(ctx context.Context, kind, id string) (string, er
 	}
 }
 
-// Ensure opens the selected public address, defaulting to the subject's fixed conversation.
+// Ensure 打开选中的公开地址。只读入口只需要知道主体存在。
 func (s *Service) Ensure(ctx context.Context, kind, id string) (row models.MainConversation, err error) {
-	scope, selected := selectedScope(ctx, kind, id)
-	if selected && scope != "" {
-		if kind != "team" || len(scope) != 32 {
-			return row, status_error.BadRequest
-		}
-		if _, err := hex.DecodeString(scope); err != nil {
-			return row, status_error.BadRequest
-		}
-	}
 	err = s.tx.Transaction(ctx, func(tx context.Context) error {
 		if _, e := s.subjectActor(tx, kind, id); e != nil {
 			return e
 		}
 		var e error
-		if selected && scope != "" {
-			row, e = s.store.EnsureTeamConversation(tx, id, scope)
-		} else {
-			row, e = s.store.Ensure(tx, kind, id)
-		}
+		row, e = s.ensureAddress(tx, kind, id)
 		return e
 	})
 	return
+}
+
+// SendTarget 是一次发送打开的地址和执行者信息，只在本次请求中使用。
+type SendTarget struct {
+	// Conversation 是用户选择的固定或独立会话。
+	Conversation models.MainConversation
+	// Partner 是个人会话使用的伙伴资料，建档、配置和路由共用它。
+	Partner models.Waker
+	// LeadWakerID 是团队未点名且没有原来源时的默认接单人。
+	LeadWakerID string
+}
+
+// OpenForSend 在打开地址时取得选人所需的信息。团队仅在确定实际成员后读取该成员的配置。
+func (s *Service) OpenForSend(ctx context.Context, kind, id string) (target SendTarget, err error) {
+	if id == "" {
+		return target, status_error.BadRequest
+	}
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		var e error
+		if kind == "waker" {
+			target.Partner, e = s.wakers.Get(tx, id)
+		} else {
+			target.LeadWakerID, e = s.subjectActor(tx, kind, id)
+		}
+		if e != nil {
+			return e
+		}
+		target.Conversation, e = s.ensureAddress(tx, kind, id)
+		return e
+	})
+	return
+}
+
+func (s *Service) ensureAddress(ctx context.Context, kind, id string) (models.MainConversation, error) {
+	scope, selected := selectedScope(ctx, kind, id)
+	if !selected || scope == "" {
+		return s.store.Ensure(ctx, kind, id)
+	}
+	if kind != "team" || len(scope) != 32 {
+		return models.MainConversation{}, status_error.BadRequest
+	}
+	if _, err := hex.DecodeString(scope); err != nil {
+		return models.MainConversation{}, status_error.BadRequest
+	}
+	return s.store.EnsureTeamConversation(ctx, id, scope)
 }

@@ -2,11 +2,13 @@
 package requestidempotency
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"sync"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
@@ -79,4 +81,47 @@ func (i Identity) ResourceID(namespace string, scopes ...string) string {
 // WakerOnboardingChatID 派生伙伴建档首发会用到的标准 Chat 标识。
 func WakerOnboardingChatID(wakerID string) string {
 	return (Identity{ID: wakerID}).ResourceID("chat", wakerID)
+}
+
+type submissionKey struct {
+	// kind 隔离公开提交入口与队列资源准备，后者可能在前者持锁时被调用。
+	kind string
+	// subject 是原聊天、伙伴或团队标识。
+	subject string
+	// submission 是调用方稳定重投的输入标识。
+	submission string
+}
+
+var submissions = struct {
+	// Mutex 保护当前同步接纳操作索引。
+	sync.Mutex
+	// active 仅保存正在处理的提交，关闭通道唤醒同键重投。
+	active map[submissionKey]chan struct{}
+}{active: make(map[submissionKey]chan struct{})}
+
+// LockSubmission 只让同一入口、主体、提交标识的重试等待首次接纳。调用者在取得锁后核对持久回执。
+// 锁内不保存消息或结果，离开时释放当前请求的索引；跨进程恢复依赖原提交记录。
+func LockSubmission(ctx context.Context, kind, ownerID, submissionID string) (func(), error) {
+	key := submissionKey{kind: kind, subject: ownerID, submission: submissionID}
+	for ctx.Err() == nil {
+		submissions.Lock()
+		pending := submissions.active[key]
+		if pending == nil {
+			pending = make(chan struct{})
+			submissions.active[key] = pending
+			submissions.Unlock()
+			return func() {
+				submissions.Lock()
+				defer submissions.Unlock()
+				delete(submissions.active, key)
+				close(pending)
+			}, nil
+		}
+		submissions.Unlock()
+		select {
+		case <-pending:
+		case <-ctx.Done():
+		}
+	}
+	return nil, status_error.OperationCanceled
 }

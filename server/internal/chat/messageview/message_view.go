@@ -208,13 +208,17 @@ func (p *MessageViewBuilder) applyApprovalResolved(record eventlog.Record) (stri
 	if err := json.Unmarshal(record.Data, &resolved); err != nil {
 		return "", status_error.ChatLogCorrupted
 	}
-	if resolved.ToolCallID == "" || resolved.Result == "" {
+	if resolved.Result == "" || (resolved.ToolCallID == "" && resolved.ApprovalID == "") {
 		return "", status_error.ChatLogCorrupted
 	}
 	if resolved.Command == "" {
 		resolved.Command = p.approvalCommands[resolved.ApprovalID]
 	}
 	delete(p.approvalCommands, resolved.ApprovalID)
+	// MCP 表单审批只结算请求，没有对应的工具展示部件。
+	if resolved.ToolCallID == "" {
+		return "", nil
+	}
 	result := ToolApprovalResult{
 		Result:     resolved.Result,
 		OptionKind: resolved.OptionKind,
@@ -675,6 +679,9 @@ func (p *MessageViewBuilder) applyExecutionFinished(record eventlog.Record) (str
 	messageID := p.executionMessages[record.ExecutionID]
 	if index, exists := p.messageIndexes[messageID]; exists {
 		message := &p.messages[index]
+		message.EventDeliveryFailed = finished.Status == constants.ExecutionStatusFailed &&
+			finished.FailureCode == constants.RuntimeFailureCodeEventDelivery && finished.ErrorCode == status_error.RuntimeExecutionFailed.Key() &&
+			finished.ErrorMessageSource == constants.ErrorMessageSourceLocalized && len(finished.ErrorParams) == 0
 		message.ErrorParams = finished.ErrorParams
 		message.ErrorMessageSource = finished.ErrorMessageSource
 		message.LiveRevision = max(message.LiveRevision, finished.MessageRevision)

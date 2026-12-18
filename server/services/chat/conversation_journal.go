@@ -42,6 +42,8 @@ type chatJournalStorage interface {
 	ReadProjectionAfter(string, int64, int) (eventlog.ProjectionWindow, error)
 	ReadMessageWindow(string, int64, int) (eventlog.MessageWindow, error)
 	ReadMessage(string, string) ([]eventlog.Record, error)
+	// ReadUserInputFacts 只读取本页用户输入和解析相对文件路径所需的创建记录。
+	ReadUserInputFacts(context.Context, string, []string) ([]agent.ConversationRecord, error)
 	ReadMessageAt(string, int64) ([]eventlog.Record, error)
 	ReadFileChangesReference(string, string) ([]eventlog.Record, error)
 	ReadCompletedHistoryCandidates(string, int64, int) (eventlog.HistoryCandidateWindow, error)
@@ -327,12 +329,12 @@ func (j *conversationJournal) CountUserMessages(id string) (int64, error) {
 
 func (j *conversationJournal) ReadExecutionFacts(id string, positions eventlog.ExecutionFactPositions) (eventlog.ExecutionWindow, error) {
 	window := eventlog.ExecutionWindow{LatestSequence: positions.LatestSequence, StartSequence: positions.StartSequence}
-	cursors := append([]int64{1}, positions.LifecycleSequences...)
-	for _, cursor := range []int64{positions.StartSequence} {
-		if cursor > 0 {
-			cursors = append(cursors, cursor)
-		}
+	cursors := make([]int64, 1, len(positions.LifecycleSequences)+2)
+	cursors[0] = 1
+	if positions.StartSequence > 0 {
+		cursors = append(cursors, positions.StartSequence)
 	}
+	cursors = append(cursors, positions.LifecycleSequences...)
 	slices.Sort(cursors)
 	rows, err := j.ReadPositions(context.Background(), id, slices.Compact(cursors))
 	window.Records = factRecords(id, rows)
@@ -398,6 +400,7 @@ func (m *service) ProjectTurnAdmission(ctx context.Context, turn StartedTurn, re
 	}
 	chat, execution := turn.Chat, turn.Execution
 	chat.LatestSequence, chat.UpdatedAt = receipt.Version, receipt.RecordedAt
+	chat.LastExecutionStartedAt = receipt.RecordedAt
 	chat.LastActivityAt = max(chat.LastActivityAt, receipt.RecordedAt)
 	if turn.NewChat {
 		chat.CreatedAt = receipt.RecordedAt
@@ -408,7 +411,7 @@ func (m *service) ProjectTurnAdmission(ctx context.Context, turn StartedTurn, re
 	chat.LastContextWindow = execution.ContextWindow
 	execution.Status, execution.UpdatedAt = constants.ExecutionStatusRunning, receipt.RecordedAt
 	execution.Revision++
-	m.queryIndexes.indexStartedMessage(context.WithoutCancel(ctx), turn.NewChat, chat, execution, receipt.First-1)
+	m.projectStartedMessage(context.WithoutCancel(ctx), turn.NewChat, chat, receipt.First-1)
 	records := make([]eventlog.Record, 0, len(turn.Facts))
 	for index, change := range factsToChanges(turn.Facts) {
 		records = append(records, factRecord(chat.ID, agent.ConversationRecord{Cursor: receipt.First + int64(index), RecordedAt: receipt.RecordedAt, Change: change}))

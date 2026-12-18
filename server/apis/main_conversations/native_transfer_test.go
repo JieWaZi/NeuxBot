@@ -105,13 +105,8 @@ func TestWorkTicketTransferThroughNativeWorker(t *testing.T) {
 				}
 			}
 			// The collaboration worker starts after the transfer committed, as it would after a Core restart.
-			workerCtx, stopWorker := context.WithCancel(ctx)
-			workerDone := make(chan struct{})
-			go func() {
-				defer close(workerDone)
-				global.RunWorkTicketCollaboration(workerCtx, nil, global.ExecutionService)
-			}()
-			defer func() { stopWorker(); <-workerDone }()
+			stopWorker := global.StartWorkTicketCollaboration(ctx, global.ExecutionService)
+			defer stopWorker()
 			var result models.WorkTicket
 			wait(func() bool {
 				result, found, err = global.WorkTicketService.ForMessage(ctx, address, ticketID)

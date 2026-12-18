@@ -124,7 +124,7 @@ func resolveServer(pkg Package, input Server, root, data string, values map[stri
 	for key, value := range input.Headers {
 		server.Headers[key] = value
 	}
-	extension, err := ClientExtension(pkg)
+	extension, err := clientExtension(pkg)
 	if err != nil {
 		return result, err
 	}

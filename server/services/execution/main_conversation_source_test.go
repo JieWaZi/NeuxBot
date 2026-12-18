@@ -116,6 +116,10 @@ func TestMainConversationRecoversRefusedSessionWithoutRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitNativeProductStatus(t, ctx, store, first, constants.ExecutionStatusCompleted)
+	// 日志终态先于执行席位释放。与来源队列一样，等上一轮交还 Chat 后再启动下一轮。
+	if err := core.WaitForChatIdle(ctx, chatID); err != nil {
+		t.Fatal(err)
+	}
 	// 仅回收空闲的 CLI 连接，保持 Core 与已持久化的工作会话运行。
 	if err := core.(*service).threads.CloseThread(ctx, chatID); err != nil {
 		t.Fatal(err)
@@ -174,7 +178,22 @@ func TestMainConversationSourceRunsTwoNativeTurnsInOneHiddenHistory(t *testing.T
 	}
 	intent.Input.Content, intent.Input.SubmissionID, intent.ExecutionID = "second turn", "second", util.New()
 	intent.UserMessageID = util.New()
+	// 已解析来源不再调用裸 ID 的隔离检查。仅伪造入口名仍会被原检查拒绝。
+	core := manager.execution.(*service)
+	core.validateIntent = func(context.Context, WorkIntent) error { return status_error.AgentOperationForbidden }
+	core.acquireTeamChatInput = func(context.Context, models.Chat, bool) (context.Context, func(), error) {
+		t.Fatal("bound source looked up an unrelated historical team thread")
+		return nil, nil, nil
+	}
 	intent.Chat.MainConversationSource = nil
+	if _, err := manager.execution.Start(ctx, intent); !errors.Is(err, status_error.AgentOperationForbidden) {
+		t.Fatalf("raw chat id bypassed admission: %v", err)
+	}
+	intent.Chat = MainConversationTarget(models.MainConversationWork{WorkChatID: id, WakerID: "other"}, nil)
+	if _, err := manager.execution.Start(ctx, intent); !errors.Is(err, status_error.ChatDirectoryOwnershipInvalid) {
+		t.Fatalf("unexpected owner accepted: %v", err)
+	}
+	intent.Chat = MainConversationTarget(models.MainConversationWork{WorkChatID: id, WakerID: first.Chat.WakerID}, nil)
 	intent.Input.ReplyToMessageID = first.Execution.UserMessageID
 	intent.Options.EntryPoint = MainConversationSourceEntryPoint
 	staged := filepath.Join(t.TempDir(), "report.txt")
@@ -312,7 +331,7 @@ func TestMainProjectScopeSurvivesProjectEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForChatTerminal(t, manager, id)
-	state, err := core.journal.LoadExecutionContext(ctx, id)
+	state, err := core.journal.LoadExecutionOrigin(ctx, accepted.Chat.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

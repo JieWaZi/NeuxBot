@@ -119,14 +119,17 @@ func TestMainConversationQuestionSurvivesWaitTimeoutAndColdRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		executionID := util.New()
-		message, err := conversation.AdmitUser(ctx, "waker", actor, scope, input, "", work.WorkChatID, executionID, "", "", "", func(context.Context) error { return nil })
+		message, err := conversation.AdmitUser(ctx, "waker", actor, models.MainConversationInput{
+			ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: executionID,
+			Input: WorkInput{SubmissionID: scope}, PublicContent: input,
+		}, func(context.Context) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
 		accepted, err := core.Start(ctx, WorkIntent{
 			Chat:        ChatTarget{ChatID: work.WorkChatID, MainConversationSource: &CreateChatSpec{WakerID: actor, WorkingDirectory: t.TempDir()}},
 			Input:       WorkInput{Actor: "user", Content: input, SubmissionID: message.ID},
-			Options:     WorkOptions{RuntimeID: "codex", EntryPoint: MainConversationEntryPoint, PermissionLevel: constants.PermissionLevelAuto, ToolCapabilities: MainConversationTools(work.WorkChatID, executionID, message.ID, conversation)},
+			Options:     WorkOptions{RuntimeID: "codex", EntryPoint: MainConversationEntryPoint, PermissionLevel: constants.PermissionLevelAuto, ToolCapabilities: MainConversationTools(work.Turn(models.MainConversation{ID: work.ConversationID, SubjectType: "waker", SubjectID: actor}, executionID, message.ID), conversation)},
 			ExecutionID: executionID, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
 		})
 		if err != nil || accepted.Execution.ID != executionID {

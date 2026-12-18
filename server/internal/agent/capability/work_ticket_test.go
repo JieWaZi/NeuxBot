@@ -1,6 +1,8 @@
 package capability
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestWorkTicketReportIsPinnedAndAcceptsOnlyAnOutcomeAndContent(t *testing.T) {
 	operation, exists := Find("work.tickets.report")

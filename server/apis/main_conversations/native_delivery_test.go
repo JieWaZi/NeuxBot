@@ -24,6 +24,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/conversation"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
+	"github.com/JieWaZi/NeuxBot/server/internal/skills/builtin"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/aiaccount"
@@ -184,7 +185,8 @@ func TestMainConversationPublishesPlanAndFindingsBeforeWorkerFinishes(t *testing
 	})
 	if len(snapshot.Messages) != 4 || snapshot.Messages[3].Content != "こんにちは。" || snapshot.Messages[2].ID != defaultInput.ID ||
 		!global.ExecutionService.IsExecutionActive(source, queued.ID) || snapshot.DefaultSource == nil ||
-		snapshot.DefaultSource.ID == source || snapshot.Messages[3].SourceChatID != snapshot.DefaultSource.ID {
+		snapshot.DefaultSource.ID == source || snapshot.Messages[3].SourceChatID != snapshot.DefaultSource.ID ||
+		snapshot.Messages[3].SourceExecutionID != defaultInput.ID || snapshot.Messages[3].ReplyToMessageID != defaultInput.ID {
 		t.Fatalf("main conversation did not stay independent: %+v", snapshot.Messages)
 	}
 	for i := 1; i <= fixtureFindingCount; i++ {
@@ -291,7 +293,7 @@ func TestMainConversationDirectAssignmentPublishesConfiguredPlan(t *testing.T) {
 	request, _ := gin.CreateTestContext(httptest.NewRecorder())
 	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
 	send := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner, Body: MainConversationInput{
-		SubmissionID: "direct-plan", Content: "fixture direct plan: gate the initial work",
+		SubmissionID: "direct-plan", Content: "fixture direct plan: " + queueFixtureGatedWork,
 		WorkingDirectory: t.TempDir(), StartWork: true,
 	}}
 	raw, err := send.Output(request)
@@ -664,9 +666,7 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 			t.Fatal(err)
 		}
 	}
-	var resolveDelegations execution.DelegationTargetResolver
-	var wakeDelegations func()
-	var delegationWake chan struct{}
+	var resolveDelegations workticket.DelegationTargetResolver
 	if os.Getenv("NEUX_DELEGATION_FIXTURE") == "1" {
 		for _, id := range []string{"fixture-b-lead", "fixture-c"} {
 			if err := global.WakerControllerManager.Create(ctx, models.Waker{ID: id, Name: id}); err != nil {
@@ -680,14 +680,7 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 			}); err != nil {
 			t.Fatal(err)
 		}
-		delegationWake = make(chan struct{}, 1)
 		resolveDelegations = global.ResolveWorkTicketDelegationTarget
-		wakeDelegations = func() {
-			select {
-			case delegationWake <- struct{}{}:
-			default:
-			}
-		}
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -761,7 +754,7 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 	global.ChatService = module
 	t.Cleanup(module.Close)
 	t.Cleanup(func() { _ = threads.Close(context.Background()) })
-	registry := capability.New(nil)
+	registry := capability.New(builtin.Guide)
 	t.Cleanup(registry.Close)
 	host := httptest.NewServer(registry)
 	t.Cleanup(host.Close)
@@ -772,8 +765,8 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 	skillRoot := t.TempDir()
 	t.Setenv("NEUX_MAIN_FIXTURE_SKILL_ROOT", skillRoot)
 	core, err := execution.New(execution.Config{
-		Events:                  hub,
-		ResolveDelegationTarget: resolveDelegations, WakeDelegations: wakeDelegations,
+		Events:                    hub,
+		ResolveDelegationTarget:   resolveDelegations,
 		ReconcileSteeredMainInput: reconcileMainSteering,
 		Threads:                   threads, Journal: nativeDeliveryJournal(module, crashAfter), DormantChats: module, Agent: registry, AgentBinary: binary, AgentEndpoint: host.URL + constants.AgentCLIPath,
 		RuntimeSummaries: definitions, RuntimeEnvironments: global.RuntimeEnvironmentControllerManager,
@@ -791,15 +784,10 @@ func configureNativeMainConversationAt(t *testing.T, root, crashAfter string, in
 		t.Fatal(err)
 	}
 	global.ExecutionService = core
+	global.WorkTicketService.SetRevokedExecutionCanceler(core.CancelExecution)
 	t.Cleanup(core.Close)
-	if delegationWake != nil {
-		workerCtx, stopDelegations := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			global.RunWorkTicketCollaboration(workerCtx, delegationWake, core)
-		}()
-		t.Cleanup(func() { stopDelegations(); <-done })
+	if resolveDelegations != nil {
+		t.Cleanup(global.StartWorkTicketCollaboration(ctx, core))
 	}
 	return store
 }
@@ -951,11 +939,11 @@ type blockedRecoveryReport struct {
 	release string
 }
 
-func (p *blockedRecoveryReport) PublishReportWithReceipt(ctx context.Context, chatID, executionID, receiptID, content, replyID string, progressOnly bool) (models.MainConversationMessage, bool, error) {
+func (p *blockedRecoveryReport) PublishReportWithReceipt(ctx context.Context, ticket models.WorkTicket, receiptID, content, replyID string, progressOnly bool) (models.MainConversationMessage, bool, error) {
 	if _, err := os.Stat(p.release); err != nil {
 		return models.MainConversationMessage{}, false, status_error.DatabaseError
 	}
-	return p.MainConversationMessages.PublishReportWithReceipt(ctx, chatID, executionID, receiptID, content, replyID, progressOnly)
+	return p.MainConversationMessages.PublishReportWithReceipt(ctx, ticket, receiptID, content, replyID, progressOnly)
 }
 
 func TestMainConversationSharedNativeTurnRecoversInputsWithoutUnconfirmedAnswer(t *testing.T) {
@@ -1175,7 +1163,7 @@ func TestWorkTicketNativeDelegationFailureReachesOriginalConversation(t *testing
 						t.Fatal("failed work did not produce an assistant reply")
 					}
 					if journalFault != "" {
-						id := workticket.DelegationID(workticket.Binding{Ticket: ticket, ExecutionID: accepted.ExecutionID}, "to-failing-member")
+						id := workticket.DelegationID(workticket.Binding{Ticket: ticket, WorkTicketInput: models.WorkTicketInput{ExecutionID: accepted.ExecutionID}}, "to-failing-member")
 						child, err := global.WorkTicketService.Delegation(ctx, id)
 						if err != nil || child.Status != constants.WorkTicketStatusBlocked {
 							t.Fatalf("child did not settle after its terminal write failed: %+v %v", child, err)
@@ -1231,8 +1219,8 @@ func testWorkTicketNativeDelegationReturnsThroughTeam(t *testing.T, launches int
 		select {
 		case <-ctx.Done():
 			rootTicket := models.WorkTicket{ID: accepted.Execution.UserMessageID}
-			bID := workticket.DelegationID(workticket.Binding{Ticket: rootTicket, ExecutionID: accepted.Execution.ID}, "to-b")
-			cID := workticket.DelegationID(workticket.Binding{Ticket: models.WorkTicket{ID: bID}, ExecutionID: bID}, "to-c")
+			bID := workticket.DelegationID(workticket.Binding{Ticket: rootTicket, WorkTicketInput: models.WorkTicketInput{ExecutionID: accepted.Execution.ID}}, "to-b")
+			cID := workticket.DelegationID(workticket.Binding{Ticket: models.WorkTicket{ID: bID}, WorkTicketInput: models.WorkTicketInput{ExecutionID: bID}}, "to-c")
 			for _, id := range []string{bID, cID} {
 				ticket, lookupErr := global.WorkTicketService.Delegation(t.Context(), id)
 				t.Logf("child %s status=%s current=%s pending=%s waiting=%t active=%t: %v", id, ticket.Status, ticket.CurrentExecutionID, ticket.PendingExecutionID,
@@ -1490,11 +1478,15 @@ func waitCombinedFixture(t *testing.T, gate string) {
 
 func postDefaultFixtureAnswer(t *testing.T, content string) {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
-	if err != nil || len(paths) == 0 {
-		t.Fatal("missing fixture connection")
+	paths := []string{os.Getenv(constants.AgentCLIContextEnvironment)}
+	if os.Getenv("NEUX_MAIN_FINDINGS_FIXTURE_ROOT") == "" {
+		// 续接测试会留下已退役的默认来源，只有当前来源持有发言授权。
+		var err error
+		paths, err = filepath.Glob(filepath.Join(os.Getenv("NEUX_MAIN_FIXTURE_SKILL_ROOT"), constants.AgentCLIContextDirectory, "*", "*", "connection.json"))
+		if err != nil || len(paths) == 0 {
+			t.Fatal("missing fixture connection")
+		}
 	}
-	// 续接测试会留下已退役的默认来源，只有当前来源持有发言授权。
 	var output strings.Builder
 	for _, path := range paths {
 		t.Setenv(constants.AgentCLIContextEnvironment, path)
@@ -1544,15 +1536,29 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 			}})
 		case "thread/start", "thread/resume":
 			var params struct {
-				// Ephemeral identifies the isolated Router request.
+				// Ephemeral 标识独立的路由请求。
 				Ephemeral bool `json:"ephemeral"`
-				// ThreadID carries the previous Worker connection's thread.
+				// ThreadID 指向续接的原生会话。
 				ThreadID string `json:"threadId"`
+				// Config 保存宿主为本次会话指定的 MCP 启动配置。
+				Config map[string]json.RawMessage `json:"config"`
 			}
 			if err := json.Unmarshal(call.Params, &params); err != nil {
 				os.Exit(2)
 			}
 			router = params.Ephemeral || strings.Contains(string(call.Params), "Choose where the named partner should handle")
+			if !router && os.Getenv("NEUX_MAIN_FINDINGS_FIXTURE_ROOT") != "" {
+				// 默认会话和 Worker 同时具备发言权限，必须按各自的原生连接投递。
+				var bridge struct {
+					// Args 包含本会话的连接文件路径。
+					Args []string `json:"args"`
+				}
+				if err := json.Unmarshal(params.Config["mcp_servers."+constants.AgentCLIMCPServerName], &bridge); err != nil ||
+					len(bridge.Args) != 4 || bridge.Args[2] != "--context" || bridge.Args[3] == "" {
+					t.Fatal("missing native fixture connection")
+				}
+				t.Setenv(constants.AgentCLIContextEnvironment, bridge.Args[3])
+			}
 			routerEphemeral = params.Ephemeral
 			threadID = params.ThreadID
 			if threadID == "" {
@@ -1767,13 +1773,19 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 				if !strings.Contains(body, capability.PublicConversationReplyGuidance) {
 					t.Fatal("missing current input dispatch contract")
 				}
+				accepted := map[string]string{}
 				for _, project := range []string{"Alpha", "Beta", "Alpha"} {
-					var failure strings.Builder
-					if cli.Execute(t.Context(), []string{"conversations", "work", "dispatch", "--request-id", "combined-" + project, "--project", project, "--content", "fixture Worker " + project},
-						cli.IO{Out: &failure, Err: &failure}) != 0 {
-						_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte(failure.String()), 0600)
+					var output strings.Builder
+					code := cli.Execute(t.Context(), []string{"conversations", "work", "dispatch", "--request-id", "combined-" + project, "--project", project, "--content", "fixture Worker " + project},
+						cli.IO{Out: &output, Err: &output})
+					var response capability.Response
+					original, replayed := accepted[project]
+					if code != 0 || json.Unmarshal([]byte(output.String()), &response) != nil || !response.OK ||
+						response.CommandID == "" || response.Replayed != replayed || (replayed && response.CommandID != original) {
+						_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte(output.String()), 0600)
 						os.Exit(3)
 					}
+					accepted[project] = response.CommandID
 				}
 				waitCombinedFixture(t, "finish-dispatch")
 				for _, project := range []string{"Alpha", "Beta"} {
@@ -1785,7 +1797,7 @@ func TestMainConversationDeliveryNativeChild(t *testing.T) {
 						os.Exit(3)
 					}
 					data, ok := receipt.Data.(map[string]any)
-					if !ok || data["ticketId"] != receipt.CommandID || data["status"] != "accepted" {
+					if !ok || receipt.CommandID != accepted[project] || data["ticketId"] != receipt.CommandID || data["status"] != "accepted" {
 						_ = os.WriteFile(filepath.Join(os.Getenv("NEUX_MAIN_COMBINED_FIXTURE"), "dispatch-error"), []byte(out.String()), 0600)
 						os.Exit(3)
 					}

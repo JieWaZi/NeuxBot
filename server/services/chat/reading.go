@@ -177,6 +177,29 @@ func (m *service) PublicReadingMessage(ctx context.Context, chatID, messageID st
 	return message, err
 }
 
+// PublicUserInputs 复用公开消息投影的路径脱敏与私有消息过滤，同一页同一来源只打开一次日志。
+// 只返回当前用户亲自提交的输入。授权范围由主会话公开消息上保存的来源和消息标识确定。
+func (m *service) PublicUserInputs(ctx context.Context, chatID string, ids []string) (map[string]*messageview.Message, error) {
+	rows, err := m.logStore.ReadUserInputFacts(ctx, chatID, ids)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	builder := messageview.NewPublicMessageViewBuilder()
+	for _, row := range rows {
+		if _, err := builder.Apply(factRecord(chatID, row)); err != nil {
+			return nil, err
+		}
+	}
+	inputs := make(map[string]*messageview.Message, len(rows)-1)
+	for _, id := range ids {
+		input := builder.PublicMessage(id)
+		if input != nil && input.ID == id && input.Role == constants.MessageRoleUser && input.Actor == string(constants.ChannelMessageActorUser) && !input.Inherited {
+			inputs[id] = input
+		}
+	}
+	return inputs, nil
+}
+
 // settleRecoveredExecution 先交给原领域核对交付，再用本地原生证据结算直接输入。
 func (c *recoveryCoordinator) settleRecoveredExecution(ctx context.Context, chat models.Chat) (constants.ChatRecoveryIssue, error) {
 	chatID, executionID := chat.ID, chat.ActiveExecutionID

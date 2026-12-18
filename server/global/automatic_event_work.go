@@ -59,12 +59,13 @@ func bindAutomaticEventWork(ctx context.Context, run models.AutomaticRun, intent
 		return intent, err
 	}
 	intent.ClientRequestID = ""
-	intent.Chat = execution.ChatTarget{ChatID: chatID, MainConversationSource: spec}
+	intent.Chat = execution.MainConversationTarget(source, spec)
 	intent.Input.SubmissionID = run.ID
 	intent.Options.EntryPoint = execution.MainConversationSourceEntryPoint
 	if kind == "team" {
 		// 预留事务已核对当时的负责人；提交时继续核对相同伙伴是否仍在团队中。
-		intent.AdmissionBoundary = MainConversationService.WorkAdmission(kind, owner, source, false,
+		conv := models.MainConversation{ID: source.ConversationID, SubjectType: kind, SubjectID: owner}
+		intent.AdmissionBoundary = MainConversationService.WorkAdmission(conv, source, false,
 			func(ctx context.Context, commit func(context.Context) error) error { return commit(ctx) })
 	}
 	intent.Ticket = execution.WorkTicketInput{

@@ -128,12 +128,36 @@ func TestActivitySharesOriginAndPermissionReadsAcrossDelegations(t *testing.T) {
 			t.Fatalf("delegated source or attribution changed: %+v", row)
 		}
 	}
-	if queries > 4*count+16 {
-		t.Fatalf("%d delegates used %d queries, expected at most %d", count, queries, 4*count+16)
+	// 一批来源按表读取，不能为每个子单重新读 Chat、绑定、会话和伙伴。
+	if queries > 16 {
+		t.Fatalf("%d delegates used %d queries, expected at most 16", count, queries)
 	}
 	t.Logf("%d delegates used %d queries", count, queries)
+	// 中间人撤权也必须收回下游来源入口，即使末端成员仍在团队中。
+	for _, record := range []any{
+		&models.Waker{ID: "leaf", Name: "Leaf"},
+		&models.ChannelMember{ChannelID: "team", WakerID: "leaf"},
+		&models.MainConversation{ID: "leaf-main", SubjectType: "waker", SubjectID: "leaf"},
+		&models.MainConversationWork{WorkChatID: "leaf-work", ConversationID: "leaf-main", WakerID: "leaf", ScopeKey: "leaf"},
+		&models.Chat{ID: "leaf-work", WakerID: "leaf", HiddenFromWakerHistory: true},
+		&models.WorkTicket{ID: "leaf-ticket", ParentTicketID: tickets[0].ID, OriginKind: constants.WorkTicketOriginMain, OriginID: "leaf-main",
+			OwnerKind: "waker", OwnerID: "leaf", OwnerWakerID: "leaf", WorkChatID: "leaf-work", DelegationContent: "private request", Status: constants.WorkTicketStatusCompleted},
+	} {
+		if err := db.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	query := ListWorkTicketActivity{SubjectType: "team", SubjectID: "team", TicketID: "leaf-ticket"}
+	if detail := readActivity(t, query); len(detail) != 1 || detail[0].WorkChatID != "leaf-work" {
+		t.Fatalf("missing authorized leaf: %+v", detail)
+	}
 	if err := db.Where("channel_id = ? AND waker_id = ?", "team", "member").Delete(&models.ChannelMember{}).Error; err != nil {
 		t.Fatal(err)
+	}
+	for _, row := range readActivity(t, query) {
+		if row.WorkChatID != "" || row.Content != "" || row.Title != "" {
+			t.Fatalf("retained revoked descendant source: %+v", row)
+		}
 	}
 	for _, row := range readActivity(t, ListWorkTicketActivity{SubjectType: "team", SubjectID: "team"}) {
 		if row.ParentTicketID != "" && row.WorkChatID != "" {
@@ -177,7 +201,7 @@ func TestActivityDelegationTextFollowsWorkSourceAuthorization(t *testing.T) {
 		return readActivity(t, ListWorkTicketActivity{SubjectType: "waker", SubjectID: waker, TicketID: ticketID})
 	}
 	queued := lookup("receiver", "")
-	if len(queued) != 1 || queued[0].State != "queued" || queued[0].WorkSubjectID != "receiver" ||
+	if len(queued) != 1 || queued[0].State != "queued" || queued[0].WorkSubjectID != "receiver" || queued[0].Title != "Review the handoff" ||
 		queued[0].WorkSubjectType != "waker" || queued[0].WorkChatID != "" {
 		t.Fatalf("queued activity without a work chat: %+v", queued)
 	}
@@ -211,7 +235,7 @@ func TestActivityDelegationTextFollowsWorkSourceAuthorization(t *testing.T) {
 	if err := db.Model(&chat).UpdateColumn("hidden_from_waker_history", false).Error; err != nil {
 		t.Fatal(err)
 	}
-	if rows := lookup("sender", "child"); len(rows) != 1 || rows[0].Content != "" || rows[0].WorkChatID != "" {
+	if rows := lookup("sender", "child"); len(rows) != 1 || rows[0].Title != "" || rows[0].Content != "" || rows[0].WorkChatID != "" {
 		t.Fatalf("activity exposed an unauthorized work source: %+v", rows)
 	}
 	if err := db.Model(&tickets[1]).UpdateColumn("delegator_waker_id", "").Error; err != nil {

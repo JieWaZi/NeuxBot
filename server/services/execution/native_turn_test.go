@@ -1025,9 +1025,22 @@ func testNativeProductSteering(t *testing.T, team bool) {
 			t.Fatalf("definitive rejection did not release the input: %v", err)
 		}
 	}
+	// 原生追加与公开入口使用同一次隔离检查，提交时只核对执行位置和待处理交互。
+	manager := core.(*service)
+	validate, checks := manager.validateIntent, 0
+	manager.validateIntent = func(ctx context.Context, intent WorkIntent) error {
+		checks++
+		if validate != nil {
+			return validate(ctx, intent)
+		}
+		return nil
+	}
 	accepted, err := steerer.SteerChat(ctx, input)
 	if err != nil || accepted.Execution.ID != first.Execution.ID {
 		t.Fatalf("steering accepted a different execution: %+v %v", accepted.Execution, err)
+	}
+	if checks != 1 {
+		t.Fatalf("one steering request checked the same entry %d times", checks)
 	}
 	waitNativeProductStatus(t, ctx, store, first, constants.ExecutionStatusCompleted)
 	history, err := chats.ReadMessageHistory(ctx, first.Chat.ID, 0, 10)
@@ -2154,35 +2167,45 @@ func TestNativeFullAccessApprovalsUseFrozenPolicy(t *testing.T) {
 	}
 }
 
-func TestNativeWorkTicketReportApprovalUsesCurrentGrant(t *testing.T) {
+func TestNativeBuiltinMCPApprovalUsesCurrentGrant(t *testing.T) {
 	const chatID, executionID = "chat", "current-execution"
-	manager := &service{executions: &executionRegistry{active: map[string]activeExecution{chatID: {executionID: executionID}}}}
-	for _, tc := range []struct {
-		name              string
-		providerConfirmed bool
-		grant             bool
-		permission        constants.PermissionLevel
-		invocation        string
-		workspaceReadOnly bool
-		want              string
-	}{
-		{name: "auto", providerConfirmed: true, grant: true, permission: constants.PermissionLevelAuto, invocation: executionID, want: "accept"},
-		{name: "full access", providerConfirmed: true, grant: true, permission: constants.PermissionLevelFullAccess, invocation: executionID, want: "accept"},
-		{name: "read-only mode", providerConfirmed: true, grant: true, permission: constants.PermissionLevelDefault, invocation: executionID, want: "cancel"},
-		{name: "read-only workspace", providerConfirmed: true, grant: true, permission: constants.PermissionLevelAuto, invocation: executionID, workspaceReadOnly: true, want: "cancel"},
-		{name: "report without grant", providerConfirmed: true, permission: constants.PermissionLevelAuto, invocation: executionID, want: "cancel"},
-		{name: "unconfirmed input", grant: true, permission: constants.PermissionLevelFullAccess, invocation: executionID, want: "cancel"},
-		{name: "different execution", providerConfirmed: true, grant: true, permission: constants.PermissionLevelAuto, invocation: "previous-execution", want: "cancel"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			work := nativeExecutionWork{chat: models.Chat{ID: chatID}, execution: models.Execution{ID: executionID}, ticketMCPReport: tc.grant,
-				input: pendingMessage{runtime: runtimeSelection{PermissionLevel: tc.permission, WorkspaceReadOnly: tc.workspaceReadOnly}}}
-			input := agent.AgentInputRequest{CodexWorkTicketReport: tc.providerConfirmed, Schema: json.RawMessage(`{"type":"object","properties":{}}`)}
-			response, err := work.ports(manager).Input(t.Context(), agent.AgentScope{HostInvocationID: tc.invocation}, input)
-			if err != nil || response.Action != tc.want {
-				t.Fatalf("native response=%+v err=%v, want %q", response, err, tc.want)
+	core, journal := newApprovalTestService()
+	core.executions = &executionRegistry{active: map[string]activeExecution{chatID: {executionID: executionID}}}
+	scope := agent.AgentScope{HostInvocationID: executionID}
+	work := nativeExecutionWork{chat: models.Chat{ID: chatID}, execution: models.Execution{ID: executionID},
+		mcpOperations: []string{constants.ConversationMessagePostOperation, constants.WorkTicketReportOperation, "workflow.source.get", constants.AutomaticReportSubmitOperation}}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for _, permission := range []constants.PermissionLevel{constants.PermissionLevelDefault, constants.PermissionLevelAuto, constants.PermissionLevelFullAccess} {
+		work.input.runtime.PermissionLevel = permission
+		for _, name := range []string{"conversations_messages_post", "work_tickets_report", "workflow_source_get", "routine_reports_submit", "guide", "capabilities", "receipts_get"} {
+			input := agent.AgentInputRequest{CodexMCPToolApproval: true, CodexBuiltinMCPTool: name}
+			response, err := work.ports(core).Input(ctx, scope, input)
+			if err != nil || response.Action != "accept" || response.Content == nil {
+				t.Fatalf("%s %s: response=%+v err=%v", permission, name, response, err)
 			}
-		})
+			approval := agent.AgentApproval{NativeToolName: "mcp__bot_capabilities__" + name,
+				Options: []agent.AgentApprovalOption{{ID: "persist", Kind: "allow_always"}, {ID: "once", Kind: "allow_once"}}}
+			if got, err := work.ports(core).Approve(ctx, scope, approval); err != nil || got != "once" {
+				t.Fatalf("%s %s: choice=%q err=%v", permission, name, got, err)
+			}
+		}
+	}
+	work.input.toolCapabilities = []ToolCapability{{mainCoordinator: true, Bindings: []capability.Binding{{Operation: constants.ConversationWorkDispatchOperation}}}}
+	work.input.runtime.WorkspaceReadOnly = true
+	input := agent.AgentInputRequest{CodexMCPToolApproval: true, CodexBuiltinMCPTool: "conversations_messages_post"}
+	if got, err := work.ports(core).Input(ctx, scope, input); err != nil || got.Action != "accept" || work.ports(core).Approve != nil {
+		t.Fatalf("受限工作区发言或原生命令隔离异常: %+v %v", got, err)
+	}
+	if got, err := work.ports(core).Input(ctx, agent.AgentScope{HostInvocationID: "other"}, input); !errors.Is(err, status_error.OperationCanceled) || got.Action != "cancel" {
+		t.Fatalf("错误的执行身份: %+v %v", got, err)
+	}
+	delete(core.executions.active, chatID)
+	if got, err := work.ports(core).Input(ctx, scope, input); !errors.Is(err, status_error.OperationCanceled) || got.Action != "cancel" {
+		t.Fatalf("过期授权: %+v %v", got, err)
+	}
+	if records, _ := journal.ReadRecords(chatID); len(records) != 0 {
+		t.Fatalf("内置调用生成了待审批记录: %+v", records)
 	}
 }
 

@@ -24,7 +24,7 @@ func (missingSubmissionJournal) ReadSubmission(context.Context, string, string) 
 func TestExecutionRegistryCloseWaitsForReservedExecution(t *testing.T) {
 	registry := newExecutionRegistry()
 	registry.start(context.Background())
-	executionContext, err := registry.reserve("chat-1", "execution-1", "")
+	executionContext, err := registry.reserve(t.Context(), "chat-1", "execution-1", "")
 	if err != nil {
 		t.Fatalf("reserve() error = %v", err)
 	}
@@ -63,15 +63,15 @@ func TestCancellationBeforeSubmissionReserveOnlyStopsThatInput(t *testing.T) {
 	if err := core.CancelSubmissionAndWait(ctx, "chat", "pending-input"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.reserve("chat", "canceled-execution", "pending-input"); !errors.Is(err, status_error.OperationCanceled) {
+	if _, err := registry.reserve(t.Context(), "chat", "canceled-execution", "pending-input"); !errors.Is(err, status_error.OperationCanceled) {
 		registry.release("chat", "canceled-execution")
 		t.Fatalf("stopped submission reached preparation: %v", err)
 	}
-	if _, err := registry.reserve("chat", "replayed-execution", "pending-input"); !errors.Is(err, status_error.OperationCanceled) {
+	if _, err := registry.reserve(t.Context(), "chat", "replayed-execution", "pending-input"); !errors.Is(err, status_error.OperationCanceled) {
 		registry.release("chat", "replayed-execution")
 		t.Fatalf("stopped submission replay reached preparation: %v", err)
 	}
-	next, err := registry.reserve("chat", "new-execution", "new-input")
+	next, err := registry.reserve(t.Context(), "chat", "new-execution", "new-input")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,11 +85,11 @@ func TestStopNativeExecutionsSignalsAllBeforeWaiting(t *testing.T) {
 	ctx := t.Context()
 	registry := newExecutionRegistry()
 	registry.start(ctx)
-	first, err := registry.reserve("first-chat", "first-execution", "")
+	first, err := registry.reserve(t.Context(), "first-chat", "first-execution", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	last, err := registry.reserve("last-chat", "last-execution", "")
+	last, err := registry.reserve(t.Context(), "last-chat", "last-execution", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestExecutionRegistryCloseWaitsForLaunchedExecutionWithoutDoubleRelease(
 ) {
 	registry := newExecutionRegistry()
 	registry.start(context.Background())
-	executionContext, err := registry.reserve("chat-1", "execution-1", "")
+	executionContext, err := registry.reserve(t.Context(), "chat-1", "execution-1", "")
 	if err != nil {
 		t.Fatalf("reserve() error = %v", err)
 	}
@@ -158,7 +158,7 @@ func TestExecutionRegistryCancelAndWaitCoversCompletionAndTimeout(t *testing.T) 
 		t.Fatalf("cancelAndWait(missing) error = %v", err)
 	}
 
-	if _, err := registry.reserve("chat-complete", "execution-complete", ""); err != nil {
+	if _, err := registry.reserve(t.Context(), "chat-complete", "execution-complete", ""); err != nil {
 		t.Fatalf("reserve(completion) error = %v", err)
 	}
 	go func() {
@@ -169,7 +169,7 @@ func TestExecutionRegistryCancelAndWaitCoversCompletionAndTimeout(t *testing.T) 
 		t.Fatalf("cancelAndWait(completion) error = %v", err)
 	}
 
-	if _, err := registry.reserve("chat-timeout", "execution-timeout", ""); err != nil {
+	if _, err := registry.reserve(t.Context(), "chat-timeout", "execution-timeout", ""); err != nil {
 		t.Fatalf("reserve(timeout) error = %v", err)
 	}
 	timeoutContext, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
@@ -193,7 +193,7 @@ func TestExecutionCancellationWaitsForNativeSettlement(t *testing.T) {
 				registry := newExecutionRegistry()
 				registry.start(t.Context())
 				defer registry.close()
-				active, err := registry.reserve("chat", "execution", "")
+				active, err := registry.reserve(t.Context(), "chat", "execution", "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -229,11 +229,11 @@ func TestCancelExecutionAndWaitCannotCancelNextChatExecution(t *testing.T) {
 	registry := newExecutionRegistry()
 	registry.start(context.Background())
 	defer registry.close()
-	if _, err := registry.reserve("shared-chat", "old-worker", ""); err != nil {
+	if _, err := registry.reserve(t.Context(), "shared-chat", "old-worker", ""); err != nil {
 		t.Fatal(err)
 	}
 	registry.release("shared-chat", "old-worker")
-	next, err := registry.reserve("shared-chat", "new-input", "")
+	next, err := registry.reserve(t.Context(), "shared-chat", "new-input", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,12 +250,12 @@ func TestExecutionRegistryReleasesAdmissionBeforeFileSettlementButDeletionStillW
 	registry := newExecutionRegistry()
 	registry.start(context.Background())
 	defer registry.close()
-	if _, err := registry.reserve("chat", "old", ""); err != nil {
+	if _, err := registry.reserve(t.Context(), "chat", "old", ""); err != nil {
 		t.Fatal(err)
 	}
 	defer registry.release("chat", "old")
 	registry.complete("chat", "old", nil)
-	if _, err := registry.reserve("chat", "next", ""); err != nil {
+	if _, err := registry.reserve(t.Context(), "chat", "next", ""); err != nil {
 		t.Fatalf("file settlement retained model admission: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -284,7 +284,7 @@ func TestExecutionRegistryReleasesContextAfterSettlement(t *testing.T) {
 	registry := newExecutionRegistry()
 	registry.start(context.Background())
 	defer registry.close()
-	ctx, err := registry.reserve("chat", "execution", "")
+	ctx, err := registry.reserve(t.Context(), "chat", "execution", "")
 	if err != nil {
 		t.Fatal(err)
 	}

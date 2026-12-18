@@ -1,6 +1,33 @@
 package capability
 
-import "github.com/JieWaZi/NeuxBot/server/constants"
+import (
+	"strings"
+
+	"github.com/JieWaZi/NeuxBot/server/constants"
+)
+
+// MCPToolName maps a granted operation to the name advertised by the bridge.
+func MCPToolName(operation string) string {
+	return strings.ReplaceAll(operation, ".", "_")
+}
+
+// GrantsMCPTool checks the frozen operation set and the bridge's read-only helpers.
+// An execution without an injected bridge has neither.
+func GrantsMCPTool(operations []string, name string) bool {
+	if len(operations) == 0 || name == "" {
+		return false
+	}
+	switch name {
+	case constants.AgentCLIMCPCapabilitiesTool, constants.AgentCLIMCPGuideTool, constants.AgentCLIMCPReceiptTool:
+		return true
+	}
+	for _, operation := range operations {
+		if MCPToolName(operation) == name {
+			return true
+		}
+	}
+	return false
+}
 
 // RequestIDSchema publishes the idempotency identifier format actually accepted by Core commands and receipts.
 func RequestIDSchema() map[string]any {

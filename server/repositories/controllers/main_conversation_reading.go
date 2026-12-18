@@ -8,10 +8,14 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-// InitializeReadingBaseline 仅为升级前尚无阅读记录的会话确认历史公开前缀。
+// InitializeReadingBaseline 先恢复旧回信的阅读归属，再为尚无阅读记录的会话确认历史前缀。
 func (c *MainConversationController) InitializeReadingBaseline(ctx context.Context, reader string) error {
+	if err := c.restoreInboxReading(ctx); err != nil {
+		return err
+	}
 	err := controllerDB(ctx, c.db).Exec(`
 INSERT INTO main_conversation_read_cursors
   (reader_id, conversation_id, through_sequence, unread_generation, hold_unread, updated_at)
@@ -28,6 +32,40 @@ WHERE NOT EXISTS (
 		return databaseError("initialize_main_conversation_reading", "", err)
 	}
 	return nil
+}
+
+// restoreInboxReading 只按已交付的回信补齐旧答复的回址，不根据正文或顺序推断，不改动阅读游标。
+func (c *MainConversationController) restoreInboxReading(ctx context.Context) error {
+	const inboxReadingID = "00000000000000000000000000000002"
+	return c.transaction.Transaction(ctx, func(tx context.Context) error {
+		db := controllerDB(tx, c.db)
+		// 版本标记与补齐一起提交，失败后下次启动仍可重试。
+		now := time.Now().UnixMilli()
+		mark := models.ReadingInitialization{ID: inboxReadingID, StartedAt: now, BaselineCompletedAt: &now, CompletedAt: &now}
+		created := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&mark)
+		if created.Error != nil {
+			return databaseError("begin_inbox_reading", "", created.Error)
+		}
+		if created.RowsAffected == 0 {
+			return nil
+		}
+		replies := db.Select("id", "conversation_id", "partner_message_id").
+			Where("role = ? AND source_read_only = 1 AND partner_message_id <> ''", constants.MessageRoleAssistant)
+		return walkRepositoryRows(replies, func(rows []models.MainConversationMessage) error {
+			bySender := make(map[string][]string)
+			for _, row := range rows {
+				bySender[row.ConversationID] = append(bySender[row.ConversationID], row.PartnerMessageID)
+			}
+			for sender, ids := range bySender {
+				if err := db.Model(&models.MainConversationMessage{}).
+					Where("id IN ? AND role = ? AND source_read_only = 0 AND partner_conversation_id = ''", ids, constants.MessageRoleAssistant).
+					UpdateColumn("partner_conversation_id", sender).Error; err != nil {
+					return databaseError("restore_inbox_reading", sender, err)
+				}
+			}
+			return nil
+		})
+	})
 }
 
 func (c *MainConversationController) createReadingCursor(ctx context.Context, reader, conversationID string) error {
@@ -56,7 +94,9 @@ func (c *MainConversationController) ReadingCursor(ctx context.Context, reader, 
 	return cursor, nil
 }
 
-const mainReadablePublication = "role = 'assistant' AND removed_at = 0 AND NOT (" + models.MainConversationDispatchAssignmentPredicate + ")"
+// 与 IsPublicAnswer、IsReadablePublication 对应，工作结算和用户未读分别使用各自的范围。
+const mainPublicAnswer = "role = 'assistant' AND removed_at = 0 AND NOT (" + models.MainConversationDispatchAssignmentPredicate + ")"
+const mainReadablePublication = mainPublicAnswer + " AND partner_conversation_id = ''"
 
 func mainReadableMessages(db *gorm.DB, conversationID string) *gorm.DB {
 	// 冷库的查询计划可能偏向原顺序索引；阅读范围只需要已公开的发言。

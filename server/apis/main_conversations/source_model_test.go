@@ -73,8 +73,14 @@ func TestMainConversationSourceModelPickerPersistsAndIsScoped(t *testing.T) {
 		t.Fatalf("source history did not restore just the saved model selection: %+v", page)
 	}
 	events, err := global.ChatService.ListEvents(ctx, source, accepted.Change.Sequence-1, 10)
-	if err != nil || len(events) != 1 || events[0].Type != constants.ChatEventTypeSourceModelSelected {
+	// 工作区变化也会写入同一事件流。核对选择事件的准确游标，并确认重试没有追加第二次选择。
+	if err != nil || len(events) == 0 || events[0].Sequence != accepted.Change.Sequence || events[0].Type != constants.ChatEventTypeSourceModelSelected {
 		t.Fatalf("picker fact did not advance the source stream: %+v, %v", events, err)
+	}
+	for _, event := range events[1:] {
+		if event.Type == constants.ChatEventTypeSourceModelSelected {
+			t.Fatalf("retry published another selection at %d", event.Sequence)
+		}
 	}
 
 	reopened, err := conversation.NewStore(global.Config.ManagedFilesDirectory)
@@ -102,7 +108,7 @@ func TestMainConversationSourceModelPickerPersistsAndIsScoped(t *testing.T) {
 
 	sender := SendMainConversationSourceMessage{SubjectType: "waker", SubjectID: waker, WorkChatID: source,
 		Body: chats.SendMessageRequest{SubmissionID: "after-model-picker",
-			MessageRequest: chats.MessageRequest{Text: "gate work after choosing model", RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.PermissionLevelAuto}}}
+			MessageRequest: chats.MessageRequest{Text: queueFixtureGatedWork, RuntimeID: constants.RuntimeIDCodex, PermissionLevel: response.Chat.LastPermissionLevel}}}
 	sent, err := sender.Output(httpCtx)
 	if err != nil {
 		t.Fatal(err)

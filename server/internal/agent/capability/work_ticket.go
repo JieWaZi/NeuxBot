@@ -1,6 +1,43 @@
 package capability
 
-import "github.com/JieWaZi/NeuxBot/server/constants"
+import (
+	"fmt"
+
+	"github.com/JieWaZi/NeuxBot/server/constants"
+)
+
+// WorkModelGuidance keeps the selection order identical across CLI and MCP handoffs.
+const WorkModelGuidance = "Set requested runtimeId (CLI) and/or model. Without model choose difficulty (simple/complex/extreme)."
+
+// WorkModelSelection is an agent's per-task choice. The host resolves registered runtimes and accounts.
+type WorkModelSelection struct {
+	// RuntimeID names a CLI or registered profile explicitly requested for this task.
+	RuntimeID string
+	// Model is the model ID or name explicitly requested for this task.
+	Model string
+	// Difficulty selects a recipient preset when Model is absent.
+	Difficulty string
+}
+
+// WorkModelFromParams reads validated handoff arguments.
+func WorkModelFromParams(params map[string]any) WorkModelSelection {
+	runtimeID, _ := params["runtimeId"].(string)
+	model, _ := params["model"].(string)
+	difficulty, _ := params["difficulty"].(string)
+	return WorkModelSelection{RuntimeID: runtimeID, Model: model, Difficulty: difficulty}
+}
+
+func workRuntimeField() Field {
+	return Field{Name: "runtimeId", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 120, "pattern": `\S`, "description": "CLI or profile explicitly requested by the user. Use its registered ID or unique display name, never a command or path. Without model choose difficulty, using a matching preset or this CLI's defaults."}}
+}
+
+func workModelField() Field {
+	return Field{Name: "model", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "pattern": `\S`, "description": "Model ID or unambiguous name explicitly requested by the user for this task. Overrides difficulty."}}
+}
+
+func workDifficultyField() Field {
+	return Field{Name: "difficulty", Schema: map[string]any{"type": "string", "enum": []string{"simple", "complex", "extreme"}, "description": "Choose simple for routine work, complex for multi-step tasks, extreme for exceptional difficulty. Empty presets inherit. Omit for ordinary continuations."}}
+}
 
 // workTicketReportOperation describes the result mutation granted to a ticket worker.
 func workTicketReportOperation() Operation {
@@ -19,14 +56,13 @@ func workTicketReportOperation() Operation {
 
 func workTicketCollaborationOperations() []Operation {
 	delegate := operation(constants.WorkTicketDelegateOperation,
-		"Assign bounded text work to a local partner or team. Its result returns to this ticket.",
+		fmt.Sprintf("Assign work to a local partner or team. Results return to this ticket. Content and context together allow %d UTF-8 bytes.", constants.WorkTicketDelegationBytes),
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionImmediate, "",
 		Field{Name: "subjectType", Required: true, Schema: map[string]any{"type": "string", "enum": []string{"waker", "team"}}},
 		Field{Name: "subjectId", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 32}},
-		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000}},
+		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000, "pattern": `\S`}},
 		Field{Name: "context", Schema: map[string]any{"type": "string", "maxLength": 16000}},
-		Field{Name: "difficulty", Schema: map[string]any{"type": "string", "enum": []string{"simple", "complex", "extreme"},
-			"description": "Choose the task difficulty to use the recipient's configured model. An unconfigured tier inherits their default model."}},
+		workRuntimeField(), workModelField(), workDifficultyField(),
 		Field{Name: "questionOnly", Schema: map[string]any{"type": "boolean"}})
 	delegate.ScopeKind = constants.WorkTicketCapability
 	delegate.OutputSchema = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ticketId"},
@@ -37,10 +73,10 @@ func workTicketCollaborationOperations() []Operation {
 	results.ScopeKind = constants.WorkTicketCapability
 	results.OutputSchema = map[string]any{"type": "object", "required": []string{"reports"},
 		"properties": map[string]any{"reports": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}}}
-	reply := operation(constants.WorkTicketReplyOperation, "Send text back to a direct child's waiting work report.",
+	reply := operation(constants.WorkTicketReplyOperation, fmt.Sprintf("Answer a direct child's waiting report in at most %d UTF-8 bytes.", constants.WorkTicketDelegationBytes),
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionAccepted, "",
 		Field{Name: "reportId", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 32}},
-		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000}})
+		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000, "pattern": `\S`}})
 	reply.ScopeKind = constants.WorkTicketCapability
 	reply.OutputSchema = map[string]any{"type": "object", "required": []string{"replyId"},
 		"properties": map[string]any{"replyId": map[string]any{"type": "string"}}}

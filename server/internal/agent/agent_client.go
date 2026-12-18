@@ -423,8 +423,10 @@ type AgentInputRequest struct {
 	URL string
 	// Schema is the form's JSON Schema and is absent for URL input.
 	Schema json.RawMessage
-	// CodexWorkTicketReport identifies a native tool approval for the host's work ticket report.
-	CodexWorkTicketReport bool
+	// CodexMCPToolApproval identifies an explicit tool authorization carried by the native form channel.
+	CodexMCPToolApproval bool
+	// CodexBuiltinMCPTool names a host tool eligible for a grant check without further user review.
+	CodexBuiltinMCPTool string
 }
 
 // AgentInputResponse carries the user's native elicitation decision.
@@ -686,7 +688,7 @@ func newDirectAgentClient(ctx context.Context, account AccountRequest, launch Pr
 		}
 		directories = append(directories, plugin.Directory)
 	}
-	host := nativeHostCallbacks(callbacks, account.Provider == constants.RuntimeIDCodex)
+	host := nativeHostCallbacks(callbacks, account.Provider)
 	client := &directAgentClient{
 		cwd: account.CWD, mcp: mcp, requireVerifiedMCP: launch.RequireVerifiedMCP, requireNoTools: launch.RequireNoTools,
 		continuedText: launch.ContinuedText,
@@ -1667,7 +1669,8 @@ func agentScope(scope native.Scope) AgentScope {
 	return AgentScope{SessionID: string(scope.SessionID), HostInvocationID: scope.HostInvocationID, NativeInvocationID: scope.NativeInvocationID}
 }
 
-func nativeHostCallbacks(callbacks AgentClientCallbacks, isCodex bool) native.HostCallbacks {
+func nativeHostCallbacks(callbacks AgentClientCallbacks, provider string) native.HostCallbacks {
+	isCodex := provider == constants.RuntimeIDCodex
 	host := native.HostCallbacks{
 		RequestPermission: func(ctx context.Context, scope native.Scope, request acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 			cancelled := acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
@@ -1677,7 +1680,14 @@ func nativeHostCallbacks(callbacks AgentClientCallbacks, isCodex bool) native.Ho
 				return cancelled, nil
 			}
 			tool := request.ToolCall
-			name, _ := tool.Meta[claude.PermissionToolNameMetaKey].(string)
+			var name string
+			// Only the originating adapter can attest the tool identity. Titles are display text.
+			switch provider {
+			case constants.RuntimeIDClaude:
+				name, _ = tool.Meta[claude.PermissionToolNameMetaKey].(string)
+			case constants.RuntimeIDWorkBuddy:
+				name, _ = tool.Meta["codebuddy.ai/toolName"].(string)
+			}
 			approval := AgentApproval{NativeToolName: name, Tool: nativeTool(string(tool.ToolCallId), stringPointer(tool.Kind), tool.Title, stringPointer(tool.Status), tool.RawInput, tool.RawOutput, tool.Content, tool.Locations)}
 			for _, option := range request.Options {
 				approval.Options = append(approval.Options, AgentApprovalOption{ID: string(option.OptionId), Kind: string(option.Kind), Name: option.Name})
@@ -1727,8 +1737,11 @@ func nativeHostCallbacks(callbacks AgentClientCallbacks, isCodex bool) native.Ho
 				if err != nil {
 					return cancelled, status_error.RuntimeProtocolIncompatible
 				}
-				input = AgentInputRequest{Message: request.Form.Message, Schema: schema,
-					CodexWorkTicketReport: isCodex && codexWorkTicketReportApproval(request.Form.Meta, scope, request.Form.RequestedSchema)}
+				input = AgentInputRequest{Message: request.Form.Message, Schema: schema}
+				if isCodex && codexMCPToolApproval(request.Form.Meta, scope, request.Form.RequestedSchema) {
+					input.CodexMCPToolApproval = true
+					input.CodexBuiltinMCPTool = codexBuiltinMCPTool(request.Form.Meta)
+				}
 			case request.Url != nil && callbacks.CompleteInput != nil:
 				input = AgentInputRequest{ID: string(request.Url.ElicitationId), Message: request.Url.Message, URL: request.Url.Url}
 			default:
@@ -1758,27 +1771,34 @@ func nativeHostCallbacks(callbacks AgentClientCallbacks, isCodex bool) native.Ho
 	return host
 }
 
-func codexWorkTicketReportApproval(meta map[string]any, scope native.Scope, schema acp.UnstableElicitationSchema) bool {
+func codexMCPToolApproval(meta map[string]any, scope native.Scope, schema acp.UnstableElicitationSchema) bool {
 	// The Codex adapter writes the server and session from the native envelope.
 	// The native approval discriminant identifies tool calls independently of localized UI text.
 	codexScope, _ := meta["codex"].(map[string]any)
-	if scope.SessionID == "" || codexScope["sessionId"] != string(scope.SessionID) || codexScope["serverName"] != constants.AgentCLIMCPServerName ||
-		meta["codex_approval_kind"] != "mcp_tool_call" || len(schema.Properties) != 0 || len(schema.Required) != 0 {
-		return false
+	server, _ := codexScope["serverName"].(string)
+	return scope.SessionID != "" && codexScope["sessionId"] == string(scope.SessionID) && server != "" &&
+		meta["codex_approval_kind"] == "mcp_tool_call" && len(schema.Properties) == 0 && len(schema.Required) == 0
+}
+
+func codexBuiltinMCPTool(meta map[string]any) string {
+	codexScope, _ := meta["codex"].(map[string]any)
+	if codexScope["serverName"] != constants.AgentCLIMCPServerName {
+		return ""
 	}
 	for _, key := range []string{"codex_strict_auto_review", "codex_sensitive_action", "codex_requires_user_input"} {
 		if value, present := meta[key]; present && value != false {
-			return false
+			return ""
 		}
 	}
 	if reviewer, present := meta["approvals_reviewer"]; present && reviewer != "user" {
-		return false
+		return ""
 	}
 	name, present := meta["tool_name"]
 	if !present {
 		name = meta["tool_title"]
 	}
-	return name == strings.ReplaceAll(constants.WorkTicketReportOperation, ".", "_")
+	tool, _ := name.(string)
+	return tool
 }
 
 func codexTerminalEcho(call *acp.SessionToolCallUpdate) bool {

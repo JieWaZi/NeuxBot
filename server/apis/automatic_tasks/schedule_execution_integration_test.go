@@ -153,11 +153,11 @@ func TestAutomaticEntriesExecuteAndDeleteThroughRealCore(t *testing.T) {
 	t.Cleanup(func() { _ = runtimeThreads.Close(context.Background()); _ = providers.Close(context.Background()) })
 	var teams channelservice.Service
 	var service *schedule.Service
-	core, err := execution.New(execution.Config{AcquireTeamChatInput: func(ctx context.Context, chatID string, userInput bool) (context.Context, func(), error) {
+	core, err := execution.New(execution.Config{AcquireTeamChatInput: func(ctx context.Context, chat models.Chat, userInput bool) (context.Context, func(), error) {
 		if teams == nil {
 			return ctx, func() {}, nil
 		}
-		return teams.AcquireChatInput(ctx, chatID, userInput)
+		return teams.AcquireChatInput(ctx, chat.ID, userInput)
 	}, Threads: runtimeThreads, ResolveAccount: agentfixture.ResolveAccount, RuntimeSummaries: sdk.Runtimes(), Journal: chats, DormantChats: chats, Wakers: wakers, Profiles: profiles, Projects: projects, RuntimeEnvironments: integrationEnvironment{}, StorageDirectory: dataDirectory, SkillDataDirectory: dataDirectory})
 	if err != nil {
 		t.Fatal(err)

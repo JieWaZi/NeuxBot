@@ -103,23 +103,19 @@ type WakerDelegationModels struct {
 	Extreme *WakerDefaultModel `json:"extreme,omitempty"`
 }
 
-// EffectiveDelegationModel 读取相应档位，空档位继承伙伴默认模型。
-func (w Waker) EffectiveDelegationModel(difficulty string) *WakerDefaultModel {
+// DelegationPreset 只读取命中的档位，空档保留各入口已有的执行选择。
+func (w Waker) DelegationPreset(difficulty string) *WakerDefaultModel {
 	if w.DelegationModels != nil {
-		var model *WakerDefaultModel
 		switch difficulty {
 		case "simple":
-			model = w.DelegationModels.Simple
+			return w.DelegationModels.Simple
 		case "complex":
-			model = w.DelegationModels.Complex
+			return w.DelegationModels.Complex
 		case "extreme":
-			model = w.DelegationModels.Extreme
-		}
-		if model != nil {
-			return model
+			return w.DelegationModels.Extreme
 		}
 	}
-	return w.DefaultModel
+	return nil
 }
 
 // WakerOnboardingInterview 定位用户填写的结构化建档问答。

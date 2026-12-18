@@ -7,6 +7,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
@@ -26,7 +27,10 @@ func TestWorkflowOriginAndConclusionStayWithTheOriginalMainInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input, err := service.AdmitUser(ctx, "waker", "partner", "submission", "Run the approval flow", "", work.WorkChatID, "execution", "message", "", "", func(context.Context) error { return nil })
+	input, err := service.AdmitUser(ctx, "waker", "partner", models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: "execution", SourceMessageID: "message",
+		Input: workinput.Input{SubmissionID: "submission"}, PublicContent: "Run the approval flow",
+	}, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +78,11 @@ func TestWorkflowStepOutputPreservesInputPrivacyAndRechecksTeamMembership(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	input, err := service.AdmitUser(ctx, "team", team.ID, "run", "Private workflow input", "", work.WorkChatID, "execution", "", "", "", func(context.Context) error { return nil }, UserAdmissionOptions{DefaultConversation: true})
+	input, err := service.AdmitUser(ctx, "team", team.ID, models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, ExecutionID: "execution",
+		Input: workinput.Input{SubmissionID: "run"}, PublicContent: "Private workflow input",
+		DefaultConversation: true,
+	}, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

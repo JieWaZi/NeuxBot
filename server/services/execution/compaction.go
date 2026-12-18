@@ -25,7 +25,7 @@ func (m *service) CompactChatContext(ctx context.Context, chatID, teamID string)
 	if chatID == "" || teamID == "" {
 		return status_error.BadRequest
 	}
-	state, err := m.loadMessageChat(ctx, pendingMessage{chatID: chatID}, "")
+	state, err := m.openMessageChat(ctx, chatID)
 	if err != nil {
 		return err
 	}

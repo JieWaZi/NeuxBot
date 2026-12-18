@@ -69,7 +69,7 @@ func TestWorktreeChangeOnlyDelaysIntersectingAdmissions(t *testing.T) {
 	if err := manager.executions.registerExecutionWorktree(ctx, "disjoint", "first", []string{t.TempDir()}); err != nil {
 		t.Fatalf("不相交的执行被 Git 等待阻塞: %v", err)
 	}
-	if _, err := manager.executions.reserve("shared", "second", "submission"); err != nil {
+	if _, err := manager.executions.reserve(t.Context(), "shared", "second", "submission"); err != nil {
 		t.Fatal(err)
 	}
 	defer manager.executions.release("shared", "second")

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -101,10 +103,6 @@ func TestDelegatedWorkUsesCompatibleParentModelWhenTargetHasNoDefault(t *testing
 	}
 	transactions := controllers.NewTransactionController(dbhelper.NewGormTransactionManager(manager.db))
 	main := mainconversation.New(controllers.NewMainConversationController(manager.db), transactions, manager.wakers, controllers.NewChannelController(manager.db))
-	conversation, err := main.Ensure(ctx, "waker", target)
-	if err != nil {
-		t.Fatal(err)
-	}
 	parentOptions := WorkOptions{EntryPoint: WorkbenchEntryPoint, RuntimeID: constants.RuntimeIDCodex,
 		Model: "fixture-other", Reasoning: "medium", PermissionLevel: constants.PermissionLevelFullAccess}
 	parent, err := core.Start(ctx, WorkIntent{ClientRequestID: "parent-submission", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: "waker-1"}},
@@ -160,11 +158,29 @@ func TestDelegatedWorkUsesCompatibleParentModelWhenTargetHasNoDefault(t *testing
 				t.Fatal(err)
 			}
 			content := "delegated-model-admission: " + sample.request
-			child, err := core.workTickets.Delegate(ctx, workticket.Binding{Ticket: parentTicket, Generation: parentTicket.Generation, ExecutionID: parent.Execution.ID},
-				workticket.DelegationInput{RequestID: sample.request, Target: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: conversation.ID},
-					OwnerKind: "waker", OwnerID: target, OwnerWakerID: target, WorkChatID: work.WorkChatID, Content: content})
-			if err != nil {
-				t.Fatal(err)
+			parentBinding := workticket.Binding{Ticket: parentTicket, WorkTicketInput: models.WorkTicketInput{Generation: parentTicket.Generation, ExecutionID: parent.Execution.ID}}
+			turn := workTicketTurn{tickets: core.workTickets, binding: parentBinding,
+				resolveTarget: func(context.Context, string, string, string, capability.WorkModelSelection) (workticket.DelegationTarget, error) {
+					return workticket.DelegationTarget{Work: work}, nil
+				}}
+			bindings := turn.delegationBindings()
+			index := slices.IndexFunc(bindings, func(b capability.Binding) bool { return b.Operation == constants.WorkTicketDelegateOperation })
+			if index < 0 {
+				t.Fatal("missing delegation binding")
+			}
+			delegate := bindings[index]
+			req := capability.Request{RequestID: sample.request, Params: map[string]any{"subjectType": "waker", "subjectId": target, "content": content}}
+			first, err := delegate.Call(ctx, req)
+			if err != nil || first.Replayed || first.CommandID == "" {
+				t.Fatalf("first delegation: %+v, %v", first, err)
+			}
+			retry, err := delegate.Call(ctx, req)
+			if err != nil || !retry.Replayed || retry.CommandID != first.CommandID {
+				t.Fatalf("delegation retry: %+v, %v", retry, err)
+			}
+			child, err := core.workTickets.DelegationReceipt(ctx, parentBinding, sample.request)
+			if err != nil || child.ID != first.CommandID {
+				t.Fatalf("delegation receipt: %+v, %v", child, err)
 			}
 			if sample.legacy {
 				if err := manager.db.Model(&models.WorkTicket{}).Where("id = ?", child.ID).UpdateColumns(map[string]any{
@@ -212,9 +228,9 @@ func TestDelegatedWorkUsesCompatibleParentModelWhenTargetHasNoDefault(t *testing
 					}
 					_, err = core.workTickets.Transfer(ctx, workticket.TransferInput{Address: parentAddress, TicketID: parentTicket.ID,
 						ExpectedGeneration: parentTicket.Generation, RequestID: "handoff", OwnerKind: "waker", OwnerID: handoffTarget, Content: "Take over the fixture work.",
-						ResolveTarget: func(ctx context.Context, executionID string) (string, string, error) {
+						ResolveTarget: func(ctx context.Context, executionID string) (models.MainConversationWork, string, error) {
 							work, err := main.ReserveWork(ctx, "waker", handoffTarget, handoffTarget, "transfer:"+executionID)
-							return handoffTarget, work.WorkChatID, err
+							return work, handoffTarget, err
 						}})
 					return source, err
 				}

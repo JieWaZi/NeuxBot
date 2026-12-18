@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -110,29 +111,93 @@ func (c *MainConversationController) OwnedWorkSources(ctx context.Context, conve
 	return sources, nil
 }
 
-// TraceWorkSources 批量核对委派的隐藏来源、会话与原执行者的当前资格。调用方仍需核对工单与发起团队成员。
+// WorkActivitySource 只在本次读事务内关联工作来源、当前授权与活动显示所需的 Chat 字段。
+type WorkActivitySource struct {
+	// Work 是来源绑定，调用方还须比对工单上的实际执行者。
+	Work models.MainConversationWork
+	// Owner 是仍允许该执行者接单的公开会话。
+	Owner models.MainConversation
+	// Chat 为空表示来源尚未创建工作记录，不能打开或读取委派正文。
+	Chat *models.Chat
+}
+
+// WorkActivitySources 是一页活动的同一份读取结果，只供本次请求核验归属和生成可见内容。
+type WorkActivitySources struct {
+	// Chats 按工作 Chat 记录仍获授权的执行者和工作状态。
+	Chats map[string]WorkActivitySource
+	// Ancestors 用于回溯发起人，不能据此扩展用户可见的工单。
+	Ancestors map[string]models.WorkTicket
+	// Origins 只包含本页仍有效的公开地址及其主体。
+	Origins map[string]models.MainConversation
+	// Rosters 同时覆盖原地址所在团队与接手根单的团队。
+	Rosters map[string]models.ChannelRoster
+}
+
+// TraceWorkSources 跳转要求已有工作记录，并沿用活动列表的来源授权。
 func (c *MainConversationController) TraceWorkSources(ctx context.Context, chatIDs []string) (map[string]models.MainConversationWork, error) {
-	db := controllerDB(ctx, c.db)
-	sources, err := readRelatedRows[models.MainConversationWork](db, "work_chat_id", "work_chat_id,conversation_id,waker_id", chatIDs)
-	if err != nil || len(sources) == 0 {
-		return nil, err
-	}
-	targets, err := mainWorkRequestTargets(db, sources)
+	page, err := workSources(controllerDB(ctx, c.db), chatIDs, nil, "id,waker_id,hidden_from_waker_history")
 	if err != nil {
 		return nil, err
 	}
-	chats, err := readRelatedRows[models.Chat](db.Where("hidden_from_waker_history = ?", true), "id", "id,waker_id", chatIDs)
-	if err != nil {
-		return nil, err
-	}
-	allowed := make(map[string]models.MainConversationWork)
-	for _, chat := range chats {
-		target := targets[chat.ID]
-		if target.Title != nil && target.Owner.RemovedAt == 0 && target.Work.WakerID == chat.WakerID {
-			allowed[chat.ID] = target.Work
+	allowed := make(map[string]models.MainConversationWork, len(page.Chats))
+	for id, source := range page.Chats {
+		if source.Chat != nil {
+			allowed[id] = source.Work
 		}
 	}
 	return allowed, nil
+}
+
+// ActivityWorkSources 补齐收件方引用的父单，把原地址和工作地址放在同一批中核对。
+func (c *MainConversationController) ActivityWorkSources(ctx context.Context, rows []models.WorkTicket) (WorkActivitySources, error) {
+	db := controllerDB(ctx, c.db)
+	ancestors, err := activityAncestors(db, rows)
+	if err != nil {
+		return WorkActivitySources{}, err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.WorkChatID)
+	}
+	const fields = "id,waker_id,hidden_from_waker_history,title,last_runtime_id,active_execution_id,waiting_approval,waiting_elicitation," +
+		"last_ended_execution_id,last_ended_execution_at,last_ended_execution_status,last_execution_started_at"
+	return workSources(db, ids, ancestors, fields)
+}
+
+// workSources 先按绑定核对会话和当前主体，再区分尚未物化的 Chat 与已存在但身份不符的 Chat。
+func workSources(db *gorm.DB, chatIDs []string, ancestors map[string]models.WorkTicket, fields string) (WorkActivitySources, error) {
+	sources, err := readRelatedRows[models.MainConversationWork](db, "work_chat_id", "work_chat_id,conversation_id,waker_id", chatIDs)
+	if err != nil {
+		return WorkActivitySources{}, err
+	}
+	owners, err := readWorkOwners(db, sources, ancestors)
+	if err != nil {
+		return WorkActivitySources{}, err
+	}
+	targets := owners.targets(sources)
+	allowed := make(map[string]WorkActivitySource, len(targets))
+	ids := make([]string, 0, len(targets))
+	for id, target := range targets {
+		if target.Authorized {
+			allowed[id] = WorkActivitySource{Work: target.Work, Owner: target.Owner}
+			ids = append(ids, id)
+		}
+	}
+	chats, err := readRelatedRows[models.Chat](db, "id", fields, ids)
+	if err != nil {
+		return WorkActivitySources{}, err
+	}
+	for i := range chats {
+		chat := &chats[i]
+		source := allowed[chat.ID]
+		if !chat.HiddenFromWakerHistory || chat.WakerID != source.Work.WakerID {
+			delete(allowed, chat.ID)
+			continue
+		}
+		source.Chat = chat
+		allowed[chat.ID] = source
+	}
+	return WorkActivitySources{Chats: allowed, Ancestors: ancestors, Origins: owners.conversations, Rosters: owners.rosters}, nil
 }
 
 // RecentQuestionSources 限定为当前公开会话内在窗口起点之后有日志更新的工作来源。
@@ -176,24 +241,52 @@ type mainWorkRequestTarget struct {
 	Work models.MainConversationWork
 	// Owner 是来源绑定的公开会话。
 	Owner models.MainConversation
-	// Title 为仍授权该来源的主体名称，nil 表示待办已不可操作。
-	Title *string
+	// Authorized 表示会话存在且仍允许绑定的伙伴操作。
+	Authorized bool
+	// Title 只提供已授权会话的显示名称，留空不影响授权判定。
+	Title string
 }
 
-// mainWorkRequestTargets 批量关联候选来源的会话、主体和当前成员。
+// mainWorkRequestTargets 为工作看板和待处理摘要核对来源，无需读取工单树。
 func mainWorkRequestTargets(db *gorm.DB, sources []models.MainConversationWork) (map[string]mainWorkRequestTarget, error) {
+	owners, err := readWorkOwners(db, sources, nil)
+	if err != nil {
+		return nil, err
+	}
+	return owners.targets(sources), nil
+}
+
+// workOwners 将本次读取的主体与团队名册用于同页所有来源。伙伴显示名称可为空，身份按键存在性判定。
+type workOwners struct {
+	// conversations 仅保留会话和主体都仍然存在的地址。
+	conversations map[string]models.MainConversation
+	// partners 按伙伴身份保存可见名称。
+	partners map[string]string
+	// rosters 是团队负责人和当前成员，供来源与委派两处核验。
+	rosters map[string]models.ChannelRoster
+}
+
+// readWorkOwners 先汇集候选的工作地址与原地址，再按表读取伙伴、团队、名册。缺失主体只影响对应地址。
+func readWorkOwners(db *gorm.DB, sources []models.MainConversationWork, tickets map[string]models.WorkTicket) (workOwners, error) {
+	var result workOwners
+	var wakerIDs, teamIDs []string
 	conversationIDs := make([]string, 0, len(sources))
 	for _, source := range sources {
 		conversationIDs = append(conversationIDs, source.ConversationID)
 	}
-	owners, err := readRelatedRows[models.MainConversation](db, "id", "id,subject_type,subject_id,scope_id,title,removed_at", conversationIDs)
-	if err != nil {
-		return nil, err
+	for _, ticket := range tickets {
+		if ticket.ParentTicketID == "" && ticket.OriginKind == constants.WorkTicketOriginMain {
+			conversationIDs = append(conversationIDs, ticket.OriginID)
+			if ticket.IsTeamOwnedMainRoot() {
+				teamIDs = append(teamIDs, ticket.OwnerID)
+			}
+		}
 	}
-	byConversation := make(map[string]models.MainConversation, len(owners))
-	var wakerIDs, teamIDs []string
+	owners, err := readRelatedRows[models.MainConversation](db.Where("removed_at = 0"), "id", "id,subject_type,subject_id,scope_id,title", conversationIDs)
+	if err != nil {
+		return result, err
+	}
 	for _, owner := range owners {
-		byConversation[owner.ID] = owner
 		switch owner.SubjectType {
 		case "waker":
 			wakerIDs = append(wakerIDs, owner.SubjectID)
@@ -203,46 +296,62 @@ func mainWorkRequestTargets(db *gorm.DB, sources []models.MainConversationWork) 
 	}
 	wakers, err := readRelatedRows[models.Waker](db, "id", "id,name", wakerIDs)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	teams, err := readRelatedRows[models.Channel](db, "id", "id,name,lead_waker_id", teamIDs)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	members, err := readRelatedRows[models.ChannelMember](db, "channel_id", "channel_id,waker_id", teamIDs)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
-	wakersByID := make(map[string]models.Waker, len(wakers))
+	result.partners = make(map[string]string, len(wakers))
 	for _, waker := range wakers {
-		wakersByID[waker.ID] = waker
+		result.partners[waker.ID] = waker.Name
 	}
-	teamsByID := make(map[string]models.Channel, len(teams))
+	result.rosters = make(map[string]models.ChannelRoster, len(teams))
 	for _, team := range teams {
-		teamsByID[team.ID] = team
+		result.rosters[team.ID] = models.ChannelRoster{Team: team}
 	}
-	membersByTeam := make(map[string][]models.ChannelMember, len(teams))
 	for _, member := range members {
-		membersByTeam[member.ChannelID] = append(membersByTeam[member.ChannelID], member)
+		if roster, ok := result.rosters[member.ChannelID]; ok {
+			roster.Members = append(roster.Members, member)
+			result.rosters[member.ChannelID] = roster
+		}
 	}
+	result.conversations = make(map[string]models.MainConversation, len(owners))
+	for _, owner := range owners {
+		_, partner := result.partners[owner.SubjectID]
+		_, team := result.rosters[owner.SubjectID]
+		if (owner.SubjectType == "waker" && partner) || (owner.SubjectType == "team" && team) {
+			result.conversations[owner.ID] = owner
+		}
+	}
+	return result, nil
+}
+
+// targets 只在主体和实际执行人都获准时提供标题。未授权来源仍可用于过滤已有待办。
+func (owners workOwners) targets(sources []models.MainConversationWork) map[string]mainWorkRequestTarget {
 	targets := make(map[string]mainWorkRequestTarget, len(sources))
 	for _, source := range sources {
-		owner := byConversation[source.ConversationID]
+		owner := owners.conversations[source.ConversationID]
 		target := mainWorkRequestTarget{Work: source, Owner: owner}
 		switch owner.SubjectType {
 		case "waker":
-			if waker := wakersByID[owner.SubjectID]; waker.ID != "" && waker.ID == source.WakerID {
-				target.Title = &waker.Name
+			if owner.SubjectID == source.WakerID {
+				target.Authorized, target.Title = true, owners.partners[owner.SubjectID]
 			}
 		case "team":
-			if team := teamsByID[owner.SubjectID]; team.AuthorizesWorkActor(source.WakerID, membersByTeam[team.ID]) {
-				target.Title = &team.Name
+			roster := owners.rosters[owner.SubjectID]
+			if roster.Team.AuthorizesWorkActor(source.WakerID, roster.Members) {
+				target.Authorized, target.Title = true, roster.Team.Name
 				if owner.Title != "" {
-					target.Title = &owner.Title
+					target.Title = owner.Title
 				}
 			}
 		}
 		targets[source.WorkChatID] = target
 	}
-	return targets, nil
+	return targets
 }

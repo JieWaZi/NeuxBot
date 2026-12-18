@@ -15,18 +15,18 @@ import (
 type WorkTicketStore interface {
 	// TraceDelegations 仅读取本次执行实际发出且已经接纳的直接委派。
 	TraceDelegations(ctx context.Context, parent models.WorkTicketInput) ([]TraceDelegation, error)
-	// ActivityCandidates 读取主体自己的根工单、其任务树和伙伴接受的子工单。
+	// ActivityCandidates 只读本页的来源、状态和标题。完整委派正文需按单读取并核验来源。
 	ActivityCandidates(ctx context.Context, conversationID, subjectType, subjectID string, rootMessageIDs ...string) ([]models.WorkTicket, error)
-	// SidebarActivityCandidates 读取主体各会话已接纳的活动根工单和实际受托项。
-	SidebarActivityCandidates(ctx context.Context, subjectType, subjectID string) ([]models.WorkTicket, error)
+	// SidebarActivityCandidates 读取主体仍在处理或执行刚结束的工单和按来源归并的待交接输入。
+	SidebarActivityCandidates(ctx context.Context, subjectType, subjectID string) ([]models.WorkTicket, map[string]SidebarQueuedWork, error)
 	// ActivitySourceInputs 批量读取父执行与当前可见公开输入的绑定。
 	ActivitySourceInputs(ctx context.Context, conversationID string, executionIDs []string) ([]models.WorkTicketInput, error)
 	// PublishActivityChange 通知工单发起方和接收方重新读取已提交状态。
 	PublishActivityChange(ctx context.Context, ticket models.WorkTicket)
 	// RecentRouterTickets 读取当前会话可以引用、仍由在任伙伴负责的近期根工单。
 	RecentRouterTickets(ctx context.Context, conversationID string, owners []string, defaultConversation bool, limit int) ([]models.WorkTicket, error)
-	// AuthorizesTeamDelegate 核查新团队工单实际接单人的在任资格。
-	AuthorizesTeamDelegate(ctx context.Context, teamID, wakerID string) (bool, error)
+	// DelegationRoster 在当前事务中读取团队负责人和成员。
+	DelegationRoster(ctx context.Context, teamID string) (models.ChannelRoster, error)
 	EventSubscription(context.Context, string) (models.WorkTicketEventSubscription, error)
 	EventTopicSubscriptions(context.Context, string, string) ([]models.WorkTicketEventSubscription, error)
 	CreateEventSubscription(context.Context, models.WorkTicketEventSubscription) error
@@ -51,14 +51,16 @@ type WorkTicketStore interface {
 	FreezeTransferDirectory(ctx context.Context, ticket models.WorkTicket) error
 	// Delegations 读最近一次回件消费后登记的直接子单。正在处理回件的轮次可排除自身作为分界。
 	Delegations(ctx context.Context, parentID string, generation int64, excludeConsumptionExecutionID string, limit int) ([]models.WorkTicket, error)
+	// DelegationBatchFull 只判断当前批次能否再接单，无需读取其他子单的正文。
+	DelegationBatchFull(ctx context.Context, parentID string, generation int64, limit int) (bool, error)
 	// LiveDelegationOwners 按父单代次批量读取仍需维持授权的子单负责人。
 	LiveDelegationOwners(ctx context.Context, parents []models.WorkTicket) ([]models.WorkTicket, error)
 	// TransferDelegations 将同一批直接子单的回件授权切换到交接后的父单代次。
 	TransferDelegations(ctx context.Context, parentID string, previous, next int64) error
 	// PendingDelegations 列未接纳执行的子单，按稳定标识分页。
 	PendingDelegations(context.Context, string, int) ([]models.WorkTicket, error)
-	// WaitingDelegationParents 列仍有未消费的直接子单结果的父单。
-	WaitingDelegationParents(context.Context, string, int) ([]models.WorkTicket, error)
+	// WaitingDelegationParentIDs 只分页定位待收件父单。每张父单在各自事务内加载和结算。
+	WaitingDelegationParentIDs(context.Context, string, int) ([]string, error)
 	// DelegationReports 读取已经落盘到直接父单的报告。
 	DelegationReports(context.Context, []string, int) ([]models.WorkTicketReport, error)
 	// DelegationTurnReports 读取这些实际 Worker 回合的特定私有回件类型。
@@ -85,7 +87,7 @@ type WorkTicketStore interface {
 	Submission(ctx context.Context, kind constants.WorkTicketOrigin, originID, id string) (models.WorkTicketInput, error)
 	// Input 读执行对应的接纳和终态身份。
 	Input(ctx context.Context, executionID string) (models.WorkTicketInput, error)
-	// ConfirmedInputs 批量读取已接纳输入的执行、原工单代次和来源 Chat 身份。
+	// ConfirmedInputs 批量读取已接纳输入的执行、原工单代次、来源 Chat 和结束时间。
 	ConfirmedInputs(ctx context.Context, executionIDs []string) ([]models.WorkTicketInput, error)
 	// UnfinishedInputs 仅列需要核对权威终态的已接纳工单输入。
 	UnfinishedInputs(ctx context.Context, afterID string, limit int) ([]models.WorkTicketInput, error)
@@ -105,7 +107,9 @@ type WorkTicketStore interface {
 	HasPublishedReport(ctx context.Context, ticket models.WorkTicket, executionID, content string) (bool, error)
 	// PublishedMainResult 返回本轮在原主会话已交付的最新结果。
 	PublishedMainResult(ctx context.Context, conversationID, chatID, executionID string) (models.MainConversationMessage, error)
-	// Authorizes 核对原伙伴、会话绑定与项目仍有效。
+	// TeamAuthorizesTicket 只核对执行人是团队负责人或当前成员。
+	TeamAuthorizesTicket(ctx context.Context, ticket models.WorkTicket) (bool, error)
+	// Authorizes 在缺少执行现场时核对伙伴、来源、项目及团队资格。
 	Authorizes(ctx context.Context, ticket models.WorkTicket, allowMissingChat bool) (bool, error)
 	// PendingConclusionsForChats 查询将删除的普通会话中未确认收件的结案报告。
 	PendingConclusionsForChats(ctx context.Context, chatIDs []string) ([]models.WorkTicketReport, error)
@@ -157,16 +161,8 @@ func (c *workTicketController) Input(ctx context.Context, executionID string) (m
 }
 
 func (c *workTicketController) ConfirmedInputs(ctx context.Context, executionIDs []string) ([]models.WorkTicketInput, error) {
-	if len(executionIDs) == 0 {
-		return nil, nil
-	}
-	var rows []models.WorkTicketInput
-	err := controllerDB(ctx, c.db).Select("execution_id", "ticket_id", "generation", "work_chat_id").
-		Where("execution_id IN ? AND confirmed_at IS NOT NULL", executionIDs).Find(&rows).Error
-	if err != nil {
-		err = databaseError("read_work_ticket_confirmed_inputs", "", err)
-	}
-	return rows, err
+	return readRelatedRows[models.WorkTicketInput](controllerDB(ctx, c.db).Where("confirmed_at IS NOT NULL"),
+		"execution_id", "execution_id, ticket_id, generation, work_chat_id, finished_at", executionIDs)
 }
 
 func (c *workTicketController) UnfinishedInputs(ctx context.Context, afterID string, limit int) ([]models.WorkTicketInput, error) {
@@ -370,6 +366,7 @@ func associateMainPublications(db *gorm.DB, originID string, ids []string, byMes
 	return nil
 }
 
+// Authorizes 核对接单人的存在性、Chat 执行范围和交办来源。每次仅核对这一位执行人。
 func (c *workTicketController) Authorizes(ctx context.Context, ticket models.WorkTicket, allowMissingChat bool) (bool, error) {
 	db := controllerDB(ctx, c.db)
 	waker, err := workTicketRow[models.Waker](db.Select("id").Where("id = ?", ticket.OwnerWakerID), "authorize_work_ticket_actor", ticket.ID)
@@ -409,30 +406,46 @@ func (c *workTicketController) Authorizes(ctx context.Context, ticket models.Wor
 		if ticket.OwnerKind != "team" || (chat.ID != "" && chat.TeamID != ticket.OwnerID) {
 			return false, nil
 		}
-		team, err := workTicketRow[models.Channel](db.Select("id", "lead_waker_id").Where("id = ?", ticket.OwnerID), "authorize_team_work_ticket", ticket.ID)
-		if err != nil || team.ID == "" {
-			return false, err
-		}
-		var members []models.ChannelMember
-		if err := db.Select("channel_id", "waker_id").Where("channel_id = ? AND waker_id = ?", team.ID, ticket.OwnerWakerID).Find(&members).Error; err != nil {
-			return false, databaseError("authorize_team_work_ticket_actor", ticket.ID, err)
-		}
-		return team.AuthorizesWorkActor(ticket.OwnerWakerID, members), nil
+		return c.TeamAuthorizesTicket(ctx, ticket)
 	}
-	sourceQuery := db.Where("work_chat_id = ? AND waker_id = ?", ticket.WorkChatID, ticket.OwnerWakerID)
+	// 转交只更换工作来源，交付地址仍属于原会话。已删除的地址保留主体验证，后续由回件流程处理。
+	sourceQuery := db.Select("conversation_id").Where("work_chat_id = ? AND waker_id = ?", ticket.WorkChatID, ticket.OwnerWakerID)
 	if !ticket.Transferred {
 		sourceQuery = sourceQuery.Where("conversation_id = ?", ticket.OriginID)
 	}
 	source, err := workTicketRow[models.MainConversationWork](sourceQuery, "authorize_work_ticket_source", ticket.ID)
-	if err != nil || source.WorkChatID == "" {
+	if err != nil || source.ConversationID == "" {
 		return false, err
 	}
-	targets, err := mainWorkRequestTargets(db, []models.MainConversationWork{source})
-	if err != nil {
+	owner, err := workTicketRow[models.MainConversation](db.Select("subject_type", "subject_id").Where("id = ?", source.ConversationID), "authorize_work_ticket_owner", ticket.ID)
+	if err != nil || owner.SubjectType != ticket.OwnerKind || owner.SubjectID != ticket.OwnerID {
 		return false, err
 	}
-	target := targets[source.WorkChatID]
-	return target.Title != nil && target.Owner.SubjectID == ticket.OwnerID && target.Owner.SubjectType == ticket.OwnerKind, nil
+	switch owner.SubjectType {
+	case "waker":
+		return owner.SubjectID == ticket.OwnerWakerID, nil
+	case "team":
+		return c.TeamAuthorizesTicket(ctx, ticket)
+	default:
+		return false, nil
+	}
+}
+
+// TeamAuthorizesTicket 负责人由团队记录直接确认，其他执行人按团队和伙伴精确查成员关系。
+func (c *workTicketController) TeamAuthorizesTicket(ctx context.Context, ticket models.WorkTicket) (bool, error) {
+	db := controllerDB(ctx, c.db)
+	team, err := workTicketRow[models.Channel](db.Select("id", "lead_waker_id").Where("id = ?", ticket.OwnerID), "authorize_team_work_ticket", ticket.ID)
+	if err != nil || team.ID == "" {
+		return false, err
+	}
+	if team.AuthorizesWorkActor(ticket.OwnerWakerID, nil) {
+		return true, nil
+	}
+	var members []models.ChannelMember
+	if err := db.Select("channel_id", "waker_id").Where("channel_id = ? AND waker_id = ?", team.ID, ticket.OwnerWakerID).Limit(1).Find(&members).Error; err != nil {
+		return false, databaseError("authorize_team_work_ticket_actor", ticket.ID, err)
+	}
+	return team.AuthorizesWorkActor(ticket.OwnerWakerID, members), nil
 }
 
 func (c *workTicketController) CreateTicket(ctx context.Context, ticket *models.WorkTicket) error {
@@ -490,7 +503,8 @@ func (c *workTicketController) ChangeAttempt(ctx context.Context, attempt models
 }
 
 func (c *workTicketController) ChangeInput(ctx context.Context, input models.WorkTicketInput) error {
-	query := controllerDB(ctx, c.db).Model(&models.WorkTicketInput{}).Where("execution_id = ? AND finished_at IS NULL", input.ExecutionID)
+	query := controllerDB(ctx, c.db).Model(&models.WorkTicketInput{}).
+		Where("execution_id = ? AND ticket_id = ? AND generation = ? AND finished_at IS NULL", input.ExecutionID, input.TicketID, input.Generation)
 	var result *gorm.DB
 	if input.FinishedAt == nil {
 		result = query.Where("confirmed_at IS NULL").UpdateColumn("confirmed_at", input.ConfirmedAt)
@@ -502,7 +516,7 @@ func (c *workTicketController) ChangeInput(ctx context.Context, input models.Wor
 
 func (c *workTicketController) ConfirmReport(ctx context.Context, report models.WorkTicketReport) error {
 	result := controllerDB(ctx, c.db).Model(&models.WorkTicketReport{}).
-		Where("id = ? AND message_id = ''", report.ID).
+		Where("id = ? AND ticket_id = ? AND message_id = ''", report.ID, report.TicketID).
 		UpdateColumns(map[string]any{"message_id": report.MessageID, "delivery_conversation_id": report.DeliveryConversationID})
 	return workTicketChanged(result, "confirm_work_ticket_report", report.TicketID)
 }

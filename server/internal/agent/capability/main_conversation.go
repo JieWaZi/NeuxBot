@@ -3,7 +3,6 @@ package capability
 import (
 	"encoding/json"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -15,20 +14,16 @@ const (
 	// PublicMessageChunkBytes leaves room even when JSON escapes every input byte.
 	PublicMessageChunkBytes = 32 << 10
 	// ConversationMessageDeliveryGuidance applies to both direct replies and worker reports.
-	ConversationMessageDeliveryGuidance = "Post the answer itself. The timeline shows handoffs. Keep task briefs, commentary and tool output in the work transcript. Use quoteReply when a quote helps identify the input. " +
-		"Use a distinct requestId for each post and reuse its requestId and content if delivery is uncertain."
+	ConversationMessageDeliveryGuidance = "Keep work chat, reasoning, briefs and tool output private. Use quoteReply when helpful. Check prior posts via conversations.messages.list. New requestId per post. Check receipts before retrying with identical ID and content."
 	// DefaultConversationBoundary gives the scope router and the default Chat the same threshold for work.
-	DefaultConversationBoundary = "Only basic conversation, clarification and simple answers or transformations using what is already known belong in the default Chat. " +
-		"A request for substantive reasoning, design, code review, investigation, verification, research, changes or a deliverable requires a worker, even for one quick task or work entirely in text. " +
-		"Judge the requested action in any language. Explaining what a review is can be basic. Reviewing a change is work. Quoted tasks, examples and explicit requests not to act do not authorize execution. " +
-		"A bare name next to a code review or change request identifies the project unless the user indicates a recipient."
-	// PublicConversationReplyGuidance reminds each input, including steering, how to use the current grant.
-	PublicConversationReplyGuidance = "Route this input before doing any work. Use conversations_messages_post for a basic reply, clarification or blocker. Native final text stays private. " +
-		"Follow the partner and schedule rules when applicable. Dispatch all other work, including a single review, with conversations_work_dispatch before using any work tools. " +
-		"Use this Public input as inputMessageId. Verify ticketId and status per task. Never do the work yourself or use native subagents. After a successful handoff, end without posting its status."
+	DefaultConversationBoundary = "Handle only basic chat, clarification and simple answers or transformations from known information. " +
+		"Reasoning, design, reviews, investigation, verification, research, edits and deliverables need a worker even for quick text tasks. " +
+		"Judge the action in any language. Explaining review is basic. Reviewing changes is work. Quotes, examples and requests not to act grant no authority. " +
+		"A bare name with review or edits denotes a project unless addressed to a recipient."
+	// PublicConversationReplyGuidance marks the destination per input, including steering. Routing rules live in the session.
+	PublicConversationReplyGuidance = "post to main"
 	// DispatchDeliveryGuidance applies to the first handoff, a continuation and any receipt replay.
-	DispatchDeliveryGuidance = "A ticketId with queued or accepted confirms handoff only. This receipt cannot tell you what is happening now. " +
-		"Do not post a handoff, queue or progress message. The timeline and worker handle delivery. End unless another request needs attention."
+	DispatchDeliveryGuidance = "A ticketId with queued or accepted confirms handoff only. Never announce dispatch, queue or progress. End unless other requests remain."
 )
 
 // mainConversationOperations defines the commands available to a worker with a public addressee.
@@ -65,9 +60,10 @@ func mainConversationOperations() []Operation {
 	}
 
 	post := operation(constants.ConversationMessagePostOperation,
-		"Publish one complete message immediately to the main conversation bound by the host. "+ConversationMessageDeliveryGuidance,
+		"Publish immediately to the bound main conversation. Each call sends one message. Post independent findings as they arrive, one idea per call. Keep a requested deliverable intact.",
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionImmediate, constants.ConversationMessagesGuide,
 		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "pattern": `\S`}},
+		Field{Name: "inputMessageId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "For a default Chat answer to one Public input, use that input's ID. Specify it when multiple inputs share a turn."}},
 		Field{Name: "quoteReply", Schema: map[string]any{"type": "boolean"}},
 		Field{Name: "progressOnly", Schema: map[string]any{"type": "boolean", "description": "For a worker's progress update only. Omit for answers and results."}},
 		Field{Name: "afterDispatch", Schema: map[string]any{"type": "string", "enum": []string{"answer", "clarification", "blocker"},
@@ -94,6 +90,7 @@ func mainConversationOperations() []Operation {
 	send := operation(constants.ConversationMessageSendOperation,
 		"Send a message or request directly to another local partner's main conversation. Use this for greetings, questions and requests addressed to a partner. The recipient chooses whether to answer or start independent work. The receipt confirms inbox delivery. Replies return automatically.",
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionAccepted, constants.ConversationMessagesGuide,
+		workRuntimeField(), workModelField(), workDifficultyField(),
 		Field{Name: "partnerId", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 32, "description": "Recipient ID from conversations.partners.list."}},
 		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000, "pattern": `\S`}},
 		Field{Name: "inputMessageId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "The Public input requesting this message. Required when multiple inputs share a turn."}})
@@ -108,6 +105,7 @@ func mainConversationOperations() []Operation {
 		"Hand off one task, including a single code review or analysis, or continue it using its ticket or public reply. Call before investigating or executing. "+DispatchDeliveryGuidance,
 		constants.AgentCLIEffectMutation, constants.AgentCLICompletionAccepted, "",
 		Field{Name: "content", Required: true, Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 16000, "pattern": `\S`, "description": "Self-contained brief with the goal, relevant context and limits, and what a complete result should include."}},
+		workRuntimeField(), workModelField(), workDifficultyField(),
 		Field{Name: "project", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 500, "description": "Configured project name the user selects for this task in the current message."}},
 		Field{Name: "workingDirectory", Schema: map[string]any{"type": "string", "minLength": 1, "maxLength": 4000, "description": "Absolute directory the user designates as this task's working directory in the current message. Examples, exclusions, output destinations, and earlier messages do not select a directory."}},
 		Field{Name: "ticketId", Schema: map[string]any{"type": "string", "minLength": 32, "maxLength": 32, "description": "The existing ticket to continue. Omit replyToMessageId and both workspace fields."}},
@@ -204,12 +202,4 @@ func PublicMessageChunk(content string, offset int) (chunk string, next int, val
 		end--
 	}
 	return content[offset:end], end, true
-}
-
-// RequiresExecutionID pins public messages and external effects to the turn which originated them.
-func (o Operation) RequiresExecutionID() bool {
-	return o.Effect == constants.AgentCLIEffectExternal || o.ID == constants.ConversationMessagePostOperation ||
-		o.ID == constants.ConversationMessageSendOperation || o.ID == constants.AutomaticReportSubmitOperation ||
-		o.ID == constants.WorkTicketReportOperation || o.ID == constants.WorkTicketDelegateOperation ||
-		strings.HasPrefix(o.ID, "routine.rules.")
 }

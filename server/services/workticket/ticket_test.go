@@ -244,7 +244,8 @@ func TestMainNativeFinalReusesPublishedResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := service.ReportNativeFinal(ctx, binding, func(context.Context) (string, error) {
-		return "An alternative phrasing of the result", nil
+		t.Fatal("the current public delivery must settle without loading the native transcript")
+		return "", status_error.ChatLogError
 	}, func(context.Context, models.WorkTicket, string, string) (string, error) {
 		t.Fatal("native fallback published another message")
 		return "", nil

@@ -82,7 +82,7 @@ func (f installedPluginFixture) Configuration(_ context.Context, id string) (mod
 	return models.PluginConfiguration{PluginID: id}, nil
 }
 
-func executionPlugin(t *testing.T, data string, id string, skillText string, server bool) models.PluginState {
+func executionPlugin(t testing.TB, data string, id string, skillText string, server bool) models.PluginState {
 	t.Helper()
 	source := t.TempDir()
 	manifest := map[string]any{"$schema": constants.PluginManifestSchema, "name": "office", "version": "1.0.0"}
@@ -179,9 +179,7 @@ func TestPluginResourcesSurviveFailedProbeWithoutReplacingSessionIdentity(t *tes
 		t.Fatalf("probe failure lost declared plugin skill: %+v %v", selected, err)
 	}
 	actual, err := core.acquirePluginResources(t.Context(), failed)
-	if actual.release != nil {
-		defer actual.release()
-	}
+	defer actual.release()
 	if err != nil || len(actual.skills) != 1 || len(actual.connectors) != 1 {
 		t.Fatalf("probe failure lost plugin resources: %+v %v", actual, err)
 	}
@@ -245,9 +243,7 @@ func TestPluginRestrictedEntryFiltersMCPAndRejectsProviderCLI(t *testing.T) {
 	if !errors.Is(err, status_error.PluginManifestInvalid) {
 		t.Fatal("legacy contract was not rejected", err)
 	}
-	if result.release != nil {
-		result.release()
-	}
+	result.release()
 	if len(result.skills) > 0 || len(result.environment) > 0 {
 		t.Fatal("restricted entry received CLI skills or provider environment")
 	}
@@ -465,9 +461,7 @@ func TestPluginConfigurationIsValidatedAndOnlyBoundSecretsInjected(t *testing.T)
 			detection := authenticatedPluginDetection(cli, map[string]string{"codex": "0.161.0", "claude": "2.1.159"}[cli])
 			request := pendingMessage{message: userMessage{PluginIDs: []string{"p"}}}
 			if result, err := manager.preparePlugins(context.Background(), "w", request, detection); !errors.Is(err, status_error.PluginNotReady) {
-				if result.release != nil {
-					result.release()
-				}
+				result.release()
 				t.Fatal("missing required secret accepted", err)
 			}
 			state.Configuration.Secrets = []models.MCPSecretDefinition{{Name: "TARGET_TOKEN", Value: "configured-secret", Configured: true}, {Name: "UNUSED_TOKEN", Value: "unused-secret", Configured: true}}
@@ -516,9 +510,7 @@ func TestPluginAdmissionRejectsLegacyProviderWithoutDeliveringComponents(t *test
 			if !errors.Is(err, status_error.PluginManifestInvalid) || len(result.snapshots) != 0 || len(result.skills) != 0 || len(result.connectors) != 0 || len(result.environment) != 0 {
 				t.Fatalf("automatic legacy capability was not rejected: %+v %v", result, err)
 			}
-			if result.release != nil {
-				result.release()
-			}
+			result.release()
 		})
 	}
 }
@@ -536,9 +528,7 @@ func TestFreezePluginResourcesDefersContentPreparationAndPinsConfiguration(t *te
 	// 尚未接纳的冷准备必须重核当前安装，不能继续取得已经停用的版本。
 	state.Installations[0].Enabled = false
 	prepared, err := s.acquirePluginResources(context.Background(), plan)
-	if prepared.release != nil {
-		defer prepared.release()
-	}
+	defer prepared.release()
 	if !errors.Is(err, status_error.PluginVersionConflict) || len(prepared.snapshots) != 0 {
 		t.Fatalf("cold preparation acquired a disabled installation: %+v %v", prepared.snapshots, err)
 	}
@@ -675,9 +665,7 @@ func TestColdPluginResourcesRejectConfigurationChangedAfterDeclaration(t *testin
 		t.Fatal(err)
 	}
 	partial, err := core.acquirePluginResources(context.Background(), frozen)
-	if partial.release != nil {
-		defer partial.release()
-	}
+	defer partial.release()
 	if !errors.Is(err, status_error.PluginConfigurationConflict) {
 		t.Fatalf("cold acquisition silently used changed configuration: %v", err)
 	}
@@ -726,9 +714,7 @@ func TestColdPluginResourcesRejectInstallationChangesBeforeAdmission(t *testing.
 				t.Fatal(err)
 			}
 			actual, err := core.acquirePluginResources(t.Context(), frozen)
-			if actual.release != nil {
-				defer actual.release()
-			}
+			defer actual.release()
 			if !errors.Is(err, status_error.PluginVersionConflict) || len(actual.snapshots) != 0 {
 				t.Fatalf("stale pre-admission resource acquired: %+v %v", actual.snapshots, err)
 			}
@@ -789,11 +775,7 @@ func (m *service) preparePlugins(ctx context.Context, waker string, request pend
 	if err != nil {
 		return preparedPlugins{}, err
 	}
-	prepared, err := m.acquirePluginResources(ctx, plan, usage...)
-	if err != nil && prepared.release != nil {
-		prepared.release()
-	}
-	return prepared, err
+	return m.acquirePluginResources(ctx, plan, usage...)
 }
 
 // TestNativePluginSkillSelectionIsReadOnly 防止接纳前技能预选创建实例目录或提前取得身份租约。
@@ -822,9 +804,7 @@ func TestNativePluginSkillSelectionIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	actual, err := core.acquirePluginResources(t.Context(), frozen)
-	if actual.release != nil {
-		defer actual.release()
-	}
+	defer actual.release()
 	selectedPath, pathErr := filepath.EvalSymlinks(selected[0].Path)
 	if err != nil || pathErr != nil || len(actual.skills) != 1 || selected[0].Name != actual.skills[0].Name || selected[0].Digest != actual.skills[0].Digest || !sameFilesystemPath(selectedPath, actual.skills[0].Path) {
 		t.Fatalf("preflight/acquisition skills differ: %+v %+v %v", selected, actual.skills, err)
@@ -943,9 +923,7 @@ func TestNativeDirectoryRoutesExcludeOrdinarySkillsAndRespectRestrictions(t *tes
 				t.Fatal(err)
 			}
 			actual, err := manager.acquirePluginResources(t.Context(), frozen)
-			if actual.release != nil {
-				defer actual.release()
-			}
+			defer actual.release()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1075,7 +1053,7 @@ func TestNativePluginTargetLeaseSurvivesUntilViewsClose(t *testing.T) {
 		t.Fatalf("fixture did not select native delivery: %v", err)
 	}
 	workspace := agentapi.Workspace{Path: t.TempDir(), Managed: true}
-	lease, err := core.acquireNativeResources(t.Context(), "chat", "w1", workspace, detection, nil, false, nil, nil, frozen, agentapi.ResourceSelection{})
+	lease, err := core.acquireNativeResources(t.Context(), "chat", "w1", detection, agentTurn{workspace: workspace}, sessionResources{plugins: frozen}, agentapi.ResourceSelection{})
 	if err != nil || len(lease.NativePlugins) != 1 || lease.CloseFiles == nil {
 		t.Fatalf("view was not acquired: %+v %v", lease.NativePlugins, err)
 	}

@@ -3,40 +3,34 @@ package workticket
 import (
 	"context"
 	"errors"
-	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
+	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
 
 const (
-	maximumDelegationDepth = 12
+	// MaximumDelegationDepth 是接纳、移交与活动查询共同允许的委派深度。
+	MaximumDelegationDepth = constants.WorkTicketDelegationDepth
 	maximumDirectChildren  = 32
-	maximumDelegationText  = 16 << 10
 	delegationStoppedText  = "The delegated work was stopped before delivering a result."
 )
 
-// DelegationInput 是宿主解析目标后冻结的本次私有委派。
+// DelegationInput 只描述发起方指定的主体、任务和选型，不允许发起方指定工作来源。
 type DelegationInput struct {
 	// RequestID 是父执行本次能力调用的稳定键。
 	RequestID string
-	// Target 是目标主体拥有的主会话地址，仅用来核对私有来源。
-	Target Address
 	// OwnerKind 表示目标主体为伙伴或团队。
 	OwnerKind string
 	// OwnerID 定位目标主体。
 	OwnerID string
-	// OwnerWakerID 是实际执行的目标伙伴。
-	OwnerWakerID string
-	// WorkChatID 是目标自己独立的工作来源，宿主已经预留。
-	WorkChatID string
 	// Content 是需要完成的目标。
 	Content string
 	// Context 是明确转交的纯文本背景。
@@ -45,12 +39,25 @@ type DelegationInput struct {
 	QuestionOnly bool
 	// Difficulty 是发起者为本次委派选择的难度档位。
 	Difficulty string
+	// RuntimeID 为用户明确要求的运行环境标识或唯一显示名。
+	RuntimeID string
+	// Model 是用户为本项任务明确指定的模型名称或标识。
+	Model string
+	// ResolveTarget 仅在新请求通过父单和容量检查后，由宿主预留受托来源。
+	ResolveTarget DelegationTargetResolver
+}
+
+// DelegationTargetResolver 在派单事务内按子单身份、目标主体和模型选择预留工作。
+type DelegationTargetResolver func(ctx context.Context, ticketID, kind, subjectID string, choice capability.WorkModelSelection) (DelegationTarget, error)
+
+// DelegationTarget 只携带宿主解析出的受托来源和本次执行选择。
+type DelegationTarget struct {
+	// Work 是受托主体名下的独立工作来源，包含会话地址和实际执行人。
+	Work models.MainConversationWork
 	// Model 是宿主在接纳时解析的受托伙伴模型配置。
 	Model *models.WakerDefaultModel
 	// PermissionLevel 是宿主为直接受托伙伴解析的默认权限。
 	PermissionLevel constants.PermissionLevel
-	// ResolveTarget 在派单事务内解析并预留受托来源。
-	ResolveTarget func(context.Context) (DelegationInput, error)
 }
 
 // DelegationID 从当前承诺的父执行与能力请求键派生子单和来源预留身份。
@@ -74,28 +81,14 @@ func (s *Service) DelegationReceipt(ctx context.Context, parent Binding, request
 	return row, err
 }
 
-// Delegate 原子记录子单、直接父代次和原始启动意图。
-func (s *Service) Delegate(ctx context.Context, parent Binding, in DelegationInput) (child models.WorkTicket, err error) {
-	in.RequestID, in.Content, in.Context = strings.TrimSpace(in.RequestID), strings.TrimSpace(in.Content), strings.TrimSpace(in.Context)
-	if parent.Ticket.ID == "" || parent.ExecutionID == "" || in.RequestID == "" || len(in.RequestID) > 64 ||
-		in.Content == "" || len(in.Content)+len(in.Context) > maximumDelegationText ||
-		!utf8.ValidString(in.Content) || !utf8.ValidString(in.Context) || in.OwnerID == "" ||
-		(in.OwnerKind != "waker" && in.OwnerKind != "team") {
-		return child, status_error.BadRequest
-	}
-	parameters := []any{in.OwnerKind, in.OwnerID, in.Target, in.OwnerWakerID, in.WorkChatID, in.Content, in.Context, in.QuestionOnly}
-	switch in.Difficulty {
-	case "":
-	case "simple", "complex", "extreme":
-		parameters = append(parameters, in.Difficulty)
-	default:
-		return child, status_error.BadRequest
-	}
-	identity, err := requestidempotency.New(in.RequestID, parameters)
+// Delegate 先按父执行和请求键恢复原回执。新请求在同一事务内核对父链、检查容量、预留目标并登记子单。
+func (s *Service) Delegate(ctx context.Context, parent Binding, in DelegationInput) (child models.WorkTicket, replayed bool, err error) {
+	in.Content, in.Context = strings.TrimSpace(in.Content), strings.TrimSpace(in.Context)
+	identity, err := in.identity(parent)
 	if err != nil {
-		return child, err
+		return child, false, err
 	}
-	id := DelegationID(parent, in.RequestID)
+	id := DelegationID(parent, identity.ID)
 	defer s.lockSettlement(parent.Ticket.ID)()
 	err = s.tx.Transaction(ctx, func(tx context.Context) error {
 		input, err := s.store.Input(tx, parent.ExecutionID)
@@ -109,63 +102,40 @@ func (s *Service) Delegate(ctx context.Context, parent Binding, in DelegationInp
 		if err != nil {
 			return err
 		}
-		if child.ID != "" {
-			if child.ParentTicketID != parent.Ticket.ID || child.ParentExecutionID != parent.ExecutionID {
-				return status_error.CreateRequestConflict
-			}
-			if child.DelegationRequestDigest != "" {
-				if child.DelegationRequestDigest == identity.Hash {
-					return nil
-				}
-				return status_error.CreateRequestConflict
-			}
-			// 旧子单仍可按原始目标主体和正文重放。旧记录的精确来源只适用于调用者已经给出来源的情况。
-			if child.OwnerKind != in.OwnerKind || child.OwnerID != in.OwnerID || child.DelegationContent != in.Content ||
-				child.DelegationContext != in.Context || child.QuestionOnly != in.QuestionOnly || child.DelegationDifficulty != in.Difficulty ||
-				(in.ResolveTarget == nil && (ticketAddress(child) != in.Target || child.OwnerWakerID != in.OwnerWakerID || child.WorkChatID != in.WorkChatID)) {
-				return status_error.CreateRequestConflict
-			}
-			return nil
+		replayed = child.ID != ""
+		if replayed {
+			return in.checkReplay(parent, child, identity.Hash)
 		}
-		current, err := s.reportTicket(tx, parent, input)
+
+		path, err := s.reportPath(tx, input, false)
 		if err != nil {
 			return err
 		}
-		target := in
-		if in.ResolveTarget != nil {
-			target, err = in.ResolveTarget(tx)
-			if err != nil {
-				return err
-			}
-		}
-		if !target.Target.valid() || target.Target.Kind != constants.WorkTicketOriginMain || target.WorkChatID == "" || target.OwnerID == "" ||
-			target.OwnerWakerID == "" || target.OwnerKind != in.OwnerKind || target.OwnerID != in.OwnerID {
-			return status_error.BadRequest
-		}
-		children, err := s.store.Delegations(tx, current.ID, current.Generation, "", maximumDirectChildren)
+		current := path.parent
+		full, err := s.store.DelegationBatchFull(tx, current.ID, current.Generation, maximumDirectChildren)
 		if err != nil {
 			return err
 		}
-		if len(children) >= maximumDirectChildren {
+		if full {
 			return status_error.WorkTicketCannotContinue
 		}
-		permission := target.PermissionLevel
-		configuredPermission := constants.SelectablePermissionLevel(permission)
-		if !configuredPermission {
-			permission = constants.DefaultChatPermissionLevel
+		target, err := in.ResolveTarget(tx, id, in.OwnerKind, in.OwnerID, capability.WorkModelSelection{RuntimeID: in.RuntimeID, Model: in.Model, Difficulty: in.Difficulty})
+		if err != nil {
+			return err
 		}
-		child = models.WorkTicket{ID: id, ParentTicketID: current.ID, ParentGeneration: current.Generation,
-			ParentExecutionID: input.ExecutionID, DelegatorWakerID: current.OwnerWakerID,
-			OriginKind: target.Target.Kind, OriginID: target.Target.ID, WorkChatID: target.WorkChatID, OwnerKind: target.OwnerKind, OwnerID: target.OwnerID,
-			OwnerWakerID: target.OwnerWakerID, Status: constants.WorkTicketStatusActive, PermissionLevel: permission,
-			DelegationContent: in.Content, DelegationContext: in.Context, DelegationRequestDigest: identity.Hash, QuestionOnly: in.QuestionOnly,
-			DelegationDifficulty: in.Difficulty, DelegationModel: target.Model, DelegationPermissionExplicit: configuredPermission}
-		if err := s.authorizeDelegationChain(tx, child); err != nil {
+		if target.Work.ConversationID == "" || target.Work.WorkChatID == "" || target.Work.WakerID == "" {
+			return status_error.WorkTicketAttemptUnavailable
+		}
+		child = in.child(current, target, id, identity.Hash)
+		// 目标刚在本事务预留。工单只负责新增的委派关系，出队时才按持久来源授权。
+		if err := s.authorizeDelegationEdge(tx, &path, child); err != nil {
 			return err
 		}
 		if err := s.store.CreateTicket(tx, &child); err != nil {
 			return err
 		}
+		// 每张新子单都要唤醒派发，父单已在等待其他子单时也一样。
+		events.AfterCommit(tx, s.WakeCollaboration)
 		if current.AwaitingDelegationReturns {
 			return nil
 		}
@@ -173,7 +143,65 @@ func (s *Service) Delegate(ctx context.Context, parent Binding, in DelegationInp
 		next.AwaitingDelegationReturns, next.UpdatedAt = true, ticketTime(current)
 		return s.store.ChangeTicket(tx, current, next)
 	})
-	return child, err
+	return child, replayed && err == nil, err
+}
+
+// identity 只对发起方提交的意图取摘要，重试不重新解析受托人的默认配置。
+func (in DelegationInput) identity(parent Binding) (requestidempotency.Identity, error) {
+	if in.ResolveTarget == nil || parent.Ticket.ID == "" || parent.ExecutionID == "" || in.Content == "" || len(in.Content)+len(in.Context) > constants.WorkTicketDelegationBytes ||
+		!utf8.ValidString(in.Content) || !utf8.ValidString(in.Context) || in.OwnerID == "" || (in.OwnerKind != "waker" && in.OwnerKind != "team") {
+		return requestidempotency.Identity{}, status_error.BadRequest
+	}
+	// 保持已发布 CLI/MCP 回执的摘要布局，预留前的三个来源字段一直为空。
+	parameters := []any{in.OwnerKind, in.OwnerID, Address{}, "", "", in.Content, in.Context, in.QuestionOnly}
+	switch in.Difficulty {
+	case "":
+	case "simple", "complex", "extreme":
+		parameters = append(parameters, in.Difficulty)
+	default:
+		return requestidempotency.Identity{}, status_error.BadRequest
+	}
+	if in.Model != "" {
+		parameters = append(parameters, "model", in.Model)
+	}
+	if in.RuntimeID != "" {
+		parameters = append(parameters, "runtimeId", in.RuntimeID)
+	}
+	return requestidempotency.New(in.RequestID, parameters)
+}
+
+func (in DelegationInput) checkReplay(parent Binding, child models.WorkTicket, digest string) error {
+	if child.ParentTicketID != parent.Ticket.ID || child.ParentExecutionID != parent.ExecutionID {
+		return status_error.CreateRequestConflict
+	}
+	if child.DelegationRequestDigest != "" {
+		if child.DelegationRequestDigest == digest {
+			return nil
+		}
+		return status_error.CreateRequestConflict
+	}
+	// 未保存摘要的旧子单按原始意图重放，工作来源由宿主决定。
+	if in.RuntimeID != "" || in.Model != "" || child.OwnerKind != in.OwnerKind || child.OwnerID != in.OwnerID || child.DelegationContent != in.Content ||
+		child.DelegationContext != in.Context || child.QuestionOnly != in.QuestionOnly || child.DelegationDifficulty != in.Difficulty {
+		return status_error.CreateRequestConflict
+	}
+	return nil
+}
+
+// child 保留原始委派正文和受托方本次选定的模型、权限，关联已确认的父执行。
+func (in DelegationInput) child(current models.WorkTicket, target DelegationTarget, id, digest string) models.WorkTicket {
+	permission := target.PermissionLevel
+	configuredPermission := constants.SelectablePermissionLevel(permission)
+	if !configuredPermission {
+		permission = constants.DefaultChatPermissionLevel
+	}
+	return models.WorkTicket{ID: id, ParentTicketID: current.ID, ParentGeneration: current.Generation,
+		ParentExecutionID: current.CurrentExecutionID, DelegatorWakerID: current.OwnerWakerID,
+		OriginKind: constants.WorkTicketOriginMain, OriginID: target.Work.ConversationID, WorkChatID: target.Work.WorkChatID, OwnerKind: in.OwnerKind, OwnerID: in.OwnerID,
+		OwnerWakerID: target.Work.WakerID, Status: constants.WorkTicketStatusActive, PermissionLevel: permission,
+		DelegationContent: in.Content, DelegationContext: in.Context, DelegationRequestDigest: digest, QuestionOnly: in.QuestionOnly,
+		DelegationDifficulty: in.Difficulty, DelegationModel: target.Model, DelegationPermissionExplicit: configuredPermission}
+
 }
 
 // Delegation 验证私有目标和所有祖先仍允许原委派执行。
@@ -208,38 +236,34 @@ func (s *Service) PendingDelegations(ctx context.Context, after string, limit in
 	var parentExecutions []string
 	var failures error
 	for len(eligible) < limit {
-		rows, err := s.store.PendingDelegations(ctx, after, limit-len(eligible))
+		size := limit - len(eligible)
+		page, err := s.pendingDelegationPage(ctx, after, size)
 		if err != nil {
 			return nil, errors.Join(failures, err)
 		}
-		if len(rows) == 0 {
-			break
-		}
-		for _, row := range rows {
+		// 读事务结束后再锁定和结算失效的单。接纳中断的子单必须先按原执行对账。
+		for _, entry := range page {
+			row := entry.ticket
 			after = row.ID
-			checked, err := s.Delegation(ctx, row.ID)
-			if delegationAuthorizationRejected(err) {
-				launch := DelegationLaunch{Ticket: row}
-				if row.PendingExecutionID != "" {
-					eligible = append(eligible, launch)
+			if entry.err != nil {
+				if !delegationAuthorizationRejected(entry.err) {
+					failures = errors.Join(failures, entry.err)
 					continue
 				}
-				_, err := s.BlockRejectedDelegation(ctx, launch, err)
-				failures = errors.Join(failures, err)
-				continue
+				if row.PendingExecutionID == "" {
+					_, err := s.settlePendingDelegation(ctx, row, "")
+					failures = errors.Join(failures, err)
+					continue
+				}
 			}
-			if err != nil {
-				failures = errors.Join(failures, err)
-				continue
+			if row.ParentExecutionID != "" {
+				parentExecutions = append(parentExecutions, row.ParentExecutionID)
 			}
-			if checked.Generation != 0 {
-				continue
-			}
-			if checked.ParentExecutionID != "" {
-				parentExecutions = append(parentExecutions, checked.ParentExecutionID)
-			}
-			checked.PermissionLevel = queuedDelegationPermission(checked)
-			eligible = append(eligible, DelegationLaunch{Ticket: checked})
+			row.PermissionLevel = queuedDelegationPermission(row)
+			eligible = append(eligible, DelegationLaunch{Ticket: row})
+		}
+		if len(page) < size {
+			break
 		}
 	}
 	inputs, err := s.store.ConfirmedInputs(ctx, parentExecutions)
@@ -259,6 +283,50 @@ func (s *Service) PendingDelegations(ctx context.Context, after string, limit in
 	return eligible, failures
 }
 
+// pendingDelegation 保存本次待派页中的原行和该行独立的授权结果。
+type pendingDelegation struct {
+	// ticket 来自仅选择未接纳且仍活动子单的查询。
+	ticket models.WorkTicket
+	// err 只影响本单。撤权不能丢弃仍然有效的兄弟单。
+	err error
+}
+
+// pendingDelegationPage 在同一读事务内读取子单和父链。重试从空页开始，接纳不会沿用这次授权。
+func (s *Service) pendingDelegationPage(ctx context.Context, after string, limit int) (page []pendingDelegation, err error) {
+	err = s.tx.Transaction(ctx, func(tx context.Context) error {
+		rows, err := s.store.PendingDelegations(tx, after, limit)
+		if err != nil {
+			return err
+		}
+		page = make([]pendingDelegation, len(rows))
+		parents := make(map[string]*delegationPath)
+		for i, row := range rows {
+			path := parents[row.ParentTicketID]
+			if path == nil {
+				checked, err := s.pendingParentPath(tx, row.ParentTicketID)
+				if err != nil {
+					page[i] = pendingDelegation{ticket: row, err: err}
+					continue
+				}
+				path = &checked
+				parents[row.ParentTicketID] = path
+			}
+			page[i] = pendingDelegation{ticket: row, err: s.authorizeChild(tx, path, row)}
+		}
+		return nil
+	})
+	return page, err
+}
+
+// pendingParentPath 只在本页首次遇到该父单时核对它和上游的接单资格。
+func (s *Service) pendingParentPath(ctx context.Context, parentID string) (delegationPath, error) {
+	parent, err := s.delegationParent(ctx, parentID)
+	if err != nil {
+		return delegationPath{}, err
+	}
+	return s.ancestorPath(ctx, parent)
+}
+
 // queuedDelegationPermission 让旧版尚未预留执行的委派使用当前默认权限。
 func queuedDelegationPermission(ticket models.WorkTicket) constants.PermissionLevel {
 	if !ticket.DelegationPermissionExplicit && ticket.Generation == 0 && ticket.PendingExecutionID == "" && ticket.PermissionLevel == constants.PermissionLevelAuto {
@@ -273,11 +341,17 @@ func (s *Service) BlockRejectedDelegation(ctx context.Context, launch Delegation
 	if reason == "" {
 		return false, nil
 	}
-	defer s.lockSettlement(launch.Ticket.ID)()
+	return s.settlePendingDelegation(ctx, launch.Ticket, reason)
+}
+
+// settlePendingDelegation 只结算仍未预留执行的同代子单。只有实际启动失败才传入拒绝原因。
+// 读页时的撤权只提示需要复查，写入失败前以本事务看到的父链和成员资格为准。
+func (s *Service) settlePendingDelegation(ctx context.Context, observed models.WorkTicket, launchFailure string) (bool, error) {
+	defer s.lockSettlement(observed.ID)()
 	var handled bool
 	err := s.tx.Transaction(ctx, func(tx context.Context) error {
 		handled = false
-		ticket, err := s.store.Ticket(tx, launch.Ticket.ID)
+		ticket, err := s.store.Ticket(tx, observed.ID)
 		if err != nil {
 			return err
 		}
@@ -285,12 +359,22 @@ func (s *Service) BlockRejectedDelegation(ctx context.Context, launch Delegation
 			return nil
 		}
 		if ticket.ParentTicketID == "" || ticket.Generation != 0 ||
-			ticket.Status != constants.WorkTicketStatusActive || ticket.ParentGeneration != launch.Ticket.ParentGeneration {
+			ticket.Status != constants.WorkTicketStatusActive || ticket.ParentGeneration != observed.ParentGeneration {
 			handled = true
 			return nil
 		}
-		if err := s.authorizeDelegationChain(tx, ticket); err != nil && !delegationAuthorizationRejected(err) {
-			return err
+		reason := launchFailure
+		if reason == "" {
+			authErr := s.authorizeDelegationChain(tx, ticket)
+			if authErr == nil {
+				// 本轮读页已跳过这一项。让工作者按恢复后的权限重新取单。
+				events.AfterCommit(tx, s.WakeCollaboration)
+				return nil
+			}
+			if !delegationAuthorizationRejected(authErr) {
+				return authErr
+			}
+			reason = delegationLaunchBlocker(authErr)
 		}
 		_, err = s.blockDelegation(tx, ticket, reason)
 		handled = err == nil
@@ -299,97 +383,9 @@ func (s *Service) BlockRejectedDelegation(ctx context.Context, launch Delegation
 	return handled && err == nil, err
 }
 
-const delegationWakeRejectedKey = "\x00delegation-wake-start-failed"
-
-// BlockRejectedDelegationWake 仅结算明确未接纳的父续跑，沿上一轮的真实地址发回阻碍。
-func (s *Service) BlockRejectedDelegationWake(ctx context.Context, observed DelegationResume, cause error, content string,
-	publish func(context.Context, Binding, models.WorkTicketReport) (string, error)) (bool, error) {
-	reason := delegationLaunchBlocker(cause)
-	if reason == "" || content == "" || publish == nil {
-		return false, nil
-	}
-	id := observed.Ticket.ID
-	defer s.lockSettlement(id)()
-	var binding Binding
-	var report models.WorkTicketReport
-	var staged, handled bool
-	err := s.tx.Transaction(ctx, func(tx context.Context) error {
-		staged, handled = false, false
-		ticket, err := s.store.Ticket(tx, id)
-		if err != nil {
-			return err
-		}
-		if ticket.ID == "" || ticket.CurrentExecutionID != observed.Ticket.CurrentExecutionID || ticket.Generation != observed.Ticket.Generation ||
-			ticket.Status != constants.WorkTicketStatusWaiting || !ticket.AwaitingDelegationReturns {
-			handled = true
-			return nil
-		}
-		if ticket.PendingExecutionID != "" {
-			return nil
-		}
-		ready, err := s.delegationResume(tx, ticket)
-		if err != nil || ready.Ticket.ID == "" || ready.QuestionID != observed.QuestionID {
-			return err
-		}
-		if err := s.blockUnansweredDelegationQuestion(tx, ticket, ready.QuestionID); err != nil {
-			return err
-		}
-		if ticket.ParentTicketID != "" {
-			_, err := s.blockDelegation(tx, ticket, reason)
-			handled = err == nil
-			return err
-		}
-		input, err := s.store.Input(tx, ticket.CurrentExecutionID)
-		if err != nil {
-			return err
-		}
-		binding = inputBinding(ticket, input, false)
-		report = models.WorkTicketReport{ID: reportIdentity(input.ExecutionID, delegationWakeRejectedKey), ExecutionID: input.ExecutionID,
-			TicketID: ticket.ID, Content: content, Status: constants.WorkTicketStatusBlocked}
-		if err := s.store.CreateReport(tx, report); err != nil {
-			return err
-		}
-		if ticket.OriginKind == constants.WorkTicketOriginMain {
-			report.MessageID, err = publish(tx, binding, report)
-			if err != nil {
-				return err
-			}
-			if err := s.store.ConfirmReport(tx, report); err != nil {
-				return err
-			}
-		} else {
-			staged = true // 普通 Chat 的外部日志由同一回件 ID 对账。
-		}
-		if err := s.endAttempt(tx, ticket.ID, ticket.Generation); err != nil {
-			return err
-		}
-		next := ticket
-		next.Status, next.Summary, next.UpdatedAt, next.AwaitingDelegationReturns = constants.WorkTicketStatusBlocked, content, ticketTime(ticket), false
-		if err := s.store.ChangeTicket(tx, ticket, next); err != nil {
-			return err
-		}
-		s.notify(tx, ticketAddress(ticket))
-		handled = true
-		return nil
-	})
-	if err != nil || !staged {
-		return handled, err
-	}
-	report.MessageID, err = publish(ctx, binding, report)
-	if err != nil {
-		return false, err
-	}
-	_, err = s.confirmOrdinaryReport(context.WithoutCancel(ctx), binding, report)
-	return err == nil, err
-}
-
-func delegationAuthorizationRejected(err error) bool {
-	return errors.Is(err, status_error.WorkTicketAttemptUnavailable) || errors.Is(err, status_error.WorkTicketCannotContinue) ||
-		errors.Is(err, status_error.AgentOperationForbidden)
-}
-
 func delegationLaunchBlocker(err error) string {
-	if err == nil || errors.Is(err, context.Canceled) || util.HasStatusCode(err, status_error.DatabaseOperationCancelled) ||
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		util.HasStatusCode(err, status_error.DatabaseOperationCancelled) ||
 		util.HasStatusCode(err, status_error.DatabaseBusy) || util.HasStatusCode(err, status_error.DatabaseError) || util.HasStatusCode(err, status_error.Conflict) ||
 		util.HasStatusCode(err, status_error.CreateRequestInProgress) || util.HasStatusCode(err, status_error.ChatHasActiveExecution) ||
 		util.HasStatusCode(err, status_error.ChatLogNativeOutcomePending) {
@@ -410,34 +406,37 @@ func delegationLaunchBlocker(err error) string {
 	return "The receiving agent could not start the delegated work. No result is available."
 }
 
-// blockDelegation 只保存宿主确认的阻碍；子单旧正文不会作为撤权后的消息公开。
+// blockDelegation 只保存宿主确认的阻碍。根单失去发言资格时保留受阻状态，只有子单向上交回原因。
 func (s *Service) blockDelegation(ctx context.Context, ticket models.WorkTicket, reason string) (models.WorkTicket, error) {
 	if ticket.Generation != 0 {
 		if err := s.endAttempt(ctx, ticket.ID, ticket.Generation); err != nil {
 			return ticket, err
 		}
 	}
-	var report models.WorkTicketReport
-	if ticket.CurrentExecutionID != "" && ticket.Summary == reason {
-		var err error
-		report, err = s.store.DelegationBlocker(ctx, ticket)
-		if err != nil {
-			return ticket, err
-		}
-	}
-	if report.ID == "" {
-		if err := s.writeDelegationOutcome(ctx, ticket, constants.WorkTicketStatusBlocked, reason); err != nil {
-			return ticket, err
-		}
-	}
 	next := ticket
-	next.Status, next.Summary, next.UpdatedAt, next.DelegationFailed = constants.WorkTicketStatusBlocked, reason, ticketTime(ticket), true
+	if ticket.ParentTicketID != "" {
+		if err := s.returnDelegationBlocker(ctx, ticket, reason); err != nil {
+			return ticket, err
+		}
+		next.DelegationFailed = true
+	}
+	next.Status, next.Summary, next.UpdatedAt = constants.WorkTicketStatusBlocked, reason, ticketTime(ticket)
 	next.PendingExecutionID, next.AwaitingDelegationReturns = "", false
 	if err := s.store.ChangeTicket(ctx, ticket, next); err != nil {
 		return ticket, err
 	}
 	s.notify(ctx, ticketAddress(ticket))
 	return next, nil
+}
+
+func (s *Service) returnDelegationBlocker(ctx context.Context, ticket models.WorkTicket, reason string) error {
+	if ticket.CurrentExecutionID != "" && ticket.Summary == reason {
+		report, err := s.store.DelegationBlocker(ctx, ticket)
+		if err != nil || report.ID != "" {
+			return err
+		}
+	}
+	return s.writeDelegationOutcome(ctx, ticket, constants.WorkTicketStatusBlocked, reason)
 }
 
 func delegationReportKey(status constants.WorkTicketStatus) string {
@@ -510,87 +509,6 @@ func (s *Service) DelegationReports(ctx context.Context, parent Binding, reportI
 	return rows, err
 }
 
-func (s *Service) authorizeDelegationChain(ctx context.Context, child models.WorkTicket) error {
-	allowed, err := s.store.Authorizes(ctx, child, child.Generation == 0 || awaitingTransferOwner(child))
-	if err != nil {
-		return err
-	}
-	if !allowed {
-		return status_error.WorkTicketAttemptUnavailable
-	}
-	current := child
-	for depth := 0; current.ParentTicketID != ""; depth++ {
-		if depth >= maximumDelegationDepth {
-			return status_error.WorkTicketCannotContinue
-		}
-		parent, err := s.store.Ticket(ctx, current.ParentTicketID)
-		if err != nil {
-			return err
-		}
-		if parent.ID == "" || parent.Generation != current.ParentGeneration || parent.Status == constants.WorkTicketStatusStopped ||
-			parent.Status == constants.WorkTicketStatusCompleted || settledDelegationFailure(parent) {
-			return status_error.WorkTicketAttemptUnavailable
-		}
-		// 共享团队主会话的根单不授予跨团队派发权限；回复与重放同样验证当前成员资格。
-		if parent.ParentTicketID == "" && parent.OwnerKind == "team" && parent.OriginKind == constants.WorkTicketOriginMain {
-			if child.OwnerKind != "waker" {
-				return status_error.AgentOperationForbidden
-			}
-			member, err := s.store.AuthorizesTeamDelegate(ctx, parent.OwnerID, child.OwnerWakerID)
-			if err != nil {
-				return err
-			}
-			if !member {
-				return status_error.AgentOperationForbidden
-			}
-		}
-		if sameDelegationOwner(parent, child) {
-			return status_error.WorkTicketCannotContinue
-		}
-		// 在接手人接纳前，子单只将回件保存到原工单。接手执行仍需独立核对接单授权。
-		if !awaitingTransferOwner(parent) {
-			allowed, err := s.store.Authorizes(ctx, parent, false)
-			if err != nil {
-				return err
-			}
-			if !allowed {
-				return status_error.WorkTicketAttemptUnavailable
-			}
-		}
-		current = parent
-	}
-	return nil
-}
-
-func sameDelegationOwner(a, b models.WorkTicket) bool {
-	return a.ID == b.ID || a.WorkChatID == b.WorkChatID || a.OwnerWakerID == b.OwnerWakerID ||
-		(a.OwnerKind == b.OwnerKind && a.OwnerID == b.OwnerID)
-}
-
-func (s *Service) validateTransferDescendants(ctx context.Context, from, to models.WorkTicket) error {
-	level := []models.WorkTicket{from}
-	for depth := 0; len(level) != 0; depth++ {
-		if depth > maximumDelegationDepth {
-			return status_error.WorkTicketCannotContinue
-		}
-		var next []models.WorkTicket
-		for batch := range slices.Chunk(level, 100) {
-			children, err := s.store.LiveDelegationOwners(ctx, batch)
-			if err != nil {
-				return err
-			}
-			for _, child := range children {
-				if sameDelegationOwner(to, child) {
-					return status_error.WorkTicketCannotContinue
-				}
-			}
-			next = append(next, children...)
-		}
-		level = next
-	}
-	return nil
-}
-
 func (s *Service) delegationBatch(ctx context.Context, parent models.WorkTicket, limit int) ([]models.WorkTicket, error) {
 	excludeConsumption := ""
 	if !parent.AwaitingDelegationReturns {
@@ -623,286 +541,4 @@ func (s *Service) dependencyState(ctx context.Context, parent models.WorkTicket)
 
 func settledDelegationFailure(child models.WorkTicket) bool {
 	return child.DelegationFailed && (child.Status == constants.WorkTicketStatusBlocked || child.Status == constants.WorkTicketStatusStopped)
-}
-
-// DelegationResume 固定父单可启动的下一次尝试及收件。
-type DelegationResume struct {
-	// Ticket 是直接接收这些结果的父单。
-	Ticket models.WorkTicket
-	// Reports 仅包含本批直接子单已经收到的结果。
-	Reports []models.WorkTicketReport
-	// QuestionID 发起本次续办的直接子单等待报告，空值表示该批已结案。
-	QuestionID string
-}
-
-// ReadyDelegationParents 逐页读取父单的待对账预留、待答问题或已结案回件。
-func (s *Service) ReadyDelegationParents(ctx context.Context, after string, limit int) ([]DelegationResume, error) {
-	if limit < 1 || limit > 100 {
-		return nil, status_error.BadRequest
-	}
-	var ready []DelegationResume
-	var failures error
-	for len(ready) < limit {
-		rows, err := s.store.WaitingDelegationParents(ctx, after, limit-len(ready))
-		if err != nil || len(rows) == 0 {
-			return ready, errors.Join(failures, err)
-		}
-		for _, parent := range rows {
-			after = parent.ID
-			var resume DelegationResume
-			err := s.tx.Transaction(ctx, func(tx context.Context) error {
-				resume = DelegationResume{}
-				current, err := s.store.Ticket(tx, parent.ID)
-				if err != nil {
-					return err
-				}
-				if current.PendingExecutionID != "" && current.AwaitingDelegationReturns {
-					resume.Ticket = current // 即使子单已经变化，仍需对账原预留。
-					return nil
-				}
-				current, err = s.reconcileBlockedDelegatingParent(tx, current)
-				if err != nil {
-					return err
-				}
-				resume, err = s.delegationResume(tx, current)
-				return err
-			})
-			if err != nil {
-				failures = errors.Join(failures, err)
-				continue
-			}
-			if resume.Ticket.ID != "" {
-				ready = append(ready, resume)
-			}
-		}
-	}
-	return ready, failures
-}
-
-// reconcileBlockedDelegatingParent 恢复旧版已结束轮次遗留的父单等待标记。
-func (s *Service) reconcileBlockedDelegatingParent(ctx context.Context, ticket models.WorkTicket) (models.WorkTicket, error) {
-	if ticket.Status != constants.WorkTicketStatusBlocked || !ticket.AwaitingDelegationReturns || ticket.PendingExecutionID != "" {
-		return ticket, nil
-	}
-	input, err := s.store.Input(ctx, ticket.CurrentExecutionID)
-	if err != nil || input.TicketID != ticket.ID || input.Generation != ticket.Generation || input.FinishedAt == nil {
-		return ticket, err
-	}
-	attempt, err := s.store.Attempt(ctx, ticket.ID, ticket.Generation)
-	if err != nil || attempt.TicketID == "" {
-		return ticket, err
-	}
-	next := ticket
-	if attempt.Status == constants.WorkTicketAttemptStatusEnded {
-		next.AwaitingDelegationReturns, next.DelegationFailed = false, true
-	} else {
-		next.Status = constants.WorkTicketStatusWaiting
-	}
-	next.UpdatedAt = ticketTime(ticket)
-	if err := s.store.ChangeTicket(ctx, ticket, next); err != nil {
-		return ticket, err
-	}
-	s.notify(ctx, ticketAddress(ticket))
-	return next, nil
-}
-
-// DelegationQuestionExecutionID 为每个接手代次安排同一直接问题的唯一答复轮。
-func DelegationQuestionExecutionID(parent models.WorkTicket, reportID string) string {
-	scope := []string{parent.ID}
-	if parent.Transferred {
-		scope = append(scope, strconv.FormatInt(parent.Generation, 10))
-	}
-	return (requestidempotency.Identity{ID: reportID}).ResourceID("work-ticket-delegation-question", scope...)
-}
-
-func (s *Service) delegationResume(ctx context.Context, parent models.WorkTicket) (DelegationResume, error) {
-	var empty DelegationResume
-	if !parent.AwaitingDelegationReturns || parent.Status != constants.WorkTicketStatusWaiting {
-		return empty, nil
-	}
-	var pending models.WorkTicketInput
-	if parent.PendingExecutionID != "" {
-		var err error
-		pending, err = s.store.Input(ctx, parent.PendingExecutionID)
-		if err != nil || (!pending.ConsumesDelegationReturns && pending.DelegationQuestionID == "") {
-			return empty, err
-		}
-	}
-	input, err := s.store.Input(ctx, parent.CurrentExecutionID)
-	if err != nil || input.FinishedAt == nil || input.TicketID != parent.ID || input.Generation != parent.Generation {
-		return empty, err
-	}
-	if err := s.authorizeDelegationChain(ctx, parent); err != nil {
-		if delegationAuthorizationRejected(err) {
-			return empty, nil
-		}
-		return empty, err
-	}
-	children, err := s.delegationBatch(ctx, parent, maximumDirectChildren+1)
-	if err != nil || len(children) == 0 || len(children) > maximumDirectChildren {
-		return empty, err
-	}
-	finished := make(map[string]models.WorkTicket, len(children))
-	for _, child := range children {
-		if child.Status != constants.WorkTicketStatusCompleted && !settledDelegationFailure(child) {
-			switch err = s.authorizeDelegationChain(ctx, child); {
-			case child.Status == constants.WorkTicketStatusStopped && delegationAuthorizationRejected(err):
-				child, err = s.reconcileDelegationOutcome(ctx, child)
-			case delegationAuthorizationRejected(err):
-				child, err = s.blockDelegation(ctx, child, delegationLaunchBlocker(err))
-			case err == nil:
-				child, err = s.reconcileDelegationOutcome(ctx, child)
-			}
-			if err != nil {
-				return empty, err
-			}
-		}
-		if child.Status == constants.WorkTicketStatusCompleted || settledDelegationFailure(child) {
-			finished[delegationResultExecutionID(child)] = child
-		}
-	}
-	if len(finished) == len(children) && pending.DelegationQuestionID == "" {
-		reports, err := s.delegationResults(ctx, finished)
-		if err != nil || len(reports) != len(children) {
-			return empty, err
-		}
-		return DelegationResume{Ticket: parent, Reports: reports}, nil
-	}
-	if pending.ConsumesDelegationReturns {
-		return empty, nil
-	}
-	question, err := s.delegationQuestion(ctx, parent, children, pending.DelegationQuestionID)
-	if err != nil || question.ID == "" {
-		return empty, err
-	}
-	return DelegationResume{Ticket: parent, QuestionID: question.ID, Reports: []models.WorkTicketReport{question}}, nil
-}
-
-// reconcileDelegationOutcome 补齐此前已经结算、但尚未生成父单回件的历史状态。
-func (s *Service) reconcileDelegationOutcome(ctx context.Context, child models.WorkTicket) (models.WorkTicket, error) {
-	if child.Status == constants.WorkTicketStatusStopped {
-		if err := s.writeDelegationOutcome(ctx, child, child.Status, delegationStoppedText); err != nil {
-			return child, err
-		}
-		next := child
-		next.DelegationFailed, next.UpdatedAt = true, ticketTime(child)
-		if err := s.store.ChangeTicket(ctx, child, next); err != nil {
-			return child, err
-		}
-		s.notify(ctx, ticketAddress(child))
-		return next, nil
-	}
-	if child.CurrentExecutionID == "" || child.AwaitingDelegationReturns ||
-		(child.Status != constants.WorkTicketStatusBlocked && child.Status != constants.WorkTicketStatusWaiting && child.Status != constants.WorkTicketStatusActive) {
-		return child, nil
-	}
-	input, err := s.store.Input(ctx, child.CurrentExecutionID)
-	if err != nil || input.FinishedAt == nil {
-		return child, err
-	}
-	if child.Status == constants.WorkTicketStatusBlocked {
-		reason := child.Summary
-		if reason == "" {
-			reason = "The delegated work was blocked before returning a result."
-		}
-		return s.blockDelegation(ctx, child, reason)
-	}
-	// 旧版宿主可能已保存可核验的原生回件。新子单使用显式报告结案。
-	final, err := s.store.Report(ctx, reportIdentity(child.CurrentExecutionID, "\x00native-final"))
-	if err != nil {
-		return child, err
-	}
-	if final.ID == "" || final.MessageID != final.ID || final.TicketID != child.ID || final.Status != constants.WorkTicketStatusWaiting {
-		if child.Status == constants.WorkTicketStatusWaiting {
-			waiting, err := s.store.DelegationTurnReports(ctx, []string{child.CurrentExecutionID}, []constants.WorkTicketStatus{constants.WorkTicketStatusWaiting}, "", 1)
-			if err != nil || len(waiting) != 0 {
-				return child, err
-			}
-		}
-		return s.blockDelegation(ctx, child, "The delegated turn ended without a result or a question for its requester.")
-	}
-	next := child
-	next.Status, next.Summary, next.UpdatedAt, next.AwaitingDelegationReturns = constants.WorkTicketStatusCompleted, final.Content, ticketTime(child), false
-	if err := s.endAttempt(ctx, child.ID, child.Generation); err != nil {
-		return child, err
-	}
-	if err := s.writeDelegationOutcome(ctx, child, next.Status, final.Content); err != nil {
-		return child, err
-	}
-	if err := s.store.ChangeTicket(ctx, child, next); err != nil {
-		return child, err
-	}
-	s.notify(ctx, ticketAddress(child))
-	return next, nil
-}
-
-func (s *Service) delegationResults(ctx context.Context, children map[string]models.WorkTicket) ([]models.WorkTicketReport, error) {
-	executions := make([]string, 0, len(children))
-	var results []models.WorkTicketReport
-	for executionID, child := range children {
-		if child.Status == constants.WorkTicketStatusCompleted {
-			executions = append(executions, executionID)
-			continue
-		}
-		report, err := s.terminalDelegationFailureReport(ctx, child)
-		if err != nil {
-			return nil, err
-		}
-		if report.ID == "" || report.MessageID != report.ID || report.TicketID != child.ID || report.ExecutionID != executionID ||
-			report.Status != child.Status {
-			return nil, nil
-		}
-		results = append(results, report)
-	}
-	if len(executions) != 0 {
-		settled, err := s.store.DelegationTurnReports(ctx, executions, []constants.WorkTicketStatus{constants.WorkTicketStatusCompleted}, "", len(executions)+1)
-		if err != nil {
-			return nil, err
-		}
-		seen := make(map[string]bool, len(settled))
-		for _, report := range settled {
-			child, ok := children[report.ExecutionID]
-			if !ok || seen[report.ExecutionID] || child.ID != report.TicketID || child.Status != constants.WorkTicketStatusCompleted {
-				return nil, nil
-			}
-			seen[report.ExecutionID] = true
-			results = append(results, report)
-		}
-		for _, executionID := range executions {
-			if seen[executionID] {
-				continue
-			}
-			// 已结案但没有确认回执的历史子单不能提供可核验结果。
-			child, err := s.blockDelegation(ctx, children[executionID], "The delegated work's result could not be verified.")
-			if err != nil {
-				return nil, err
-			}
-			report, err := s.terminalDelegationFailureReport(ctx, child)
-			if err != nil {
-				return nil, err
-			}
-			results = append(results, report)
-		}
-	}
-	sort.Slice(results, func(i, j int) bool { return results[i].ID < results[j].ID })
-	return results, nil
-}
-
-func (s *Service) terminalDelegationFailureReport(ctx context.Context, child models.WorkTicket) (models.WorkTicketReport, error) {
-	id := reportIdentity(delegationResultExecutionID(child), delegationReportKey(child.Status))
-	report, err := s.store.Report(ctx, id)
-	if err == nil && report.ID == "" && child.Status == constants.WorkTicketStatusBlocked {
-		report, err = s.store.DelegationBlocker(ctx, child)
-	}
-	if err != nil || report.ID != "" {
-		return report, err
-	}
-	reason := "The delegated work was blocked before returning a verifiable result."
-	if child.Status == constants.WorkTicketStatusStopped {
-		reason = delegationStoppedText
-	}
-	if err := s.writeDelegationOutcome(ctx, child, child.Status, reason); err != nil {
-		return report, err
-	}
-	return s.store.Report(ctx, id)
 }

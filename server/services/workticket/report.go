@@ -110,9 +110,25 @@ func (s *Service) ReportFailedDelegationWake(ctx context.Context, binding Bindin
 	return err
 }
 
-func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, answer func(context.Context) (string, error),
-	deliver func(context.Context, models.WorkTicket, models.WorkTicketReport) (string, error),
-) (receipt ReportReceipt, err error) {
+// reportPublisher 在主会话事务内写入公开消息，在普通 Chat 事务外写入权威日志。
+type reportPublisher func(context.Context, models.WorkTicket, models.WorkTicketReport) (string, error)
+
+// reportSettlement 只属于一次事务尝试。未发生投递时不携带上次尝试的消息标识或收据。
+type reportSettlement struct {
+	// ticket 是核验后的收件目标。
+	ticket models.WorkTicket
+	// report 保存本次准备投递的内容，写入时沿用原请求身份。
+	report models.WorkTicketReport
+	// receipt 对应已交付的报告，重放只返回该收据。
+	receipt ReportReceipt
+	// readAnswer 表示未找到已发布结果，须在事务外读取原生正文后重新核验。
+	readAnswer bool
+	// ordinary 表示已持久登记普通 Chat 待投报告，提交后才能写日志。
+	ordinary bool
+}
+
+// report 按同一工单串行结算。数据库事务只做授权、去重和可一起提交的投递，文件操作留在事务外。
+func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, answer func(context.Context) (string, error), deliver reportPublisher) (ReportReceipt, error) {
 	in.RequestID = strings.TrimSpace(in.RequestID)
 	in.Content = strings.TrimSpace(in.Content)
 	status := constants.WorkTicketStatus(in.Kind)
@@ -121,139 +137,108 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 		status = constants.WorkTicketStatusActive
 	case constants.WorkTicketStatusWaiting, constants.WorkTicketStatusBlocked, constants.WorkTicketStatusCompleted:
 	default:
-		return receipt, status_error.BadRequest
+		return ReportReceipt{}, status_error.BadRequest
 	}
 	if binding.Ticket.ID == "" || binding.ExecutionID == "" || in.RequestID == "" || (in.Content == "" && answer == nil) {
-		return receipt, status_error.BadRequest
+		return ReportReceipt{}, status_error.BadRequest
 	}
 	defer s.lockSettlement(binding.Ticket.ID)()
-	if answer != nil {
-		current, err := s.store.Ticket(ctx, binding.Ticket.ID)
-		if err != nil || current.CurrentExecutionID != binding.ExecutionID || current.Generation != binding.Generation || current.ParentTicketID != "" ||
-			(current.Transferred && current.Status == constants.WorkTicketStatusCompleted) ||
-			!canPublishNativeFinal(current.Status) {
-			return receipt, err
-		}
-		// 原生回合日志可能很长，只在 SQLite 事务外读取，提交时重新核对授权。
+	draft := models.WorkTicketReport{ID: reportIdentity(binding.ExecutionID, in.RequestID), TicketID: binding.Ticket.ID,
+		ExecutionID: binding.ExecutionID, Status: status, Content: in.Content}
+	var result reportSettlement
+	native := answer != nil
+	commit := func(tx context.Context) error {
+		result = reportSettlement{report: draft}
+		return s.settleReport(tx, binding, in.RequestID, native, answer != nil, deliver, &result)
+	}
+	if err := s.tx.Transaction(ctx, commit); err != nil {
+		return ReportReceipt{}, err
+	}
+	if result.readAnswer {
+		// 只有确实缺少公开结果时才读原生日志。读取期间可能有新的发言或撤权，提交时重新取当前事实。
 		text, err := answer(ctx)
 		if err != nil {
-			return receipt, err
+			return ReportReceipt{}, err
 		}
-		in.Content = text
+		draft.Content = text
+		answer = nil
+		if err := s.tx.Transaction(ctx, commit); err != nil {
+			return ReportReceipt{}, err
+		}
 	}
-	report := models.WorkTicketReport{ID: reportIdentity(binding.ExecutionID, in.RequestID), TicketID: binding.Ticket.ID,
-		ExecutionID: binding.ExecutionID, Status: status, Content: in.Content}
-	var ticket models.WorkTicket
-	var publishOrdinary bool
-	err = s.tx.Transaction(ctx, func(tx context.Context) error {
-		ticket, receipt = models.WorkTicket{}, ReportReceipt{}
-		publishOrdinary = false
-		resultMessageID := ""
-		report.Content = in.Content
-		report.Status = status
-		input, err := s.store.Input(tx, binding.ExecutionID)
+	if !result.ordinary {
+		return result.receipt, nil
+	}
+	report := result.report
+	// 普通 Chat 的回件来自权威日志，事务重试不能重复执行日志副作用。
+	messageID, err := deliver(ctx, result.ticket, report)
+	if err != nil {
+		if replay, found, readErr := s.ReportReceipt(context.WithoutCancel(ctx), binding, in.RequestID); readErr == nil && found {
+			return replay, nil
+		}
+		return ReportReceipt{}, err
+	}
+	report.MessageID = messageID
+	return s.confirmOrdinaryReport(context.WithoutCancel(ctx), binding, report)
+}
+
+// settleReport 先认原执行绑定，再按报告来源决定目标。已交付的工具重试在检查活动状态之前返回。
+func (s *Service) settleReport(tx context.Context, binding Binding, key string, native, canReadAnswer bool, deliver reportPublisher, result *reportSettlement) error {
+	input, err := s.store.Input(tx, binding.ExecutionID)
+	if err != nil {
+		return err
+	}
+	if !matchesBinding(input, binding) {
+		return status_error.WorkTicketAttemptUnavailable
+	}
+	wakeFailure := key == delegationWakeFailureKey
+	if wakeFailure && !input.ConsumesDelegationReturns && input.DelegationQuestionID == "" {
+		return nil
+	}
+	if native {
+		ready, err := s.prepareNativeReport(tx, input, canReadAnswer, result)
+		if err != nil || !ready {
+			return err
+		}
+	}
+
+	saved, err := s.store.Report(tx, result.report.ID)
+	if err != nil {
+		return err
+	}
+	if saved.ID != "" {
+		if wakeFailure {
+			result.report.Content = saved.Content
+		}
+		if err := result.replay(saved); err != nil || result.receipt.ID != "" {
+			return err
+		}
+	} else if input.OriginKind == constants.WorkTicketOriginChat && !wakeFailure {
+		pending, err := s.store.HasPendingReport(tx, input.TicketID, binding.ExecutionID)
 		if err != nil {
 			return err
 		}
-		if !matchesBinding(input, binding) {
-			return status_error.WorkTicketAttemptUnavailable
+		if pending {
+			return status_error.CreateRequestInProgress
 		}
-		if in.RequestID == delegationWakeFailureKey && (!input.ConsumesDelegationReturns && input.DelegationQuestionID == "") {
-			return nil
+	}
+
+	if !native {
+		if saved.ID != "" && input.OriginKind == constants.WorkTicketOriginChat && result.report.Status == constants.WorkTicketStatusCompleted {
+			result.ticket, err = s.ordinaryConclusionTarget(tx, input)
+		} else {
+			var path delegationPath
+			path, err = s.reportPath(tx, input, false)
+			result.ticket = path.parent
 		}
-		if answer != nil {
-			ticket, err = s.reportTarget(tx, binding, input, true)
-			if errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
-				return nil
-			}
-			if err != nil || !canPublishNativeFinal(ticket.Status) || ticket.AwaitingDelegationReturns && !input.ConsumesDelegationReturns {
-				// 声明等待或受阻的显式回件保留为本轮结论。
-				return err
-			}
-			hasChildren, unsettled, failedRequired, err := s.dependencyState(tx, ticket)
-			if err != nil || unsettled || (failedRequired && !input.ConsumesDelegationReturns) ||
-				(ticket.Status == constants.WorkTicketStatusCompleted && hasChildren) {
-				return err
-			}
-			if failedRequired {
-				report.Status = constants.WorkTicketStatusBlocked
-			}
-			if ticket.OriginKind == constants.WorkTicketOriginMain && ticket.Status == constants.WorkTicketStatusActive &&
-				!ticket.Transferred && ticket.DeletedOrigin == nil {
-				published, err := s.store.PublishedMainResult(tx, ticket.OriginID, ticket.WorkChatID, binding.ExecutionID)
-				if err != nil {
-					return err
-				}
-				if published.ID != "" {
-					// 结算沿用用户已经收到的结果，原生终答只用于尚未交付的工单。
-					report.Content, resultMessageID = published.Content, published.ID
-				}
-			}
-			plain := strings.TrimSpace(report.Content)
-			if ticket.Status == constants.WorkTicketStatusCompleted {
-				if plain == "" {
-					return nil
-				}
-				report.Status = ticket.Status
-			}
-			published, err := s.store.HasPublishedReport(tx, ticket, binding.ExecutionID, plain)
-			if err != nil || published {
-				return err
-			}
-			if plain == "" {
-				if resultMessageID != "" {
-					return nil
-				}
-				if ticket.OriginKind == constants.WorkTicketOriginMain && (ticket.Transferred || ticket.DeletedOrigin != nil) {
-					published, err := s.store.PublishedMainResult(tx, ticket.OriginID, ticket.WorkChatID, binding.ExecutionID)
-					if err != nil || published.ID != "" {
-						return err
-					}
-				}
-				return status_error.ConversationReplyDeliveryFailed
-			}
-		}
-		saved, err := s.store.Report(tx, report.ID)
 		if err != nil {
 			return err
 		}
-		if saved.ID != "" {
-			if in.RequestID == delegationWakeFailureKey {
-				report.Content = saved.Content // 宿主回件的重试沿用首次保存的语言与正文。
-			}
-			if saved.TicketID != report.TicketID || saved.ExecutionID != report.ExecutionID ||
-				saved.Status != report.Status || saved.Content != report.Content {
-				return status_error.CreateRequestConflict
-			}
-			if saved.MessageID != "" {
-				receipt = ReportReceipt{ID: saved.ID, MessageID: saved.MessageID, Replayed: true}
-				return nil
-			}
-		}
-		if saved.ID == "" && input.OriginKind == constants.WorkTicketOriginChat && in.RequestID != delegationWakeFailureKey {
-			pending, err := s.store.HasPendingReport(tx, input.TicketID, binding.ExecutionID)
-			if err != nil {
-				return err
-			}
-			if pending {
-				return status_error.CreateRequestInProgress
-			}
-		}
-		if answer == nil {
-			if saved.ID != "" && input.OriginKind == constants.WorkTicketOriginChat && report.Status == constants.WorkTicketStatusCompleted {
-				ticket, err = s.ordinaryConclusionTarget(tx, input)
-			} else {
-				ticket, err = s.reportTicket(tx, binding, input)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		if in.RequestID == delegationWakeFailureKey &&
-			(ticket.ParentTicketID != "" || ticket.Status != constants.WorkTicketStatusActive || ticket.AwaitingDelegationReturns) {
+		ticket := result.ticket
+		if wakeFailure && (ticket.ParentTicketID != "" || ticket.Status != constants.WorkTicketStatusActive || ticket.AwaitingDelegationReturns) {
 			return nil
 		}
-		if status == constants.WorkTicketStatusCompleted {
+		if result.report.Status == constants.WorkTicketStatusCompleted {
 			_, unsettled, failedRequired, err := s.dependencyState(tx, ticket)
 			if err != nil {
 				return err
@@ -262,67 +247,128 @@ func (s *Service) report(ctx context.Context, binding Binding, in ReportInput, a
 				return status_error.WorkTicketCannotContinue
 			}
 		}
-		if deliver == nil && ticket.ParentTicketID == "" && ticket.DeletedOrigin == nil {
-			return status_error.BadRequest
-		}
-		if saved.ID == "" {
-			if err := s.store.CreateReport(tx, report); err != nil {
-				return err
-			}
-			if ticket.OriginKind == constants.WorkTicketOriginChat && ticket.DeletedOrigin == nil && report.Status == constants.WorkTicketStatusCompleted {
-				// 已接受的结论和发往普通会话的待投意图同时提交，日志写入只确认交付。
-				publishOrdinary = true
-				return s.applyReportState(tx, ticket, binding.Generation, report.Status, report.Content)
-			}
-		}
-		if ticket.ParentTicketID != "" {
-			// 子单报告仅投递直属父单，公开答复由原会话的发言者交付。
-			publication := report
-			publication.MessageID = report.ID
-			receipt, err = s.applyReport(tx, ticket, binding, publication)
-			return err
-		}
-		if ticket.DeletedOrigin != nil {
-			// 新登记的结果还没有出现在旧地址。旧的待投报告只由删除事务核定收件与回退。
-			if saved.ID != "" {
-				return status_error.WorkTicketAttemptUnavailable
-			}
-			publication, err := s.fallbackPublication(tx, ticket, report, *ticket.DeletedOrigin)
-			if err != nil {
-				return err
-			}
-			receipt, err = s.applyReport(tx, ticket, binding, publication)
-			return err
-		}
-		if ticket.OriginKind != constants.WorkTicketOriginMain {
-			publishOrdinary = true
-			return nil
-		}
-		if resultMessageID == "" {
-			resultMessageID, err = deliver(tx, ticket, report)
-			if err != nil {
-				return err
-			}
-		}
-		publication := report
-		publication.MessageID = resultMessageID
-		receipt, err = s.applyReport(tx, ticket, binding, publication)
-		return err
-	})
-	if err != nil || !publishOrdinary {
-		return receipt, err
+	}
+	return s.publishReport(tx, binding, result, saved.ID != "", deliver)
+}
+
+// replay 只认可原执行、原状态和相同正文。已登记尚未投递的报告继续使用同一身份。
+func (result *reportSettlement) replay(saved models.WorkTicketReport) error {
+	report := result.report
+	if saved.TicketID != report.TicketID || saved.ExecutionID != report.ExecutionID || saved.Status != report.Status || saved.Content != report.Content {
+		return status_error.CreateRequestConflict
+	}
+	if saved.MessageID != "" {
+		result.receipt = ReportReceipt{ID: saved.ID, MessageID: saved.MessageID, Replayed: true}
+	}
+	return nil
+}
+
+// prepareNativeReport 优先采用本轮已经公开的结果。子单、等待中和已明确受阻的工单不发布原生终答。
+func (s *Service) prepareNativeReport(tx context.Context, input models.WorkTicketInput, canReadAnswer bool, result *reportSettlement) (bool, error) {
+	ticket, err := s.currentReportTicket(tx, input, true)
+	if errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if ticket.ParentTicketID != "" || !canPublishNativeFinal(ticket.Status) || ticket.Transferred && ticket.Status == constants.WorkTicketStatusCompleted ||
+		ticket.AwaitingDelegationReturns && !input.ConsumesDelegationReturns {
+		return false, nil
 	}
 
-	// 普通 Chat 的回件来自权威日志，事务重试不能重复执行日志副作用。
-	report.MessageID, err = deliver(ctx, ticket, report)
-	if err != nil {
-		if replay, found, readErr := s.ReportReceipt(context.WithoutCancel(ctx), binding, in.RequestID); readErr == nil && found {
-			return replay, nil
+	report := &result.report
+	if ticket.OriginKind == constants.WorkTicketOriginMain && ticket.Status == constants.WorkTicketStatusActive && !ticket.Transferred && ticket.DeletedOrigin == nil {
+		posted, err := s.store.PublishedMainResult(tx, ticket.OriginID, ticket.WorkChatID, input.ExecutionID)
+		if err != nil {
+			return false, err
 		}
-		return receipt, err
+		if posted.ID != "" {
+			report.Content, report.MessageID = posted.Content, posted.ID
+		}
 	}
-	receipt, err = s.confirmOrdinaryReport(context.WithoutCancel(ctx), binding, report)
-	return receipt, err
+	if canReadAnswer && report.MessageID == "" {
+		result.readAnswer = true
+		return false, nil
+	}
+	if err := s.authorizeTicketSource(tx, ticket); err != nil {
+		if errors.Is(err, status_error.WorkTicketAttemptUnavailable) {
+			return false, nil
+		}
+		return false, err
+	}
+	result.ticket = ticket
+	hasChildren, unsettled, failedRequired, err := s.dependencyState(tx, ticket)
+	if err != nil || unsettled || (failedRequired && !input.ConsumesDelegationReturns) ||
+		(ticket.Status == constants.WorkTicketStatusCompleted && hasChildren) {
+		return false, err
+	}
+	if failedRequired {
+		report.Status = constants.WorkTicketStatusBlocked
+	}
+	plain := strings.TrimSpace(report.Content)
+	if ticket.Status == constants.WorkTicketStatusCompleted {
+		if plain == "" {
+			return false, nil
+		}
+		report.Status = ticket.Status
+	}
+	published, err := s.store.HasPublishedReport(tx, ticket, input.ExecutionID, plain)
+	if err != nil || published {
+		return false, err
+	}
+	if plain == "" {
+		if report.MessageID != "" {
+			return false, nil
+		}
+		if ticket.OriginKind == constants.WorkTicketOriginMain && (ticket.Transferred || ticket.DeletedOrigin != nil) {
+			published, err := s.store.PublishedMainResult(tx, ticket.OriginID, ticket.WorkChatID, input.ExecutionID)
+			if err != nil || published.ID != "" {
+				return false, err
+			}
+		}
+		return false, status_error.ConversationReplyDeliveryFailed
+	}
+	return true, nil
+}
+
+// publishReport 为报告确定唯一去向。子单只交直属父单，删除后的地址按删除事实转交，普通 Chat 留给事务外写入。
+func (s *Service) publishReport(tx context.Context, binding Binding, result *reportSettlement, registered bool, deliver reportPublisher) error {
+	ticket, report := result.ticket, result.report
+	if deliver == nil && ticket.ParentTicketID == "" && ticket.DeletedOrigin == nil {
+		return status_error.BadRequest
+	}
+	if !registered {
+		// 已有公开消息的回件也必须经过 ConfirmReport 才能与工单状态一同可见。
+		pending := report
+		pending.MessageID = ""
+		if err := s.store.CreateReport(tx, pending); err != nil {
+			return err
+		}
+	}
+	var err error
+	switch {
+	case ticket.ParentTicketID != "":
+		report.MessageID = report.ID
+	case ticket.DeletedOrigin != nil:
+		if registered {
+			return status_error.WorkTicketAttemptUnavailable
+		}
+		report, err = s.fallbackPublication(tx, ticket, report, *ticket.DeletedOrigin)
+	case ticket.OriginKind != constants.WorkTicketOriginMain:
+		result.ordinary = true
+		if !registered && report.Status == constants.WorkTicketStatusCompleted {
+			return s.applyReportState(tx, ticket, binding.Generation, report.Status, report.Content)
+		}
+		return nil
+	case report.MessageID == "":
+		report.MessageID, err = deliver(tx, ticket, report)
+	}
+	if err != nil {
+		return err
+	}
+	result.receipt, err = s.applyReport(tx, ticket, binding, report)
+	return err
 }
 
 func (s *Service) ordinaryConclusionTarget(ctx context.Context, input models.WorkTicketInput) (models.WorkTicket, error) {
@@ -419,27 +465,36 @@ func (s *Service) PublishMainMessage(ctx context.Context, binding Binding, publi
 	})
 }
 
+// reportTarget 核对调用方持有的执行绑定，再检查当前尝试及完整的来源授权。
 func (s *Service) reportTarget(ctx context.Context, binding Binding, input models.WorkTicketInput, allowCompleted bool) (models.WorkTicket, error) {
-	if !matchesBinding(input, binding) || input.ConfirmedAt == nil || input.FinishedAt != nil {
+	if !matchesBinding(input, binding) {
+		return models.WorkTicket{}, status_error.WorkTicketAttemptUnavailable
+	}
+	path, err := s.reportPath(ctx, input, allowCompleted)
+	return path.parent, err
+}
+
+// reportPath 接收已匹配调用身份的输入。已完成的尝试只允许原生终答等明确指定的操作。
+func (s *Service) reportPath(ctx context.Context, input models.WorkTicketInput, allowCompleted bool) (delegationPath, error) {
+	ticket, err := s.currentReportTicket(ctx, input, allowCompleted)
+	if err != nil {
+		return delegationPath{}, err
+	}
+	return s.delegationPath(ctx, ticket)
+}
+
+// currentReportTicket 只核对执行和尝试的时效，不替代实际投递前的来源授权。
+func (s *Service) currentReportTicket(ctx context.Context, input models.WorkTicketInput, allowCompleted bool) (models.WorkTicket, error) {
+	if input.ConfirmedAt == nil || input.FinishedAt != nil {
 		return models.WorkTicket{}, status_error.WorkTicketAttemptUnavailable
 	}
 	ticket, err := s.store.Ticket(ctx, input.TicketID)
 	if err != nil {
-		return ticket, err
+		return models.WorkTicket{}, err
 	}
 	if ticket.CurrentExecutionID != input.ExecutionID || ticket.Generation != input.Generation ||
 		ticket.Status == constants.WorkTicketStatusStopped || (ticket.Status == constants.WorkTicketStatusCompleted && !allowCompleted) {
-		return ticket, status_error.WorkTicketAttemptUnavailable
-	}
-	if ticket.ParentTicketID != "" {
-		return ticket, s.authorizeDelegationChain(ctx, ticket)
-	}
-	allowed, err := s.store.Authorizes(ctx, ticket, false)
-	if err != nil {
-		return ticket, err
-	}
-	if !allowed {
-		return ticket, status_error.WorkTicketAttemptUnavailable
+		return models.WorkTicket{}, status_error.WorkTicketAttemptUnavailable
 	}
 	return ticket, nil
 }
@@ -538,7 +593,7 @@ func (s *Service) FinishTurnWithFailure(ctx context.Context, binding Binding, fi
 			}
 		}
 		if status == constants.ExecutionStatusCompleted && ticket.ParentTicketID != "" && !ticket.AwaitingDelegationReturns {
-			_, err := s.reconcileDelegationOutcome(tx, ticket)
+			_, err := s.reconcileDelegationOutcome(tx, ticket, true)
 			return err
 		}
 		next := ticket

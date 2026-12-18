@@ -62,6 +62,8 @@ type MainConversationResponse struct {
 	PendingInputs []MainConversationQueuedInput `json:"pendingInputs,omitempty"`
 	// 等待工作启动或直属回件的交办
 	WaitingReplyInputIDs []string `json:"waitingReplyInputIds,omitempty"`
+	// 待回信的发件
+	PendingPartnerMessages []models.PendingPartnerMessage `json:"pendingPartnerMessages,omitempty"`
 	// 更早记录
 	HasMore bool `json:"hasMore"`
 	// 上页游标
@@ -133,6 +135,7 @@ func (g *GetMainConversation) Validate(ctx *gin.Context) error {
 // @err[WakerNotFound][40400000001][伙伴不存在]
 // @err[ChannelNotFound][40400000012][团队不存在]
 func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
+	// 1. 先确定公开地址并对账上次接纳，日志读取不占用页面查询事务。
 	request := selectConversation(ctx.Request.Context(), g.SubjectType, g.SubjectID, g.ConversationID)
 	conversation, err := global.MainConversationService.Ensure(request, g.SubjectType, g.SubjectID)
 	if err != nil {
@@ -143,106 +146,149 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 			logx.Warn("reconcile_main_conversation_admissions: ", err)
 		}
 	}
-	page := MainConversationResponse{MainConversation: conversation}
+
+	// 2. 在同一数据库快照内读取消息、活动和等待关系。遇到数据库重试时整页重新生成。
 	latest := g.BeforeSequence == 0 && g.AfterSequence == nil && g.AroundMessageID == ""
-	var messages []models.MainConversationMessage
-	var failures map[string]controllers.MainConversationFailureCandidate
-	// 让公开发言和工作状态取自同一快照，避免新一轮的等待状态套到上一轮。
+	var snapshot mainTimelineSnapshot
 	err = global.TransactionControllerManager.Transaction(request, func(tx context.Context) error {
-		window, err := g.messageWindow(tx, conversation.ID)
-		if err != nil {
-			return err
-		}
-		rows := window.Messages
-		active, err := global.MainConversationControllerManager.ActiveWork(tx, conversation.ID)
-		if err != nil {
-			return err
-		}
-		failures, err = global.MainConversationControllerManager.UnansweredFailures(tx, conversation.ID, rows)
-		if err != nil {
-			return err
-		}
-		messages, page.HasMore = rows, window.HasMore
-		if g.AfterSequence != nil || g.AroundMessageID != "" {
-			page.HasNewer = &window.HasNewer
-		}
-		page.ActiveWork = make([]models.MainConversationActivity, 0, len(active))
-		for _, work := range active {
-			if work.DefaultConversation == g.DefaultConversation {
-				page.ActiveWork = append(page.ActiveWork, work)
-			}
-		}
-		if err := attachMainWorkflowRuns(tx, conversation.ID, messages); err != nil {
-			return err
-		}
-		if err := global.MainConversationControllerManager.ApplyInputAcceptanceTimes(tx, conversation.ID, messages); err != nil {
-			return err
-		}
-		if latest && global.MainConversationInputQueue != nil {
-			var waitingReplyInputs *[]string
-			if g.SubjectType == "waker" {
-				waitingReplyInputs = &page.WaitingReplyInputIDs
-			}
-			page.PendingInputs, err = readPendingMainInputs(tx, conversation.ID, "", rows, g.DefaultConversation, waitingReplyInputs)
-			if err != nil {
-				return err
-			}
-		}
-		if latest && g.SubjectType == "waker" && global.WorkTicketService != nil {
-			waiting, err := global.MainConversationControllerManager.WaitingMainReplyInputs(tx, conversation.ID, g.DefaultConversation)
-			if err != nil {
-				return err
-			}
-			page.WaitingReplyInputIDs = append(page.WaitingReplyInputIDs, waiting...)
-		}
-		if latest && global.ChatControllerManager != nil {
-			version, err := global.MainConversationControllerManager.PartnerHistoryVersion(tx, conversation.ID)
-			if err != nil {
-				return err
-			}
-			page.HistoryVersion = &version
-			if g.SubjectType == "team" {
-				works, err := global.MainConversationControllerManager.TeamDefaultWorks(tx, conversation.ID, false)
-				if err != nil {
-					return err
-				}
-				compactable, err := compactableTeamChats(tx, conversation, works)
-				if err != nil {
-					return err
-				}
-				page.CanCompactHistory = len(compactable) > 0
-			}
-			work, err := global.MainConversationService.DefaultSource(tx, conversation)
-			if err != nil {
-				return err
-			}
-			if g.SubjectType == "waker" {
-				page.HistoryDefaultSourceID = work.WorkChatID
-			}
-			if work.WorkChatID != "" {
-				chat, err := global.ChatControllerManager.Get(tx, work.WorkChatID)
-				if err != nil && !util.HasStatusCode(err, status_error.ChatNotFound) {
-					return err
-				}
-				if chat.HiddenFromWakerHistory && chat.WakerID == work.WakerID {
-					page.DefaultSource = &MainConversationSessionSource{ID: chat.ID, LastRuntimeID: chat.LastRuntimeID, LastAccountID: chat.LastAccountID}
-				}
-			}
-		}
-		if window.HasMore {
-			page.NextBeforeSequence = messages[0].Sequence
-		}
-		if window.HasNewer {
-			page.NextAfterSequence = messages[len(messages)-1].Sequence
-		}
-		return nil
+		snapshot = mainTimelineSnapshot{page: MainConversationResponse{MainConversation: conversation}}
+		return g.readTimelineSnapshot(tx, &snapshot, latest)
 	})
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
+
+	// 3. 离开事务后才访问原生历史，按来源补全用户输入、问题和真实执行结果。
+	if err := g.projectTimeline(request, &snapshot, latest); err != nil {
+		return nil, ginx.WithStack(err)
+	}
+	return snapshot.page, nil
+}
+
+// mainTimelineSnapshot 将本页的数据库事实与待展示内容关联，避免拼入另一次刷新的执行状态。
+type mainTimelineSnapshot struct {
+	// page 保存公开页面及其翻页位置。
+	page MainConversationResponse
+	// messages 是按序排列的公开消息，尚未读取原始附件和问题。
+	messages []models.MainConversationMessage
+	// failures 仅含本页没有收到答复的执行候选。
+	failures map[string]controllers.MainConversationFailureCandidate
+}
+
+// readTimelineSnapshot 同一页的工作状态和发言来自同一个读事务，历史翻页不查最新队列和压缩状态。
+func (g *GetMainConversation) readTimelineSnapshot(tx context.Context, snapshot *mainTimelineSnapshot, latest bool) error {
+	page := &snapshot.page
+	conversation := page.MainConversation
+	window, err := g.messageWindow(tx, conversation.ID)
+	if err != nil {
+		return err
+	}
+	rows := window.Messages
+	active, err := global.MainConversationControllerManager.ActiveWork(tx, conversation.ID)
+	if err != nil {
+		return err
+	}
+	snapshot.failures, err = global.MainConversationControllerManager.UnansweredFailures(tx, conversation.ID, rows)
+	if err != nil {
+		return err
+	}
+	snapshot.messages, page.HasMore = rows, window.HasMore
+	if g.AfterSequence != nil || g.AroundMessageID != "" {
+		page.HasNewer = &window.HasNewer
+	}
+	page.ActiveWork = make([]models.MainConversationActivity, 0, len(active))
+	for _, work := range active {
+		if work.DefaultConversation == g.DefaultConversation {
+			page.ActiveWork = append(page.ActiveWork, work)
+		}
+	}
+	if err := attachMainWorkflowRuns(tx, conversation.ID, rows); err != nil {
+		return err
+	}
+	if err := global.MainConversationControllerManager.ApplyInputAcceptanceTimes(tx, conversation.ID, rows); err != nil {
+		return err
+	}
+	if latest && global.MainConversationInputQueue != nil {
+		var waitingReplyInputs *[]string
+		if g.SubjectType == "waker" {
+			waitingReplyInputs = &page.WaitingReplyInputIDs
+		}
+		page.PendingInputs, err = readPendingMainInputs(tx, conversation.ID, "", rows, g.DefaultConversation, waitingReplyInputs)
+		if err != nil {
+			return err
+		}
+	}
+	if latest && g.SubjectType == "waker" && !g.DefaultConversation {
+		page.PendingPartnerMessages, err = global.MainConversationControllerManager.PendingPartnerMessages(tx, conversation.ID)
+		if err != nil {
+			return err
+		}
+	}
+	if latest && g.SubjectType == "waker" && global.WorkTicketService != nil {
+		waiting, err := global.MainConversationControllerManager.WaitingMainReplyInputs(tx, conversation.ID, g.DefaultConversation)
+		if err != nil {
+			return err
+		}
+		page.WaitingReplyInputIDs = append(page.WaitingReplyInputIDs, waiting...)
+	}
+	if window.HasMore {
+		page.NextBeforeSequence = rows[0].Sequence
+	}
+	if window.HasNewer {
+		page.NextAfterSequence = rows[len(rows)-1].Sequence
+	}
+
+	if latest && global.ChatControllerManager != nil {
+		return g.readTimelineHistory(tx, page)
+	}
+	return nil
+}
+
+// readTimelineHistory 确定可显示的默认工作来源以及历史压缩范围。
+func (g *GetMainConversation) readTimelineHistory(tx context.Context, page *MainConversationResponse) error {
+	conversation := page.MainConversation
+	version, err := global.MainConversationControllerManager.PartnerHistoryVersion(tx, conversation.ID)
+	if err != nil {
+		return err
+	}
+	page.HistoryVersion = &version
+	if g.SubjectType == "team" {
+		works, err := global.MainConversationControllerManager.TeamDefaultWorks(tx, conversation.ID, false)
+		if err != nil {
+			return err
+		}
+		compactable, err := compactableTeamChats(tx, conversation, works)
+		if err != nil {
+			return err
+		}
+		page.CanCompactHistory = len(compactable) > 0
+	}
+	work, err := global.MainConversationService.DefaultSource(tx, conversation)
+	if err != nil {
+		return err
+	}
+	if g.SubjectType == "waker" {
+		page.HistoryDefaultSourceID = work.WorkChatID
+	}
+	if work.WorkChatID != "" {
+		chat, err := global.ChatControllerManager.Get(tx, work.WorkChatID)
+		if err != nil && !util.HasStatusCode(err, status_error.ChatNotFound) {
+			return err
+		}
+		if chat.HiddenFromWakerHistory && chat.WakerID == work.WakerID {
+			page.DefaultSource = &MainConversationSessionSource{ID: chat.ID, LastRuntimeID: chat.LastRuntimeID, LastAccountID: chat.LastAccountID}
+		}
+	}
+	return nil
+}
+
+// projectTimeline 只为已纳入当前公开页面的记录装配原生内容。
+func (g *GetMainConversation) projectTimeline(request context.Context, snapshot *mainTimelineSnapshot, latest bool) error {
+	page := &snapshot.page
+	conversation, messages := page.MainConversation, snapshot.messages
 	if latest && global.ChatService != nil {
 		if err := markRunningMainWork(request, page.ActiveWork, global.ChatService.ReadExecution); err != nil {
-			return nil, ginx.WithStack(err)
+			return err
 		}
 	}
 	var questionActivity []models.MainConversationActivity
@@ -252,26 +298,27 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 	}
 	questions, err := readMainQuestions(request, conversation.ID, messages, questionActivity)
 	if err != nil {
-		return nil, ginx.WithStack(err)
+		return err
 	}
 	page.Messages = make([]MainConversationTimelineMessage, 0, len(messages))
 	if isTeam {
 		if latest && page.HasMore {
 			if err := readRecentTeamQuestions(request, conversation.ID, messages, g.DefaultConversation, questions); err != nil {
-				return nil, ginx.WithStack(err)
+				return err
 			}
 		}
 		page.TeamQuestions = questions.teamTimeline()
 	} else if page.HasMore {
 		if err := questions.resolveEarlierInputs(request, conversation.ID, messages, g.DefaultConversation); err != nil {
-			return nil, ginx.WithStack(err)
+			return err
 		}
 	}
+	inputs, err := timelineInputs(request, messages)
+	if err != nil {
+		return err
+	}
 	for _, row := range messages {
-		message, err := timelineMessage(request, row)
-		if err != nil {
-			return nil, ginx.WithStack(err)
-		}
+		message := timelineMessage(row, inputs[row.ID])
 		if isTeam && conversation.ScopeID != "" && !g.DefaultConversation && !row.DefaultConversation &&
 			!row.SourceReadOnly && !row.AdmissionPending && row.SourceChatID != "" && row.RemovedAt == 0 {
 			message.TraceExecutionID = row.SourceExecutionID
@@ -283,14 +330,14 @@ func (g *GetMainConversation) Output(ctx *gin.Context) (interface{}, error) {
 				}
 			}
 		}
-		if failure, exists := failures[row.ID]; exists {
+		if failure, exists := snapshot.failures[row.ID]; exists {
 			if err := message.addUnansweredFailure(request, failure); err != nil {
-				return nil, ginx.WithStack(err)
+				return err
 			}
 		}
 		page.Messages = append(page.Messages, message)
 	}
-	return page, nil
+	return nil
 }
 
 func (g *GetMainConversation) messageWindow(ctx context.Context, conversationID string) (controllers.MainConversationMessageWindow, error) {
@@ -454,37 +501,57 @@ func (m *MainConversationTimelineMessage) addUnansweredFailure(ctx context.Conte
 	return nil
 }
 
-// timelineMessage 只读取接纳时在同一主会话内登记的原用户输入，内容缺失时仍提供公开摘要。
-func timelineMessage(ctx context.Context, row models.MainConversationMessage) (MainConversationTimelineMessage, error) {
+// timelineInputs 只按本页已登记的来源取原文，每个来源一次。伙伴来信和派工摘要不读取私有来源。
+func timelineInputs(ctx context.Context, rows []models.MainConversationMessage) (map[string]*messageview.Message, error) {
+	byChat := make(map[string][]int)
+	for i := range rows {
+		row := &rows[i]
+		if row.Role == string(constants.MessageRoleUser) && row.PartnerWakerID == "" && row.SourceChatID != "" && row.SourceMessageID != "" &&
+			row.RemovedAt == 0 && !row.AdmissionPending {
+			byChat[row.SourceChatID] = append(byChat[row.SourceChatID], i)
+		}
+	}
+	inputs := make(map[string]*messageview.Message, len(byChat))
+	for chatID, group := range byChat {
+		ids := make([]string, 0, len(group))
+		for _, index := range group {
+			row := &rows[index]
+			ids = append(ids, row.SourceMessageID)
+		}
+		messages, err := global.ChatService.PublicUserInputs(ctx, chatID, ids)
+		if isUnavailableSourceHistory(err) || util.HasStatusCode(err, status_error.ChatMessageNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, index := range group {
+			row := &rows[index]
+			if input := messages[row.SourceMessageID]; input != nil {
+				inputs[row.ID] = input
+			}
+		}
+	}
+	return inputs, nil
+}
+
+// timelineMessage 将公开摘要与已授权的用户原文合并，来源不可读时仍展示公开摘要。
+func timelineMessage(row models.MainConversationMessage, input *messageview.Message) MainConversationTimelineMessage {
 	if row.IsDispatchAssignment() {
 		row.Role, row.Content = models.MainConversationAssignmentRole, ""
-		return MainConversationTimelineMessage{MainConversationMessage: row, ForkExecutionID: row.SourceExecutionID}, nil
+		return MainConversationTimelineMessage{MainConversationMessage: row, ForkExecutionID: row.SourceExecutionID}
 	}
 	result := MainConversationTimelineMessage{MainConversationMessage: row, Readable: row.IsReadablePublication()}
-	if result.Readable && !row.SourceReadOnly {
+	if row.IsPublicAnswer() && !row.SourceReadOnly {
 		result.ForkExecutionID = row.SourceExecutionID
 	}
-	if row.Role != string(constants.MessageRoleUser) || row.PartnerWakerID != "" || row.SourceChatID == "" || row.SourceMessageID == "" {
-		return result, nil
-	}
-	input, err := global.ChatService.PublicReadingMessage(ctx, row.SourceChatID, row.SourceMessageID)
-	if isUnavailableSourceHistory(err) || util.HasStatusCode(err, status_error.ChatMessageNotFound) {
-		return result, nil
-	}
-	if err != nil {
-		return result, err
-	}
-	// 来源富内容不可用时保留已经公开的正文摘要。
 	if input == nil {
-		return result, nil
-	}
-	if input.ID != row.SourceMessageID || input.Role != constants.MessageRoleUser || input.Actor != string(constants.ChannelMessageActorUser) || input.Inherited {
-		return result, nil
+		return result
 	}
 	result.InputContent = &input.Content
 	result.Attachments, result.AttachmentOnly = input.Attachments, input.AttachmentOnly
 	result.CodeReferences, result.CodeReferenceOnly = input.CodeReferences, input.CodeReferenceOnly
-	return result, nil
+	return result
 }
 
 func pageSize(n int) int {

@@ -2,6 +2,7 @@ package global
 
 import (
 	"context"
+	"slices"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
@@ -15,7 +16,6 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
-	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 )
 
 // MainConversationInputQueue 接纳主会话待路由和待来源接手的输入。
@@ -32,7 +32,6 @@ func NewMainConversationInputQueue(store *controllers.MainConversationInputContr
 		Dispatch:               dispatchMainConversationInput,
 		PrepareOnboarding:      finishOnboardingBeforeMainInput,
 		PublishOnboardingInput: MainConversationService.PublishOnboardingInput,
-		PublishDispatchedInput: MainConversationService.PublishDispatchedInput,
 		ReadRoutedPublication:  MainConversationService.ReadRoutedPublication,
 		Route:                  routeMainConversationInput,
 		ConfirmBootAbsence: func(ctx context.Context, item models.MainConversationInput) (bool, error) {
@@ -61,67 +60,6 @@ func NewMainConversationInputQueue(store *controllers.MainConversationInputContr
 	return mainconversation.NewInputQueue(store, options)
 }
 
-// FreezeMainConversationInputOptions 在接纳时固定原来源的本地选择。
-func FreezeMainConversationInputOptions(ctx context.Context, chatID string, options execution.WorkOptions) (models.MainConversationInputOptions, error) {
-	detail, err := ChatService.LoadExecutionContext(ctx, chatID)
-	if err != nil {
-		return models.MainConversationInputOptions{}, err
-	}
-	if err := MainConversationService.AuthorizeWorkActor(ctx, detail.Chat); err != nil {
-		return models.MainConversationInputOptions{}, err
-	}
-	options, err = execution.FreezeContinuationOptions(ctx, ExecutionService, detail.Chat, detail.LastExecutionID != "", options)
-	if err != nil {
-		return models.MainConversationInputOptions{}, err
-	}
-	return savedMainConversationOptions(options), nil
-}
-
-// FreezeMainConversationRoutingOptions 在路由输入接纳时固定伙伴的非凭据配置。
-func FreezeMainConversationRoutingOptions(ctx context.Context, options execution.WorkOptions) (models.MainConversationInputOptions, error) {
-	if options.PermissionLevel == constants.PermissionLevelUnspecified {
-		options.PermissionLevel = constants.DefaultChatPermissionLevel
-	}
-	options, err := execution.FreezeContinuationOptions(ctx, ExecutionService, models.Chat{}, false, options)
-	if err != nil {
-		return models.MainConversationInputOptions{}, err
-	}
-	return savedMainConversationOptions(options), nil
-}
-
-// MainConversationContinuationOptions 沿用工单原执行的账号、模型和文件权限。
-func MainConversationContinuationOptions(ctx context.Context, ticket models.WorkTicket) (execution.WorkOptions, error) {
-	previous, err := ChatService.ReadExecution(ctx, ticket.WorkChatID, ticket.CurrentExecutionID)
-	if err != nil {
-		return execution.WorkOptions{}, err
-	}
-	if previous.ID != ticket.CurrentExecutionID || previous.ChatID != ticket.WorkChatID || previous.PermissionLevel != ticket.PermissionLevel {
-		return execution.WorkOptions{}, status_error.WorkTicketAttemptUnavailable
-	}
-	return mainConversationExecutionOptions(previous), nil
-}
-
-func mainConversationExecutionOptions(previous models.Execution) execution.WorkOptions {
-	return execution.WorkOptions{
-		RuntimeID: previous.RuntimeID, AccountID: previous.AccountID, Model: previous.Model,
-		Reasoning: previous.Reasoning, Fast: previous.Fast, ContextWindow: previous.ContextWindow,
-		PermissionLevel: previous.PermissionLevel, WorkspaceReadOnly: previous.WorkspaceReadOnly,
-		ConfigurationResolved: true, SessionPolicy: constants.RuntimeSessionPolicyContinue,
-	}
-}
-
-func savedMainConversationOptions(options execution.WorkOptions) models.MainConversationInputOptions {
-	return models.MainConversationInputOptions{
-		BusyInputMode: options.BusyInputMode, PlanBeforeLongWork: options.PlanBeforeLongWork,
-		AccountID: options.AccountID, RuntimeID: options.RuntimeID, Model: options.Model, Reasoning: options.Reasoning,
-		Fast: options.Fast, ContextWindow: options.ContextWindow, PermissionLevel: options.PermissionLevel,
-		WorkspaceReadOnly:     options.WorkspaceReadOnly,
-		ConfigurationResolved: options.ConfigurationResolved, SessionPolicy: options.SessionPolicy,
-		HistorySourceChatID: options.HistorySourceChatID, HistoryTurns: options.HistoryTurns, HistoryMode: options.HistoryMode,
-		SummaryModel: options.SummaryModel, SummaryReasoning: options.SummaryReasoning,
-	}
-}
-
 func routeMainConversationInput(ctx context.Context, item models.MainConversationInput, recovering bool, mark func(context.Context) error, promote func(context.Context, models.MainConversationInput) error) error {
 	conv, err := MainConversationControllerManager.Get(ctx, item.ConversationID)
 	if err != nil {
@@ -136,14 +74,9 @@ func routeMainConversationInput(ctx context.Context, item models.MainConversatio
 		return MainConversationService.BindRoutedInput(ctx, conv, item, models.MainConversationRoutedSource{Shared: true, ScopeKey: "managed"}, nil,
 			ChatService.LoadExecutionChat, renewDefault, promote)
 	}
-	authorize := func(ctx context.Context) error {
-		if err := MainConversationService.ValidateRouterActor(ctx, conv, item.RouterWakerID); err != nil {
-			return err
-		}
-		return mark(ctx)
-	}
+	// ProcessRoutedInput 已在读取候选前确定路由人。原生提交门只记录队列进度。
 	model := func(ctx context.Context, system, input string) (string, error) {
-		return GenerateMainConversationRoute(ctx, conv.ID, item.RouterWakerID, options, system, input, recovering, authorize)
+		return GenerateMainConversationRoute(ctx, conv, item.RouterWakerID, options, system, input, recovering, mark)
 	}
 	ctx = WithMainConversationRuleManagement(ctx, conv, item.RouterWakerID, options)
 	return MainConversationService.ProcessRoutedInput(ctx, ProjectControllerManager, conv, item, model, freezeRoutedMainConversationSource,
@@ -183,214 +116,275 @@ func freezeRoutedMainConversationSource(ctx context.Context, actor, projectID, w
 	return models.MainConversationRoutedSource{ProjectID: source.ProjectID, WorkingDirectory: source.WorkingDirectory, ScopeKey: scope}, nil
 }
 
+// queuedMainTurn 将一条已绑定来源的输入与它所属的主会话放在一起，仅在本次派发中使用。
+type queuedMainTurn struct {
+	// conversation 决定公开时间线和工单归属。
+	conversation models.MainConversation
+	// work 是已核对归属的执行来源。
+	work models.MainConversationWork
+	// item 保存接纳时的原始输入，组装本轮指令时不改写它。
+	item models.MainConversationInput
+}
+
 func dispatchMainConversationInput(ctx context.Context, item models.MainConversationInput, mark func(context.Context) error) (models.Execution, error) {
-	conv, err := MainConversationControllerManager.Get(ctx, item.ConversationID)
-	if err != nil {
-		return models.Execution{}, err
-	}
+	// 移交后只能在原址引用，接手方的来源属于另一个会话。
 	if item.EntryPoint == models.MainConversationTransferredReply {
+		conv, err := MainConversationControllerManager.Get(ctx, item.ConversationID)
+		if err != nil {
+			return models.Execution{}, err
+		}
 		return dispatchTransferredMainConversationInput(ctx, conv, item, mark)
 	}
-	work, err := MainConversationService.Source(ctx, conv.SubjectType, conv.SubjectID, item.WorkChatID)
+	work, conv, err := MainConversationService.InputSource(ctx, &item)
 	if err != nil {
 		return models.Execution{}, err
-	}
-	if work.ConversationID != item.ConversationID {
-		return models.Execution{}, status_error.ChatNotFound
 	}
 	if item.EntryPoint == models.MainConversationDispatchFailure {
 		return dispatchMainFailureReply(ctx, conv, work, item, mark)
 	}
-	switch item.EntryPoint {
-	case execution.MainConversationEntryPoint, execution.MainConversationSourceEntryPoint:
-	default:
-		return models.Execution{}, status_error.BadRequest
+
+	turn := queuedMainTurn{conversation: conv, work: work, item: item}
+	if err := turn.validateInput(); err != nil {
+		return models.Execution{}, err
 	}
-	target := execution.ChatTarget{ChatID: item.WorkChatID}
-	dispatched := item.RoutedSource != nil && item.RoutedSource.DispatchOriginID != ""
-	inbox := item.Input.Actor == constants.MainConversationPartnerActor
-	if inbox {
-		origin, err := MainConversationService.Message(ctx, conv.ID, item.PublicMessageID)
-		if err != nil {
-			return models.Execution{}, err
-		}
-		if conv.SubjectType != "waker" || work.ScopeKey != mainconversation.DefaultWorkScope || origin.PartnerWakerID == "" ||
-			origin.Role != string(constants.MessageRoleUser) || origin.PartnerConversationID == "" || origin.AdmissionPending || origin.DefaultConversation ||
-			origin.PartnerMessageID != item.Input.SubmissionID || origin.SourceExecutionID != item.ExecutionID || origin.SourceChatID != work.WorkChatID ||
-			origin.InputDigest != item.RequestHash || origin.RemovedAt != 0 || origin.Content != item.Input.Content || item.StartWork || item.PrivateSource || item.DefaultConversation {
-			return models.Execution{}, status_error.AgentOperationForbidden
-		}
+	target, err := turn.executionTarget(ctx)
+	if err != nil {
+		return models.Execution{}, err
 	}
-	digest := item.RequestHash
-	if item.RoutedSource != nil {
-		digest = item.InputDigest
+	options, ticket, err := turn.executionOptions(ctx)
+	if err != nil {
+		return models.Execution{}, err
 	}
-	if item.RoutedSource != nil && !(dispatched && item.TicketReplyID != "") {
-		if _, err := ChatService.LoadExecutionContext(ctx, item.WorkChatID); util.HasStatusCode(err, status_error.ChatNotFound) {
-			plan := item.RoutedSource
-			spec, scope, err := FreezeMainConversationWorkScope(ctx, work.WakerID, plan.ProjectID, plan.WorkingDirectory)
-			if err != nil {
-				return models.Execution{}, err
-			}
-			if scope != plan.ScopeKey || work.ScopeKey != mainconversation.SourceScopeKey(item.PublicMessageID, scope, plan.Shared) {
-				return models.Execution{}, status_error.ProjectSourceUnavailable
-			}
-			target.MainConversationSource = spec
-		} else if err != nil {
-			return models.Execution{}, err
-		}
+	acknowledgment, err := turn.dispatchAcknowledgment(ctx, options)
+	if err != nil {
+		return models.Execution{}, err
 	}
-	options := queuedMainConversationOptions(item.Options)
-	var resumed models.WorkTicket
-	routedInput := item.RouterWakerID != "" || dispatched
-	// 用户直接回复公开交办时先接纳队列位置，模型及权限从原工单执行读取。
-	deferredContinuation := !item.Options.ConfigurationResolved && item.TicketReplyID == mainconversation.RoutedWorkTicketID(work.ScopeKey)
-	if item.TicketReplyID != "" && (routedInput || deferredContinuation) {
-		original, ticket, err := MainConversationService.ResumeRoutedWork(ctx, conv, item.TicketReplyID, item.DefaultConversation)
-		if err != nil {
-			return models.Execution{}, err
-		}
-		if original.WorkChatID != work.WorkChatID || item.StartWork || (item.RoutedSource != nil && !dispatched) {
-			return models.Execution{}, status_error.WorkTicketAttemptUnavailable
-		}
-		if ticket.CurrentExecutionID == "" || ticket.AwaitingDelegationReturns {
-			return models.Execution{}, status_error.CreateRequestInProgress
-		}
-		options, err = MainConversationContinuationOptions(ctx, ticket)
-		if err != nil {
-			return models.Execution{}, err
-		}
-		resumed = ticket
-		if routedInput {
-			digest = item.InputDigest
-		}
-	}
-	options.EntryPoint = item.EntryPoint
-	if item.RoutedSource != nil && item.RoutedSource.Shared && item.Options.DefaultSourceModel != "" {
-		options.Model, options.Reasoning = item.Options.DefaultSourceModel, item.Options.DefaultSourceReasoning
-	}
-	acknowledgment := ""
-	requiresPlan := item.Options.PlanBeforeLongWork && item.StartWork && !item.PrivateSource
-	if item.RoutedSource != nil && item.StartWork {
-		acknowledgment = item.RoutedSource.Acknowledgment
-		if acknowledgment != "" {
-			item.Input.ContextInstructions = append(item.Input.ContextInstructions, mainconversation.DispatchAcknowledgmentInstruction())
-		}
-	}
-	if requiresPlan {
-		plan, err := PreparePartnerDispatchPlan(ctx, work, item.ExecutionID, options, item.PublicContent)
-		if err != nil {
-			return models.Execution{}, err
-		}
-		acknowledgment = plan
-		if item.RoutedSource == nil || item.RoutedSource.Acknowledgment == "" {
-			item.Input.ContextInstructions = append(item.Input.ContextInstructions, mainconversation.DispatchAcknowledgmentInstruction())
-		}
-	}
-	if item.StartWork && !item.PrivateSource && conv.SubjectType == "waker" {
-		roster, rosterErr := MainConversationService.DelegationTargets(ctx, conv, work.WakerID)
-		if rosterErr != nil {
-			return models.Execution{}, rosterErr
-		}
-		if roster.Content != "" {
-			item.Input.ContextInstructions = append(item.Input.ContextInstructions, roster)
-		}
-	}
-	publicID := item.PublicMessageID
-	if item.PrivateSource {
-		if item.EntryPoint != execution.MainConversationSourceEntryPoint || item.StartWork {
-			return models.Execution{}, status_error.BadRequest
-		}
-		publicID = ""
-		item.Input.ContextInstructions = append(item.Input.ContextInstructions, mainconversation.PrivateSourceInstruction())
-	}
-	options.ToolCapabilities = execution.MainConversationTools(item.WorkChatID, item.ExecutionID, publicID, MainConversationService)
-	if work.ScopeKey == mainconversation.DefaultWorkScope && !item.StartWork {
-		options.ToolCapabilities = MainConversationDefaultTools(conv, work, item, publicID, options)
-		if !item.PrivateSource && !item.DefaultConversation {
-			if !inbox {
-				item.Input.ContextInstructions = append(item.Input.ContextInstructions,
-					workinput.Instruction{Name: constants.ConversationPublicReplyContextName, Content: capability.PublicConversationReplyGuidance})
-			}
-			item.Input.ContextInstructions = append(item.Input.ContextInstructions,
-				workinput.Instruction{Name: constants.ConversationDispatchInputContextName, Content: publicID})
-		}
-	}
-	steerable := !inbox && item.Options.BusyInputMode != "queue" && work.ScopeKey == mainconversation.DefaultWorkScope && item.EntryPoint == execution.MainConversationEntryPoint &&
-		!item.StartWork && !item.DefaultConversation && !item.PrivateSource && item.TicketReplyID == "" && !mainconversation.HasWorkResources(item.Input)
+	input, tools := turn.modelInput(options, acknowledgment)
+	options.ToolCapabilities = tools
 	intent := execution.WorkIntent{
 		ExecutionID: item.ExecutionID, UserMessageID: item.SourceMessageID, Chat: target,
-		Input: item.Input, Options: options, Admission: constants.ExecutionAdmissionCommitAtQueuedNativeGate,
-		BeforeQueuedNativeCommit: mark, MainConversationSteering: steerable,
-		Ticket: execution.WorkTicketInput{
-			Start: item.StartWork, DispatchedByDefaultChat: dispatched, Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: item.ConversationID},
-			OwnerKind: conv.SubjectType, OwnerID: conv.SubjectID, PublicMessageID: item.PublicMessageID,
-			PublicReplyID: item.TicketReplyID, MainConversation: MainConversationService,
-		},
-		// Router 已在持久派工事务中核对当时的负责人。原伙伴仍在任即可履行该派工。
-		AdmissionBoundary: MainConversationService.WorkAdmission(conv.SubjectType, conv.SubjectID, work, false,
-			func(ctx context.Context, commit func(context.Context) error) error {
-				if item.PrivateSource || inbox {
-					return commit(ctx)
-				}
-				if resumed.ID != "" {
-					_, current, err := MainConversationService.ResumeRoutedWork(ctx, conv, resumed.ID, item.DefaultConversation)
-					if err != nil {
-						return err
-					}
-					if current.CurrentExecutionID != resumed.CurrentExecutionID || current.AwaitingDelegationReturns {
-						return status_error.CreateRequestInProgress
-					}
-				}
-				if dispatched {
-					if err := commit(ctx); err != nil {
-						return err
-					}
-					if requiresPlan {
-						return MainConversationService.PublishDispatchPlan(ctx, item.WorkChatID, item.ExecutionID, publicID, acknowledgment)
-					}
-					return nil
-				}
-				_, err := MainConversationService.AdmitUser(ctx, conv.SubjectType, conv.SubjectID, item.Input.SubmissionID,
-					item.PublicContent, item.PublicReplyID, item.WorkChatID, item.ExecutionID, item.SourceMessageID,
-					item.RequestedDirectory, digest, commit,
-					mainconversation.UserAdmissionOptions{
-						DefaultConversation: item.DefaultConversation, MemberWakerID: item.MemberWakerID, ClarificationQuestionID: item.ClarificationQuestionID,
-					})
-				if err == nil {
-					if requiresPlan {
-						return MainConversationService.PublishDispatchPlan(ctx, item.WorkChatID, item.ExecutionID, publicID, acknowledgment)
-					}
-					MainConversationService.AcknowledgeDispatch(ctx, item.WorkChatID, item.ExecutionID, publicID, acknowledgment)
-				}
-				return err
-			}),
+		Input: input, Options: options, Admission: constants.ExecutionAdmissionCommitAtQueuedNativeGate,
+		BeforeQueuedNativeCommit: mark, MainConversationSteering: turn.canSteer(),
+		Ticket:            ticket,
+		AdmissionBoundary: turn.admission(acknowledgment),
 	}
-	if steerer, ok := ExecutionService.(execution.MainConversationSteerer); steerable && ok && target.MainConversationSource == nil {
-		if AgentThreads != nil {
-			_, state, err := AgentThreads.ReadSteeredInput(ctx, item.WorkChatID, execution.MainConversationSteeringID(item.WorkChatID, item.ExecutionID))
-			if err != nil {
-				return models.Execution{}, err
-			}
-			if state == agent.SteeringRejected {
-				result, err := ExecutionService.Start(ctx, intent)
-				return result.Execution, err
-			}
-		}
-		steer := intent
-		steer.UserMessageID = steeredSourceMessageID(item)
-		steer.AdmissionBoundary = MainConversationService.WorkAdmission(conv.SubjectType, conv.SubjectID, work, false,
-			func(ctx context.Context, commit func(context.Context) error) error { return commit(ctx) })
-		targetExecutionID, err := steerer.SteerMainConversation(ctx, steer, func(ctx context.Context, target string) error {
-			_, err := publishSteeredMainInput(ctx, conv, item, target)
-			return err
-		})
-		if err != nil || targetExecutionID != "" {
-			return models.Execution{}, err
-		}
+	if steered, err := turn.trySteer(ctx, intent); err != nil || steered {
+		return models.Execution{}, err
 	}
 	result, err := ExecutionService.Start(ctx, intent)
 	return result.Execution, err
+}
+
+func (t *queuedMainTurn) validateInput() error {
+	item := &t.item
+	switch item.EntryPoint {
+	case execution.MainConversationEntryPoint, execution.MainConversationSourceEntryPoint:
+	default:
+		return status_error.BadRequest
+	}
+	if item.PrivateSource && (item.EntryPoint != execution.MainConversationSourceEntryPoint || item.StartWork) {
+		return status_error.BadRequest
+	}
+	// 双方消息与来信队列同时写入。出队只检查能否交给当前来源，不再按正文反查收件行。
+	if item.IsPartnerInbox() && (t.conversation.SubjectType != "waker" || t.work.ScopeKey != mainconversation.DefaultWorkScope ||
+		item.EntryPoint != execution.MainConversationEntryPoint) {
+		return status_error.AgentOperationForbidden
+	}
+	return nil
+}
+
+func (t *queuedMainTurn) executionTarget(ctx context.Context) (execution.ChatTarget, error) {
+	item := &t.item
+	target := execution.MainConversationTarget(t.work, nil)
+	plan := item.RoutedSource
+	if plan == nil || (item.IsAssistantDispatch() && item.TicketReplyID != "") {
+		return target, nil
+	}
+	// 共享 Chat 的创建规格已由默认来源确定。是否需要首次创建由执行入口在接纳锁内决定。
+	if plan.Shared {
+		if plan.ScopeKey != "managed" || t.work.ScopeKey != mainconversation.DefaultWorkScope {
+			return target, status_error.ProjectSourceUnavailable
+		}
+		target.MainConversationSource = &execution.CreateChatSpec{WakerID: t.work.WakerID}
+		return target, nil
+	}
+	// 独立工作可能在来源创建后中断，只有首次创建才需要从项目解析目录。
+	_, err := ChatService.LoadExecutionChat(ctx, item.WorkChatID)
+	if !util.HasStatusCode(err, status_error.ChatNotFound) {
+		return target, err
+	}
+	spec, scope, err := FreezeMainConversationWorkScope(ctx, t.work.WakerID, plan.ProjectID, plan.WorkingDirectory)
+	if err != nil {
+		return target, err
+	}
+	if scope != plan.ScopeKey || t.work.ScopeKey != mainconversation.SourceScopeKey(item.PublicMessageID, scope, plan.Shared) {
+		return target, status_error.ProjectSourceUnavailable
+	}
+	target.MainConversationSource = spec
+	return target, nil
+}
+
+// 路由续办和直接回复尚未开始的交办都要等原工单有执行后，才能取得真实配置。
+func (t *queuedMainTurn) needsTicketOptions() bool {
+	item := &t.item
+	if item.TicketReplyID == "" {
+		return false
+	}
+	if item.RouterWakerID != "" || item.IsAssistantDispatch() {
+		return true
+	}
+	return !item.Options.ConfigurationResolved && item.TicketReplyID == mainconversation.RoutedWorkTicketID(t.work.ScopeKey)
+}
+
+func (t *queuedMainTurn) executionOptions(ctx context.Context) (execution.WorkOptions, execution.WorkTicketInput, error) {
+	item := &t.item
+	ticket := execution.MainConversationTicket(t.conversation, *item, MainConversationService)
+	if !t.needsTicketOptions() {
+		options := queuedMainConversationOptions(item.Options)
+		options.EntryPoint = item.EntryPoint
+		if item.RoutedSource != nil && item.RoutedSource.Shared && item.Options.DefaultSourceModel != "" {
+			options.Model, options.Reasoning = item.Options.DefaultSourceModel, item.Options.DefaultSourceReasoning
+		}
+		return options, ticket, nil
+	}
+	if item.StartWork || (item.RoutedSource != nil && !item.IsAssistantDispatch()) {
+		return execution.WorkOptions{}, ticket, status_error.WorkTicketAttemptUnavailable
+	}
+	ref, err := MainConversationService.RoutedTicket(ctx, t.conversation, t.work, item.TicketReplyID)
+	if err != nil {
+		return execution.WorkOptions{}, ticket, err
+	}
+	previous, err := MainConversationPreviousExecution(ctx, ref)
+	if err != nil {
+		return execution.WorkOptions{}, ticket, err
+	}
+	ticket.Reference = models.WorkTicketMessageView{MessageID: item.TicketReplyID, Ticket: ref}
+	ticket.Previous = &previous
+	options := execution.ContinuationOptions(previous)
+	if item.IsAssistantDispatch() && (item.Options.RuntimeID != "" || item.Options.Model != "") {
+		selected := item.Options
+		model := &models.WakerDefaultModel{RuntimeID: selected.RuntimeID, AccountID: selected.AccountID, Model: selected.Model, Reasoning: selected.Reasoning}
+		if selected.RuntimeID == "" {
+			model, err = handoffModel(ctx, capability.WorkModelSelection{Model: selected.Model}, models.Waker{}, options)
+			if err != nil {
+				return execution.WorkOptions{}, ticket, err
+			}
+		}
+		applyHandoffModel(&options, model)
+	}
+	options.EntryPoint = item.EntryPoint
+	return options, ticket, nil
+}
+
+func (t *queuedMainTurn) requiresPlan() bool {
+	return t.item.StartWork && !t.item.PrivateSource && t.item.Options.PlanBeforeLongWork
+}
+
+func (t *queuedMainTurn) dispatchAcknowledgment(ctx context.Context, options execution.WorkOptions) (string, error) {
+	if t.requiresPlan() {
+		return PreparePartnerDispatchPlan(ctx, t.work.Turn(t.conversation, t.item.ExecutionID, t.item.PublicMessageID), options, t.item.PublicContent)
+	}
+	if t.item.StartWork && t.item.RoutedSource != nil {
+		return t.item.RoutedSource.Acknowledgment, nil
+	}
+	return "", nil
+}
+
+// modelInput 在原输入的副本上追加本轮指令。可见范围决定回址，来源类型决定工具。
+func (t *queuedMainTurn) modelInput(options execution.WorkOptions, acknowledgment string) (workinput.Input, []execution.ToolCapability) {
+	item := &t.item
+	input := item.Input
+	input.ContextInstructions = slices.Clone(input.ContextInstructions)
+	if acknowledgment != "" {
+		input.ContextInstructions = append(input.ContextInstructions, mainconversation.DispatchAcknowledgmentInstruction())
+	}
+	publicID := item.PublicMessageID
+	if item.PrivateSource {
+		publicID = ""
+		input.ContextInstructions = append(input.ContextInstructions, mainconversation.PrivateSourceInstruction())
+	}
+	if t.work.ScopeKey != mainconversation.DefaultWorkScope || item.StartWork {
+		tools := execution.MainConversationTools(t.work.Turn(t.conversation, item.ExecutionID, publicID), MainConversationService)
+		return input, tools
+	}
+
+	// 伙伴来信已有专用回信指引。它和用户输入都可以把本条公开消息交给独立工作。
+	if item.IsPublicInput() {
+		if !item.IsPartnerInbox() {
+			input.ContextInstructions = append(input.ContextInstructions,
+				workinput.Instruction{Name: constants.ConversationPublicReplyContextName, Content: capability.PublicConversationReplyGuidance})
+		}
+		input.ContextInstructions = append(input.ContextInstructions,
+			workinput.Instruction{Name: constants.ConversationDispatchInputContextName, Content: publicID})
+	}
+	return input, MainConversationDefaultTools(t.conversation, t.work, *item, publicID, options)
+}
+
+// admission 在原生提交前复核执行身份。已公开的来信和派工不能再生成一条用户消息。
+func (t *queuedMainTurn) admission(acknowledgment string) execution.AdmissionBoundary {
+	conv, item := t.conversation, &t.item
+	turn := t.work.Turn(conv, item.ExecutionID, item.PublicMessageID)
+	// 派工事务已核对当时的负责人，实际接手时仍须是团队成员。
+	return MainConversationService.WorkAdmission(conv, t.work, false,
+		func(ctx context.Context, commit func(context.Context) error) error {
+			if item.PrivateSource || item.IsPartnerInbox() {
+				return commit(ctx)
+			}
+			if item.IsAssistantDispatch() {
+				if err := commit(ctx); err != nil {
+					return err
+				}
+			} else if _, err := admitMainInput(ctx, conv, *item, item.ExecutionID, item.SourceMessageID, commit); err != nil {
+				return err
+			}
+			if t.requiresPlan() {
+				return MainConversationService.PublishDispatchPlan(ctx, turn, acknowledgment)
+			}
+			if !item.IsAssistantDispatch() {
+				MainConversationService.AcknowledgeDispatch(ctx, turn, acknowledgment)
+			}
+			return nil
+		})
+}
+
+// 直接发送和同轮追加共用公开消息身份。路由后使用包含实际去向的摘要核对重投。
+func admitMainInput(ctx context.Context, conv models.MainConversation, item models.MainConversationInput, executionID, sourceMessageID string, commit func(context.Context) error) (models.MainConversationMessage, error) {
+	item.ExecutionID, item.SourceMessageID = executionID, sourceMessageID
+	if item.RoutedSource == nil && (item.RouterWakerID == "" || item.TicketReplyID == "") {
+		item.InputDigest = item.RequestHash
+	}
+	return MainConversationService.AdmitUser(ctx, conv.SubjectType, conv.SubjectID, item, commit)
+}
+
+func (t *queuedMainTurn) canSteer() bool {
+	item := &t.item
+	return t.work.ScopeKey == mainconversation.DefaultWorkScope && item.EntryPoint == execution.MainConversationEntryPoint &&
+		item.IsPublicInput() && !item.IsPartnerInbox() && !item.StartWork && item.TicketReplyID == "" &&
+		item.Options.BusyInputMode != "queue" && !mainconversation.HasWorkResources(item.Input)
+}
+
+// 原生回合明确拒绝追加时，队首改为新一轮。结果未知时返回错误给队列对账，不能再发送一次。
+func (t *queuedMainTurn) trySteer(ctx context.Context, intent execution.WorkIntent) (bool, error) {
+	steerer, ok := ExecutionService.(execution.MainConversationSteerer)
+	if !intent.MainConversationSteering || !ok || intent.Chat.MainConversationSource != nil {
+		return false, nil
+	}
+	item := &t.item
+	if AgentThreads != nil {
+		_, state, err := AgentThreads.ReadSteeredInput(ctx, item.WorkChatID, execution.MainConversationSteeringID(item.WorkChatID, item.ExecutionID))
+		if err != nil || state == agent.SteeringRejected {
+			return false, err
+		}
+	}
+	conv := t.conversation
+	intent.UserMessageID = steeredSourceMessageID(*item)
+	intent.AdmissionBoundary = MainConversationService.WorkAdmission(conv, t.work, false,
+		func(ctx context.Context, commit func(context.Context) error) error { return commit(ctx) })
+	target, err := steerer.SteerMainConversation(ctx, intent, func(ctx context.Context, executionID string) error {
+		_, err := publishSteeredMainInput(ctx, conv, *item, executionID)
+		return err
+	})
+	return target != "", err
 }
 
 func dispatchMainFailureReply(ctx context.Context, conv models.MainConversation, work models.MainConversationWork, item models.MainConversationInput, mark func(context.Context) error) (models.Execution, error) {
@@ -398,17 +392,13 @@ func dispatchMainFailureReply(ctx context.Context, conv models.MainConversation,
 		item.StartWork || item.TicketReplyID != "" || work.ScopeKey != mainconversation.DefaultWorkScope {
 		return models.Execution{}, status_error.BadRequest
 	}
-	originMessage := func(ctx context.Context) (models.MainConversationMessage, error) {
-		origin, err := MainConversationService.Message(ctx, conv.ID, item.PublicReplyID)
-		if err == nil && (origin.RemovedAt != 0 || origin.AdmissionPending || origin.DefaultConversation ||
-			origin.Role != string(constants.MessageRoleUser) || origin.SourceChatID != work.WorkChatID) {
-			err = status_error.ChatReplyTargetUnavailable
-		}
-		return origin, err
-	}
-	origin, err := originMessage(ctx)
+	origin, err := MainConversationService.Message(ctx, conv.ID, item.PublicReplyID)
 	if err != nil {
 		return models.Execution{}, err
+	}
+	if origin.RemovedAt != 0 || origin.AdmissionPending || origin.DefaultConversation ||
+		origin.Role != string(constants.MessageRoleUser) || origin.SourceChatID != work.WorkChatID {
+		return models.Execution{}, status_error.ChatReplyTargetUnavailable
 	}
 	executionID := origin.SourceExecutionID
 	if executionID == "" {
@@ -418,19 +408,13 @@ func dispatchMainFailureReply(ctx context.Context, conv models.MainConversation,
 	if err != nil {
 		return models.Execution{}, err
 	}
-	options := mainConversationExecutionOptions(previous)
+	options := execution.ContinuationOptions(previous)
 	options.EntryPoint = execution.MainConversationSourceEntryPoint
 	options.ToolCapabilities = MainConversationDefaultTools(conv, work, item, item.PublicReplyID, options)
 	result, err := ExecutionService.Start(ctx, execution.WorkIntent{
-		ExecutionID: item.ExecutionID, UserMessageID: item.SourceMessageID, Chat: execution.ChatTarget{ChatID: work.WorkChatID},
+		ExecutionID: item.ExecutionID, UserMessageID: item.SourceMessageID, Chat: execution.MainConversationTarget(work, nil),
 		Input: item.Input, Options: options, Admission: constants.ExecutionAdmissionCommitAtQueuedNativeGate, BeforeQueuedNativeCommit: mark,
-		AdmissionBoundary: MainConversationService.WorkAdmission(conv.SubjectType, conv.SubjectID, work, false,
-			func(ctx context.Context, commit func(context.Context) error) error {
-				if _, err := originMessage(ctx); err != nil {
-					return err
-				}
-				return commit(ctx)
-			}),
+		AdmissionBoundary: MainConversationService.WorkAdmission(conv, work, false, func(ctx context.Context, commit func(context.Context) error) error { return commit(ctx) }),
 	})
 	return result.Execution, err
 }
@@ -443,16 +427,8 @@ func steeredSourceMessageID(item models.MainConversationInput) string {
 }
 
 func publishSteeredMainInput(ctx context.Context, conv models.MainConversation, item models.MainConversationInput, targetExecutionID string) (bool, error) {
-	digest := item.RequestHash
-	if item.RoutedSource != nil {
-		digest = item.InputDigest
-	}
-	row, err := MainConversationService.AdmitUser(ctx, conv.SubjectType, conv.SubjectID, item.Input.SubmissionID, item.PublicContent,
-		item.PublicReplyID, item.WorkChatID, targetExecutionID, steeredSourceMessageID(item), item.RequestedDirectory, digest,
-		func(context.Context) error { return nil },
-		mainconversation.UserAdmissionOptions{
-			DefaultConversation: item.DefaultConversation, MemberWakerID: item.MemberWakerID, ClarificationQuestionID: item.ClarificationQuestionID,
-		})
+	row, err := admitMainInput(ctx, conv, item, targetExecutionID, steeredSourceMessageID(item),
+		func(context.Context) error { return nil })
 	if err == nil && row.AdmissionPending {
 		err = status_error.CreateRequestInProgress
 	}
@@ -518,17 +494,4 @@ func readSteeredMainInput(ctx context.Context, item models.MainConversationInput
 		return false, err
 	}
 	return publishSteeredMainInput(ctx, conv, item, target)
-}
-
-func queuedMainConversationOptions(selected models.MainConversationInputOptions) execution.WorkOptions {
-	return execution.WorkOptions{
-		BusyInputMode: selected.BusyInputMode, PlanBeforeLongWork: selected.PlanBeforeLongWork,
-		AccountID: selected.AccountID, RuntimeID: selected.RuntimeID, Model: selected.Model,
-		Reasoning: selected.Reasoning, Fast: selected.Fast, ContextWindow: selected.ContextWindow,
-		PermissionLevel: selected.PermissionLevel, ConfigurationResolved: selected.ConfigurationResolved,
-		WorkspaceReadOnly: selected.WorkspaceReadOnly,
-		SessionPolicy:     selected.SessionPolicy, HistorySourceChatID: selected.HistorySourceChatID,
-		HistoryTurns: selected.HistoryTurns, HistoryMode: selected.HistoryMode,
-		SummaryModel: selected.SummaryModel, SummaryReasoning: selected.SummaryReasoning,
-	}
 }

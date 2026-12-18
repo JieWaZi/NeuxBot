@@ -54,6 +54,11 @@ func ClientExtension(pkg Package) (Extension, error) {
 	if err := ValidateContract(pkg); err != nil {
 		return Extension{}, err
 	}
+	return clientExtension(pkg)
+}
+
+// clientExtension 解析已通过标准契约检查的包，供同一次目标选择和服务展开复用。
+func clientExtension(pkg Package) (Extension, error) {
 	result := Extension{Config: []ConfigurationField{}, Bindings: []ConfigurationBinding{}}
 	raw, err := neuxExtensionObject(pkg)
 	if err != nil {
@@ -128,6 +133,11 @@ func ValidateValues(pkg Package, values map[string]string, secrets map[string]st
 	if err != nil {
 		return err
 	}
+	return extension.ValidateValues(values, secrets)
+}
+
+// ValidateValues 依据刚解析的字段校验设置，后续展开默认值沿用同一声明。
+func (extension Extension) ValidateValues(values, secrets map[string]string) error {
 	supported := map[string]ConfigurationField{}
 	for _, field := range extension.Config {
 		supported[field.Key] = field

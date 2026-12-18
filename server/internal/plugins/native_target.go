@@ -432,7 +432,7 @@ func TargetFormat(pkg Package, cli string) (string, error) {
 	if auth := pkg.Integration.Authentication; auth != nil && auth.Strategy == constants.PluginAuthHostedStrategy {
 		return "projection", nil
 	}
-	extension, err := ClientExtension(pkg)
+	extension, err := clientExtension(pkg)
 	if err != nil {
 		return "", err
 	}

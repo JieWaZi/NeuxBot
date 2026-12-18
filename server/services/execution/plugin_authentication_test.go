@@ -457,9 +457,7 @@ func TestCanonicalAuthenticatedPluginUsesStandardProjectionForNativeCapableVersi
 			manager, _, _ := authenticatedPluginSourceFixture(t, authenticationFixtureShape{Canonical: true, Skills: true})
 			detection := authenticatedPluginDetection(cli, map[string]string{"codex": "0.161.0", "claude": "2.1.159"}[cli])
 			prepared, err := manager.preparePlugins(t.Context(), "w", pendingMessage{message: userMessage{PluginIDs: []string{"p"}}}, detection)
-			if prepared.release != nil {
-				defer prepared.release()
-			}
+			defer prepared.release()
 			if err != nil || len(prepared.skills) != 1 || len(prepared.connectors) != 1 || len(prepared.snapshots) != 1 {
 				t.Fatal("native packaging support blocked the standard authenticated projection", err)
 			}
@@ -495,9 +493,7 @@ func TestRestrictedMixedPluginKeepsUnboundSkillsWithoutPrivateMCP(t *testing.T) 
 	manager, _, _ := authenticatedPluginSourceFixture(t, authenticationFixtureShape{Canonical: true, Skills: true})
 	req := pendingMessage{allowedConnectorIDs: &[]string{}, message: userMessage{PluginIDs: []string{"p"}}}
 	result, err := manager.preparePlugins(t.Context(), "w", req, authenticatedPluginDetection("cursor", "2026.11.05-86047df"))
-	if result.release != nil {
-		defer result.release()
-	}
+	defer result.release()
 	if err != nil || len(result.skills) != 1 || len(result.connectors) != 0 || len(result.targets) != 0 || len(result.environment) != 0 {
 		t.Fatalf("wrong restricted component plan: %v", err)
 	}
@@ -514,12 +510,12 @@ func TestPluginBindingForOtherRuntimeCannotDeliverAnonymousMixedComponent(t *tes
 	}
 	detect := authenticatedPluginDetection("cursor", "2026.11.05-86047df")
 	require := pluginResourceSelection{selectedPluginIDs: []string{"p"}}
-	if err := pluginProjectionError("p", pkg, pkg, require, detect, "", true); !errors.Is(err, status_error.PluginCapabilityUnsupported) {
+	if _, err := pluginProjection("p", pkg, pkg, require, detect, "", true); !errors.Is(err, status_error.PluginCapabilityUnsupported) {
 		t.Fatal("common skill opened runtime-specific MCP without its identity", err)
 	}
 	pkg.Integration.Authentication.Bindings[0].Runtime = ""
 	pkg.Integration.Authentication.SkillBindings[0].Runtime = "codex"
-	if err := pluginProjectionError("p", pkg, pkg, require, detect, "", false); !errors.Is(err, status_error.PluginCapabilityUnsupported) {
+	if _, err := pluginProjection("p", pkg, pkg, require, detect, "", false); !errors.Is(err, status_error.PluginCapabilityUnsupported) {
 		t.Fatal("common MCP opened runtime-specific skill without its identity", err)
 	}
 }

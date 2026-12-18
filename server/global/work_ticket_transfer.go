@@ -10,34 +10,31 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 )
 
-var wakeWorkTicketTransfers func()
-
 // TransferWorkTicket 处理经过本机用户认证的转交请求，提交后才取消旧执行并唤醒调度。
 func TransferWorkTicket(ctx context.Context, command workticket.TransferInput) (models.WorkTicketTransfer, error) {
-	if err := ValidateWorkTicketOrigin(ctx, command.Address); err != nil {
+	origin, err := workTicketOrigin(ctx, command.Address)
+	if err != nil {
 		return models.WorkTicketTransfer{}, err
 	}
-	command.ResolveTarget = func(tx context.Context, executionID string) (string, string, error) {
-		if err := ValidateWorkTicketOrigin(tx, command.Address); err != nil {
-			return "", "", err
+	command.ResolveTarget = func(tx context.Context, executionID string) (models.MainConversationWork, string, error) {
+		target, err := MainConversationService.ReserveAssignment(tx, command.OwnerKind, command.OwnerID, "transfer:"+executionID)
+		if err != nil {
+			return models.MainConversationWork{}, "", err
 		}
-		owner := command.OwnerID
-		if command.OwnerKind == "team" {
-			team, err := ChannelControllerManager.Get(tx, command.OwnerID)
-			if err != nil {
-				return "", "", err
-			}
-			owner = team.LeadWakerID
+		// 本机配置不可用时整笔转交回滚，原执行仍然有效。
+		options, err := transferTargetOptions(tx, command.OwnerKind, command.OwnerID, target.Partner)
+		if err != nil {
+			return models.MainConversationWork{}, "", err
 		}
-		target := models.WorkTicket{OwnerKind: command.OwnerKind, OwnerID: command.OwnerID, OwnerWakerID: owner,
-			Transferred: true, PermissionLevel: constants.PermissionLevelDefault}
-		if _, err := transferredWorkOptions(tx, ExecutionService, target); err != nil {
-			return "", "", err
-		}
-		work, err := MainConversationService.ReserveWork(tx, command.OwnerKind, command.OwnerID, owner, "transfer:"+executionID)
-		return owner, work.WorkChatID, err
+		options.PermissionLevel = constants.PermissionLevelDefault
+		_, err = execution.FreezeContinuationOptions(tx, ExecutionService, models.Chat{}, false, options)
+		return target.Work, target.Name, err
 	}
-	command.RecordNotice = recordWorkTicketTransferNotice
+	if command.Address.Kind == constants.WorkTicketOriginMain {
+		command.RecordNotice = func(tx context.Context, receipt models.WorkTicketTransfer) error {
+			return recordWorkTicketTransferNotice(tx, origin, receipt)
+		}
+	}
 	receipt, err := WorkTicketService.Transfer(ctx, command)
 	if err != nil {
 		return receipt, err
@@ -48,12 +45,25 @@ func TransferWorkTicket(ctx context.Context, command workticket.TransferInput) (
 	if err := publishOrdinaryTransferNotice(ctx, command.Address, receipt); err != nil {
 		logx.Warnf("publish work ticket transfer notice: ticket_id=%s error=%v", receipt.TicketID, err)
 	}
-	if wakeWorkTicketTransfers != nil {
-		wakeWorkTicketTransfers()
-	}
+	WakeWorkTicketCollaboration()
 	return receipt, nil
 }
 
+// transferTargetOptions 只读取团队负责人可能配置的专用模型。伙伴默认值来自预留时取得的资料。
+func transferTargetOptions(ctx context.Context, kind, id string, partner models.Waker) (execution.WorkOptions, error) {
+	if kind == "team" {
+		member, _, err := ChannelControllerManager.FindMember(ctx, id, partner.ID)
+		if err != nil {
+			return execution.WorkOptions{}, err
+		}
+		if member.RuntimeID != "" {
+			return TeamMemberWorkOptions(member), nil
+		}
+	}
+	return partnerModelOptions(ctx, partner.DefaultModel)
+}
+
+// transferredWorkOptions 供异步派发使用，按工单记录的接手人读取其可用配置。
 func transferredWorkOptions(ctx context.Context, core execution.Service, ticket models.WorkTicket) (execution.WorkOptions, error) {
 	options, err := delegatedWorkOptions(ctx, ticket)
 	if err != nil {

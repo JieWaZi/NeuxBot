@@ -2,7 +2,6 @@ package main_conversations
 
 import (
 	"context"
-	"sync"
 
 	"github.com/JieWaZi/NeuxBot/server/apis/chats"
 	"github.com/JieWaZi/NeuxBot/server/apis/uploads"
@@ -10,7 +9,6 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
-	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/JieWaZi/NeuxBot/server/services/mainconversation"
@@ -68,149 +66,185 @@ func (op *SendMainConversationSourceMessage) Output(httpCtx *gin.Context) (inter
 	if op.Body.NativeSteer {
 		return nil, status_error.RuntimePolicyUnsupported
 	}
-	executionContext := selectConversation(httpCtx.Request.Context(), op.SubjectType, op.SubjectID, op.ConversationID)
+	result, err := op.send(httpCtx)
+	if err != nil {
+		return nil, ginx.WithStack(err)
+	}
+	return result, nil
+}
+
+// send 在已选定的 Chat 续聊。排队与直接启动使用同一份输入和回址。
+func (op *SendMainConversationSourceMessage) send(httpCtx *gin.Context) (MainConversationSourceAcceptance, error) {
+	var result MainConversationSourceAcceptance
 	input, selected := op.Body.WorkInput()
 	if input.SubmissionID == "" || (op.SwitchSession &&
 		(op.SubjectType != "waker" || !op.Body.StartNewSession || input.SteerExecutionID != "")) {
-		return nil, ginx.WithStack(status_error.BadRequest)
+		return result, status_error.BadRequest
 	}
 	if op.SwitchSession {
 		selected.HistorySourceChatID = op.WorkChatID
 	}
-	releaseSubmission, err := acquireMainSubmission(executionContext, mainSubmissionKey{kind: op.SubjectType, subject: op.SubjectID, submission: input.SubmissionID})
+	executionContext := selectConversation(httpCtx.Request.Context(), op.SubjectType, op.SubjectID, op.ConversationID)
+	ctx, locks, err := lockMainSubmission(executionContext, op.SubjectType, op.SubjectID, input.SubmissionID)
 	if err != nil {
-		return nil, ginx.WithStack(err)
+		return result, err
 	}
-	defer releaseSubmission()
-	ctx, releaseTeam, err := lockMainConversationTeam(executionContext, op.SubjectType, op.SubjectID)
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	releaseTeam = sync.OnceFunc(releaseTeam)
-	defer releaseTeam()
+	defer locks.close()
+
+	// 1. 从授权来源确定原地址。先查已接纳的队列和执行，再读本次可能已改变的配置。
 	source, work, err := sourceChat(ctx, op.SubjectType, op.SubjectID, op.WorkChatID)
 	if err != nil {
-		return nil, ginx.WithStack(err)
+		return result, err
 	}
+	item, identity, err := sourceInput(work, input, selected, op.Body.StartWork)
+	if err != nil {
+		return result, err
+	}
+	queued, err := replayMainConversationInput(ctx, work.ConversationID, identity)
+	if err != nil || queued != nil {
+		return MainConversationSourceAcceptance{QueuedInput: queued}, err
+	}
+	saved, err := priorMainInput(ctx, &item)
+	if err != nil {
+		return result, err
+	}
+	if saved.ID != "" {
+		accepted, err := replaySourceExecution(ctx, &item, saved)
+		if err != nil {
+			return result, err
+		}
+		if accepted != nil {
+			return MainConversationSourceAcceptance{Chat: &source, Execution: accepted, Replayed: true}, nil
+		}
+		// 公开输入已有预留，恢复首次约定的来源消息，不能把它改为私有追问。
+		item.SourceMessageID = saved.SourceMessageID
+		item.PrivateSource = false
+	}
+
+	// 2. 沿用工作来源的模型选择。只有新提交且无需同轮追加的输入才允许入队。
+	options, err := op.sourceOptions(ctx, source, selected)
+	if err != nil {
+		return result, err
+	}
+	if global.MainConversationInputQueue != nil && saved.ID == "" && input.SteerExecutionID == "" {
+		if input.ReplyToMessageID != "" {
+			if item.StartWork {
+				return result, status_error.BadRequest
+			}
+			if err := validateQueuedSourceReply(ctx, work, input.ReplyToMessageID); err != nil {
+				return result, err
+			}
+		}
+		result.QueuedInput, err = enqueueMainConversationInput(ctx, httpCtx, options, item, source)
+		return result, err
+	}
+
+	// 3. 直接启动也走相同的成员接纳边界。原生准备期间不占用团队操作门。
+	locks.releaseTeam()
+	intent := op.sourceIntent(work, item, options)
+	intent.ClaimAttachments = uploads.ClaimContinuation(httpCtx, intent.Input)
+	accepted, err := global.ExecutionService.Start(executionContext, intent)
+	if err != nil {
+		return result, err
+	}
+	if saved.AdmissionPending && accepted.Replayed {
+		if err := confirmSourceExecution(executionContext, &item, saved, accepted.Execution); err != nil {
+			return result, err
+		}
+	}
+	return MainConversationSourceAcceptance{Chat: &accepted.Chat, Execution: &accepted.Execution, Replayed: accepted.Replayed}, nil
+}
+
+// sourceInput 从调用方原始选择派生提交身份。来源模型默认值和运行中的配置都不参与摘要。
+func sourceInput(work models.MainConversationWork, input execution.WorkInput, selected execution.WorkOptions, start bool) (models.MainConversationInput, requestidempotency.Identity, error) {
 	content, err := publicInputContent(input)
 	if err != nil {
-		return nil, ginx.WithStack(err)
+		return models.MainConversationInput{}, requestidempotency.Identity{}, err
 	}
 	request := []any{execution.MainConversationSourceEntryPoint, work.WorkChatID, input, selected}
-	if op.Body.StartWork {
+	if start {
 		request = append(request, map[string]bool{"startWork": true})
 	}
 	identity, err := requestidempotency.NewSubmission(input.SubmissionID, request)
 	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	queued, err := replayMainConversationInput(ctx, work.ConversationID, identity)
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	if queued != nil {
-		return MainConversationSourceAcceptance{QueuedInput: queued}, nil
+		return models.MainConversationInput{}, identity, err
 	}
 	publicID := mainconversation.UserMessageID(work.ConversationID, input.SubmissionID)
-	sourceMessageID := richSourceMessageID(publicID, input)
-	var ticketReplyID string
-	if !op.Body.StartWork && input.ReplyToMessageID == "" && input.Workflow == nil && input.SteerExecutionID == "" {
-		ticketReplyID = mainconversation.RoutedWorkTicketID(work.ScopeKey)
+	// 退出的默认来源仍保留历史归属，但只有当前默认来源接收新的默认会话输入。
+	atDefault := work.ScopeKey == mainconversation.DefaultWorkScope && !start && input.SteerExecutionID == ""
+	item := models.MainConversationInput{
+		ConversationID: work.ConversationID, WorkChatID: work.WorkChatID, PublicMessageID: publicID,
+		ExecutionID: identity.ResourceID("main-conversation-source", work.WorkChatID), SourceMessageID: richSourceMessageID(publicID, input),
+		StartWork: start, EntryPoint: execution.MainConversationSourceEntryPoint, PrivateSource: !atDefault && !start, DefaultConversation: atDefault,
+		PublicContent: content, RequestHash: identity.Hash, Input: input,
 	}
-	saved, err := global.MainConversationService.Message(ctx, work.ConversationID, publicID)
-	if err == nil {
-		if saved.SourceChatID != source.ID || saved.InputDigest != identity.Hash {
-			return nil, ginx.WithStack(status_error.CreateRequestConflict)
-		}
-		accepted, err := global.ChatService.ReadSubmission(ctx, source.ID, input.SubmissionID)
-		if err != nil {
-			return nil, ginx.WithStack(err)
-		}
-		if accepted != nil {
-			if saved.AdmissionPending {
-				if _, err := global.MainConversationService.ConfirmUserReceipt(ctx, saved, *accepted); err != nil {
-					return nil, ginx.WithStack(err)
-				}
-				if global.WorkTicketService != nil && (op.Body.StartWork || input.ReplyToMessageID != "" || ticketReplyID != "") {
-					if err := global.WorkTicketService.ConfirmExecution(ctx, accepted.ID, accepted.Status); err != nil {
-						return nil, ginx.WithStack(err)
-					}
-				}
-			}
-			return MainConversationSourceAcceptance{Chat: &source, Execution: accepted, Replayed: true}, nil
-		}
-		sourceMessageID = saved.SourceMessageID
-	} else if !util.HasStatusCode(err, status_error.ChatMessageNotFound) {
-		return nil, ginx.WithStack(err)
+	if !start && input.ReplyToMessageID == "" && input.Workflow == nil && input.SteerExecutionID == "" {
+		item.TicketReplyID = mainconversation.RoutedWorkTicketID(work.ScopeKey)
 	}
-	assignment := SendMainConversationMessage{SubjectType: op.SubjectType, SubjectID: op.SubjectID}
-	_, options, err := assignment.actorOptions(ctx, source.WakerID, &selected)
+	return item, identity, nil
+}
+
+func replaySourceExecution(ctx context.Context, item *models.MainConversationInput, saved models.MainConversationMessage) (*models.Execution, error) {
+	if saved.SourceChatID != item.WorkChatID || saved.InputDigest != item.RequestHash {
+		return nil, status_error.CreateRequestConflict
+	}
+	accepted, err := global.ChatService.ReadSubmission(ctx, item.WorkChatID, item.Input.SubmissionID)
+	if err != nil || accepted == nil || !saved.AdmissionPending {
+		return accepted, err
+	}
+	return accepted, confirmSourceExecution(ctx, item, saved, *accepted)
+}
+
+func confirmSourceExecution(ctx context.Context, item *models.MainConversationInput, saved models.MainConversationMessage, run models.Execution) error {
+	withTicket := item.StartWork || item.Input.ReplyToMessageID != "" || item.TicketReplyID != ""
+	_, err := confirmMainSubmission(ctx, saved, run, withTicket)
+	return err
+}
+
+func (op *SendMainConversationSourceMessage) sourceOptions(ctx context.Context, source models.Chat, selected execution.WorkOptions) (execution.WorkOptions, error) {
+	if op.SubjectType == "team" {
+		assignment := SendMainConversationMessage{SubjectType: op.SubjectType, SubjectID: op.SubjectID}
+		actor, err := assignment.selectTeamActor(ctx, source.WakerID, &selected)
+		return actor.options, err
+	}
+	partner, err := global.WakerControllerManager.Get(ctx, source.WakerID)
 	if err != nil {
-		return nil, ginx.WithStack(err)
+		return execution.WorkOptions{}, err
 	}
-	if op.SubjectType == "waker" && options.Model == "" {
+	actor, err := partnerActor(ctx, partner, &selected)
+	options := actor.options
+	if err == nil && options.Model == "" {
 		options.Model, err = sourceModelDefault(ctx, source, options)
-		if err != nil {
-			return nil, ginx.WithStack(err)
-		}
 	}
-	executionID := identity.ResourceID("main-conversation-source", source.ID)
-	defaultInput := work.ScopeKey == mainconversation.DefaultWorkScope && !op.Body.StartWork && input.SteerExecutionID == ""
-	private := !defaultInput && !op.Body.StartWork && saved.ID == ""
-	if global.MainConversationInputQueue != nil && saved.ID == "" && input.SteerExecutionID == "" {
-		if input.ReplyToMessageID != "" {
-			if op.Body.StartWork {
-				return nil, ginx.WithStack(status_error.BadRequest)
-			}
-			if err := validateQueuedSourceReply(ctx, work, input.ReplyToMessageID); err != nil {
-				return nil, ginx.WithStack(err)
-			}
-		}
-		queued, err := enqueueMainConversationInput(ctx, httpCtx, options, models.MainConversationInput{
-			ConversationID: work.ConversationID, WorkChatID: source.ID, PublicMessageID: publicID,
-			ExecutionID: executionID, SourceMessageID: sourceMessageID, TicketReplyID: ticketReplyID,
-			StartWork: op.Body.StartWork, EntryPoint: execution.MainConversationSourceEntryPoint, PrivateSource: private,
-			DefaultConversation: defaultInput,
-			PublicContent:       content, RequestHash: identity.Hash, Input: input,
-		})
-		if err != nil {
-			return nil, ginx.WithStack(err)
-		}
-		return MainConversationSourceAcceptance{QueuedInput: queued}, nil
-	}
-	options.EntryPoint = execution.MainConversationSourceEntryPoint
-	targetPublicID := publicID
-	if private {
-		targetPublicID = ""
+	return options, err
+}
+
+// sourceIntent 私有追问只提交到工作记录，默认会话和显式开工还需在原址接纳。
+func (op *SendMainConversationSourceMessage) sourceIntent(work models.MainConversationWork, item models.MainConversationInput, options execution.WorkOptions) execution.WorkIntent {
+	input := item.Input
+	target := item.PublicMessageID
+	if item.PrivateSource {
+		target = ""
 		input.ContextInstructions = append(input.ContextInstructions, mainconversation.PrivateSourceInstruction())
 	}
-	options.ToolCapabilities = execution.MainConversationTools(source.ID, executionID, targetPublicID, global.MainConversationService)
-	intent := execution.WorkIntent{ExecutionID: executionID, UserMessageID: sourceMessageID, Chat: execution.ChatTarget{ChatID: source.ID}, Input: input, Options: options, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
-		Ticket: execution.WorkTicketInput{Start: op.Body.StartWork, Address: workticket.Address{Kind: constants.WorkTicketOriginMain, ID: work.ConversationID},
-			OwnerKind: op.SubjectType, OwnerID: op.SubjectID, PublicMessageID: publicID, PublicReplyID: ticketReplyID, MainConversation: global.MainConversationService},
-		AdmissionBoundary: mainConversationAdmission(op.SubjectType, op.SubjectID, work, false, func(ctx context.Context, commit func(context.Context) error) error {
-			if private {
-				return commit(ctx)
-			}
-			_, err := global.MainConversationService.AdmitUser(ctx, op.SubjectType, op.SubjectID, input.SubmissionID, content, "", source.ID, executionID, sourceMessageID, "", identity.Hash, commit,
-				mainconversation.UserAdmissionOptions{DefaultConversation: defaultInput})
-			return err
-		}),
-		ClaimAttachments: func(files []execution.AttachmentInput) (func(bool), error) {
-			return uploads.ClaimWork(httpCtx, &execution.WorkInput{SubmissionID: input.SubmissionID, Attachments: files})
-		},
-	}
-	releaseTeam()
-	result, err := global.ExecutionService.Start(executionContext, intent)
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	if saved.AdmissionPending && result.Replayed {
-		if _, err := global.MainConversationService.ConfirmUserReceipt(ctx, saved, result.Execution); err != nil {
-			return nil, ginx.WithStack(err)
+	service := global.MainConversationService
+	conv := models.MainConversation{ID: work.ConversationID, SubjectType: op.SubjectType, SubjectID: op.SubjectID}
+	options.EntryPoint = item.EntryPoint
+	options.ToolCapabilities = execution.MainConversationTools(work.Turn(conv, item.ExecutionID, target), service)
+	admit := func(ctx context.Context, commit func(context.Context) error) error {
+		if item.PrivateSource {
+			return commit(ctx)
 		}
+		item.InputDigest = item.RequestHash
+		_, err := service.AdmitUser(ctx, op.SubjectType, op.SubjectID, item, commit)
+		return err
 	}
-	return MainConversationSourceAcceptance{Chat: &result.Chat, Execution: &result.Execution, Replayed: result.Replayed}, nil
+	return execution.WorkIntent{
+		ExecutionID: item.ExecutionID, UserMessageID: item.SourceMessageID, Chat: execution.MainConversationTarget(work, nil),
+		Input: input, Options: options, Admission: constants.ExecutionAdmissionCommitBeforeDispatch,
+		AdmissionBoundary: service.WorkAdmission(conv, work, false, admit),
+		Ticket:            execution.MainConversationTicket(conv, item, service),
+	}
 }
 
 func validateQueuedSourceReply(ctx context.Context, work models.MainConversationWork, messageID string) error {

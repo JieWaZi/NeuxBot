@@ -50,10 +50,8 @@ const (
 		"Names are for readability only. `assigneeWakerId` must use a Waker ID shown in backticks below; " +
 		"do not use `you`, a member name, or another natural-language alias.\n\n"
 	// TeamConversationRosterInstructions grounds membership questions in the live roster of the bound team.
-	TeamConversationRosterInstructions = "In this team conversation, questions about our partners, teammates, or team members refer to this team by default. " +
-		"Use botcli team members list (team_members_list over MCP) for the current roster, including the lead and yourself when listing everyone. " +
-		"Use workspace-wide resource listings only when the user explicitly asks about the whole workspace."
-	TeamLeadInstructions = "\n## Workflow\n\n" +
+	TeamConversationRosterInstructions = "For team membership use %s. Include the lead and yourself when listing everyone. Use workspace-wide listings only for explicit workspace requests."
+	TeamLeadInstructions               = "\n## Workflow\n\n" +
 		"You are the sole lead for this team Chat and are responsible for planning, delegation, coordination, and the final summary. " +
 		"This Chat is both the lead session and the main team session. " +
 		"During a normal coordination turn, any file creation or modification, command execution, or formal deliverable must be delegated to a non-lead member by creating a task with `botcli team tasks`. " +

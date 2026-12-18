@@ -123,6 +123,7 @@ func (p *MessageViewBuilder) SetNativeResult(messageID string, result *agent.Nat
 		return
 	}
 	message := &p.messages[index]
+	message.NativeCompleted = result.Turn.Status == acpmeta.NativeTurnCompleted && result.Failure == nil && result.StopReason == string(acp.StopReasonEndTurn)
 	p.setForkBoundary(message, agent.NativeForkBoundary{Session: result.Key.Session, Mode: result.ForkMode, Position: result.ForkPosition})
 	if snapshot := result.Context; snapshot != nil {
 		if message.RunMetrics == nil {

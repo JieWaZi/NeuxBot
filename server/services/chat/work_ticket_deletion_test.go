@@ -82,7 +82,7 @@ func TestDeleteRecipientPreservesReferencedReportsUntilParentExecutionSettles(t 
 		t.Fatal(err)
 	}
 	service := workticket.New(tickets, chats.queryIndexes.transactionController, nil, nil)
-	binding := workticket.Binding{Ticket: parent, Generation: 1, ExecutionID: parent.CurrentExecutionID}
+	binding := workticket.Binding{Ticket: parent, WorkTicketInput: models.WorkTicketInput{Generation: 1, ExecutionID: parent.CurrentExecutionID}}
 	remove := func() error {
 		return chats.DeleteWakerChats(ctx, "receiver", nil, func([]string) (func() error, error) { return nil, nil },
 			func(tx context.Context) error { return wakers.Delete(tx, "receiver") })
@@ -315,7 +315,10 @@ func TestDeleteOrdinaryWorkOriginSettlesItsExactOutstandingReport(t *testing.T) 
 				change, err := tickets.Transfer(ctx, workticket.TransferInput{
 					Address:  workticket.Address{Kind: constants.WorkTicketOriginChat, ID: chatID},
 					TicketID: inputID, ExpectedGeneration: binding.Generation, RequestID: "handoff",
-					OwnerKind: "waker", OwnerID: receiver, OwnerWakerID: receiver, WorkChatID: source.WorkChatID, Content: "Finish the report",
+					OwnerKind: "waker", OwnerID: receiver, Content: "Finish the report",
+					ResolveTarget: func(context.Context, string) (models.MainConversationWork, string, error) {
+						return source, receiver, nil
+					},
 				})
 				if err != nil {
 					t.Fatal(err)

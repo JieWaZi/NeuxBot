@@ -32,7 +32,7 @@ func TestWorkerRuleReceiptReturnsOnlyToOriginalPublicInput(t *testing.T) {
 	if _, _, err := service.store.Append(ctx, origin, "waker", partner); err != nil {
 		t.Fatal(err)
 	}
-	if found, err := service.HasAutomaticTaskReceipt(ctx, work.WorkChatID, origin.SourceExecutionID); err != nil || found {
+	if found, err := service.HasAutomaticTaskReceipt(ctx, work.Turn(conv, origin.SourceExecutionID, origin.ID)); err != nil || found {
 		t.Fatalf("plain public input qualified as a receipt = %t, %v", found, err)
 	}
 	task := eventlog.AutomaticTaskReceipt{ReceiptID: "receipt", TaskID: "saved-task", Name: "Reminder", NextRunAt: 1795827600000}
@@ -59,7 +59,7 @@ func TestWorkerRuleReceiptReturnsOnlyToOriginalPublicInput(t *testing.T) {
 	if published, err := service.PublishAutomaticTaskReceipt(ctx, work.WorkChatID, "direct-private-execution", partner, task); err != nil || published {
 		t.Fatalf("direct private turn unexpectedly published = %t, %v", published, err)
 	}
-	if found, err := service.HasAutomaticTaskReceipt(ctx, work.WorkChatID, origin.SourceExecutionID); err != nil || !found {
+	if found, err := service.HasAutomaticTaskReceipt(ctx, work.Turn(conv, origin.SourceExecutionID, origin.ID)); err != nil || !found {
 		t.Fatalf("committed public receipt = %t, %v", found, err)
 	}
 	rows, _, err := service.Messages(ctx, conv.ID, 0, 10)

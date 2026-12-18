@@ -87,7 +87,7 @@ func TestPartnerRestartKeepsTimelineAndStartsFreshNativeContext(t *testing.T) {
 		t.Fatalf("repeated restart changed the empty segment: %+v", again)
 	}
 	staleID := mainconversation.UserMessageID(head.ID, "prepared-before-reset")
-	_, err := queue.Enqueue(ctx, models.MainConversationInput{
+	_, _, err := queue.Enqueue(ctx, models.MainConversationInput{
 		ConversationID: head.ID, WorkChatID: old.HistoryDefaultSourceID, PublicMessageID: staleID, ExecutionID: staleID,
 		RequestHash: "stale-input", Input: workinput.Input{SubmissionID: "prepared-before-reset", Content: "prepared on the retired source"},
 	}, nil)
@@ -99,9 +99,9 @@ func TestPartnerRestartKeepsTimelineAndStartsFreshNativeContext(t *testing.T) {
 		previous.Messages[1].SourceChatID != old.HistoryDefaultSourceID {
 		t.Fatalf("previous messages lost their identities or source: %+v", previous)
 	}
-	history, pending, err := global.MainConversationService.RouterContext(ctx, old.ID, 0, models.MainConversationMessage{})
-	if err != nil || len(history) != 0 || pending.QuestionID != "" {
-		t.Fatalf("fresh context includes previous history: %+v %+v %v", history, pending, err)
+	history, err := global.MainConversationService.RouterContext(ctx, old.ID, 0, models.MainConversationMessage{}, false)
+	if err != nil || len(history.Messages) != 0 || history.Pending.QuestionID != "" {
+		t.Fatalf("fresh context includes previous history: %+v %v", history, err)
 	}
 	send("after-reset", "fixture persistent default second")
 	latest := page(0, 10)
@@ -238,7 +238,7 @@ func TestLegacyWorkSourceFollowUpStaysInOrdinaryHistory(t *testing.T) {
 	})
 	// Hold the same Chat in a turn so the source-only input remains durably queued.
 	_, err = (&SendMainConversationMessage{SubjectType: "waker", SubjectID: partner,
-		Body: MainConversationInput{SubmissionID: "gate", Content: "gate the initial work", ReplyToMessageID: sourceReply}}).Output(request)
+		Body: MainConversationInput{SubmissionID: "gate", Content: queueFixtureGatedWork, ReplyToMessageID: sourceReply}}).Output(request)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
+	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/JieWaZi/NeuxBot/server/services/workticket"
 	"github.com/gin-gonic/gin"
@@ -84,12 +85,14 @@ func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 			return replay, nil
 		}
 	}
+	var reference models.WorkTicketMessageView
 	if input.ReplyToMessageID != "" && global.WorkTicketService != nil {
 		origin := workticket.Address{Kind: constants.WorkTicketOriginChat, ID: chatID}
 		ticket, found, err := global.WorkTicketService.ForMessage(request, origin, input.ReplyToMessageID)
 		if err != nil {
 			return nil, ginx.WithStack(err)
 		}
+		reference = models.WorkTicketMessageView{MessageID: input.ReplyToMessageID, Ticket: ticket}
 		if found && ticket.Transferred {
 			previous, err := global.ChatService.ReadSubmission(request, chatID, input.SubmissionID)
 			if err != nil {
@@ -110,24 +113,18 @@ func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 			}
 		}
 	}
-	release, err := uploads.ClaimWork(ctx, &input)
-	if err != nil {
-		return nil, err
-	}
-	accepted := false
-	defer func() { release(accepted) }()
 	intent := execution.WorkIntent{
-		Chat:      execution.ChatTarget{ChatID: chatID},
-		Input:     input,
-		Ticket:    execution.WorkTicketInput{Start: s.Body.StartWork, MainConversation: global.MainConversationService},
-		Options:   options,
-		Admission: constants.ExecutionAdmissionCommitOnRuntimeAccept,
+		Chat:             execution.ChatTarget{ChatID: chatID},
+		Input:            input,
+		Ticket:           execution.WorkTicketInput{Start: s.Body.StartWork, Reference: reference, MainConversation: global.MainConversationService},
+		Options:          options,
+		Admission:        constants.ExecutionAdmissionCommitOnRuntimeAccept,
+		ClaimAttachments: uploads.ClaimContinuation(ctx, input),
 	}
 	result, err := global.ExecutionService.Start(ctx, intent)
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
-	accepted = true
 	return result, nil
 }
 

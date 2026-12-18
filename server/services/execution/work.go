@@ -1,13 +1,12 @@
 package execution
 
 import (
-	agent "github.com/JieWaZi/NeuxBot/server/internal/agent"
-	"os"
-
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -16,7 +15,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
-
+	"github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/builtinrolepreset"
 	eventlog "github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
@@ -122,8 +121,12 @@ type pendingChat struct {
 
 // pendingMessage 保存尚未被 Runtime 接受、尚未进入权威日志的输入。
 type pendingMessage struct {
-	// builtinMemoryDisabled 保留本轮使用伙伴内置记忆的接纳决定。
-	builtinMemoryDisabled bool
+	// origin 携带已有 Chat 的永久创建事实，活跃执行状态在占位后读取。
+	origin *eventlog.ChatCreatedData
+	// createdSource 是本轮首次物化的主会话来源，供启动直接使用。
+	createdSource *messageChat
+	// partner 在组装工具时引用本轮已加载的资料，不随用户输入持久化。
+	partner *models.Waker
 	// teamMemoryThreadID 取自已加载的 Chat 归属，用于定位旧团队线程的共享记忆。
 	teamMemoryThreadID string
 	// requestedAt 是服务端收到本轮输入的时间，计入资源准备和原生会话初始化耗时。
@@ -150,8 +153,6 @@ type pendingMessage struct {
 	replyToMessageID string
 	// ticket 是用户明确选择的工单动作和调用入口核对的公开归属。
 	ticket WorkTicketInput
-	// ticketReference 仅保存由真实可引用消息解析出的工单。
-	ticketReference models.WorkTicket
 	// watchdogTicket 核对本轮工单尝试仍拥有执行授权。
 	watchdogTicket *workTicketTurn
 	// teamReplyThreadID 固定负责人队列回复所属的团队对话。
@@ -222,7 +223,6 @@ func normalizePendingMessage(input pendingMessage) pendingMessage {
 	input.allowedAgentDomains = cloneConnectorAllowlist(input.allowedAgentDomains)
 	input.allowedConnectorIDs = cloneConnectorAllowlist(input.allowedConnectorIDs)
 	input.historyMessageIDsToOmit = append([]string(nil), input.historyMessageIDsToOmit...)
-	input.contextInstructions = append([]agent.Instruction(nil), input.contextInstructions...)
 	input.supplementalInstructions = append(
 		[]agent.Instruction(nil),
 		input.supplementalInstructions...,
@@ -312,158 +312,46 @@ func validCodeReferences(references []CodeReferenceInput) bool {
 	return true
 }
 
-// startMessage 完成本次输入从未接受状态到权威消息的唯一转换。
+// startMessage 在 Start 持有的接纳锁内完成查重、占位、准备和交接。
+// 提交前由本函数回滚附件与占位，启动后由原生执行负责结算和释放。
 func (m *service) startMessage(
 	ctx context.Context,
 	request pendingMessage,
 	claimAttachments func([]AttachmentInput) (func(bool), error),
 	releaseTeamAdmission func(),
 ) (_ AcceptedExecution, resultErr error) {
-	if request.requestedAt == 0 {
-		request.requestedAt = nowMillis()
-	}
-	// 先完成纯输入规范化和契约校验，避免任何外部副作用发生后才拒绝请求。
-	request = normalizePendingMessage(request)
-	if !validCodeReferences(request.message.CodeReferences) ||
-		(request.message.CodeReferenceOnly && len(request.message.CodeReferences) == 0) {
-		return AcceptedExecution{}, status_error.BadRequest
-	}
-	isNew := request.chatID == ""
-	if request.submissionID != "" {
-		// 原提交摘要继续匹配已接纳请求，保存和原生发送使用本次正文。
-		identityMessage := request.message
-		identityMessage.Text = strings.TrimSpace(identityMessage.Text)
-		content := []any{request.chatID, identityMessage, request.runtime, request.parentExecutionID, request.admission, stableToolCapabilities(request.toolCapabilities), request.supplementalInstructions, request.contextInstructions, request.allowedConnectorIDs, request.allowedAgentDomains}
-		if request.entryPoint == MainConversationSourceEntryPoint {
-			content = append(content, request.entryPoint)
-		}
-		if request.message.Workflow != nil {
-			content = append(content, map[string]string{"workflowId": request.message.Workflow.ID})
-		}
-		if request.imReplyLinkID != "" {
-			content = append(content, map[string]string{"imReplyLinkId": request.imReplyLinkID})
-		}
-		if request.replyToMessageID != "" {
-			content = append(content, map[string]string{"replyToMessageId": request.replyToMessageID})
-		}
-		if request.ticket.Start {
-			content = append(content, map[string]bool{"startWork": true})
-		}
-		if len(request.messagePlugins) != 0 {
-			content = append(content, request.messagePlugins)
-		}
-		identity, err := requestidempotency.NewSubmission(request.submissionID, content)
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-		request.submissionID, request.submissionHash = identity.ID, identity.Hash
-		if !isNew {
-			receipt, err := m.journal.ReadSubmission(ctx, request.chatID, identity.ID)
-			if err != nil {
-				return AcceptedExecution{}, err
-			}
-			if receipt != nil {
-				if err := identity.ValidateReplay(receipt.SubmissionID, receipt.SubmissionHash, true); err != nil {
-					return AcceptedExecution{}, err
-				}
-				if err := m.confirmTicketReplay(ctx, request, *receipt); err != nil {
-					return AcceptedExecution{}, err
-				}
-				chat, err := m.journal.LoadExecutionChat(ctx, request.chatID)
-				if err != nil {
-					return AcceptedExecution{}, err
-				}
-				return AcceptedExecution{Chat: chat, Execution: *receipt, Replayed: true}, nil
-			}
-		}
-	}
-	if isNew != (request.create != nil) ||
-		isNew != (request.clientRequestID != "") ||
-		(!isNew && claimAttachments != nil && request.entryPoint != MainConversationSourceEntryPoint) ||
-		request.message.Actor == "" ||
-		(validateMessage(request.message.Text) != nil && (request.message.Text != "" || request.message.Workflow == nil)) ||
-		request.runtime.RuntimeID == "" ||
-		!constants.SelectablePermissionLevel(request.runtime.PermissionLevel) ||
-		(request.runtime.SessionPolicy != constants.RuntimeSessionPolicyContinue &&
-			request.runtime.SessionPolicy != constants.RuntimeSessionPolicyNew) ||
-		request.runtime.HistoryTurns < 0 ||
-		request.runtime.HistoryTurns > constants.RuntimeHistoryMaximumTurns ||
-		(request.runtime.HistoryMode != "" && request.runtime.HistoryMode != constants.HistoryModeRecent && request.runtime.HistoryMode != constants.HistoryModeSummary) ||
-		(request.runtime.HistoryMode == constants.HistoryModeSummary && request.runtime.SessionPolicy != constants.RuntimeSessionPolicyNew) {
-		return AcceptedExecution{}, status_error.BadRequest
-	}
-	for _, capability := range request.toolCapabilities {
-		if capability.ID == "" || capability.Name == "" || len(capability.Bindings) == 0 {
-			return AcceptedExecution{}, status_error.BadRequest
-		}
-	}
-	if err := m.resolveWorkTicketReference(ctx, &request); err != nil {
+	// 1. 解析回复范围。普通新建以首发请求键生成 Chat 身份，并在同一个创建占位内查重。
+	if err := m.resolveMessageReply(ctx, &request); err != nil {
 		return AcceptedExecution{}, err
 	}
-	if request.replyToMessageID != "" {
-		var target chatservice.ReplyTarget
-		var err error
-		if request.ticketReference.ID != "" {
-			target, err = m.journal.ReadWorkTicketReplyTarget(ctx, request.chatID, request.replyToMessageID, request.entryPoint == MainConversationSourceEntryPoint)
-		} else if request.entryPoint == MainConversationSourceEntryPoint {
-			target, err = m.journal.ReadSourceReplyTarget(ctx, request.chatID, request.replyToMessageID)
-		} else if request.teamReplyThreadID == "" {
-			target, err = m.journal.ReadReplyTarget(ctx, request.chatID, request.replyToMessageID)
-		} else {
-			target, err = m.journal.ReadTeamReplyTarget(ctx, request.teamReplyThreadID, request.chatID, request.replyToMessageID)
-		}
+	if request.create != nil {
+		identity, err := requestidempotency.New(request.clientRequestID, createRequestContent(request))
 		if err != nil {
 			return AcceptedExecution{}, err
 		}
-		request.replyTarget = &target
-	}
-
-	var files *preparedMessageFiles
-	var createRequestIdentity requestidempotency.Identity
-	if isNew {
-		var err error
-		createRequestIdentity, err = requestidempotency.New(
-			request.clientRequestID,
-			createRequestContent(request),
-		)
+		request.clientRequestID, request.clientRequestHash = identity.ID, identity.Hash
+		request.createChatID = identity.ResourceID("chat", request.create.wakerID)
+		release, err := chatstorage.AcquireReferences(m.storage.Root(), request.createChatID)
 		if err != nil {
 			return AcceptedExecution{}, err
 		}
-		request.clientRequestID = createRequestIdentity.ID
-		request.clientRequestHash = createRequestIdentity.Hash
-		request.createChatID = createRequestIdentity.ResourceID("chat", request.create.wakerID)
-		// 首发重试也可能命中已存在的闲置会话，从权威重放前起保护稳定身份。
-		releaseReference, err := chatstorage.AcquireReferences(m.storage.Root(), request.createChatID)
-		if err != nil {
-			return AcceptedExecution{}, err
+		defer release()
+		// 首发没有既有 Chat 锁。先抢创建资格，再读取一次日志，未抢到也能取走已提交回执。
+		reserved := m.createRequests != nil && m.createRequests.reserve(request.createChatID)
+		if reserved {
+			defer m.createRequests.release(request.createChatID)
 		}
-		defer releaseReference()
-		if replayed, exists, err := m.replayCreateRequest(
-			ctx,
-			request.createChatID,
-			createRequestIdentity,
-		); err != nil || exists {
+		if replay, found, err := m.replayCreateRequest(ctx, request.createChatID, identity); err != nil || found {
 			if err == nil {
-				err = m.confirmTicketReplay(ctx, request, replayed.Execution)
+				err = m.confirmTicketReplay(ctx, request, replay.Execution)
 			}
-			return replayed, err
+			return replay, err
 		}
-		if m.createRequests == nil || !m.createRequests.reserve(request.createChatID) {
+		if !reserved {
 			return AcceptedExecution{}, status_error.CreateRequestInProgress
 		}
-		defer m.createRequests.release(request.createChatID)
-		// 第一次检查与进程内占位之间可能已有请求提交，再检查一次权威事实。
-		if replayed, exists, err := m.replayCreateRequest(
-			ctx,
-			request.createChatID,
-			createRequestIdentity,
-		); err != nil || exists {
-			if err == nil {
-				err = m.confirmTicketReplay(ctx, request, replayed.Execution)
-			}
-			return replayed, err
-		}
 	}
+	var files *preparedMessageFiles
 	if claimAttachments != nil {
 		// 接纳前核对原上传引用；已提交的请求无需再持有暂存字节。
 		releaseAttachments, err := claimAttachments(request.message.Attachments)
@@ -472,41 +360,12 @@ func (m *service) startMessage(
 		}
 		defer func() { releaseAttachments(files != nil && files.committed) }()
 	}
-	// 一次性生成本轮全部稳定标识，后续 JSONL、SQLite 查询索引和 Runtime 调用共用同一身份。
-	executionID := request.executionID
-	userMessageID := request.userMessageID
-	if request.ticket.Start || request.ticketReference.ID != "" {
-		submissionKey, chatID := request.submissionID, request.chatID
-		if isNew {
-			chatID = request.createChatID
-			if submissionKey == "" {
-				submissionKey = request.clientRequestID
-			}
-		}
-		identity := requestidempotency.Identity{ID: submissionKey}
-		if executionID == "" {
-			executionID = identity.ResourceID("work-ticket-execution", chatID)
-		}
-		if userMessageID == "" {
-			userMessageID = identity.ResourceID("work-ticket-input", chatID)
-		}
-	}
-	if executionID == "" {
-		executionID = util.New()
-	}
-	if userMessageID == "" {
-		userMessageID = util.New()
-	}
-	// 现有 Chat 在读取准备状态前取得原操作占位，一次读取即为本次接纳的状态基线。
-	reservationChatID := request.chatID
-	reservationSubmissionID := request.submissionID
-	if isNew {
-		reservationChatID = request.createChatID
-		if reservationSubmissionID == "" {
-			reservationSubmissionID = request.clientRequestID
-		}
-	}
-	executionContext, err := m.executions.reserve(reservationChatID, executionID, reservationSubmissionID)
+
+	// 2. 将团队输入保护交给可取消的执行占位，耗时的文件和原生准备不再占用团队锁。
+	chatID := cmp.Or(request.chatID, request.createChatID)
+	submissionID := cmp.Or(request.submissionID, request.clientRequestID)
+	executionID, userMessageID := request.messageIDs(chatID, submissionID)
+	executionContext, err := m.executions.reserve(ctx, chatID, executionID, submissionID)
 	if err != nil {
 		return AcceptedExecution{}, err
 	}
@@ -519,183 +378,41 @@ func (m *service) startMessage(
 	releaseReservation := true
 	defer func() {
 		if releaseReservation {
-			m.executions.release(reservationChatID, executionID)
+			m.executions.release(chatID, executionID)
 		}
 	}()
 	defer func() {
-		if executionContext.Err() != nil && reservationSubmissionID != "" &&
+		if executionContext.Err() != nil && submissionID != "" &&
 			(errors.Is(resultErr, context.Canceled) || errors.Is(resultErr, status_error.DatabaseOperationCancelled)) &&
-			m.executions.submissionStopped(reservationChatID, reservationSubmissionID) {
+			m.executions.submissionStopped(chatID, submissionID) {
 			resultErr = status_error.OperationCanceled
 		}
 	}()
 	// 团队停止通过同一操作门看到这次占位。配置读取和原生准备由执行自身负责取消。
 	releaseTeamAdmission()
-	if m.runtimeEnvironments == nil {
-		return AcceptedExecution{}, status_error.RuntimeUnavailable
-	}
-	runtimeEnvironment, err := m.runtimeEnvironments.Get(
-		ctx,
-		request.runtime.RuntimeID,
-	)
-	if ctx.Err() != nil {
-		return AcceptedExecution{}, status_error.OperationCanceled
-	}
+
+	// 3. 读本轮环境和权威 Chat，确认工作目录与旧执行状态后再绑定工作流、配置和工单。
+	runtimeEnvironment, err := m.messageEnvironment(ctx, request)
 	if err != nil {
 		return AcceptedExecution{}, err
 	}
-	if !runtimeEnvironment.Enabled {
-		return AcceptedExecution{}, status_error.RuntimeUnavailable
-	}
-	// Connector allowlists require native enforcement over inherited MCP settings.
-	// Agent domains are enforced separately by the host's exact capability grants.
-	if !agent.SupportsProvider(nativeProvider(runtimeEnvironment)) || request.allowedConnectorIDs != nil {
-		return AcceptedExecution{}, status_error.RuntimePolicyUnsupported
-	}
-	requiredPermissionLevel := request.runtime.PermissionLevel
-	if request.runtime.WorkspaceReadOnly {
-		// Approval modes and workspace write confinement do not enforce read-only access.
-		if nativeProvider(runtimeEnvironment) != constants.RuntimeIDCodex {
-			return AcceptedExecution{}, status_error.RuntimePolicyUnsupported
-		}
-		requiredPermissionLevel = constants.PermissionLevelDefault
-	}
-	if !isNew && request.submissionID != "" {
-		receipt, err := m.journal.ReadSubmission(ctx, request.chatID, request.submissionID)
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-		if receipt != nil {
-			identity := requestidempotency.Identity{ID: request.submissionID, Hash: request.submissionHash}
-			if err := identity.ValidateReplay(receipt.SubmissionID, receipt.SubmissionHash, true); err != nil {
-				return AcceptedExecution{}, err
-			}
-			if err := m.confirmTicketReplay(ctx, request, *receipt); err != nil {
-				return AcceptedExecution{}, err
-			}
-			chat, err := m.journal.LoadExecutionChat(ctx, request.chatID)
-			if err != nil {
-				return AcceptedExecution{}, err
-			}
-			return AcceptedExecution{Chat: chat, Execution: *receipt, Replayed: true}, nil
-		}
-	}
-	// 前一轮已公开终态仍可能正在冻结结束侧；附件、工作区修复及原生资源准备
-	// 都可能写入同一目录，必须在它们的首次副作用之前等待，而不只拦住 Run。
-	if err := m.executions.waitForFileSnapshots(ctx, executionContext, reservationChatID, executionID); err != nil {
-		return AcceptedExecution{}, status_error.OperationCanceled
-	}
-	state, err := m.loadMessageChat(ctx, request, executionID)
+	state, err := m.prepareMessageChat(ctx, executionContext, request, chatID, executionID)
+	request.origin, request.createdSource = nil, nil
 	if err != nil {
 		return AcceptedExecution{}, err
 	}
-	roots := append([]string{state.workspaceDirectory}, state.chat.AdditionalWorkingDirectories...)
-	if err := m.executions.registerExecutionWorktree(ctx, reservationChatID, executionID, roots); err != nil {
+	if err := m.bindMessageWorkflow(ctx, &state, &request, executionID); err != nil {
 		return AcceptedExecution{}, err
 	}
-	if state.isNew {
-		if err := ensureInitialExecutionWorkspace(state.workspaceDirectory, state.chat.ID, state.chat.WakerID, request.create.executionWorkspaceDirectory != ""); err != nil {
-			return AcceptedExecution{}, status_error.ChatDirectoryOwnershipInvalid
-		}
-	}
-	// 相交的切换结束后再核验原授权路径，避免使用切换中的工作树快照。
-	state, err = availableMessageWorkspace(state, request.message.CodeReferences)
-	if err != nil {
+	if err := m.resolveMessageRuntime(ctx, state, &request, runtimeEnvironment); err != nil {
 		return AcceptedExecution{}, err
 	}
-	onboarding := request.message.Actor == constants.WakerOnboardingActor
-	if !isNew && (onboarding || (state.chat.HiddenFromWakerHistory && state.chat.ID == requestidempotency.WakerOnboardingChatID(state.chat.WakerID))) {
-		if onboarding && (state.chat.HiddenFromWakerHistory && request.entryPoint != MainConversationEntryPoint ||
-			!state.chat.HiddenFromWakerHistory && state.chat.ID != requestidempotency.WakerOnboardingChatID(state.chat.WakerID)) {
-			return AcceptedExecution{}, status_error.AgentContextUnauthorized
-		}
-		waker, err := m.wakerController.Get(ctx, state.chat.WakerID)
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-		pending := waker.OnboardingStatus == constants.WakerOnboardingStatusPending && waker.OnboardingChatID == state.chat.ID
-		if !onboarding && pending {
-			return AcceptedExecution{}, status_error.WakerOnboardingIncomplete
-		}
-		if onboarding && (!pending || state.chat.ActiveExecutionID != "" || (!state.chat.HiddenFromWakerHistory && state.chat.LastEndedExecutionID == "") ||
-			state.chat.LastEndedExecutionID != request.parentExecutionID) {
-			return AcceptedExecution{}, status_error.WakerOnboardingStateChanged
-		}
-	}
-	coordinator := request.mainConversationCoordinator()
-	if !coordinator && request.message.Actor == string(constants.ChannelMessageActorUser) && request.imReplyLinkID == "" {
-		var binding WorkflowTurnBinding
-		var err error
-		mainAuthoring := (request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint) &&
-			(request.allowedAgentDomains == nil || slices.Contains(*request.allowedAgentDomains, "workflow"))
-		if m.bindLocalWorkflowTurn != nil && request.automaticRunID == "" &&
-			(!state.chat.HiddenFromWakerHistory || request.workflowCreationSessionID != "" || mainAuthoring) {
-			binding, err = m.bindLocalWorkflowTurn(ctx, state.chat, executionID, request.message.Workflow, request.workflowCreationSessionID)
-			request.localWorkflowTools = binding.Capability != nil
-		} else if m.bindWorkflowTurn != nil {
-			binding, err = m.bindWorkflowTurn(ctx, state.chat, executionID, request.message.Workflow)
-		} else if request.message.Workflow != nil {
-			err = status_error.WorkflowCapabilityUnsupported
-		}
-		if err != nil {
-			return AcceptedExecution{}, err
-		}
-		request.message.Workflow = binding.Reference
-		if state.isNew && request.message.Text == "" && binding.Reference != nil {
-			state.chat.Title = defaultTitle(binding.Reference.Name)
-		}
-		request.workflowBinding = binding
-		if binding.AuthoringDefinitionID != "" {
-			request.supplementalInstructions = append(request.supplementalInstructions, agent.Instruction{Name: "Workflow authoring definition", Content: binding.AuthoringDefinitionID})
-		}
-		if binding.Reference != nil {
-			encoded, _ := json.Marshal(binding.Reference)
-			request.contextInstructions = append(request.contextInstructions, agent.Instruction{Name: "Workflow target", Content: string(encoded)})
-		}
-	} else if request.message.Workflow != nil {
-		return AcceptedExecution{}, status_error.WorkflowCapabilityUnsupported
-	}
-	// 普通续聊只在同一 Runtime 中沿用最近有效选择；已接纳配置的空值不再继承默认。
-	config := ExecutionConfiguration{Resolved: request.runtime.ConfigurationResolved, RuntimeID: request.runtime.RuntimeID, AccountID: request.runtime.AccountID, Model: request.runtime.Model, Reasoning: request.runtime.Reasoning, Fast: request.runtime.Fast, PermissionLevel: requiredPermissionLevel}
-	if !state.isNew && state.lastExecutionID != "" {
-		config, request.runtime.ContextWindow = inheritContinuationOptions(config, request.runtime.ContextWindow, state.chat)
-	}
-	config, err = m.resolveConfiguration(ctx, config, runtimeEnvironment)
-	if err != nil {
+	execution := newExecutionIndex(state, request, executionID, userMessageID)
+	if err := m.bindWorkTicket(ctx, state, &request, execution); err != nil {
 		return AcceptedExecution{}, err
 	}
-	request.runtime.AccountID, request.runtime.Model, request.runtime.Reasoning, request.runtime.Fast = config.AccountID, config.Model, config.Reasoning, config.Fast
-	request.runtime.ConfigurationResolved = true
-	if request.runtime.HistorySourceChatID != "" {
-		account := state.chat.LastAccountID
-		if account == "" {
-			account = constants.AiAccountSystemID
-		}
-		// 派发时核对真实来源与执行配置。此前已接管同一切换的输入保留原生会话。
-		if request.runtime.HistorySourceChatID != state.chat.ID || state.chat.LastRuntimeID == "" ||
-			(state.chat.LastRuntimeID == request.runtime.RuntimeID && account == request.runtime.AccountID) {
-			request.runtime.SessionPolicy = constants.RuntimeSessionPolicyContinue
-			request.runtime.HistoryTurns = 0
-			request.runtime.HistoryMode = ""
-			request.runtime.SummaryModel = ""
-			request.runtime.SummaryReasoning = ""
-		}
-	}
-	if !constants.SelectablePermissionLevel(requiredPermissionLevel) {
-		return AcceptedExecution{}, status_error.BadRequest
-	}
-	if err := m.bindWorkTicket(ctx, state, &request, newExecutionIndex(state, request, executionID, userMessageID)); err != nil {
-		return AcceptedExecution{}, err
-	}
-	// 已有对话的活跃事实来自权威 JSONL；SQLite 只保存可重建查询投影，不能反向阻断新执行。
-	if !state.isNew && state.chat.ActiveExecutionID != "" {
-		// 已持有本次入口占位，旧活跃执行要么正在启动恢复，要么其日志需要隔离。
-		if pendingExecutionRecovery(m.journal, state.chat.ID, state.chat.ActiveExecutionID) {
-			return AcceptedExecution{}, status_error.CreateRequestInProgress
-		}
-		return AcceptedExecution{}, status_error.ChatLogError
-	}
-	// 上下文和附件必须先完整准备，并在权威提交失败时统一回滚。
+
+	// 4. 文件、工具和原生线程都准备成功后才允许提交。工单与日志使用同一份执行身份。
 	files, err = m.prepareMessageFiles(
 		ctx,
 		state,
@@ -710,39 +427,197 @@ func (m *service) startMessage(
 	}
 	defer files.rollback()
 
-	if m.threads == nil {
-		return AcceptedExecution{}, status_error.RuntimeUnavailable
+	return m.startNativeExecution(ctx, executionContext, state, request, execution, files, runtimeEnvironment, &releaseReservation)
+}
+
+// identifySubmission 必须在改写附件路径、绑定工作流、继承模型之前计算重放摘要。
+func (request *pendingMessage) identifySubmission() error {
+	if !validCodeReferences(request.message.CodeReferences) ||
+		(request.message.CodeReferenceOnly && len(request.message.CodeReferences) == 0) {
+		return status_error.BadRequest
 	}
-	// 默认会话只接入内部协调能力，伙伴执行资源由实际接单的 Worker 准备。
-	if coordinator {
-		return m.startNativeExecution(ctx, executionContext, state, request, executionID, userMessageID,
-			files, nil, false, nil, runtimeEnvironment, frozenPluginResources{}, &releaseReservation)
-	}
-	enabledSkills, skillCatalogUnavailable := m.enabledChatSkills(ctx, state.chat.WakerID)
-	enabledConnectors := []models.MCPConnector{}
-	if m.connectorController != nil {
-		enabledConnectors, err = m.connectorController.ExecutionDeclarations(
-			ctx,
-			state.chat.WakerID,
-		)
+	if request.submissionID != "" {
+		identity, err := request.submissionIdentity()
 		if err != nil {
-			return AcceptedExecution{}, err
+			return err
+		}
+		request.submissionID, request.submissionHash = identity.ID, identity.Hash
+	}
+	return nil
+}
+
+// validateMessageInput 只验证尚未接纳的消息，每种入口在此确定能否领取暂存上传。
+func (request pendingMessage) validateMessageInput(claimAttachments bool) error {
+	isNew := request.chatID == ""
+	// 续发只有工作台和获授权的来源入口可以在查重后领取上传。
+	canClaim := isNew || request.entryPoint == WorkbenchEntryPoint || request.entryPoint == MainConversationSourceEntryPoint
+	if isNew != (request.create != nil) ||
+		isNew != (request.clientRequestID != "") ||
+		(claimAttachments && !canClaim) ||
+		request.message.Actor == "" ||
+		(validateMessage(request.message.Text) != nil && (request.message.Text != "" || request.message.Workflow == nil)) ||
+		request.runtime.RuntimeID == "" ||
+		!constants.SelectablePermissionLevel(request.runtime.PermissionLevel) ||
+		(request.runtime.SessionPolicy != constants.RuntimeSessionPolicyContinue &&
+			request.runtime.SessionPolicy != constants.RuntimeSessionPolicyNew) ||
+		request.runtime.HistoryTurns < 0 ||
+		request.runtime.HistoryTurns > constants.RuntimeHistoryMaximumTurns ||
+		(request.runtime.HistoryMode != "" && request.runtime.HistoryMode != constants.HistoryModeRecent && request.runtime.HistoryMode != constants.HistoryModeSummary) ||
+		(request.runtime.HistoryMode == constants.HistoryModeSummary && request.runtime.SessionPolicy != constants.RuntimeSessionPolicyNew) {
+		return status_error.BadRequest
+	}
+	for _, capability := range request.toolCapabilities {
+		if capability.ID == "" || capability.Name == "" || len(capability.Bindings) == 0 {
+			return status_error.BadRequest
 		}
 	}
-	enabledConnectors = slices.DeleteFunc(enabledConnectors, func(connector models.MCPConnector) bool {
-		supported, _ := agent.ConnectorCompatibility(nativeProvider(runtimeEnvironment), agent.ConnectorTransport(connector.Transport))
-		return !supported
-	})
-	if !selectedConnectorsAreEnabled(request.message.ConnectorIDs, enabledConnectors) {
-		return AcceptedExecution{}, status_error.BadRequest
-	}
-	frozenPlugins, err := m.freezePluginResources(ctx, state.chat.WakerID, request, runtimeEnvironment.Detection)
-	if err != nil {
-		return AcceptedExecution{}, err
-	}
-	return m.startNativeExecution(ctx, executionContext, state, request, executionID, userMessageID,
-		files, enabledSkills, skillCatalogUnavailable, enabledConnectors, runtimeEnvironment, frozenPlugins, &releaseReservation)
+	return nil
+}
 
+// resolveMessageReply 由被引用的事实确定工单归属，再读取该范围内允许提供给模型的摘录。
+func (m *service) resolveMessageReply(ctx context.Context, request *pendingMessage) error {
+	if err := m.resolveWorkTicketReference(ctx, request); err != nil {
+		return err
+	}
+	if request.replyToMessageID != "" {
+		var target chatservice.ReplyTarget
+		var err error
+		if request.ticket.Reference.Ticket.ID != "" {
+			target, err = m.journal.ReadWorkTicketReplyTarget(ctx, request.chatID, request.replyToMessageID, request.entryPoint == MainConversationSourceEntryPoint)
+		} else if request.entryPoint == MainConversationSourceEntryPoint {
+			target, err = m.journal.ReadSourceReplyTarget(ctx, request.chatID, request.replyToMessageID)
+		} else if request.teamReplyThreadID == "" {
+			target, err = m.journal.ReadReplyTarget(ctx, request.chatID, request.replyToMessageID)
+		} else {
+			target, err = m.journal.ReadTeamReplyTarget(ctx, request.teamReplyThreadID, request.chatID, request.replyToMessageID)
+		}
+		if err != nil {
+			return err
+		}
+		request.replyTarget = &target
+	}
+	return nil
+}
+
+// messageIDs 优先采用宿主预留身份。工单在跨存储重试时需要按请求恢复同一对标识。
+func (request pendingMessage) messageIDs(chatID, submissionID string) (string, string) {
+	executionID, userMessageID := request.executionID, request.userMessageID
+	if request.ticket.Start || request.ticket.Reference.Ticket.ID != "" {
+		identity := requestidempotency.Identity{ID: submissionID}
+		if executionID == "" {
+			executionID = identity.ResourceID("work-ticket-execution", chatID)
+		}
+		if userMessageID == "" {
+			userMessageID = identity.ResourceID("work-ticket-input", chatID)
+		}
+	} else {
+		if executionID == "" {
+			executionID = util.New()
+		}
+		if userMessageID == "" {
+			userMessageID = util.New()
+		}
+	}
+	return executionID, userMessageID
+}
+
+// prepareMessageChat 在上一轮文件快照结束后加载权威历史，登记工作树并核对当前会话是否能接收新输入。
+func (m *service) prepareMessageChat(ctx, executionContext context.Context, request pendingMessage, chatID, executionID string) (messageChat, error) {
+	if err := m.executions.waitForFileSnapshots(ctx, executionContext, chatID, executionID); err != nil {
+		return messageChat{}, status_error.OperationCanceled
+	}
+	// 预留来源已完成物化，已有会话只补全执行上下文，普通首发在这里创建工作区。
+	var state messageChat
+	var err error
+	switch {
+	case request.createdSource != nil:
+		state = *request.createdSource
+	case request.origin != nil:
+		state, err = m.existingMessageChat(ctx, chatID, request.origin)
+	default:
+		state, err = m.newMessageChat(ctx, request, executionID)
+	}
+	if err != nil {
+		return messageChat{}, err
+	}
+	roots := append([]string{state.workspaceDirectory}, state.chat.AdditionalWorkingDirectories...)
+	if err := m.executions.registerExecutionWorktree(ctx, state.chat.ID, executionID, roots); err != nil {
+		return messageChat{}, err
+	}
+	if state.isNew {
+		if err := ensureInitialExecutionWorkspace(state.workspaceDirectory, state.chat.ID, state.chat.WakerID, request.create.executionWorkspaceDirectory != ""); err != nil {
+			return messageChat{}, status_error.ChatDirectoryOwnershipInvalid
+		}
+	}
+	// 相交的切换结束后再核验原授权路径，避免使用切换中的工作树快照。
+	state, err = availableMessageWorkspace(state, request.message.CodeReferences)
+	if err != nil {
+		return messageChat{}, err
+	}
+	onboarding := request.message.Actor == constants.WakerOnboardingActor
+	if !state.isNew && (onboarding || (state.chat.HiddenFromWakerHistory && state.chat.ID == requestidempotency.WakerOnboardingChatID(state.chat.WakerID))) {
+		if onboarding && (state.chat.HiddenFromWakerHistory && request.entryPoint != MainConversationEntryPoint ||
+			!state.chat.HiddenFromWakerHistory && state.chat.ID != requestidempotency.WakerOnboardingChatID(state.chat.WakerID)) {
+			return messageChat{}, status_error.AgentContextUnauthorized
+		}
+		waker := state.partner
+		pending := waker != nil && waker.OnboardingStatus == constants.WakerOnboardingStatusPending && waker.OnboardingChatID == state.chat.ID
+		if !onboarding && pending {
+			return messageChat{}, status_error.WakerOnboardingIncomplete
+		}
+		if onboarding && (!pending || state.chat.ActiveExecutionID != "" || (!state.chat.HiddenFromWakerHistory && state.chat.LastEndedExecutionID == "") ||
+			state.chat.LastEndedExecutionID != request.parentExecutionID) {
+			return messageChat{}, status_error.WakerOnboardingStateChanged
+		}
+	}
+	// 已有对话的活跃事实来自权威 JSONL；SQLite 只保存可重建查询投影，不能反向阻断新执行。
+	if !state.isNew && state.chat.ActiveExecutionID != "" {
+		// 已持有本次入口占位，旧活跃执行要么正在启动恢复，要么其日志需要隔离。
+		if pendingExecutionRecovery(m.journal, state.chat.ID, state.chat.ActiveExecutionID) {
+			return messageChat{}, status_error.CreateRequestInProgress
+		}
+		return messageChat{}, status_error.ChatLogError
+	}
+	return state, nil
+}
+
+// bindMessageWorkflow 只有用户发起的工作回合可消费工作流。协调、自动与 IM 回合不隐式领取创作权限。
+func (m *service) bindMessageWorkflow(ctx context.Context, state *messageChat, request *pendingMessage, executionID string) error {
+	if request.mainConversationCoordinator() || request.message.Actor != string(constants.ChannelMessageActorUser) || request.imReplyLinkID != "" {
+		if request.message.Workflow != nil {
+			return status_error.WorkflowCapabilityUnsupported
+		}
+		return nil
+	}
+	var binding WorkflowTurnBinding
+	var err error
+	mainAuthoring := (request.entryPoint == MainConversationEntryPoint || request.entryPoint == MainConversationSourceEntryPoint) &&
+		request.allowsAgentDomain("workflow")
+	if m.bindLocalWorkflowTurn != nil && request.automaticRunID == "" &&
+		(!state.chat.HiddenFromWakerHistory || request.workflowCreationSessionID != "" || mainAuthoring) {
+		binding, err = m.bindLocalWorkflowTurn(ctx, state.chat, executionID, request.message.Workflow, request.workflowCreationSessionID)
+		request.localWorkflowTools = binding.Capability != nil
+	} else if m.bindWorkflowTurn != nil {
+		binding, err = m.bindWorkflowTurn(ctx, state.chat, executionID, request.message.Workflow)
+	} else if request.message.Workflow != nil {
+		err = status_error.WorkflowCapabilityUnsupported
+	}
+	if err != nil {
+		return err
+	}
+	request.message.Workflow = binding.Reference
+	if state.isNew && request.message.Text == "" && binding.Reference != nil {
+		state.chat.Title = defaultTitle(binding.Reference.Name)
+	}
+	request.workflowBinding = binding
+	if binding.AuthoringDefinitionID != "" {
+		request.supplementalInstructions = append(request.supplementalInstructions, agent.Instruction{Name: "Workflow authoring definition", Content: binding.AuthoringDefinitionID})
+	}
+	if binding.Reference != nil {
+		encoded, _ := json.Marshal(binding.Reference)
+		request.contextInstructions = append(request.contextInstructions, agent.Instruction{Name: "Workflow target", Content: string(encoded)})
+	}
+	return nil
 }
 
 // createRequestContent 返回普通 Chat 首发幂等摘要覆盖的全部规范化业务输入。
@@ -830,6 +705,60 @@ func cloneConnectorAllowlist(input *[]string) *[]string {
 	return &copy
 }
 
+// submissionIdentity 用领取附件前的原始引用、选项和权限识别同一次提交。
+// 字段顺序属于历史回执契约。正文只在计算摘要时去掉两端空白。
+func (request *pendingMessage) submissionIdentity() (requestidempotency.Identity, error) {
+	identityMessage := request.message
+	identityMessage.Text = strings.TrimSpace(identityMessage.Text)
+	content := []any{
+		request.chatID, identityMessage, request.runtime, request.parentExecutionID, request.admission,
+		stableToolCapabilities(request.toolCapabilities), request.supplementalInstructions, request.contextInstructions,
+		request.allowedConnectorIDs, request.allowedAgentDomains,
+	}
+	if request.entryPoint == MainConversationSourceEntryPoint {
+		content = append(content, request.entryPoint)
+	}
+	if request.message.Workflow != nil {
+		content = append(content, map[string]string{"workflowId": request.message.Workflow.ID})
+	}
+	if request.imReplyLinkID != "" {
+		content = append(content, map[string]string{"imReplyLinkId": request.imReplyLinkID})
+	}
+	if request.replyToMessageID != "" {
+		content = append(content, map[string]string{"replyToMessageId": request.replyToMessageID})
+	}
+	if request.ticket.Start {
+		content = append(content, map[string]bool{"startWork": true})
+	}
+	if len(request.messagePlugins) != 0 {
+		content = append(content, request.messagePlugins)
+	}
+	return requestidempotency.NewSubmission(request.submissionID, content)
+}
+
+// replaySubmission 只处理已有 Chat 的续发。首发通过建聊请求定位对应的执行。
+func (m *service) replaySubmission(ctx context.Context, request *pendingMessage) (AcceptedExecution, bool, error) {
+	if request.chatID == "" || request.submissionID == "" {
+		return AcceptedExecution{}, false, nil
+	}
+	receipt, err := m.journal.ReadSubmission(ctx, request.chatID, request.submissionID)
+	if err != nil || receipt == nil {
+		return AcceptedExecution{}, false, err
+	}
+	identity := requestidempotency.Identity{ID: request.submissionID, Hash: request.submissionHash}
+	if err := identity.ValidateReplay(receipt.SubmissionID, receipt.SubmissionHash, true); err != nil {
+		return AcceptedExecution{}, false, err
+	}
+	if err := m.confirmTicketReplay(ctx, *request, *receipt); err != nil {
+		return AcceptedExecution{}, false, err
+	}
+	chat, err := m.journal.LoadExecutionChat(ctx, request.chatID)
+	if err != nil {
+		return AcceptedExecution{}, false, err
+	}
+	return AcceptedExecution{Chat: chat, Execution: *receipt, Replayed: true}, true, nil
+}
+
 // stableToolCapabilities 只把稳定能力身份与排序后的操作集合纳入接纳摘要。
 func stableToolCapabilities(input []ToolCapability) []map[string]any {
 	result := make([]map[string]any, 0, len(input))
@@ -878,6 +807,8 @@ func (m *service) replayCreateRequest(
 
 // messageChat 保存一次消息发送所需的对话权威状态。
 type messageChat struct {
+	// partner 是本轮唯一的伙伴资料，建档、记忆和工具使用同一份配置。
+	partner *models.Waker
 	// isNew 表示本次提交同时创建 Chat。
 	isNew bool
 	// profileOptimization 来自 Chat 的权威创建事实。
@@ -892,6 +823,8 @@ type messageChat struct {
 	additionalDirectories []string
 	// projectLinks 只保存真实项目来源及展示标签，不对应磁盘链接。
 	projectLinks []workspace.ProjectLink
+	// creationScope 供首次工单沿用已解析的有序目录和指令权限。
+	creationScope *MainProjectScope
 	// projectSources 是本轮有效项目来源及其已接纳的指令策略。
 	projectSources []eventlog.ProjectSourceSnapshot
 	// threadWorkspaceID 非空时表示 Chat 绑定 thread 级共享执行工作区。
@@ -908,6 +841,8 @@ type resolvedChatWorkspace struct {
 	additionalDirectories []string
 	// projectLinks 是真实项目来源与展示标签，不创建工作区入口。
 	projectLinks []workspace.ProjectLink
+	// projectScope 保存生成目录和指令快照的本次读取结果。
+	projectScope *MainProjectScope
 	// projectSources 是包含目录级指令策略的权威冻结快照。
 	projectSources []eventlog.ProjectSourceSnapshot
 }
@@ -940,26 +875,14 @@ type preparedMessageFiles struct {
 	committed bool
 }
 
-// runtimeWorkspaceFiles 保存 Chat 读取 Runtime 指令所需的文件名。
-type runtimeWorkspaceFiles struct {
-	// instructionFileName 是所选 Runtime 在工作区根目录读取的指令文件。
-	instructionFileName string
-}
-
-func (m *service) resolveRuntimeWorkspaceFiles(
-	runtimeID string,
-) (runtimeWorkspaceFiles, error) {
-	var files runtimeWorkspaceFiles
+// runtimeInstructionFile 从启动时注册的目录中选择项目指令文件，不访问 CLI。
+func (m *service) runtimeInstructionFile(runtimeID string) (string, error) {
 	for _, summary := range m.runtimeSummaries {
-		if summary.ID != runtimeID {
-			continue
+		if summary.ID == runtimeID && summary.InstructionFileName != "" {
+			return summary.InstructionFileName, nil
 		}
-		files.instructionFileName = summary.InstructionFileName
 	}
-	if files.instructionFileName == "" {
-		return runtimeWorkspaceFiles{}, status_error.RuntimeUnavailable
-	}
-	return files, nil
+	return "", status_error.RuntimeUnavailable
 }
 
 // commit 标记文件副作用已经被权威 JSONL 引用，不再允许回滚。
@@ -994,40 +917,44 @@ func (f *preparedMessageFiles) rollback() {
 	}
 }
 
-// resolveMessageChat 读取对话并核验当下仍可用的工作范围。
-func (m *service) resolveMessageChat(
-	ctx context.Context,
-	request pendingMessage,
-	executionID string,
-) (messageChat, error) {
-	state, err := m.loadMessageChat(ctx, request, executionID)
-	if err != nil || state.isNew {
-		return state, err
+// openMessageChat 供分叉和压缩按标识直接打开工作记录。
+func (m *service) openMessageChat(ctx context.Context, chatID string) (messageChat, error) {
+	origin, err := m.journal.LoadExecutionOrigin(ctx, chatID)
+	if err != nil {
+		return messageChat{}, err
 	}
-	return availableMessageWorkspace(state, request.message.CodeReferences)
+	return m.existingMessageChat(ctx, chatID, origin)
 }
 
-// loadMessageChat 从权威日志恢复已冻结的工作范围，或为首发解析待接纳范围。
-func (m *service) loadMessageChat(ctx context.Context, request pendingMessage, executionID string) (messageChat, error) {
-	if request.chatID != "" {
-		detail, err := m.journal.LoadExecutionContext(ctx, request.chatID)
+// existingMessageChat 使用已有的创建记录，补充此刻的执行状态和原生续接游标。
+func (m *service) existingMessageChat(ctx context.Context, chatID string, origin *eventlog.ChatCreatedData) (messageChat, error) {
+	detail, err := m.journal.LoadExecutionContext(ctx, chatID)
+	if err != nil {
+		return messageChat{}, err
+	}
+	chat := detail.Chat
+	state := messageChat{
+		profileOptimization: origin.ProfileOptimization,
+		chat:                chat, lastExecutionID: detail.LastExecutionID,
+		workspaceDirectory: chat.WorkspaceDirectory,
+		projectSources:     origin.ProjectSources,
+		threadWorkspaceID:  strings.TrimSpace(origin.ThreadWorkspaceID),
+	}
+	if state.workspaceDirectory == "" {
+		return messageChat{}, status_error.ChatDirectoryOwnershipInvalid
+	}
+	if m.wakerController != nil {
+		partner, err := m.wakerController.Get(ctx, chat.WakerID)
 		if err != nil {
 			return messageChat{}, err
 		}
-		state := messageChat{
-			profileOptimization: detail.ProfileOptimization,
-			chat:                detail.Chat,
-			lastExecutionID:     detail.LastExecutionID,
-			workspaceDirectory:  detail.Chat.WorkspaceDirectory,
-			projectSources:      append([]eventlog.ProjectSourceSnapshot(nil), detail.ProjectSources...),
-			threadWorkspaceID:   strings.TrimSpace(detail.ThreadWorkspaceID),
-		}
-		if state.workspaceDirectory == "" {
-			return messageChat{}, status_error.ChatDirectoryOwnershipInvalid
-		}
-		return state, nil
+		state.partner = &partner
 	}
+	return state, nil
+}
 
+// newMessageChat 从首发规格确定工作目录、伙伴和初始记录。
+func (m *service) newMessageChat(ctx context.Context, request pendingMessage, executionID string) (messageChat, error) {
 	input := request.create
 	if input.wakerID == "" || (input.projectID != "" && input.workingDirectory != "") {
 		return messageChat{}, status_error.BadRequest
@@ -1041,11 +968,7 @@ func (m *service) loadMessageChat(ctx context.Context, request pendingMessage, e
 	if isOnboarding != pendingOnboarding || (isOnboarding && input.hiddenFromWakerHistory && request.entryPoint != MainConversationEntryPoint) {
 		return messageChat{}, status_error.AgentContextUnauthorized
 	}
-	resolvedWorkspace, err := m.resolveNewChatWorkspace(
-		ctx,
-		*input,
-		request.runtime.RuntimeID,
-	)
+	resolvedWorkspace, err := m.resolveNewChatWorkspace(ctx, *input)
 	if err != nil {
 		return messageChat{}, err
 	}
@@ -1089,23 +1012,21 @@ func (m *service) loadMessageChat(ctx context.Context, request pendingMessage, e
 		UpdatedAt:                    now,
 	}
 	return messageChat{
+		partner:               &waker,
 		isNew:                 true,
 		profileOptimization:   input.profileOptimization,
 		chat:                  chat,
 		workspaceDirectory:    workspaceDirectory,
 		additionalDirectories: resolvedWorkspace.additionalDirectories,
 		projectLinks:          resolvedWorkspace.projectLinks,
+		creationScope:         resolvedWorkspace.projectScope,
 		projectSources:        resolvedWorkspace.projectSources,
 	}, nil
 }
 
 // resolveNewChatWorkspace 将用户的项目或临时文件夹选择解析为冻结工作范围。
-func (m *service) resolveNewChatWorkspace(
-	ctx context.Context,
-	input pendingChat,
-	runtimeID string,
-) (resolvedChatWorkspace, error) {
-	resolved, err := m.resolveChatWorkspaceScope(ctx, input, runtimeID)
+func (m *service) resolveNewChatWorkspace(ctx context.Context, input pendingChat) (resolvedChatWorkspace, error) {
+	resolved, err := m.resolveChatWorkspaceScope(ctx, input)
 	if err != nil {
 		return resolvedChatWorkspace{}, err
 	}
@@ -1134,14 +1055,7 @@ func (m *service) resolveNewChatWorkspace(
 }
 
 // resolveChatWorkspaceScope 保留用户项目或临时目录的默认目录、归属及指令策略。
-func (m *service) resolveChatWorkspaceScope(ctx context.Context, input pendingChat, runtimeID string) (resolvedChatWorkspace, error) {
-	if m.threads == nil {
-		return resolvedChatWorkspace{}, status_error.RuntimeUnavailable
-	}
-	_, err := m.resolveRuntimeWorkspaceFiles(runtimeID)
-	if err != nil {
-		return resolvedChatWorkspace{}, status_error.RuntimeUnavailable
-	}
+func (m *service) resolveChatWorkspaceScope(ctx context.Context, input pendingChat) (resolvedChatWorkspace, error) {
 	if input.projectID == "" {
 		if input.workingDirectory == "" {
 			return resolvedChatWorkspace{}, nil
@@ -1167,6 +1081,7 @@ func (m *service) resolveChatWorkspaceScope(ctx context.Context, input pendingCh
 	}
 	projectScope := input.projectScope
 	if projectScope == nil {
+		var err error
 		projectScope, err = readProjectScope(ctx, m.projectController, input.projectID)
 		if err != nil {
 			return resolvedChatWorkspace{}, err
@@ -1222,6 +1137,7 @@ func (m *service) resolveChatWorkspaceScope(ctx context.Context, input pendingCh
 		projectName:           project.Name,
 		additionalDirectories: additionalDirectories,
 		projectLinks:          projectLinks,
+		projectScope:          projectScope,
 		projectSources:        projectSources,
 	}, nil
 }
@@ -1235,8 +1151,12 @@ func availableMessageWorkspace(state messageChat, references []CodeReferenceInpu
 	available := make(map[string]bool, len(state.chat.AdditionalWorkingDirectories))
 	directories := make([]string, 0, len(state.chat.AdditionalWorkingDirectories))
 	for _, directory := range state.chat.AdditionalWorkingDirectories {
-		resolved, err := resolveWorkingDirectory(directory)
-		valid := err == nil && sameFilesystemPath(resolved.Path, directory)
+		// 受管工作区通常也在授权目录中，复用刚刚核验过的同一路径。
+		valid := directory == state.workspaceDirectory
+		if !valid {
+			resolved, err := resolveWorkingDirectory(directory)
+			valid = err == nil && sameFilesystemPath(resolved.Path, directory)
+		}
 		available[filepath.Clean(directory)] = valid
 		if valid {
 			directories = append(directories, directory)
@@ -1301,10 +1221,10 @@ func ensureMessageExecutionWorkspace(state messageChat) error {
 	return workspace.EnsureAgentWorkspace(state.workspaceDirectory, state.chat.WakerID)
 }
 
-// prepareMessageFiles 原子物化执行上下文并准备消息附件。
-// prepareNativeInstructions reads current stable profile and project instructions for a native session.
+// prepareNativeInstructions 按宿主规则、伙伴档案、启用指令的项目根文件组装稳定前缀。
+// 本轮记忆、选中资源和委派结果由 prepareTurnInput 单独交付。
 func (m *service) prepareNativeInstructions(ctx context.Context, state messageChat, runtimeID string) ([]agent.Instruction, error) {
-	runtimeFiles, err := m.resolveRuntimeWorkspaceFiles(runtimeID)
+	instructionFile, err := m.runtimeInstructionFile(runtimeID)
 	if err != nil {
 		return nil, status_error.RuntimeUnavailable
 	}
@@ -1316,7 +1236,7 @@ func (m *service) prepareNativeInstructions(ctx context.Context, state messageCh
 		)
 		return nil, status_error.ChatDirectoryOwnershipInvalid
 	}
-	storedDocuments, err := m.profileController.ListWakerDocuments(ctx, state.chat.WakerID)
+	storedDocuments, err := m.profileController.WakerInstructionDocuments(ctx, state.chat.WakerID)
 	if err != nil {
 		return nil, err
 	}
@@ -1332,19 +1252,13 @@ func (m *service) prepareNativeInstructions(ctx context.Context, state messageCh
 		if !source.LoadInstructions {
 			continue
 		}
-		files, readErr := workspace.ReadProjectRootInstructions(
-			source.SourcePath,
-			[]string{runtimeFiles.instructionFileName},
-		)
-		if readErr != nil {
-			return nil, status_error.ProjectSourceUnavailable
+		content, exists, err := workspace.ReadProjectRootInstruction(source.SourcePath, instructionFile)
+		if err != nil {
+			return nil, err
 		}
-		if len(files) == 0 {
-			continue
-		}
-		if content, exists := files[runtimeFiles.instructionFileName]; exists {
+		if exists {
 			instructions = append(instructions, agent.Instruction{
-				Name:    filepath.Join(source.SourcePath, runtimeFiles.instructionFileName),
+				Name:    filepath.Join(source.SourcePath, instructionFile),
 				Content: content,
 			})
 		}
@@ -1352,6 +1266,39 @@ func (m *service) prepareNativeInstructions(ctx context.Context, state messageCh
 	return instructions, nil
 }
 
+// messageProjectLinks 一次计算代码引用范围和原生工具入口。仅在运行时明确不支持附加目录时投影。
+func messageProjectLinks(state messageChat, detection agent.DetectionResult) (projectLinks, projectionRoots []workspace.ProjectLink) {
+	projectLinks = append([]workspace.ProjectLink(nil), state.projectLinks...)
+	if len(projectLinks) == 0 {
+		for _, source := range state.projectSources {
+			projectLinks = append(projectLinks, workspace.ProjectLink{
+				EntryName:  source.EntryName,
+				SourcePath: source.SourcePath,
+			})
+		}
+	}
+	if supported, known := agent.AdditionalDirectorySupport(detection); known && !supported {
+		projectionRoots = append([]workspace.ProjectLink(nil), projectLinks...)
+		usedNames := make(map[string]bool, len(projectionRoots))
+		for _, source := range projectionRoots {
+			usedNames[source.EntryName] = true
+		}
+		for _, directory := range state.additionalDirectories {
+			if sameFilesystemPath(directory, state.workspaceDirectory) || slices.ContainsFunc(projectionRoots, func(source workspace.ProjectLink) bool { return sameFilesystemPath(source.SourcePath, directory) }) {
+				continue
+			}
+			name := filepath.Base(directory)
+			for suffix, base := 2, name; usedNames[name]; suffix++ {
+				name = fmt.Sprintf("%s-%d", base, suffix)
+			}
+			usedNames[name] = true
+			projectionRoots = append(projectionRoots, workspace.ProjectLink{EntryName: name, SourcePath: directory})
+		}
+	}
+	return projectLinks, projectionRoots
+}
+
+// prepareMessageFiles 原子物化执行上下文并准备消息附件。
 func (m *service) prepareMessageFiles(
 	ctx context.Context,
 	state messageChat,
@@ -1361,21 +1308,9 @@ func (m *service) prepareMessageFiles(
 	runtimeID string,
 	detection agent.DetectionResult,
 ) (*preparedMessageFiles, error) {
-	if m.threads == nil {
-		return nil, status_error.RuntimeUnavailable
-	}
 	workspaceDirectory := state.workspaceDirectory
 	if workspaceDirectory == "" {
 		return nil, status_error.ChatDirectoryOwnershipInvalid
-	}
-	projectLinks := append([]workspace.ProjectLink(nil), state.projectLinks...)
-	if len(projectLinks) == 0 {
-		for _, source := range state.projectSources {
-			projectLinks = append(projectLinks, workspace.ProjectLink{
-				EntryName:  source.EntryName,
-				SourcePath: source.SourcePath,
-			})
-		}
 	}
 	instructions, err := m.prepareNativeInstructions(ctx, state, runtimeID)
 	if err != nil {
@@ -1398,23 +1333,8 @@ func (m *service) prepareMessageFiles(
 		},
 		instructions: instructions,
 	}
-	if supported, known := agent.AdditionalDirectorySupport(detection); known && !supported {
-		projectionRoots := append([]workspace.ProjectLink(nil), projectLinks...)
-		usedNames := make(map[string]bool, len(projectionRoots))
-		for _, source := range projectionRoots {
-			usedNames[source.EntryName] = true
-		}
-		for _, directory := range state.additionalDirectories {
-			if sameFilesystemPath(directory, workspaceDirectory) || slices.ContainsFunc(projectionRoots, func(source workspace.ProjectLink) bool { return sameFilesystemPath(source.SourcePath, directory) }) {
-				continue
-			}
-			name := filepath.Base(directory)
-			for suffix, base := 2, name; usedNames[name]; suffix++ {
-				name = fmt.Sprintf("%s-%d", base, suffix)
-			}
-			usedNames[name] = true
-			projectionRoots = append(projectionRoots, workspace.ProjectLink{EntryName: name, SourcePath: directory})
-		}
+	projectLinks, projectionRoots := messageProjectLinks(state, detection)
+	if len(projectionRoots) != 0 {
 		files.projectEntries, files.rollbackProjectEntries, err = workspace.PrepareProjectEntries(workspaceDirectory, state.chat.ID, projectionRoots)
 		if err != nil {
 			files.rollback()

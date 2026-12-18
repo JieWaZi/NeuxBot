@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"slices"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
@@ -59,7 +60,11 @@ func publishCommittedEvent(ctx context.Context, database *gorm.DB, topic string,
 			entityResources = []events.Resource{eventsResource("global", "")}
 			automaticTaskResources = []events.Resource{eventsResource("global", "")}
 		}
-		entityResources = append(entityResources, affectedEntities...)
+		for _, entity := range affectedEntities {
+			if !slices.Contains(entityResources, entity) {
+				entityResources = append(entityResources, entity)
+			}
+		}
 		entityResources = boundedWorkResources(entityResources)
 		automaticTaskResources = boundedWorkResources(automaticTaskResources)
 	}
@@ -88,18 +93,18 @@ func workBoardActivityResources(ctx context.Context, database *gorm.DB, resource
 			ID string
 			// WakerID 是原会话所属伙伴。
 			WakerID string
-			// TeamID 是普通团队会话的归属。
+			// TeamID 是普通团队会话或主会话来源所属团队。
 			TeamID string
 			// HiddenFromWakerHistory 表示该会话从其他产品入口进入。
 			HiddenFromWakerHistory bool
 			// VisibleExternal 表示自动任务或 IM 已绑定伙伴可见会话。
 			VisibleExternal bool
 		}
-		projection := `id,waker_id,team_id,hidden_from_waker_history,
-   CASE WHEN hidden_from_waker_history AND NOT EXISTS(SELECT 1 FROM workflow_effects WHERE chat_id=chats.id)
-    AND (EXISTS(SELECT 1 FROM automatic_runs WHERE chat_id=chats.id AND thread_id='' AND admission='accepted')
-     OR EXISTS(SELECT 1 FROM im_conversation_links WHERE chat_id=chats.id AND thread_id='')) THEN 1 ELSE 0 END AS visible_external`
-		if err := db.Model(&models.Chat{}).Select(projection).Where("id=?", resource.ID).Find(&chat).Error; err != nil {
+		projection := `id,waker_id,` + boardChatTeamID + ` AS team_id,hidden_from_waker_history,
+   CASE WHEN hidden_from_waker_history AND NOT EXISTS(SELECT 1 FROM workflow_effects WHERE chat_id=chat.id)
+    AND (EXISTS(SELECT 1 FROM automatic_runs WHERE chat_id=chat.id AND thread_id='' AND admission='accepted')
+     OR EXISTS(SELECT 1 FROM im_conversation_links WHERE chat_id=chat.id AND thread_id='')) THEN 1 ELSE 0 END AS visible_external`
+		if err := db.Table("chats chat").Select(projection).Where("id=?", resource.ID).Find(&chat).Error; err != nil {
 			return nil, nil, err
 		}
 

@@ -46,6 +46,8 @@ type NativeForkInput struct {
 	Configuration eventlog.ExecutionCreatedData
 	// ChatID 是需要重新核验当前工作范围和资源的来源聊天。
 	ChatID string
+	// BranchChatID 是已冻结的可见分支标识，供构造分支自己的目录声明。
+	BranchChatID string
 	// Workspace 是该伙伴固定的真实 Runtime 工作目录。
 	Workspace string
 }
@@ -187,7 +189,7 @@ func (m *service) ForkChat(ctx context.Context, input ForkInput, fork NativeFork
 			operation.NativeStarted = true
 			return m.writeForkOperation(directory, operation)
 		}
-		binding, forkErr := fork.Execute(ctx, NativeForkInput{BeforeFork: beforeFork, ReceiptDirectory: directory, Boundary: payload.Boundary, Configuration: *payload.Created.ForkConfiguration, ChatID: input.ChatID, Workspace: payload.Created.WorkspaceDirectory, ReconcileOnly: reconcileOnly})
+		binding, forkErr := fork.Execute(ctx, NativeForkInput{BeforeFork: beforeFork, ReceiptDirectory: directory, Boundary: payload.Boundary, Configuration: *payload.Created.ForkConfiguration, ChatID: input.ChatID, BranchChatID: operation.ChatID, Workspace: payload.Created.WorkspaceDirectory, ReconcileOnly: reconcileOnly})
 		if forkErr != nil {
 			return "", forkErr
 		}

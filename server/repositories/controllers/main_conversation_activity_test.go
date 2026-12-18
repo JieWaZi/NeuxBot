@@ -114,7 +114,7 @@ func TestMainActivityTracksQueuedAndReturningDelegation(t *testing.T) {
 		t.Helper()
 		facts, err := mainWorkCounts(db, []string{"sender", "recipient", "unrelated"})
 		if err != nil || facts["sender"].HasPendingInput != senderPending ||
-			facts["recipient"].HasPendingInput != recipientPending || facts["recipient"].RunningCount != recipientRunning ||
+			facts["recipient"].HasPendingInput != recipientPending || int64(len(facts["recipient"].RunningChats)) != recipientRunning ||
 			facts["unrelated"].HasPendingInput {
 			t.Fatalf("unexpected delegation activity: %+v, %v", facts, err)
 		}
@@ -328,8 +328,8 @@ func TestMainActivityKeepsOriginalSubjectAcrossSourceTurns(t *testing.T) {
 			approval = approval || request.Kind == constants.WorkBoardRequestKindApproval
 			elicitation = elicitation || request.Kind == constants.WorkBoardRequestKindInput
 		}
-		if err != nil || len(facts.Chats) != 0 || summary.SubjectType != "team" || (summary.RunningCount == 1) != (active && !state.approval && !state.elicitation) ||
-			approval != state.approval || elicitation != state.elicitation || facts.MainWorkCounts["member"].RunningCount != 0 {
+		if err != nil || len(facts.Chats) != 0 || summary.SubjectType != "team" || (len(summary.RunningChats) == 1) != (active && !state.approval && !state.elicitation) ||
+			approval != state.approval || elicitation != state.elicitation || len(facts.MainWorkCounts["member"].RunningChats) != 0 {
 			t.Fatalf("sidebar ownership: %+v %v", facts, err)
 		}
 
@@ -505,7 +505,7 @@ func TestMainWorkRequestTargetsUsesBoundedRelatedQueries(t *testing.T) {
 		}
 		for index, source := range sources[:size] {
 			target := targets[source.WorkChatID]
-			if target.Title == nil || *target.Title != teams[index].Name || target.Owner.ID != source.ConversationID {
+			if !target.Authorized || target.Title != teams[index].Name || target.Owner.ID != source.ConversationID {
 				t.Fatalf("incorrect team scope for %s: %+v", source.WorkChatID, target)
 			}
 		}

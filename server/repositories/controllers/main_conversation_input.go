@@ -62,14 +62,38 @@ func NewMainConversationInputController(db *gorm.DB) *MainConversationInputContr
 	return &MainConversationInputController{db: db, tx: NewTransactionController(dbhelper.NewGormTransactionManager(db))}
 }
 
-// Get 按公开消息标识查找该会话的原回执。
+// inputReceiptFields 回执只投影公开摘要与交接身份。三个 JSON 字段与 Input、Options、RoutedSource 的序列化标签一致。
+// 规则指令、附件路径和模型配置仍由工作者通过 Head 或 RoutingHead 读取。
+const inputReceiptFields = "sequence,conversation_id,work_chat_id,router_waker_id,member_waker_id,public_message_id,execution_id," +
+	"source_message_id,public_reply_id,ticket_reply_id,private_source,default_conversation,entry_point,request_hash," +
+	"status,commit_started,created_at,error_code,history_removed,public_content AS content," +
+	"json_extract(input,'$.submissionId') AS submission_id," +
+	"coalesce(json_extract(options,'$.onboardingLanguage'),'') <> '' AS onboarding," +
+	"coalesce(json_extract(routed_source,'$.dispatchOriginId'),'') <> '' AS assistant_dispatch"
+
+// Receipt 按原标识读取单条回执，与同页查询共用字段和对外状态。
+func (c *MainConversationInputController) Receipt(ctx context.Context, conversationID, messageID string) (models.MainConversationInputReceipt, error) {
+	var receipt models.MainConversationInputReceipt
+	result := controllerDB(ctx, c.db).Model(&models.MainConversationInput{}).Select(inputReceiptFields).
+		Where("conversation_id = ? AND public_message_id = ?", conversationID, messageID).Limit(1).Find(&receipt)
+	if result.Error != nil {
+		return models.MainConversationInputReceipt{}, mainInputDatabaseError("read_main_input_receipt", messageID, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return models.MainConversationInputReceipt{}, status_error.ChatMessageNotFound
+	}
+	receipt.NormalizeStatus()
+	return receipt, nil
+}
+
+// Get 按公开消息标识读取完整提交，供附件恢复和重投对账。
 func (c *MainConversationInputController) Get(ctx context.Context, conversationID, messageID string) (models.MainConversationInput, bool, error) {
 	var row models.MainConversationInput
 	result := controllerDB(ctx, c.db).Where("conversation_id = ? AND public_message_id = ?", conversationID, messageID).Limit(1).Find(&row)
 	return row, result.RowsAffected == 1, mainInputDatabaseError("read_main_input_receipt", messageID, result.Error)
 }
 
-// HasDispatchFailureReply 只有宿主给原交办排入的失败答复可以跨执行回信。
+// HasDispatchFailureReply 核验宿主给原交办排入的失败答复。
 func (c *MainConversationController) HasDispatchFailureReply(ctx context.Context, message models.MainConversationMessage) (bool, error) {
 	var input models.MainConversationInput
 	result := controllerDB(ctx, c.db).Select("sequence").
@@ -78,6 +102,36 @@ func (c *MainConversationController) HasDispatchFailureReply(ctx context.Context
 		Where("entry_point = ? AND private_source = 1 AND commit_started = 1 AND history_removed = 0 AND status <> ?",
 			models.MainConversationDispatchFailure, constants.MainConversationInputFailed).Limit(1).Find(&input)
 	return result.RowsAffected == 1, mainInputDatabaseError("find_dispatch_failure_reply", message.SourceExecutionID, result.Error)
+}
+
+// HasDispatchReturnWake 核验原交办和消费子单回件的执行仍属于同一根工单及当前来源。
+func (c *MainConversationController) HasDispatchReturnWake(ctx context.Context, assignment, answer models.MainConversationMessage) (bool, error) {
+	db := controllerDB(ctx, c.db)
+	var inputs []models.WorkTicketInput
+	err := db.Select("execution_id", "ticket_id", "generation", "consumes_delegation_returns").
+		Where("execution_id IN ? AND confirmed_at IS NOT NULL", []string{assignment.SourceExecutionID, answer.SourceExecutionID}).
+		Where("origin_kind = ? AND origin_id = ? AND work_chat_id = ? AND main_reply_message_id = ?",
+			constants.WorkTicketOriginMain, answer.ConversationID, answer.SourceChatID, assignment.ID).
+		Find(&inputs).Error
+	if err != nil {
+		return false, databaseError("read_dispatch_return_inputs", answer.SourceExecutionID, err)
+	}
+	if len(inputs) != 2 || inputs[0].TicketID != inputs[1].TicketID || inputs[0].Generation != inputs[1].Generation {
+		return false, nil
+	}
+	wake := inputs[0]
+	if wake.ExecutionID != answer.SourceExecutionID {
+		wake = inputs[1]
+	}
+	if !wake.ConsumesDelegationReturns {
+		return false, nil
+	}
+	var ticket models.WorkTicket
+	result := db.Select("id").Where("id = ? AND generation = ? AND current_execution_id = ?", wake.TicketID, wake.Generation, wake.ExecutionID).
+		Where("work_chat_id = ? AND owner_waker_id = ? AND parent_ticket_id = '' AND transferred = 0 AND status <> ?",
+			answer.SourceChatID, answer.SourceWakerID, constants.WorkTicketStatusStopped).
+		Limit(1).Find(&ticket)
+	return result.RowsAffected == 1, mainInputDatabaseError("check_dispatch_return_ticket", wake.TicketID, result.Error)
 }
 
 // HasCommittedPrivateInput 核对这次来源执行确实从私有输入队列经过原生提交门。
@@ -130,100 +184,124 @@ func (c *MainConversationController) ApplyInputAcceptanceTimes(ctx context.Conte
 
 // Insert 核对原会话或来源身份后，原子写入接纳位置。
 func (c *MainConversationInputController) Insert(ctx context.Context, row models.MainConversationInput) (models.MainConversationInput, error) {
-	return c.InsertWithPublication(ctx, row, nil)
+	stored, _, err := c.InsertWithPublication(ctx, row, nil)
+	return stored, err
 }
 
-// InsertWithPublication 在同一事务写入接纳位置和已指定的公开消息。
-func (c *MainConversationInputController) InsertWithPublication(ctx context.Context, row models.MainConversationInput, publish func(context.Context, models.MainConversationInput) error) (models.MainConversationInput, error) {
+// InsertWithPublication 在同一事务写入接纳位置和已指定的公开消息，返回是否复用了原队列位置。
+func (c *MainConversationInputController) InsertWithPublication(ctx context.Context, row models.MainConversationInput, publish func(context.Context, models.MainConversationInput) error) (models.MainConversationInput, bool, error) {
 	var stored models.MainConversationInput
+	var replayed bool
 	err := c.tx.Transaction(ctx, func(tx context.Context) error {
 		db := controllerDB(tx, c.db)
-		if row.WorkChatID == "" {
-			var conversation models.MainConversation
-			if err := db.Select("id").Where("id = ?", row.ConversationID).Limit(1).Find(&conversation).Error; err != nil {
-				return mainInputDatabaseError("authorize_main_routing_input", row.ConversationID, err)
-			}
-			if conversation.ID == "" || row.RouterWakerID == "" {
-				return status_error.ChatNotFound
-			}
-			if previous := row.Options.PreviousDefaultChatID; previous != "" {
-				var work models.MainConversationWork
-				result := db.Select("work_chat_id").Where("work_chat_id = ? AND conversation_id = ? AND waker_id = ?", previous, row.ConversationID, row.RouterWakerID).
-					Where("(scope_key = ? OR scope_key LIKE ?)", models.MainConversationDefaultScope, models.MainConversationDefaultScope+":retired:%").
-					Limit(1).Find(&work)
-				if result.Error != nil || result.RowsAffected == 0 {
-					if result.Error != nil {
-						return mainInputDatabaseError("authorize_previous_default_source", previous, result.Error)
-					}
-					return status_error.ChatNotFound.WithField("chatId", previous)
-				}
-			}
-		} else if row.EntryPoint == models.MainConversationTransferredReply {
-			if row.StartWork || row.TicketReplyID == "" || row.TicketReplyID != row.PublicReplyID {
-				return status_error.BadRequest
-			}
-			tickets, err := NewWorkTicketController(c.db).TicketsForMessages(tx, constants.WorkTicketOriginMain, row.ConversationID, []string{row.TicketReplyID})
-			if err != nil {
-				return err
-			}
-			if len(tickets) != 1 || !tickets[0].Ticket.Transferred || tickets[0].Ticket.WorkChatID != row.WorkChatID || tickets[0].Ticket.Status == constants.WorkTicketStatusStopped {
-				return status_error.WorkTicketCannotContinue
-			}
-		} else {
-			var work models.MainConversationWork
-			filter := db.Select("work_chat_id", "scope_key").Where("work_chat_id = ? AND conversation_id = ?", row.WorkChatID, row.ConversationID)
-			if err := filter.Limit(1).Find(&work).Error; err != nil {
-				return mainInputDatabaseError("authorize_main_input_source", row.WorkChatID, err)
-			}
-			if work.WorkChatID == "" {
-				return status_error.ChatNotFound.WithField("chatId", row.WorkChatID)
-			}
-			// 普通输入准备期间可能已开始新对话，接纳时不能重新使用退出的默认来源。
-			if work.IsRetiredDefaultSource() && !row.PrivateSource && !row.StartWork && row.PublicReplyID == "" {
-				return status_error.CreateRequestConflict
-			}
-		}
+		// 先用公开消息唯一键占位。同键重投只取原回执，不再要求已经退出的来源可以接新输入。
 		queued := row
 		queued.Status = constants.MainConversationInputQueued
 		result := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "public_message_id"}}, DoNothing: true}).Create(&queued)
 		if result.Error != nil {
 			return mainInputDatabaseError("enqueue_main_input", row.PublicMessageID, result.Error)
 		}
-		if result.RowsAffected == 1 {
-			if queued.RoutedSource != nil && queued.RoutedSource.DispatchOriginID != "" {
-				// 先插入再核对，使不同提交键也必须通过同一 SQLite 写事务。
-				if err := c.checkMainDispatchCapacity(tx, db, queued); err != nil {
-					return err
-				}
+		replayed = result.RowsAffected == 0
+		if replayed {
+			existing, found, err := c.Get(tx, row.ConversationID, row.PublicMessageID)
+			if err != nil {
+				return err
 			}
-			stored = queued
-			if publish != nil {
-				if err := publish(tx, stored); err != nil {
-					return err
-				}
-				// 公开消息已登记主会话变化，队列只补工作看板的变化。
-				publishCommittedChange(tx, c.db, "work-board", eventsResource("global", ""))
-				return nil
+			if !found {
+				return status_error.CreateRequestConflict
 			}
+			stored = existing
+			return nil
+		}
+
+		// 随队列发布的消息由发布方绑定来源。只有直接按地址排队的输入在此选择持久来源。
+		if publish == nil {
+			if err := c.checkInputSource(tx, db, &queued); err != nil {
+				return err
+			}
+		}
+		if queued.IsAssistantDispatch() {
+			if err := c.checkMainDispatchCapacity(tx, db, queued); err != nil {
+				return err
+			}
+		}
+		stored = queued
+		if publish == nil {
 			return c.publishChange(tx, row.ConversationID)
 		}
-		var found bool
-		var err error
-		stored, found, err = c.Get(tx, row.ConversationID, row.PublicMessageID)
-		if err == nil && !found {
-			err = status_error.CreateRequestConflict
+		if err := publish(tx, queued); err != nil {
+			return err
 		}
-		return err
+		// 公开消息已登记主会话变化，队列只补工作看板的变化。
+		publishCommittedChange(tx, c.db, "work-board", eventsResource("global", ""))
+		return nil
 	})
-	return stored, err
+	if err != nil {
+		return models.MainConversationInput{}, false, err
+	}
+	return stored, replayed, nil
+}
+
+// checkInputSource 分别核对待选路的公开地址、已移交的私有接续、已绑定的工作来源。
+func (c *MainConversationInputController) checkInputSource(tx context.Context, db *gorm.DB, row *models.MainConversationInput) error {
+	switch {
+	case row.WorkChatID == "":
+		var conversation models.MainConversation
+		if err := db.Select("id").Where("id = ?", row.ConversationID).Limit(1).Find(&conversation).Error; err != nil {
+			return mainInputDatabaseError("authorize_main_routing_input", row.ConversationID, err)
+		}
+		if conversation.ID == "" || row.RouterWakerID == "" {
+			return status_error.ChatNotFound
+		}
+		if previous := row.Options.PreviousDefaultChatID; previous != "" {
+			var work models.MainConversationWork
+			result := db.Select("work_chat_id").Where("work_chat_id = ? AND conversation_id = ? AND waker_id = ?", previous, row.ConversationID, row.RouterWakerID).
+				Where("(scope_key = ? OR scope_key LIKE ?)", models.MainConversationDefaultScope, models.MainConversationDefaultScope+":retired:%").
+				Limit(1).Find(&work)
+			if result.Error != nil || result.RowsAffected == 0 {
+				if result.Error != nil {
+					return mainInputDatabaseError("authorize_previous_default_source", previous, result.Error)
+				}
+				return status_error.ChatNotFound.WithField("chatId", previous)
+			}
+		}
+	case row.EntryPoint == models.MainConversationTransferredReply:
+		if row.StartWork || row.TicketReplyID == "" || row.TicketReplyID != row.PublicReplyID {
+			return status_error.BadRequest
+		}
+		tickets, err := NewWorkTicketController(c.db).TicketsForMessages(tx, constants.WorkTicketOriginMain, row.ConversationID, []string{row.TicketReplyID})
+		if err != nil {
+			return err
+		}
+		if len(tickets) != 1 || !tickets[0].Ticket.Transferred || tickets[0].Ticket.WorkChatID != row.WorkChatID || tickets[0].Ticket.Status == constants.WorkTicketStatusStopped {
+			return status_error.WorkTicketCannotContinue
+		}
+	default:
+		var work models.MainConversationWork
+		filter := db.Select("work_chat_id", "scope_key").Where("work_chat_id = ? AND conversation_id = ?", row.WorkChatID, row.ConversationID)
+		if err := filter.Limit(1).Find(&work).Error; err != nil {
+			return mainInputDatabaseError("authorize_main_input_source", row.WorkChatID, err)
+		}
+		if work.WorkChatID == "" {
+			return status_error.ChatNotFound.WithField("chatId", row.WorkChatID)
+		}
+		// 普通输入准备期间可能已开始新对话，接纳时不能重新使用退出的默认来源。
+		if work.IsRetiredDefaultSource() && !row.PrivateSource && !row.StartWork && row.PublicReplyID == "" {
+			return status_error.CreateRequestConflict
+		}
+	}
+	return nil
 }
 
 const mainDispatchRoot = "parent_ticket_id = '' AND transferred = 0"
 
+// 与 idx_work_ticket_open_origin 的部分索引条件保持一致。
+const openMainDispatchRoot = mainDispatchRoot + " AND (pending_execution_id <> '' OR awaiting_delegation_returns = 1)"
+
 func activeMainDispatches(db *gorm.DB, conversationID string) (reserved, running *gorm.DB) {
 	reserved = db.Table("work_tickets INDEXED BY idx_work_ticket_open_origin").
 		Where("origin_kind = ? AND origin_id = ?", constants.WorkTicketOriginMain, conversationID).
-		Where(mainDispatchRoot + " AND (pending_execution_id <> '' OR awaiting_delegation_returns = 1)")
+		Where(openMainDispatchRoot)
 	root := db.Model(&models.WorkTicket{}).Select("1").Where("id = work_ticket_inputs.ticket_id AND " + mainDispatchRoot)
 	running = db.Table("work_ticket_inputs INDEXED BY idx_work_ticket_input_open_origin").
 		Where("origin_kind = ? AND origin_id = ? AND confirmed_at IS NOT NULL AND finished_at IS NULL",
@@ -295,7 +373,7 @@ func (c *MainConversationInputController) countQueuedMainDispatches(ctx context.
 			switch {
 			case row.StartWork:
 				occupied[row.PublicMessageID] = true
-			case row.RoutedSource != nil && row.RoutedSource.DispatchOriginID != "":
+			case row.IsAssistantDispatch():
 				occupied[row.TicketReplyID] = true
 			default:
 				quotes = append(quotes, row.TicketReplyID)
@@ -399,10 +477,10 @@ func (c *MainConversationInputController) MarkedInputs(ctx context.Context, afte
 	return rows, mainInputDatabaseError("list_main_input_recovery_claims", "", err)
 }
 
-// List 分页读取主会话或指定工作来源的待处理或失败输入。
-func (c *MainConversationInputController) List(ctx context.Context, conversationID, workChatID string, after int64, limit int, failed, defaultConversation bool) ([]models.MainConversationInput, error) {
-	var rows []models.MainConversationInput
-	query := controllerDB(ctx, c.db).Where("conversation_id = ?", conversationID)
+// List 分页读取主会话或指定工作来源的待处理或失败回执。
+func (c *MainConversationInputController) List(ctx context.Context, conversationID, workChatID string, after int64, limit int, failed, defaultConversation bool) ([]models.MainConversationInputReceipt, error) {
+	rows := make([]models.MainConversationInputReceipt, 0)
+	query := controllerDB(ctx, c.db).Model(&models.MainConversationInput{}).Select(inputReceiptFields).Where("conversation_id = ?", conversationID)
 	if workChatID != "" && defaultConversation {
 		query = query.Where("(private_source = 1 OR default_conversation = 1)")
 	} else {
@@ -423,8 +501,13 @@ func (c *MainConversationInputController) List(ctx context.Context, conversation
 			Where("id = main_conversation_inputs.public_message_id AND conversation_id = ? AND removed_at <> 0", conversationID)
 		query = query.Where("NOT EXISTS (?)", removed)
 	}
-	err := query.Limit(limit).Find(&rows).Error
-	return rows, mainInputDatabaseError("list_main_input_receipts", conversationID, err)
+	if err := query.Limit(limit).Find(&rows).Error; err != nil {
+		return nil, mainInputDatabaseError("list_main_input_receipts", conversationID, err)
+	}
+	for i := range rows {
+		rows[i].NormalizeStatus()
+	}
+	return rows, nil
 }
 
 // Claim 持久领取队首输入，保证每个序列同一时间只有一个派发者。
@@ -538,8 +621,8 @@ func (c *MainConversationInputController) settle(ctx context.Context, row models
 					return err
 				}
 			}
-			if status == constants.MainConversationInputFailed && row.Input.Actor == constants.MainConversationPartnerActor {
-				publishInboxFailure(ctx, c.db, row.WorkChatID, row.ExecutionID)
+			if status == constants.MainConversationInputFailed && (row.IsPartnerInbox() || row.IsAssistantDispatch() || row.EntryPoint == models.MainConversationDispatchFailure) {
+				publishInboxActivity(ctx, c.db, row.ExecutionID)
 			}
 			return c.publishChange(ctx, row.ConversationID)
 		}
@@ -551,22 +634,6 @@ func (c *MainConversationInputController) settle(ctx context.Context, row models
 	}
 	err := c.tx.Transaction(ctx, update)
 	return applied, err
-}
-
-// publishInboxFailure 仅使原发件人的主会话重新读取状态，事件不携带收件方的执行细节。
-func publishInboxFailure(ctx context.Context, db *gorm.DB, chatID, executionID string) {
-	if _, enabled := db.Get(eventPublisherSetting); !enabled || executionID == "" {
-		return
-	}
-	var origin models.MainConversationMessage
-	err := controllerDB(ctx, db).Select("partner_waker_id").
-		Where("id = ? AND source_chat_id = ? AND role = ? AND partner_waker_id <> '' AND removed_at = 0",
-			executionID, chatID, constants.MessageRoleUser).Limit(1).Find(&origin).Error
-	if err != nil {
-		_ = databaseError("find_failed_inbox_sender", executionID, err)
-	} else if origin.PartnerWakerID != "" {
-		publishCommittedChange(ctx, db, constants.MainConversationEventTopic, eventsResource("waker", origin.PartnerWakerID))
-	}
 }
 
 func (c *MainConversationInputController) publishChange(ctx context.Context, conversationID string) error {

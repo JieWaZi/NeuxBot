@@ -63,7 +63,7 @@ func TestAttentionMultipleChats(t *testing.T) {
 	if !complete.Complete || len(summaries) != 1 || summaries[0].AttentionMetrics != want {
 		t.Fatalf("summaries=%+v complete=%+v want=%+v", summaries, complete, want)
 	}
-	if !slices.Equal(summaries[0].RequestKinds, []string{"approval"}) {
+	if summaries[0].MainConversationRunning || summaries[0].MainConversationPending || !slices.Equal(summaries[0].RequestKinds, []string{"approval"}) {
 		t.Fatalf("ordinary request kinds = %v", summaries[0].RequestKinds)
 	}
 	t.Logf("SQLite scope with two pending requests: %s", time.Since(started))
@@ -166,6 +166,13 @@ func TestExecutorAttentionExcludesWorkflowCreationChats(t *testing.T) {
 		data, err := json.Marshal(got)
 		if err != nil || !strings.Contains(string(data), `"requestKinds":["input"]`) {
 			t.Fatalf("main question lost its kind: %s %v", data, err)
+		}
+		if err := db.DB.Model(&models.Chat{}).Where("id = ?", source.WorkChatID).Update("waiting_elicitation", false).Error; err != nil {
+			t.Fatal(err)
+		}
+		summaries, _, err = q.ExecutorSummaries(ctx, constants.LocalReaderID, []string{"waker"})
+		if err != nil || len(summaries) != 1 || !summaries[0].MainConversationRunning || summaries[0].RunningChatCount != 1 {
+			t.Fatalf("main activity=%+v, %v", summaries, err)
 		}
 	})
 }

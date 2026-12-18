@@ -518,7 +518,7 @@ func TestDefaultConversationBootstrapsWithoutCallingRouterOrAddingQuote(t *testi
 	send := func(body MainConversationInput) MainConversationQueuedInput {
 		t.Helper()
 		op := SendMainConversationMessage{SubjectType: "waker", SubjectID: partner, Body: body}
-		result, err := op.send(ctx, request, func(string, string, execution.WorkOptions, bool) mainconversation.ProjectRoutingModel {
+		result, err := op.send(ctx, request, func(models.MainConversation, string, execution.WorkOptions, bool) mainconversation.ProjectRoutingModel {
 			t.Fatal("the dedicated default conversation must bypass the Router")
 			return nil
 		})
@@ -739,11 +739,19 @@ func TestMainConversationDirectRecordQuoteRetainsItsOlderQuestion(t *testing.T) 
 	for index := 0; index < mainconversation.ProjectRoutingHistoryLimit; index++ {
 		appendRow(models.MainConversationMessage{ID: fmt.Sprintf("later-%d", index), Role: "user", Content: "An unrelated conversation."})
 	}
-	history, pending, err := service.RouterContext(ctx, conv.ID, 0, reply)
+	history, err := service.RouterContext(ctx, conv.ID, 0, reply, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = service.PlanInput(ctx, global.ProjectControllerManager, conv, partner, func(_ context.Context, _, input string) (string, error) {
+	item := models.MainConversationInput{
+		PublicMessageID: "reminder", PublicReplyID: reply.ID, PublicContent: "Remind me why.",
+		Input: execution.WorkInput{SubmissionID: "remind", Content: "Remind me why."},
+	}
+	profile, err := global.WakerControllerManager.Get(ctx, partner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.ResolveInputRoute(ctx, global.ProjectControllerManager, conv, profile, func(_ context.Context, _, input string) (string, error) {
 		for _, body := range []string{input, mainconversation.RouterTurnInput(input)} {
 			var payload map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(body), &payload); err != nil {
@@ -755,7 +763,7 @@ func TestMainConversationDirectRecordQuoteRetainsItsOlderQuestion(t *testing.T) 
 			}
 		}
 		return "{\"action\":\"answer\",\"message\":\"Confirmed.\"}", nil
-	}, execution.WorkInput{Content: "Remind me why."}, false, history, reply, pending, true)
+	}, &item, history, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -775,7 +783,9 @@ func TestMainConversationPublishesUnsupportedReminderReplyWithoutWork(t *testing
 		t.Fatal(err)
 	}
 	// 模拟旧版已将时间追问写入原主会话，再从正常发送入口接纳用户补充。
-	if _, err := service.PublishRoute(ctx, conv, partner, "legacy-reminder", "", reminder, "legacy-digest", execution.WorkInput{},
+	if _, err := service.PublishRoute(ctx, conv, partner, models.MainConversationInput{
+		Input: execution.WorkInput{SubmissionID: "legacy-reminder"}, PublicContent: reminder, InputDigest: "legacy-digest",
+	},
 		mainconversation.ProjectRoute{Message: "明天几点提醒你看新闻？", Clarification: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -933,11 +943,16 @@ func enqueueLegacyRoutingFixture(t *testing.T, ctx context.Context, conv models.
 		t.Fatal(err)
 	}
 	operation := SendMainConversationMessage{SubjectType: conv.SubjectType, SubjectID: conv.SubjectID}
-	actor, options, err := operation.actorOptions(ctx, "", selected)
+	target, err := global.MainConversationService.OpenForSend(ctx, conv.SubjectType, conv.SubjectID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	frozen, err := global.FreezeMainConversationRoutingOptions(ctx, options)
+	chosen, err := operation.selectActor(ctx, target, "", selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := chosen.id
+	frozen, err := global.FreezeMainConversationInputOptions(ctx, models.MainConversationInput{RouterWakerID: actor}, chosen.options, models.Chat{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +962,7 @@ func enqueueLegacyRoutingFixture(t *testing.T, ctx context.Context, conv models.
 	}
 	id := mainconversation.UserMessageID(conv.ID, body.SubmissionID)
 	input.SubmissionID = body.SubmissionID
-	queued, err := global.MainConversationInputQueue.Enqueue(ctx, models.MainConversationInput{
+	queued, _, err := global.MainConversationInputQueue.Enqueue(ctx, models.MainConversationInput{
 		ConversationID: conv.ID, RouterWakerID: actor, PublicMessageID: id, ExecutionID: id,
 		EntryPoint: execution.MainConversationEntryPoint, PublicContent: content,
 		InputDigest: digest, RequestHash: identity.Hash, Input: input, Options: frozen,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
@@ -17,10 +18,10 @@ func delegationReplyID(parent Binding, key string) string {
 }
 
 // ReplyToDelegation 将文本答复按原等待报告提交给直接子单。原生用户提问及审批仍由用户处理。
-func (s *Service) ReplyToDelegation(ctx context.Context, parent Binding, key, questionID, text string) (row models.WorkTicketReport, err error) {
+func (s *Service) ReplyToDelegation(ctx context.Context, parent Binding, key, questionID, text string) (row models.WorkTicketReport, replayed bool, err error) {
 	key, questionID, text = strings.TrimSpace(key), strings.TrimSpace(questionID), strings.TrimSpace(text)
-	if key == "" || len(key) > 64 || questionID == "" || text == "" || len(text) > maximumDelegationText || !utf8.ValidString(text) {
-		return row, status_error.BadRequest
+	if key == "" || len(key) > 64 || questionID == "" || text == "" || len(text) > constants.WorkTicketDelegationBytes || !utf8.ValidString(text) {
+		return row, false, status_error.BadRequest
 	}
 	defer s.lockSettlement(parent.Ticket.ID)()
 	id := delegationReplyID(parent, key)
@@ -36,13 +37,14 @@ func (s *Service) ReplyToDelegation(ctx context.Context, parent Binding, key, qu
 		if err != nil {
 			return err
 		}
-		if row.ID != "" {
+		replayed = row.ID != ""
+		if replayed {
 			if row.Content != text || row.ReplyToReportID != questionID {
 				return status_error.CreateRequestConflict
 			}
 			return nil
 		}
-		owner, err := s.reportTicket(tx, parent, input)
+		path, err := s.reportPath(tx, input, false)
 		if err != nil {
 			return err
 		}
@@ -54,17 +56,21 @@ func (s *Service) ReplyToDelegation(ctx context.Context, parent Binding, key, qu
 		if err != nil {
 			return err
 		}
-		if child.ParentTicketID != owner.ID || child.ParentGeneration != owner.Generation || !isDelegatedQuestion(question, child) {
+		if !isDelegatedQuestion(question, child) {
 			return status_error.WorkTicketAttemptUnavailable
 		}
-		if err := s.authorizeDelegationChain(tx, child); err != nil {
+		if err := s.authorizeChild(tx, &path, child); err != nil {
 			return err
 		}
 		row = models.WorkTicketReport{ID: id, TicketID: child.ID, ExecutionID: question.ExecutionID,
 			Status: constants.WorkTicketStatusWaiting, Content: text, ReplyToReportID: question.ID}
-		return s.store.CreateReport(tx, row)
+		if err := s.store.CreateReport(tx, row); err != nil {
+			return err
+		}
+		events.AfterCommit(tx, s.WakeCollaboration)
+		return nil
 	})
-	return row, err
+	return row, replayed && err == nil, err
 }
 
 // DelegationReplyReceipt 核对原父执行提交的同一答复。
@@ -82,21 +88,12 @@ func isDelegatedQuestion(question models.WorkTicketReport, child models.WorkTick
 		child.Status == constants.WorkTicketStatusWaiting && child.CurrentExecutionID == question.ExecutionID && child.ID == question.TicketID
 }
 
-func (s *Service) delegationQuestion(ctx context.Context, parent models.WorkTicket, children []models.WorkTicket, pendingID string) (models.WorkTicketReport, error) {
+// delegationQuestion 只从已授权、已结束且仍在等待的直属子单中挑选问题。
+func (s *Service) delegationQuestion(ctx context.Context, parent models.WorkTicket, children []models.WorkTicket) (models.WorkTicketReport, error) {
 	var empty models.WorkTicketReport
 	waiting := make(map[string]models.WorkTicket, len(children))
 	var executions []string
 	for _, child := range children {
-		if child.Status != constants.WorkTicketStatusWaiting || child.CurrentExecutionID == "" {
-			continue
-		}
-		input, err := s.store.Input(ctx, child.CurrentExecutionID)
-		if err != nil {
-			return empty, err
-		}
-		if input.FinishedAt == nil || input.TicketID != child.ID {
-			continue
-		}
 		waiting[child.CurrentExecutionID] = child
 		executions = append(executions, child.CurrentExecutionID)
 	}
@@ -112,17 +109,8 @@ func (s *Service) delegationQuestion(ctx context.Context, parent models.WorkTick
 		for _, question := range rows {
 			after = question.ID
 			child := waiting[question.ExecutionID]
-			if !isDelegatedQuestion(question, child) || (pendingID != "" && pendingID != question.ID) {
+			if !isDelegatedQuestion(question, child) {
 				continue
-			}
-			if err := s.authorizeDelegationChain(ctx, child); err != nil {
-				if delegationAuthorizationRejected(err) {
-					continue
-				}
-				return empty, err
-			}
-			if pendingID == question.ID {
-				return question, nil
 			}
 			input, err := s.store.Input(ctx, DelegationQuestionExecutionID(parent, question.ID))
 			if err != nil {
@@ -172,8 +160,7 @@ func (s *Service) ReadyDelegationReplies(ctx context.Context, visit func(Delegat
 				if child.PendingExecutionID == row.ID {
 					return nil // 先对账已预留的答复，原问题可能已有新状态。
 				}
-				_, err = s.delegationReplyForLaunch(tx, child, row.ID)
-				return err
+				return s.authorizeQueuedReply(tx, child, row)
 			})
 			if delegationAuthorizationRejected(err) {
 				continue
@@ -192,30 +179,28 @@ func (s *Service) ReadyDelegationReplies(ctx context.Context, visit func(Delegat
 	}
 }
 
-func (s *Service) delegationReplyForLaunch(ctx context.Context, child models.WorkTicket, replyID string) (models.WorkTicketReport, error) {
-	reply, err := s.store.Report(ctx, replyID)
-	if err != nil {
-		return reply, err
-	}
-	if child.ParentTicketID == "" || reply.ID == "" || reply.MessageID != "" || reply.Status != constants.WorkTicketStatusWaiting || reply.TicketID != child.ID ||
-		reply.ExecutionID != child.CurrentExecutionID || (child.PendingExecutionID != "" && child.PendingExecutionID != reply.ID) {
-		return reply, status_error.WorkTicketAttemptUnavailable
-	}
-	question, err := s.store.Report(ctx, reply.ReplyToReportID)
-	if err != nil {
-		return reply, err
-	}
-	if !isDelegatedQuestion(question, child) {
-		return reply, status_error.WorkTicketAttemptUnavailable
+// pendingReply 判断已向直属子单提交的答复是否仍对应等待中的原轮次。
+// 原问题在 ReplyToDelegation 写入答复时已验证，后续只消费这条答复的身份。
+func pendingReply(child models.WorkTicket, reply models.WorkTicketReport) bool {
+	return child.ParentTicketID != "" && child.Status == constants.WorkTicketStatusWaiting &&
+		reply.ID != "" && reply.ReplyToReportID != "" && reply.MessageID == "" && reply.Status == constants.WorkTicketStatusWaiting &&
+		reply.TicketID == child.ID && reply.ExecutionID == child.CurrentExecutionID &&
+		(child.PendingExecutionID == "" || child.PendingExecutionID == reply.ID)
+}
+
+// authorizeQueuedReply 在独立派发或明确拒绝时读取上一轮。接纳事务已经持有该输入，只需应用 pendingReply。
+func (s *Service) authorizeQueuedReply(ctx context.Context, child models.WorkTicket, reply models.WorkTicketReport) error {
+	if !pendingReply(child, reply) {
+		return status_error.WorkTicketAttemptUnavailable
 	}
 	input, err := s.store.Input(ctx, reply.ExecutionID)
 	if err != nil {
-		return reply, err
+		return err
 	}
 	if input.TicketID != child.ID || input.FinishedAt == nil {
-		return reply, status_error.WorkTicketAttemptUnavailable
+		return status_error.WorkTicketAttemptUnavailable
 	}
-	return reply, s.authorizeDelegationChain(ctx, child)
+	return s.authorizeDelegationChain(ctx, child)
 }
 
 // BlockRejectedDelegationReply 结算无法接纳父单答复的子单，使失败沿原委派回传。
@@ -235,7 +220,7 @@ func (s *Service) BlockRejectedDelegationReply(ctx context.Context, launch Deleg
 		if child.PendingExecutionID == launch.Reply.ID {
 			return nil
 		}
-		reply, err := s.delegationReplyForLaunch(tx, child, launch.Reply.ID)
+		err = s.authorizeQueuedReply(tx, child, launch.Reply)
 		if delegationAuthorizationRejected(err) {
 			handled = true
 			return nil
@@ -243,7 +228,7 @@ func (s *Service) BlockRejectedDelegationReply(ctx context.Context, launch Deleg
 		if err != nil {
 			return err
 		}
-		if err := s.store.BlockDelegationReply(tx, reply); err != nil {
+		if err := s.store.BlockDelegationReply(tx, launch.Reply); err != nil {
 			return err
 		}
 		_, err = s.blockDelegation(tx, child, reason)

@@ -103,7 +103,7 @@ func TestWorkflowCreationForwardsHostCapabilityScope(t *testing.T) {
 	if err != nil || session.ID == "" || session.ChatID == "" || session.AcceptedExecutionID != session.ActiveExecutionID {
 		t.Fatalf("host scope prevented creation admission: session=%+v err=%v", session, err)
 	}
-	if boundary.intent.Options.AllowedAgentDomains == nil || !slices.Equal(*boundary.intent.Options.AllowedAgentDomains, []string{"memory", "interaction"}) || boundary.intent.Options.AllowedConnectorIDs != nil {
+	if boundary.intent.Options.AllowedAgentDomains == nil || !slices.Equal(*boundary.intent.Options.AllowedAgentDomains, []string{"memory", "interaction", constants.RuntimeDiscoveryDomain}) || boundary.intent.Options.AllowedConnectorIDs != nil {
 		t.Fatalf("host capability scope was changed into a native connector allowlist: %+v", boundary.intent.Options)
 	}
 	if boundary.intent.Options.WorkflowCreationSessionID != session.ID || len(boundary.intent.Options.ToolCapabilities) != 0 {

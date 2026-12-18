@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -78,12 +77,10 @@ func newMCPServer(ctx context.Context, path string) (*mcp.Server, error) {
 			return nil, status_error.AgentConnectionUnavailable
 		}
 		inputSchema := op.MCPInputSchema()
-		tool := &mcp.Tool{Name: strings.ReplaceAll(op.ID, ".", "_"), Description: op.Summary,
+		// Older Codex app servers carry only the title in tool approval metadata.
+		name := capability.MCPToolName(op.ID)
+		tool := &mcp.Tool{Name: name, Title: name, Description: op.Summary,
 			InputSchema: inputSchema, OutputSchema: op.MCPOutputSchema(), Annotations: &mcp.ToolAnnotations{ReadOnlyHint: op.Effect == constants.AgentCLIEffectRead}}
-		if op.ID == constants.WorkTicketReportOperation {
-			// Older Codex app servers carry the tool's title in approval metadata without its name.
-			tool.Title = tool.Name
-		}
 		server.AddTool(tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			params := map[string]any{}
 			raw := request.Params.Arguments
@@ -136,11 +133,11 @@ func newMCPServer(ctx context.Context, path string) (*mcp.Server, error) {
 		// path maps validated parameters to the sole Core read entry point.
 		path func(map[string]any) string
 	}{
-		{"capabilities", "List operations authorized for this execution.", map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, func(map[string]any) string { return "/capabilities" }},
-		{"guide", "Read one authorized task guide.", map[string]any{"type": "object", "properties": map[string]any{"guideId": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"guideId"}, "additionalProperties": false}, func(p map[string]any) string { return "/guides/" + url.PathEscape(p["guideId"].(string)) }},
-		{"receipts_get", "Query the original mutation receipt; never start a replacement operation after a timeout.", map[string]any{"type": "object", "properties": map[string]any{"operation": map[string]any{"type": "string", "minLength": 1}, "requestId": capability.RequestIDSchema()}, "required": []string{"operation", "requestId"}, "additionalProperties": false}, func(p map[string]any) string { return receiptPath(p["operation"].(string), p["requestId"].(string)) }},
+		{constants.AgentCLIMCPCapabilitiesTool, "List operations authorized for this execution.", map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, func(map[string]any) string { return "/capabilities" }},
+		{constants.AgentCLIMCPGuideTool, "Read one authorized task guide.", map[string]any{"type": "object", "properties": map[string]any{"guideId": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"guideId"}, "additionalProperties": false}, func(p map[string]any) string { return "/guides/" + url.PathEscape(p["guideId"].(string)) }},
+		{constants.AgentCLIMCPReceiptTool, "Query the original mutation receipt; never start a replacement operation after a timeout.", map[string]any{"type": "object", "properties": map[string]any{"operation": map[string]any{"type": "string", "minLength": 1}, "requestId": capability.RequestIDSchema()}, "required": []string{"operation", "requestId"}, "additionalProperties": false}, func(p map[string]any) string { return receiptPath(p["operation"].(string), p["requestId"].(string)) }},
 	} {
-		server.AddTool(&mcp.Tool{Name: entry.name, Description: entry.description, InputSchema: entry.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		server.AddTool(&mcp.Tool{Name: entry.name, Title: entry.name, Description: entry.description, InputSchema: entry.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			params := map[string]any{}
 			raw := request.Params.Arguments
 			if len(raw) == 0 {

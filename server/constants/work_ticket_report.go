@@ -5,6 +5,10 @@ const (
 	WorkTicketCapability = "work.tickets"
 	// WorkTicketReportOperation 将当前工单的一份结构化报告交给原会话。
 	WorkTicketReportOperation = "work.tickets.report"
+	// WorkTicketDelegationDepth 统一委派、移交、活动展开及回溯通知允许的最多父子边数。
+	WorkTicketDelegationDepth = 12
+	// WorkTicketDelegationBytes 限制单次委派正文和背景的合计字节数，也限制单次私有答复和移交说明。
+	WorkTicketDelegationBytes = 16 << 10
 	// WorkTicketDelegateOperation 接纳当前工单明确转交的一项子工作。
 	WorkTicketDelegateOperation = "work.tickets.delegate"
 	// WorkTicketResultsOperation 读取原委派的直接返回。

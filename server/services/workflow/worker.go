@@ -144,7 +144,7 @@ func (a CoreWorkerAdapter) Dispatch(ctx context.Context, input WorkerDispatch) (
 	if len(schema) > 0 {
 		tools = append(tools, execution.ToolCapability{ID: "workflow.result", Name: "工作流结果", Bindings: input.ResultBindings})
 	}
-	domains := []string{"memory", "interaction"}
+	domains := []string{"memory", "interaction", constants.RuntimeDiscoveryDomain}
 	scope := input.Run.ScopeBinding
 	create := &execution.CreateChatSpec{HiddenFromWakerHistory: true, WakerID: wakerID, TeamID: teamID, WorkingDirectory: scope.WorkingDirectory}
 	internalWorkspace, err := runWorkspace(input.Run)

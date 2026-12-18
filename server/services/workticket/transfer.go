@@ -27,16 +27,37 @@ type TransferInput struct {
 	OwnerKind string
 	// OwnerID 定位接手伙伴或团队。
 	OwnerID string
-	// OwnerWakerID 是接手主体当前有资格执行的伙伴。
-	OwnerWakerID string
-	// WorkChatID 是目标主体拥有的独立工作记录。
-	WorkChatID string
 	// Content 是用户同意交给接手人的正文。
 	Content string
-	// ResolveTarget 在排除重投后为实际接手人预留独立工作记录。
-	ResolveTarget func(ctx context.Context, executionID string) (ownerWakerID, workChatID string, err error) `json:"-"`
-	// RecordNotice 固定原会话的移交回执和接手名称，主会话正文在同一次事务提交。
-	RecordNotice func(context.Context, models.WorkTicket, *models.WorkTicketTransfer) error `json:"-"`
+	// ResolveTarget 仅在新命令通过代次检查后，由宿主预留独立工作来源并提供接手名称。
+	ResolveTarget func(ctx context.Context, executionID string) (work models.MainConversationWork, name string, err error)
+	// RecordNotice 将主会话通知和工单移交放在同一事务提交。
+	RecordNotice func(context.Context, models.WorkTicketTransfer) error
+}
+
+// identity 保持历史请求的摘要顺序。实际执行人和工作来源由宿主决定，旧回执中的这两项一直为空。
+func (in TransferInput) identity() (requestidempotency.Identity, error) {
+	return requestidempotency.NewSubmission(in.RequestID, struct {
+		// Address 定位原会话。
+		Address Address
+		// TicketID 标识被转交的工单。
+		TicketID string
+		// ExpectedGeneration 是用户发起操作时看到的代次。
+		ExpectedGeneration int64
+		// RequestID 区分同一工单的不同操作。
+		RequestID string
+		// OwnerKind 是目标主体的类型。
+		OwnerKind string
+		// OwnerID 是用户选择的主体。
+		OwnerID string
+		// OwnerWakerID 保留旧摘要中的空执行人。
+		OwnerWakerID string
+		// WorkChatID 保留旧摘要中的空工作来源。
+		WorkChatID string
+		// Content 是用户明确授权移交的正文。
+		Content string
+	}{Address: in.Address, TicketID: in.TicketID, ExpectedGeneration: in.ExpectedGeneration,
+		RequestID: in.RequestID, OwnerKind: in.OwnerKind, OwnerID: in.OwnerID, Content: in.Content})
 }
 
 // TransferLaunch 保存待执行接纳的耐久移交。
@@ -51,12 +72,10 @@ type TransferLaunch struct {
 func (s *Service) Transfer(ctx context.Context, in TransferInput) (receipt models.WorkTicketTransfer, err error) {
 	in.RequestID, in.Content = strings.TrimSpace(in.RequestID), strings.TrimSpace(in.Content)
 	if !in.Address.valid() || in.TicketID == "" || in.ExpectedGeneration < 0 || (in.OwnerKind != "waker" && in.OwnerKind != "team") ||
-		in.OwnerID == "" || in.Content == "" || len(in.Content) > maximumDelegationText || !utf8.ValidString(in.Content) {
+		in.OwnerID == "" || in.Content == "" || len(in.Content) > constants.WorkTicketDelegationBytes || !utf8.ValidString(in.Content) {
 		return receipt, status_error.BadRequest
 	}
-	command := in
-	command.OwnerWakerID, command.WorkChatID = "", ""
-	identity, err := requestidempotency.NewSubmission(in.RequestID, command)
+	identity, err := in.identity()
 	if err != nil {
 		return receipt, err
 	}
@@ -89,32 +108,28 @@ func (s *Service) Transfer(ctx context.Context, in TransferInput) (receipt model
 			return status_error.WorkTicketCannotContinue
 		}
 		executionID := identity.ResourceID("work-ticket-transfer", ticket.ID)
-		owner, source := in.OwnerWakerID, in.WorkChatID
-		if in.ResolveTarget != nil {
-			owner, source, err = in.ResolveTarget(tx, executionID)
-			if err != nil {
-				return err
-			}
-		}
-		if owner == "" || source == "" || ticket.WorkChatID == source {
+		if in.ResolveTarget == nil {
 			return status_error.WorkTicketCannotContinue
 		}
+		work, name, err := in.ResolveTarget(tx, executionID)
+		if err != nil {
+			return err
+		}
+		if work.WorkChatID == "" || work.WakerID == "" || work.WorkChatID == ticket.WorkChatID ||
+			(in.OwnerKind == "waker" && work.WakerID != in.OwnerID) {
+			return status_error.WorkTicketCannotContinue
+		}
+		if strings.TrimSpace(name) == "" {
+			name = in.OwnerID
+		}
 		next := ticket
-		next.OwnerKind, next.OwnerID, next.OwnerWakerID, next.WorkChatID = in.OwnerKind, in.OwnerID, owner, source
+		next.OwnerKind, next.OwnerID, next.OwnerWakerID, next.WorkChatID = in.OwnerKind, in.OwnerID, work.WakerID, work.WorkChatID
 		next.Transferred, next.DelegationFailed, next.Summary = true, false, ""
 		next.ProjectID, next.ProjectScope, next.WorkingDirectory, next.AllowedDirectories = "", "", "", nil
 		next.PermissionLevel = constants.PermissionLevelDefault
-		allowed, err := s.store.Authorizes(tx, next, true)
-		if err != nil || !allowed {
-			if err == nil {
-				err = status_error.WorkTicketCannotContinue
-			}
-			return err
-		}
+		// 来源由本次预留确定，工单只检查转交后的委派关系。
 		if ticket.ParentTicketID != "" {
-			candidate := next
-			candidate.Generation = 0 // 接手工作 Chat 此时仅有预留。
-			if err := s.authorizeDelegationChain(tx, candidate); err != nil {
+			if _, err := s.ancestorPath(tx, next); err != nil {
 				return err
 			}
 		}
@@ -131,9 +146,9 @@ func (s *Service) Transfer(ctx context.Context, in TransferInput) (receipt model
 		receipt = models.WorkTicketTransfer{TicketID: ticket.ID, Generation: next.Generation, ExecutionID: next.PendingExecutionID,
 			PreviousExecutionID: ticket.CurrentExecutionID, PreviousWorkChatID: ticket.WorkChatID,
 			PreviousOwnerKind: ticket.OwnerKind, PreviousOwnerID: ticket.OwnerID, PreviousOwnerWakerID: ticket.OwnerWakerID,
-			RequestDigest: identity.Hash, Content: in.Content}
+			RequestDigest: identity.Hash, Content: in.Content, TargetName: name}
 		if in.RecordNotice != nil {
-			if err := in.RecordNotice(tx, next, &receipt); err != nil {
+			if err := in.RecordNotice(tx, receipt); err != nil {
 				return err
 			}
 		}
@@ -258,7 +273,7 @@ func (s *Service) prepareTransferredAdmission(ctx context.Context, ticket models
 		working.WorkingDirectory = in.WorkingDirectory
 		working.AllowedDirectories = slices.Clone(in.AllowedDirectories)
 	}
-	if !sameScope(working, in) {
+	if !in.MatchesScope(working) {
 		return ticket, empty, status_error.WorkTicketCannotContinue
 	}
 	if err := s.authorizeDelegationChain(ctx, working); err != nil {

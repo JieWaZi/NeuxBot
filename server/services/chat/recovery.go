@@ -200,7 +200,8 @@ func (c *recoveryCoordinator) reconcileChat(
 		diagnostic.Issues = appendIssue(diagnostic.Issues, constants.ChatRecoveryIssueChatProjectionContentMismatch)
 		return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
 	}
-	if indexed.LastActivityAt <= 0 && (indexed.LatestSequence < latest || indexed.ActiveExecutionID != "") {
+	if (indexed.LastActivityAt <= 0 && (indexed.LatestSequence < latest || indexed.ActiveExecutionID != "")) ||
+		(indexed.ActiveExecutionID != "" && indexed.LastExecutionStartedAt <= 0) {
 		// 存量会话没有已核验的活动前缀时，不能用迟到的尾部或中断终态代替完整历史。
 		diagnostic.Issues = appendIssue(diagnostic.Issues, constants.ChatRecoveryIssueChatProjectionContentMismatch)
 		return c.rebuildProjection(ctx, chatID, diagnostic, targetExecutionID, true, false)
@@ -414,6 +415,7 @@ func applyProjectionTail(projection *currentProjection, records []eventlog.Recor
 				return err
 			}
 			projection.chat.ActiveExecutionID = record.ExecutionID
+			projection.chat.LastExecutionStartedAt = record.RecordedAt
 			projection.chat.LastAccountID = data.AccountID
 			projection.chat.LastRuntimeID = data.RuntimeID
 			projection.chat.LastModel = data.Model
@@ -421,6 +423,11 @@ func applyProjectionTail(projection *currentProjection, records []eventlog.Recor
 			projection.chat.LastFast = data.Fast
 			projection.chat.LastContextWindow = data.ContextWindow
 			projection.chat.LastPermissionLevel = data.PermissionLevel
+		case constants.ChatEventTypeExecutionStarted:
+			if projection.chat.ActiveExecutionID != record.ExecutionID {
+				return status_error.ChatLogError
+			}
+			projection.chat.LastExecutionStartedAt = record.RecordedAt
 		case constants.ChatEventTypeApprovalRequested:
 			var data eventlog.ApprovalRequestedData
 			if err := json.Unmarshal(record.Data, &data); err != nil {
