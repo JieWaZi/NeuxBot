@@ -49,6 +49,57 @@ type ModelCatalogSnapshot struct {
 	WorkBuddyLoginVerified bool `json:"-"`
 }
 
+var modelSeparators = strings.NewReplacer("-", " ", "_", " ")
+
+// ModelSearchKey normalizes typed labels consistently for discovery and handoff.
+func ModelSearchKey(value string) string {
+	return strings.Join(strings.Fields(modelSeparators.Replace(strings.ToLower(value))), " ")
+}
+
+// RequestedModelID resolves a display name or a whole suffix such as "6.3 Astra".
+// An exact native ID wins. Never choose between versions by catalog order.
+// Unlisted IDs remain subject to the normal account and native model checks.
+func (catalog AgentModelCatalog) RequestedModelID(request string) (string, error) {
+	request = strings.TrimSpace(request)
+	key := ModelSearchKey(request)
+	if key == "" {
+		return "", status_error.RuntimeModelSelectionFailed
+	}
+	var exact, suffix string
+	var exactConflict, suffixConflict bool
+	for _, option := range catalog.Models {
+		if option.ID == "" {
+			continue
+		}
+		if option.ID == request {
+			return option.ID, nil
+		}
+		for _, label := range []string{option.ID, option.Name} {
+			name := ModelSearchKey(label)
+			if name == key {
+				exactConflict = exactConflict || exact != "" && exact != option.ID
+				exact = option.ID
+			} else if strings.HasSuffix(name, " "+key) {
+				suffixConflict = suffixConflict || suffix != "" && suffix != option.ID
+				suffix = option.ID
+			}
+		}
+	}
+	if exactConflict || exact == "" && suffixConflict {
+		return "", status_error.RuntimeModelSelectionFailed
+	}
+	if exact != "" {
+		return exact, nil
+	}
+	if suffix != "" {
+		return suffix, nil
+	}
+	if strings.ContainsAny(request, " \r\n\t") {
+		return "", status_error.RuntimeModelSelectionFailed
+	}
+	return request, nil
+}
+
 // ModelCatalog owns model discovery and short-lived snapshots. ProviderRuntime
 // retains process ownership even if a query is cancelled or cleanup must retry.
 type ModelCatalog struct {

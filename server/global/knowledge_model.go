@@ -11,7 +11,6 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
 	knowledgemodel "github.com/JieWaZi/NeuxBot/server/internal/knowledge/model"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
-	"github.com/JieWaZi/NeuxBot/server/services/aiaccount"
 	knowledgeservice "github.com/JieWaZi/NeuxBot/server/services/knowledge"
 	"github.com/JieWaZi/neux-knowledge/core"
 )
@@ -67,15 +66,8 @@ func detachedModelSelection(ctx context.Context, selection models.LibraryExecuti
 		if AIAccountService == nil {
 			return selection, environment, status_error.AIAccountConfigurationInvalid
 		}
-		account, err := AIAccountService.Get(ctx, selection.AccountID)
+		selection.Model, selection.Reasoning, err = AIAccountService.ResolveRuntimeSelection(ctx, selection.AccountID, environment, selection.Model, selection.Reasoning, false)
 		if err != nil {
-			return selection, environment, err
-		}
-		if err := aiaccount.ValidateRuntimeAccount(account, environment); err != nil {
-			return selection, environment, err
-		}
-		selection.Model, selection.Reasoning = aiaccount.RuntimeSelectionDefaults(account, environment, selection.Model, selection.Reasoning)
-		if _, err := AIAccountService.ValidateSelection(ctx, selection.AccountID, environment.BaseRuntimeID, selection.Model, selection.Reasoning); err != nil {
 			return selection, environment, err
 		}
 	} else {

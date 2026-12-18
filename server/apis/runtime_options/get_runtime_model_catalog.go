@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	agent "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/services/runtimeenvironment"
@@ -75,11 +74,11 @@ func nativeModelOption(provider string, row agent.AgentChoice) RuntimeModelOptio
 	if row.Config == nil {
 		return result
 	}
-	// A partial receipt may retain an earlier setting alongside an explicit
-	// unknown marker. Keep the model and permissions, but never offer that override.
-	reasoningUnknown := slices.ContainsFunc(row.Config.UnknownOptionIDs, func(id string) bool {
-		return id == "reasoning" || id == "reasoning_effort" || id == "thinking_level" || id == "thought_level"
-	})
+	choices, defaultReasoning := runtimeenvironment.NativeReasoningOptions(provider, row)
+	result.DefaultReasoning = defaultReasoning
+	for _, choice := range choices {
+		result.ReasoningOptions = append(result.ReasoningOptions, RuntimeReasoningOption{ID: choice.ID, Name: choice.Name})
+	}
 	fastUnknown := slices.Contains(row.Config.UnknownOptionIDs, "fast") || slices.Contains(row.Config.UnknownOptionIDs, "service_tier")
 	if fastUnknown {
 		result.FastSupported, result.DefaultFast = false, nil
@@ -105,16 +104,6 @@ func nativeModelOption(provider string, row agent.AgentChoice) RuntimeModelOptio
 				if slices.ContainsFunc(options, func(option RuntimeContextWindowOption) bool { return option.ID == setting.Value.ID }) {
 					result.DefaultContextWindow = setting.Value.ID
 				}
-			}
-		case (setting.Category == "thought_level" || setting.ID == "reasoning_effort") && !reasoningUnknown:
-			for _, choice := range setting.Choices {
-				if provider == constants.RuntimeIDWorkBuddy && (choice.ID == constants.RuntimeWorkBuddyThinkingEnabled || choice.ID == constants.RuntimeWorkBuddyThinkingDisabled) {
-					continue
-				}
-				if choice.ID == setting.Value.ID {
-					result.DefaultReasoning = setting.Value.ID
-				}
-				result.ReasoningOptions = append(result.ReasoningOptions, RuntimeReasoningOption{ID: choice.ID, Name: choice.Name})
 			}
 		case setting.ID == "fast" && !fastUnknown:
 			result.FastSupported = true

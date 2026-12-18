@@ -239,6 +239,12 @@ const (
 	ChannelMinimumMemberCount = 2
 	// ChannelMaximumMemberCount 是团队允许配置的最多成员数。
 	ChannelMaximumMemberCount = 5
+	// RuntimeDiscoveryDomain 允许受限会话按需读取 CLI 与模型目录。
+	RuntimeDiscoveryDomain = "runtimes"
+	// RuntimeListOperation 查询本地启用的智能体及其默认模型。
+	RuntimeListOperation = "runtimes.list"
+	// RuntimeModelsListOperation 查询指定智能体默认账号的模型目录。
+	RuntimeModelsListOperation = "runtimes.models.list"
 	// TeamMembersListOperation 读取当前授权团队会话的成员名册。
 	TeamMembersListOperation = "team.members.list"
 	// ChannelDefaultMaximumParallelTasks 是团队对话默认并行任务上限。
@@ -1000,6 +1006,8 @@ const (
 const StoragePolicyFileName = "storage-policy.json"
 
 const (
+	// SidebarCompletedWorkMillis 是已完成工作在伙伴侧栏的保留时长。
+	SidebarCompletedWorkMillis = 20 * 60 * 1000
 	// WorkTicketEventTopic 是按原会话读取工单的实时更新主题。
 	WorkTicketEventTopic = "work-tickets"
 	// WorkTicketChangedEvent 表示原会话的工单查询需要刷新。

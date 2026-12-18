@@ -271,6 +271,27 @@ func (s *Service) notifyLeaseChangedLocked() {
 	}
 }
 
+// RuntimeDefaults 批量读取各运行时选定的默认账号元数据，不解密凭据。
+func (s *Service) RuntimeDefaults(ctx context.Context, ids map[string]string) (map[string]models.AIAccount, error) {
+	selected := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" && id != constants.AiAccountSystemID {
+			selected = append(selected, id)
+		}
+	}
+	accounts, err := s.accounts.ListByIDs(ctx, selected)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]models.AIAccount)
+	for _, account := range accounts {
+		if ids[account.RuntimeID] == account.ID {
+			result[account.RuntimeID] = account
+		}
+	}
+	return result, nil
+}
+
 // Get 返回账号模型选择与协议配置，供执行入口校验当前选择。
 func (s *Service) Get(ctx context.Context, id string) (models.AIAccount, error) {
 	return s.accounts.Get(ctx, id)
@@ -323,7 +344,23 @@ func RuntimeSelectionDefaults(account models.AIAccount, environment models.Runti
 	return model, reasoning
 }
 
-// ValidateSelection 在保存默认配置与执行准备前复用账号协议、凭据和模型校验。
+// ResolveRuntimeSelection 在同一份账号记录上核对归属、补齐默认值并验证凭据与模型。
+// resolved 表示队列已经固定选择，空模型也必须保留。连接建立时仍独立获取当前凭据。
+func (s *Service) ResolveRuntimeSelection(ctx context.Context, id string, environment models.RuntimeEnvironment, model, reasoning string, resolved bool) (string, string, error) {
+	account, err := s.accounts.Get(ctx, id)
+	if err != nil {
+		return model, reasoning, err
+	}
+	if err := ValidateRuntimeAccount(account, environment); err != nil {
+		return model, reasoning, err
+	}
+	if !resolved {
+		model, reasoning = RuntimeSelectionDefaults(account, environment, model, reasoning)
+	}
+	return model, reasoning, validateSelection(account, environment.BaseRuntimeID, model, reasoning)
+}
+
+// ValidateSelection 校验只指定原生协议、未绑定智能体配置的账号选择。
 func (s *Service) ValidateSelection(ctx context.Context, id, runtimeID, model, reasoning string) (models.AIAccount, error) {
 	account, err := s.accounts.Get(ctx, id)
 	if err != nil {
@@ -332,12 +369,17 @@ func (s *Service) ValidateSelection(ctx context.Context, id, runtimeID, model, r
 	if _, ok := accountEndpoint(account, runtimeID); !ok {
 		return account, status_error.AIAccountConfigurationInvalid
 	}
+	return account, validateSelection(account, runtimeID, model, reasoning)
+}
+
+// validateSelection 只检查这份已核对协议的账号快照，不访问存储或外部服务。
+func validateSelection(account models.AIAccount, runtimeID, model, reasoning string) error {
 	if !account.HasCredential {
-		return account, status_error.RuntimeAuthRequired
+		return status_error.RuntimeAuthRequired
 	}
 	if account.AuthMode == constants.AccountAuthModeAPIKey {
 		if len(account.SelectedModels) == 0 {
-			return account, status_error.AIAccountConfigurationInvalid
+			return status_error.AIAccountConfigurationInvalid
 		}
 		declaredModel := model
 		if model != "" {
@@ -346,20 +388,16 @@ func (s *Service) ValidateSelection(ctx context.Context, id, runtimeID, model, r
 				declaredModel, allowed = ManagedClaudeModelTarget(account, model)
 			}
 			if !allowed {
-				return account, status_error.BadRequest
+				return status_error.BadRequest
 			}
 		}
 		if levels := account.ModelReasoningLevels[declaredModel]; !accountconfig.IsNativeAccountRuntime(runtimeID) && len(levels) > 0 && reasoning != "" {
-			allowed := false
-			for _, level := range levels {
-				allowed = allowed || level == reasoning
-			}
-			if !allowed {
-				return account, status_error.BadRequest
+			if !slices.Contains(levels, reasoning) {
+				return status_error.BadRequest
 			}
 		}
 	}
-	return account, nil
+	return nil
 }
 
 func (s *Service) credentialGate(id string) *codexoauth.CredentialGate {

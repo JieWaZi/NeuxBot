@@ -414,6 +414,32 @@ func usesNativeCatalog(provider string) bool {
 	return agent.SupportsProvider(provider)
 }
 
+// NativeReasoningOptions 与设置页共用原生推理选项，缺失回执的旧值和开关不作为强度。
+func NativeReasoningOptions(provider string, row agent.AgentChoice) ([]agent.AgentChoice, string) {
+	if row.Config == nil || slices.ContainsFunc(row.Config.UnknownOptionIDs, func(id string) bool {
+		return id == "reasoning" || id == "reasoning_effort" || id == "thinking_level" || id == "thought_level"
+	}) {
+		return nil, ""
+	}
+	var choices []agent.AgentChoice
+	var selected string
+	for _, setting := range row.Config.Options {
+		if (setting.Category != "thought_level" && setting.ID != "reasoning_effort") || slices.Contains(row.Config.UnknownOptionIDs, setting.ID) {
+			continue
+		}
+		for _, choice := range setting.Choices {
+			if provider == constants.RuntimeIDWorkBuddy && (choice.ID == constants.RuntimeWorkBuddyThinkingEnabled || choice.ID == constants.RuntimeWorkBuddyThinkingDisabled) {
+				continue
+			}
+			if choice.ID == setting.Value.ID {
+				selected = choice.ID
+			}
+			choices = append(choices, choice)
+		}
+	}
+	return choices, selected
+}
+
 // NativePermissionLevels exposes only the native policies supported by this provider and model.
 func NativePermissionLevels(provider string, model agent.AgentChoice) []constants.PermissionLevel {
 	if provider == constants.RuntimeIDKimi {

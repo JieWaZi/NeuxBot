@@ -31,6 +31,8 @@ type AIAccountController interface {
 	ClearCredential(context.Context, string, int64) error
 	// List 返回全部不含凭据的账号。
 	List(context.Context) ([]models.AIAccount, error)
+	// ListByIDs 仅读取选定账号的配置元数据，排除凭据和未选择的模型目录。
+	ListByIDs(context.Context, []string) ([]models.AIAccount, error)
 	// ListForRuntime 返回指定智能体内不含凭据的账号。
 	ListForRuntime(context.Context, string) ([]models.AIAccount, error)
 	// Get 返回账号元数据。
@@ -59,6 +61,18 @@ func (c *aiAccountController) List(ctx context.Context) ([]models.AIAccount, err
 	accounts := []models.AIAccount{}
 	if err := controllerDB(ctx, c.db).Omit("CredentialCiphertext").Order("created_at ASC, id ASC").Find(&accounts).Error; err != nil {
 		return nil, databaseError("list_ai_accounts", "", err)
+	}
+	return accounts, nil
+}
+
+// ListByIDs 批量读取一页候选运行时的默认账号。
+func (c *aiAccountController) ListByIDs(ctx context.Context, ids []string) ([]models.AIAccount, error) {
+	var accounts []models.AIAccount
+	if len(ids) == 0 {
+		return accounts, nil
+	}
+	if err := controllerDB(ctx, c.db).Omit("CredentialCiphertext", "ModelCatalog").Where("id IN ?", ids).Find(&accounts).Error; err != nil {
+		return nil, databaseError("list_ai_accounts_by_id", "", err)
 	}
 	return accounts, nil
 }

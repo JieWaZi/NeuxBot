@@ -13,6 +13,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/accountconfig"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent/installation"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 	"github.com/JieWaZi/NeuxBot/server/internal/notification/events"
@@ -25,6 +26,8 @@ import (
 
 // Service 提供运行时环境条目的初始化和探测生命周期能力。
 type Service interface {
+	// DiscoveryBindings 提供所有会话按需读取本机 CLI 和模型目录的能力。
+	DiscoveryBindings() []capability.Binding
 	// ReclaimPrograms 核验并按需回收受管旧版本。
 	ReclaimPrograms(context.Context, bool) (int64, error)
 	// CommitInstallationSelection 在程序维护边界内核验并提交明确的版本选择。
