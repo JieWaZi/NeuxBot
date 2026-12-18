@@ -33,6 +33,7 @@ type Consumer = {
   read?: (queryKey: QueryKey) => Promise<unknown>;
   priority?: number;
   authority?: boolean;
+  once?: true;
 };
 type Refresh = {
   query: Query;
@@ -354,9 +355,11 @@ function reconcile(
       }
       if (read && refresh.revision === revision) {
         if (!requiresCompleteRead(refresh)) completeRefresh(refresh);
-        else if (command && !command.authority) {
-          refresh.dirty.delete(command);
-          refresh.sources?.delete(command);
+        else {
+          // 答复后请求卡可能已卸载，active 回读会直接结束且没有 Query 提交事件。
+          // 同代命令到此结束等待，只有长期订阅继续等待权威快照。
+          for (const consumer of refresh.dirty)
+            if (consumer.once) refresh.dirty.delete(consumer);
         }
       }
     } finally {
@@ -490,6 +493,7 @@ export async function refreshQueryFromEvent(
   const owner = acquireOwner(client);
   const consumer: Consumer = {
     current: { active: true, queryKeys: [queryKey] },
+    once: true,
     read,
     priority,
   };

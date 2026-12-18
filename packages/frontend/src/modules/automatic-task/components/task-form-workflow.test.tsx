@@ -128,10 +128,14 @@ it("编辑工作流自动任务只保存当前任务，API 必填字段无需填
   await vi.dynamicImportSettled();
   await screen.findByLabelText("任务名称");
   await screen.findByText("调用时必须提供 args.text，无需在此填写。");
-  await user.click(screen.getByText("版本设置"));
-  expect(
-    screen.getByRole("combobox", { name: "工作流版本" }),
-  ).toBeInTheDocument();
+  expect(screen.queryByText("版本设置")).not.toBeInTheDocument();
+  const version = screen.getByRole("combobox", { name: "工作流版本" });
+  expect(version).toHaveTextContent("固定版本 · V1");
+  await user.click(version);
+  await user.click(screen.getByRole("option", { name: "跟随当前版本" }));
+  expect(version).toHaveTextContent("跟随当前版本");
+  await user.click(version);
+  await user.click(screen.getByRole("option", { name: "固定版本 · V1" }));
   expect(screen.queryByText("执行配置控件")).not.toBeInTheDocument();
   expect(
     screen.queryByRole("checkbox", { name: "只读工作区" }),
@@ -142,6 +146,8 @@ it("编辑工作流自动任务只保存当前任务，API 必填字段无需填
     path: { taskId: "task-a" },
     body: {
       revision: 3,
+      workflowRevisionPolicy: "pinned",
+      workflowRevisionId: "v1",
       fast: false,
       workflowInputBindings: {
         text: { source: "api" },
@@ -183,11 +189,18 @@ it("全局定时工作流默认关闭回报，选择团队后保存收件主体"
     </QueryClientProvider>
   );
   render(open);
-  const report = await screen.findByRole("switch", { name: "回报到主会话" });
-  expect(report).not.toBeChecked();
+  const report = await screen.findByRole("combobox", { name: "报告位置" });
+  expect(report).toHaveTextContent("仅保存到运行历史");
+  expect(
+    screen.queryByRole("combobox", { name: "收件人" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("combobox", { name: "工作流版本" }),
+  ).toHaveTextContent("跟随当前版本");
   const save = screen.getByRole("button", { name: "保存" });
   await waitFor(() => expect(save).toBeEnabled());
   await user.click(report);
+  await user.click(screen.getByRole("option", { name: "主会话" }));
   expect(save).toBeDisabled();
   const recipient = screen.getByRole("combobox", { name: "收件人" });
   await user.click(recipient);
@@ -214,6 +227,10 @@ it("全局定时工作流默认关闭回报，选择团队后保存收件主体"
     ),
   );
   await user.click(report);
+  await user.click(screen.getByRole("option", { name: "仅保存到运行历史" }));
+  expect(
+    screen.queryByRole("combobox", { name: "汇报频率" }),
+  ).not.toBeInTheDocument();
   await user.click(save);
   await waitFor(() =>
     expect(

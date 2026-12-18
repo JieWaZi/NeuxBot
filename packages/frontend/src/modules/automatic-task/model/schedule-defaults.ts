@@ -9,3 +9,10 @@ export function withScheduleTimezone(schedule: TaskSchedule): TaskSchedule {
     timezone: schedule.timezone?.trim() || DEFAULT_SCHEDULE_TIMEZONE,
   };
 }
+
+export const defaultTaskSchedule = (): TaskSchedule => ({
+  kind: "daily",
+  timezone: DEFAULT_SCHEDULE_TIMEZONE,
+  hour: 9,
+  minute: 0,
+});

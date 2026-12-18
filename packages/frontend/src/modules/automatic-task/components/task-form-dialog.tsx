@@ -44,7 +44,6 @@ import { Avatar } from "@/shared/ui/avatar";
 import { TeamAvatarStack } from "@/modules/team";
 import { ExecutionConfigurationControls } from "@/shared/ui/execution-configuration-controls";
 import { Button } from "@/shared/ui/button";
-import { Card } from "@/shared/ui/card";
 import { DialogFooter } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/input";
 import { QueryRefreshError } from "@/shared/ui/query-state";
@@ -69,7 +68,7 @@ import {
 } from "../api/task-queries";
 import type { SavedTask, TaskConfiguration, TaskView } from "../model/types";
 import {
-  DEFAULT_SCHEDULE_TIMEZONE,
+  defaultTaskSchedule,
   withScheduleTimezone,
 } from "../model/schedule-defaults";
 import { ScheduleFields } from "./schedule-fields";
@@ -79,37 +78,32 @@ import {
   type EventConfiguration,
 } from "./event-fields";
 import {
-  WorkflowReportFields,
+  WorkflowReportRecipientField,
   workflowReportOptions,
 } from "./workflow-report-fields";
 import { useWorkExecutors } from "@/shared/hooks/use-work-executors";
 import { TeamExecutionControls } from "./team-execution-controls";
 
+// 表单异步挂载时保持首行标签可见。
+function focusName(input: HTMLInputElement | null) {
+  input?.focus({ preventScroll: true });
+}
+
 function Field({
   label,
   children,
   htmlFor,
-  icon,
   required = false,
 }: {
   label: string;
   children: ReactNode;
   htmlFor?: string;
-  icon?: ReactNode;
   required?: boolean;
 }) {
   return (
     <div className="grid min-w-0 gap-2">
       {label ? (
         <FieldLabel htmlFor={htmlFor} required={required}>
-          {icon ? (
-            <span
-              aria-hidden
-              className="text-content-secondary [&_svg]:size-icon-sm"
-            >
-              {icon}
-            </span>
-          ) : null}
           {label}
         </FieldLabel>
       ) : null}
@@ -203,26 +197,18 @@ export function TaskForm({
           reportPolicy: "always",
           enabled: true,
           permissionLevel: "default",
-          schedule: {
-            kind: "daily",
-            timezone: DEFAULT_SCHEDULE_TIMEZONE,
-            hour: 9,
-            minute: 0,
-            weekday: 1,
-            dayOfMonth: 1,
-            cron: "0 9 * * *",
-          },
+          schedule: defaultTaskSchedule(),
           ...initialConfiguration,
         },
   );
   const maintenance = config.knowledge?.operation === "maintain";
   const [scope, setScope] = useState<"project" | "directory">(
-    task?.workingDirectory ? "directory" : "project",
+    config.workingDirectory ? "directory" : "project",
   );
   const [directoryError, setDirectoryError] = useState<unknown>();
   const [teamExecutionValid, setTeamExecutionValid] = useState(false);
   const [executorKind, setExecutorKind] = useState(
-    task?.workflowId ? "workflow" : config.channelId ? "team" : "waker",
+    config.workflowId ? "workflow" : config.channelId ? "team" : "waker",
   );
   const showReportDelivery =
     !maintenance && executorKind !== "workflow" && config.trigger !== "api";
@@ -236,6 +222,9 @@ export function TaskForm({
     ? workflowReportOptions(executors.data)
     : [];
   const workflowRecipientRequired = showWorkflowReport && workflowReportEnabled;
+  const showReportPolicy =
+    workflowRecipientRequired ||
+    (showReportDelivery && Boolean(config.reportDestination));
   const workflowRecipientValid = workflowRecipients.some(
     ({ subjectId, subjectType }) =>
       subjectId === config.workflowReportRecipient?.subjectId &&
@@ -298,6 +287,7 @@ export function TaskForm({
     config.workflowId || "",
     executorKind === "workflow",
   );
+  const pinnedId = config.workflowRevisionId || workflow.data?.revision?.id;
   const inputValidity = useSchemaFormValidity();
   const createWorkflow = useMutation(
     withLocalErrorMutation(createWorkflowAutomaticTaskMutation()),
@@ -435,15 +425,10 @@ export function TaskForm({
     options: Array<{ id?: string; name?: string }>,
     onChange: (value: string) => void,
     placeholder?: string,
-    icon?: ReactNode,
     hideLabel = false,
     required = true,
   ) => (
-    <Field
-      label={hideLabel ? "" : label}
-      htmlFor={`${id}-${label}`}
-      icon={icon}
-    >
+    <Field label={hideLabel ? "" : label} htmlFor={`${id}-${label}`}>
       <Select
         value={value}
         onValueChange={(next) => {
@@ -489,15 +474,14 @@ export function TaskForm({
       )}
       <div
         className={cn(
-          "relative min-h-0 min-w-0 flex-1 overflow-y-auto pb-6",
-          layout === "pane"
-            ? "space-y-4 overscroll-contain px-4 pt-4"
-            : "space-y-6 px-6",
+          "@container/task-form relative min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pb-5",
+          layout === "pane" ? "px-4 pt-4" : "px-6 pt-1",
         )}
       >
         <Field label={t("name")} htmlFor={`${id}-name`} required>
           <Input
-            autoFocus
+            ref={focusName}
+            size="md"
             id={`${id}-name`}
             aria-label={t("name")}
             required
@@ -507,153 +491,85 @@ export function TaskForm({
             onChange={(e) => set({ name: e.target.value })}
           />
         </Field>
-        <Card variant="section" className="overflow-hidden p-0">
-          <div className="bg-surface-tertiary p-4">
-            <Field label={t("filterTrigger")} required>
-              <SegmentedControl
-                appearance="cards"
-                ariaLabel={t("filterTrigger")}
-                value={config.trigger || "schedule"}
-                options={[
-                  {
-                    value: "schedule",
-                    label: t("schedule"),
-                    icon: <Clock3 />,
-                    description: t("scheduleDescription"),
-                  },
-                  {
-                    value: "api",
-                    label: t("api"),
-                    icon: <Waypoints />,
-                    description: t("apiDescription"),
-                  },
-                  ...(!maintenance &&
-                  executorKind !== "workflow" &&
-                  task?.trigger === "event"
-                    ? [
-                        {
-                          value: "event" as const,
-                          label: t("event"),
-                          icon: <GitPullRequest />,
-                          description: t("eventDescription"),
-                        },
-                      ]
-                    : []),
-                ]}
-                onValueChange={(trigger) =>
-                  set({
-                    trigger,
-                    ...(trigger === "event"
-                      ? {
-                          event: config.event ?? defaultEventConfiguration,
-                          reportDestination:
-                            config.reportDestination || "main_conversation",
-                          reportPolicy: config.reportPolicy || "always",
-                        }
-                      : {}),
-                  })
-                }
-              />
-            </Field>
-          </div>
-          <div className="grid gap-3 p-4">
-            {config.trigger === "schedule" ? (
-              <ScheduleFields
-                wakerId={
-                  executorKind === "workflow" ? undefined : selectedWakerId
-                }
-                rule={config.schedule || {}}
-                onChange={(schedule) => set({ schedule })}
-              />
-            ) : config.trigger === "event" ? (
-              <EventFields
-                value={config.event ?? defaultEventConfiguration}
-                onChange={(event) => set({ event })}
-                canTrackDiscussion={canTrackDiscussion}
-              />
-            ) : (
-              <p className="text-content-secondary type-caption">
-                {t(task?.trigger === "api" ? "apiEditHint" : "apiHint")}
-              </p>
-            )}
-            {task?.trigger === "api" && config.trigger !== "api" ? (
-              <p className="text-warning type-ui">{t("switchWarning")}</p>
-            ) : null}
-          </div>
-        </Card>
-        {showWorkflowReport && (
-          <WorkflowReportFields
-            enabled={workflowReportEnabled}
-            recipient={config.workflowReportRecipient}
-            options={workflowRecipients}
-            directory={executors}
-            onToggle={() => setWorkflowReportEnabled((enabled) => !enabled)}
-            onSelect={(workflowReportRecipient) =>
-              set({ workflowReportRecipient })
-            }
-          />
-        )}
-        {showReportDelivery ? (
-          <div className="grid gap-3">
-            {select(
-              t("reportDestination"),
-              config.reportDestination || "history",
-              [
-                { id: "main_conversation", name: t("reportMainConversation") },
-                { id: "topic", name: t("reportTopic") },
-                ...(config.trigger === "event"
-                  ? []
-                  : [{ id: "history", name: t("reportHistoryOnly") }]),
-              ],
-              (value) =>
+        <div className="grid min-w-0 gap-3">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="type-ui font-medium">{t("filterTrigger")}</span>
+            <SegmentedControl
+              ariaLabel={t("filterTrigger")}
+              value={config.trigger || "schedule"}
+              options={[
+                {
+                  value: "schedule",
+                  label: t("schedule"),
+                  icon: <Clock3 />,
+                },
+                {
+                  value: "api",
+                  label: t("api"),
+                  icon: <Waypoints />,
+                },
+                ...(!maintenance &&
+                executorKind !== "workflow" &&
+                task?.trigger === "event"
+                  ? [
+                      {
+                        value: "event" as const,
+                        label: t("event"),
+                        icon: <GitPullRequest />,
+                      },
+                    ]
+                  : []),
+              ]}
+              onValueChange={(trigger) =>
                 set({
-                  reportDestination:
-                    value === "history"
-                      ? ""
-                      : value === "topic"
-                        ? "topic"
-                        : "main_conversation",
-                  reportPolicy:
-                    value === "history" ? "" : config.reportPolicy || "always",
-                }),
-            )}
-            {config.reportDestination === "topic" ? (
-              <p className="text-content-secondary type-ui">
-                {t("reportTopicHint")}
-              </p>
-            ) : null}
+                  trigger,
+                  ...(trigger === "schedule" && !config.schedule?.kind
+                    ? { schedule: defaultTaskSchedule() }
+                    : {}),
+                  ...(trigger === "event"
+                    ? {
+                        event: config.event ?? defaultEventConfiguration,
+                        reportDestination:
+                          config.reportDestination || "main_conversation",
+                        reportPolicy: config.reportPolicy || "always",
+                      }
+                    : {}),
+                })
+              }
+            />
           </div>
-        ) : null}
-        {workflowRecipientRequired ||
-        (showReportDelivery && config.reportDestination)
-          ? select(
-              t("reportPolicy"),
-              config.reportPolicy || "always",
-              [
-                { id: "always", name: t("reportAlways") },
-                { id: "changes_only", name: t("reportOnlyChanges") },
-              ],
-              (value) =>
-                set({
-                  reportPolicy:
-                    value === "changes_only" ? "changes_only" : "always",
-                }),
-            )
-          : null}
-        {config.reportPolicy === "changes_only" &&
-        (workflowRecipientRequired ||
-          (showReportDelivery && config.reportDestination)) ? (
-          <p className="text-content-secondary type-ui">
-            {t(
-              workflowRecipientRequired
-                ? "workflowReportChangesHint"
-                : "reportChangesHint",
-            )}
-          </p>
-        ) : null}
+          {config.trigger === "schedule" ? (
+            <ScheduleFields
+              wakerId={
+                executorKind === "workflow" ? undefined : selectedWakerId
+              }
+              rule={config.schedule || {}}
+              onChange={(schedule) => set({ schedule })}
+            />
+          ) : config.trigger === "event" ? (
+            <EventFields
+              value={config.event ?? defaultEventConfiguration}
+              onChange={(event) => set({ event })}
+              canTrackDiscussion={canTrackDiscussion}
+            />
+          ) : (
+            <p className="text-content-secondary type-caption">
+              {t(task?.trigger === "api" ? "apiEditHint" : "apiHint")}
+            </p>
+          )}
+          {task?.trigger === "api" && config.trigger !== "api" ? (
+            <p className="text-warning type-ui">{t("switchWarning")}</p>
+          ) : null}
+        </div>
         {!maintenance && !fixedWaker && !fixedChannelId ? (
-          <div className="grid gap-3">
-            <Field label={t("executor")} required>
+          <Field label={t("executor")} required>
+            <div
+              className={cn(
+                "grid min-w-0 items-center gap-2",
+                executorKind !== "workflow" &&
+                  "@min-[34rem]/task-form:grid-cols-[auto_minmax(0,1fr)]",
+              )}
+            >
               <SegmentedControl
                 ariaLabel={t("executorKind")}
                 value={executorKind}
@@ -675,10 +591,16 @@ export function TaskForm({
                   },
                 ]}
                 onValueChange={(value) => {
+                  if (value === executorKind) return;
                   setExecutorKind(value);
                   set({
                     ...(value === "workflow" && config.trigger === "event"
-                      ? { trigger: "schedule" as const }
+                      ? {
+                          trigger: "schedule" as const,
+                          schedule: config.schedule?.kind
+                            ? config.schedule
+                            : defaultTaskSchedule(),
+                        }
                       : {}),
                     executorWakerId: "",
                     channelId: "",
@@ -691,100 +613,168 @@ export function TaskForm({
                   });
                 }}
               />
-            </Field>
-            {executorKind === "workflow" ? (
-              select(
-                t("workflowExecutor"),
-                config.workflowId || "",
-                (workflows.data ?? [])
-                  .filter((item) => item.currentRevisionId)
-                  .map((item) => ({ id: item.id, name: item.title })),
-                (workflowId) =>
-                  set({
-                    workflowId,
-                    workflowRevisionId: "",
-                    workflowInputRevisionId: "",
-                    workflowInputBindings: {},
-                  }),
-                t("chooseWorkflow"),
-              )
-            ) : (
-              <Select
-                value={
-                  (executorKind === "team"
-                    ? config.channelId
-                    : config.executorWakerId) || ""
-                }
-                disabled={pending || executors.isPending}
-                onValueChange={(value) => {
-                  if (value)
-                    set(
-                      executorKind === "team"
-                        ? {
-                            channelId: value,
-                            executorWakerId: "",
-                            projectId: "",
-                            memberConfigs: [],
-                          }
-                        : {
-                            executorWakerId: value,
-                            channelId: "",
-                            projectId: "",
-                          },
-                    );
-                }}
-              >
-                <SelectTrigger aria-label={t("executor")} aria-required>
-                  <SelectValue
-                    placeholder={t(
-                      executorKind === "team" ? "chooseTeam" : "choosePartner",
-                    )}
-                  />
-                </SelectTrigger>
-                <SelectContent>
-                  {executorKind === "team"
-                    ? executors.data?.teams.map((item) =>
-                        item.channel?.id ? (
-                          <SelectItem
-                            key={item.channel.id}
-                            value={item.channel.id}
-                          >
-                            <span className="flex items-center gap-2">
-                              <TeamAvatarStack
-                                animated={false}
-                                members={item.members || []}
-                                size="xs"
-                              />
-                              {item.channel.name}
-                            </span>
-                          </SelectItem>
-                        ) : null,
-                      )
-                    : executors.data?.wakers.map((item) =>
-                        item.id ? (
-                          <SelectItem key={item.id} value={item.id}>
-                            <span className="flex items-center gap-2">
-                              <Avatar
-                                name={item.name || ""}
-                                src={item.avatar}
-                                size="xs"
-                                interactive={false}
-                                animated={false}
-                              />
-                              {item.name}
-                            </span>
-                          </SelectItem>
-                        ) : null,
+              {executorKind === "workflow" ? (
+                <div className="grid min-w-0 gap-3 @min-[28rem]/task-form:grid-cols-2">
+                  {select(
+                    t("workflowExecutor"),
+                    config.workflowId || "",
+                    (workflows.data ?? [])
+                      .filter((item) => item.currentRevisionId)
+                      .map((item) => ({ id: item.id, name: item.title })),
+                    (workflowId) =>
+                      set({
+                        workflowId,
+                        workflowRevisionId: "",
+                        workflowInputRevisionId: "",
+                        workflowInputBindings: {},
+                      }),
+                    t("chooseWorkflow"),
+                  )}
+                  <Field label={t("workflowVersion")} htmlFor={`${id}-version`}>
+                    <Select
+                      value={
+                        policy === "current"
+                          ? "current"
+                          : pinnedId
+                            ? `pinned:${pinnedId}`
+                            : ""
+                      }
+                      onValueChange={(value) => {
+                        if (!value) return;
+                        const current = value === "current";
+                        set({
+                          workflowRevisionPolicy: current
+                            ? "current"
+                            : "pinned",
+                          workflowRevisionId: current
+                            ? ""
+                            : value.slice("pinned:".length),
+                          workflowInputRevisionId: "",
+                        });
+                      }}
+                      disabled={!config.workflowId}
+                    >
+                      <SelectTrigger
+                        id={`${id}-version`}
+                        aria-label={t("workflowVersion")}
+                      >
+                        <SelectValue placeholder={t("pinnedVersion")} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="current">
+                          {t("currentVersion")}
+                        </SelectItem>
+                        {pinnedId &&
+                          !versions.data?.some(
+                            (item) => item.id === pinnedId,
+                          ) && (
+                            <SelectItem value={`pinned:${pinnedId}`}>
+                              {t("pinnedVersion")}
+                            </SelectItem>
+                          )}
+                        {versions.data?.map((item) =>
+                          item.id ? (
+                            <SelectItem
+                              key={item.id}
+                              value={`pinned:${item.id}`}
+                            >
+                              {t("pinnedRevision", {
+                                number: item.ordinal ?? item.id,
+                              })}
+                            </SelectItem>
+                          ) : null,
+                        )}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  {versions.isError && (
+                    <QueryRefreshError
+                      error={versions.error}
+                      pending={versions.isFetching}
+                      onRetry={() => void versions.refetch()}
+                    />
+                  )}
+                </div>
+              ) : (
+                <Select
+                  value={
+                    (executorKind === "team"
+                      ? config.channelId
+                      : config.executorWakerId) || ""
+                  }
+                  disabled={pending || executors.isPending}
+                  onValueChange={(value) => {
+                    if (value)
+                      set(
+                        executorKind === "team"
+                          ? {
+                              channelId: value,
+                              executorWakerId: "",
+                              projectId: "",
+                              memberConfigs: [],
+                            }
+                          : {
+                              executorWakerId: value,
+                              channelId: "",
+                              projectId: "",
+                            },
+                      );
+                  }}
+                >
+                  <SelectTrigger aria-label={t("executor")} aria-required>
+                    <SelectValue
+                      placeholder={t(
+                        executorKind === "team"
+                          ? "chooseTeam"
+                          : "choosePartner",
                       )}
-                </SelectContent>
-              </Select>
-            )}
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {executorKind === "team"
+                      ? executors.data?.teams.map((item) =>
+                          item.channel?.id ? (
+                            <SelectItem
+                              key={item.channel.id}
+                              value={item.channel.id}
+                            >
+                              <span className="flex items-center gap-2">
+                                <TeamAvatarStack
+                                  animated={false}
+                                  members={item.members || []}
+                                  size="xs"
+                                />
+                                {item.channel.name}
+                              </span>
+                            </SelectItem>
+                          ) : null,
+                        )
+                      : executors.data?.wakers.map((item) =>
+                          item.id ? (
+                            <SelectItem key={item.id} value={item.id}>
+                              <span className="flex items-center gap-2">
+                                <Avatar
+                                  name={item.name || ""}
+                                  src={item.avatar}
+                                  size="xs"
+                                  interactive={false}
+                                  animated={false}
+                                />
+                                {item.name}
+                              </span>
+                            </SelectItem>
+                          ) : null,
+                        )}
+                  </SelectContent>
+                </Select>
+              )}
+            </div>
             {executors.error ? (
               <p role="alert" className="text-destructive type-ui">
                 {localApiErrorMessage(executors.error, t("actionFailed"))}
               </p>
             ) : null}
-          </div>
+          </Field>
         ) : maintenance ? (
           <p className="text-content-secondary type-ui">
             {t("wikiMaintenanceScope")}
@@ -824,64 +814,6 @@ export function TaskForm({
                 {t("chooseWorkflow")}
               </p>
             ) : null}
-            <details>
-              <summary className="text-content-secondary type-body cursor-pointer">
-                {t("workflowAdvanced")}
-              </summary>
-              <div className="mt-3 grid gap-4">
-                <Field label={t("workflowVersion")}>
-                  <Select
-                    value={policy}
-                    onValueChange={(workflowRevisionPolicy) =>
-                      set({
-                        workflowRevisionPolicy:
-                          workflowRevisionPolicy === "pinned"
-                            ? "pinned"
-                            : "current",
-                      })
-                    }
-                  >
-                    <SelectTrigger aria-label={t("workflowVersion")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="pinned">
-                        {t("pinnedVersion")}
-                      </SelectItem>
-                      <SelectItem value="current">
-                        {t("currentVersion")}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {policy === "pinned" && versions.data?.length ? (
-                    <Select
-                      value={
-                        config.workflowRevisionId || workflow.data?.revision?.id
-                      }
-                      onValueChange={(workflowRevisionId) =>
-                        set({ workflowRevisionId, workflowInputRevisionId: "" })
-                      }
-                    >
-                      <SelectTrigger aria-label={t("pinnedVersion")}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {versions.data.map((item) =>
-                          item.id ? (
-                            <SelectItem key={item.id} value={item.id}>
-                              {item.ordinal}
-                            </SelectItem>
-                          ) : null,
-                        )}
-                      </SelectContent>
-                    </Select>
-                  ) : null}
-                  <p className="text-content-secondary type-caption">
-                    {t("versionHelp")}
-                  </p>
-                </Field>
-              </div>
-            </details>
           </div>
         ) : (
           <Field
@@ -890,7 +822,7 @@ export function TaskForm({
             required
           >
             <Textarea
-              size="lg"
+              size="sm"
               id={`${id}-instruction`}
               aria-label={t("instruction")}
               required
@@ -898,38 +830,119 @@ export function TaskForm({
               value={config.instruction}
               placeholder={t("instructionPlaceholder")}
               onChange={(e) => set({ instruction: e.target.value })}
-              footer={
-                executorKind === "waker" ? (
-                  <ExecutionConfigurationControls
-                    state={execution}
-                    onChange={set}
-                    disabled={pending}
-                  />
-                ) : team ? (
-                  <TeamExecutionControls
-                    key={team.channel?.id}
-                    team={team}
-                    overrides={config.memberConfigs || []}
-                    onChange={(memberConfigs) => set({ memberConfigs })}
-                    onValidityChange={setTeamExecutionValid}
-                    disabled={pending}
-                  />
-                ) : undefined
-              }
             />
-            <p className="text-content-secondary type-caption">
-              {t(
-                executorKind === "team"
-                  ? "teamConfigurationHint"
-                  : "instructionHint",
-              )}
-            </p>
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+              {executorKind === "waker" ? (
+                <ExecutionConfigurationControls
+                  state={execution}
+                  onChange={set}
+                  disabled={pending}
+                />
+              ) : team ? (
+                <TeamExecutionControls
+                  key={team.channel?.id}
+                  team={team}
+                  overrides={config.memberConfigs || []}
+                  onChange={(memberConfigs) => set({ memberConfigs })}
+                  onValidityChange={setTeamExecutionValid}
+                  disabled={pending}
+                />
+              ) : null}
+            </div>
+            {executorKind === "team" && (
+              <p className="text-content-secondary type-caption">
+                {t("teamConfigurationHint")}
+              </p>
+            )}
           </Field>
         )}
 
+        {showReportDelivery || showWorkflowReport ? (
+          <div className="grid min-w-0 gap-3">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] items-start gap-3">
+              {select(
+                t("reportDestination"),
+                showWorkflowReport
+                  ? workflowReportEnabled
+                    ? "main_conversation"
+                    : "history"
+                  : config.reportDestination || "history",
+                [
+                  {
+                    id: "main_conversation",
+                    name: t("reportMainConversation"),
+                  },
+                  ...(showReportDelivery
+                    ? [{ id: "topic", name: t("reportTopic") }]
+                    : []),
+                  ...(config.trigger === "event"
+                    ? []
+                    : [{ id: "history", name: t("reportHistoryOnly") }]),
+                ],
+                (value) => {
+                  if (showWorkflowReport) {
+                    setWorkflowReportEnabled(value === "main_conversation");
+                    return;
+                  }
+                  set({
+                    reportDestination:
+                      value === "history"
+                        ? ""
+                        : value === "topic"
+                          ? "topic"
+                          : "main_conversation",
+                    reportPolicy:
+                      value === "history"
+                        ? ""
+                        : config.reportPolicy || "always",
+                  });
+                },
+              )}
+              {workflowRecipientRequired && (
+                <WorkflowReportRecipientField
+                  recipient={config.workflowReportRecipient}
+                  options={workflowRecipients}
+                  directory={executors}
+                  onSelect={(workflowReportRecipient) =>
+                    set({ workflowReportRecipient })
+                  }
+                />
+              )}
+              {showReportPolicy
+                ? select(
+                    t("reportPolicy"),
+                    config.reportPolicy || "always",
+                    [
+                      { id: "always", name: t("reportAlways") },
+                      { id: "changes_only", name: t("reportOnlyChanges") },
+                    ],
+                    (value) =>
+                      set({
+                        reportPolicy:
+                          value === "changes_only" ? "changes_only" : "always",
+                      }),
+                  )
+                : null}
+            </div>
+            {showReportDelivery && config.reportDestination === "topic" ? (
+              <p className="text-content-secondary type-ui">
+                {t("reportTopicHint")}
+              </p>
+            ) : null}
+            {showReportPolicy && config.reportPolicy === "changes_only" ? (
+              <p className="text-content-secondary type-ui">
+                {t(
+                  workflowRecipientRequired
+                    ? "workflowReportChangesHint"
+                    : "reportChangesHint",
+                )}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         {executorKind !== "workflow" && !maintenance ? (
-          <div className="grid gap-3">
-            <Field label={t("workspace")}>
+          <Field label={t("workspace")}>
+            <div className="grid min-w-0 items-center gap-2 @min-[30rem]/task-form:grid-cols-[auto_minmax(0,1fr)]">
               <SegmentedControl
                 ariaLabel={t("workspace")}
                 value={scope}
@@ -947,56 +960,55 @@ export function TaskForm({
                 ]}
                 onValueChange={setScope}
               />
-            </Field>
-            {scope === "project" ? (
-              <>
-                {select(
-                  t("project"),
-                  config.projectId || "temporary",
-                  [
-                    { id: "temporary", name: t("temporaryWorkspace") },
-                    ...projectOptions,
-                  ],
-                  (projectId) =>
-                    set({
-                      projectId: projectId === "temporary" ? "" : projectId,
-                    }),
-                  t("chooseProject"),
-                  undefined,
-                  true,
-                  false,
-                )}
-                {catalogue.error && (
-                  <QueryRefreshError
-                    error={catalogue.error}
-                    pending={catalogue.isFetching}
-                    onRetry={() => void catalogue.retry()}
-                  />
-                )}
-              </>
-            ) : (
-              <FieldControlTrigger
-                aria-label={t("directory")}
-                disabled={pending}
-                showChevron={false}
-                onClick={() => void pickDirectory()}
-                title={config.workingDirectory || undefined}
-              >
-                <span
-                  className={
-                    config.workingDirectory
-                      ? undefined
-                      : "text-muted-foreground"
-                  }
+              {scope === "project" ? (
+                <>
+                  {select(
+                    t("project"),
+                    config.projectId || "temporary",
+                    [
+                      { id: "temporary", name: t("temporaryWorkspace") },
+                      ...projectOptions,
+                    ],
+                    (projectId) =>
+                      set({
+                        projectId: projectId === "temporary" ? "" : projectId,
+                      }),
+                    t("chooseProject"),
+                    true,
+                    false,
+                  )}
+                  {catalogue.error && (
+                    <QueryRefreshError
+                      error={catalogue.error}
+                      pending={catalogue.isFetching}
+                      onRetry={() => void catalogue.retry()}
+                    />
+                  )}
+                </>
+              ) : (
+                <FieldControlTrigger
+                  aria-label={t("directory")}
+                  disabled={pending}
+                  showChevron={false}
+                  onClick={() => void pickDirectory()}
+                  title={config.workingDirectory || undefined}
                 >
-                  {config.workingDirectory || t("chooseDirectory")}
-                </span>
-                <Folder
-                  className="text-content-secondary size-icon-sm shrink-0"
-                  aria-hidden
-                />
-              </FieldControlTrigger>
-            )}
+                  <span
+                    className={
+                      config.workingDirectory
+                        ? undefined
+                        : "text-muted-foreground"
+                    }
+                  >
+                    {config.workingDirectory || t("chooseDirectory")}
+                  </span>
+                  <Folder
+                    className="text-content-secondary size-icon-sm shrink-0"
+                    aria-hidden
+                  />
+                </FieldControlTrigger>
+              )}
+            </div>
             {scope === "directory" && config.workingDirectory ? (
               <div>
                 <Button
@@ -1010,28 +1022,21 @@ export function TaskForm({
                 </Button>
               </div>
             ) : null}
-            <p className="text-content-secondary type-caption">
-              {t("workspaceHint")}
-            </p>
+
             {scope === "directory" && directoryError ? (
               <p role="alert" className="text-destructive type-ui">
                 {localApiErrorMessage(directoryError, t("actionFailed"))}
               </p>
             ) : null}
-          </div>
+          </Field>
         ) : null}
         <div className="flex items-center justify-between gap-3">
           <span className="type-ui font-medium">{t("status")}</span>
-          <div className="flex items-center gap-2">
-            <span className="type-ui">
-              {t(config.enabled ? "enabled" : "disabled")}
-            </span>
-            <Switch
-              aria-label={t("status")}
-              checked={Boolean(config.enabled)}
-              onClick={() => set({ enabled: !config.enabled })}
-            />
-          </div>
+          <Switch
+            aria-label={t("status")}
+            checked={Boolean(config.enabled)}
+            onClick={() => set({ enabled: !config.enabled })}
+          />
         </div>
         {create.error ||
         update.error ||

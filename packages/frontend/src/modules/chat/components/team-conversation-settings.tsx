@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useSettingsPaneTransition } from "@/shared/hooks/use-settings-pane-transition";
 import { PartnerAutomaticTasks } from "@/modules/automatic-task";
 import { ProjectCatalogPane } from "@/modules/project";
 import {
@@ -18,7 +19,7 @@ import {
 import { SettingsCard, SettingsNavigationRow } from "@/modules/settings";
 import { getChannelOptions, TeamAvatarStack } from "@/modules/team";
 import {
-  listGlobalAutomaticTasksOptions,
+  listTeamAutomaticTasksOptions,
   listChannelsQueryKey,
   updateChannelSettingsMutation,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
@@ -63,15 +64,17 @@ export function TeamConversationSettings({
   const { t } = useTranslation(["chat", "team", "automaticTask", "memory"]);
   const [localSection, setLocalSection] = useState<PartnerSettingsSection>();
   const section = onSectionChange ? requestedSection : localSection;
+  useSettingsPaneTransition(Boolean(section));
   const setSection = onSectionChange ?? setLocalSection;
   const origin = useRef<HTMLElement | null>(null);
   const id = subject.subjectId;
   const teamOptions = getChannelOptions(
     withLocalErrorSurface({ path: { channelId: id } }),
   );
-  const taskOptions = listGlobalAutomaticTasksOptions(
+  const taskOptions = listTeamAutomaticTasksOptions(
     withLocalErrorSurface({
-      query: { channelId: id, executorKind: "team", pageSize: 1 },
+      path: { channelId: id },
+      query: { pageSize: 1 },
     }),
   );
   const team = useQuery({
@@ -170,7 +173,7 @@ export function TeamConversationSettings({
             name={channel.name ?? ""}
             description={channel.description ?? ""}
           />
-          <SettingsCard>
+          <SettingsCard navigation>
             <SettingsNavigationRow
               density="compact"
               title={t("memory:title")}
@@ -269,6 +272,7 @@ function TeamProjects({
 }) {
   const { t } = useTranslation("project");
   const [picking, setPicking] = useState(false);
+  useSettingsPaneTransition(picking);
   return picking ? (
     <ProjectCatalogPane
       key="picker"

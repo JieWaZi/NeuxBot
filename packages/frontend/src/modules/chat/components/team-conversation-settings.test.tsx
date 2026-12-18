@@ -70,7 +70,7 @@ it("从成员行改设负责人并在确认后移除成员", async () => {
       }),
     ),
     http.get(memoryPath, () => HttpResponse.json({ resources: [] })),
-    http.get(`${base}/api/v1/automatic-tasks`, () =>
+    http.get(`${base}/api/v1/automatic-tasks/team/${teamId}`, () =>
       HttpResponse.json({ resources: [] }),
     ),
     http.patch(
@@ -185,8 +185,7 @@ it("shows the team identity and creates a memory through the team's settings", a
         return HttpResponse.json({ success: true });
       },
     ),
-    http.get(`${base}/api/v1/automatic-tasks`, ({ request }) => {
-      expect(new URL(request.url).searchParams.get("channelId")).toBe(teamId);
+    http.get(`${base}/api/v1/automatic-tasks/team/${teamId}`, () => {
       return HttpResponse.json({
         resources: [
           {

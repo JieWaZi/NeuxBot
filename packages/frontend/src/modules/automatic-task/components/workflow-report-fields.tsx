@@ -9,7 +9,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/select";
-import { Switch } from "@/shared/ui/switch";
 import type { useWorkExecutors } from "@/shared/hooks/use-work-executors";
 import type { TaskConfiguration } from "../model/types";
 
@@ -49,19 +48,15 @@ export function workflowReportOptions(directory: WorkExecutors["data"]) {
   ];
 }
 
-export function WorkflowReportFields({
-  enabled,
+export function WorkflowReportRecipientField({
   recipient,
   options,
   directory,
-  onToggle,
   onSelect,
 }: {
-  enabled: boolean;
   recipient?: WorkflowReportRecipient;
   options: ReturnType<typeof workflowReportOptions>;
   directory: WorkExecutors;
-  onToggle: () => void;
   onSelect: (recipient: WorkflowReportRecipient) => void;
 }) {
   const { t } = useTranslation("automaticTask");
@@ -70,65 +65,52 @@ export function WorkflowReportFields({
     (option) => recipientKey(option) === recipientKey(recipient),
   );
   return (
-    <div className="grid gap-3">
-      <div className="flex items-center justify-between gap-3">
-        <FieldLabel htmlFor={`${id}-report`}>
-          {t("workflowReportEnabled")}
-        </FieldLabel>
-        <Switch
-          id={`${id}-report`}
-          hitArea="comfortable"
-          checked={enabled}
-          onClick={onToggle}
-        />
-      </div>
-      {enabled && (
-        <div className="grid gap-2">
-          <FieldLabel htmlFor={`${id}-recipient`} required>
-            {t("workflowReportRecipient")}
-          </FieldLabel>
-          <Select
-            value={recipientKey(selected)}
-            disabled={directory.isPending || options.length === 0}
-            onValueChange={(value) => {
-              const option = options.find(
-                (option) => recipientKey(option) === value,
-              );
-              if (option) {
-                const { subjectType, subjectId } = option;
-                onSelect({ subjectType, subjectId });
-              }
-            }}
-          >
-            <SelectTrigger id={`${id}-recipient`} width="full">
-              <SelectValue placeholder={t("chooseWorkflowReportRecipient")} />
-            </SelectTrigger>
-            <SelectContent>
-              {options.map((option) => (
-                <SelectItem
-                  key={recipientKey(option)}
-                  value={recipientKey(option)}
-                >
-                  {options.some(
-                    (other) => other !== option && other.name === option.name,
-                  )
-                    ? `${option.name} · ${t(option.subjectType === "team" ? "teamExecutor" : "partnerExecutor")}`
-                    : option.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {directory.isError && (
-            <Button
-              type="button"
-              size="sm"
-              variant="link"
-              onClick={() => void directory.refetch()}
-            >
-              {t("retry")}
-            </Button>
-          )}
-        </div>
+    <div className="grid min-w-0 gap-2">
+      <FieldLabel htmlFor={`${id}-recipient`} required>
+        {t("workflowReportRecipient")}
+      </FieldLabel>
+      <Select
+        value={recipientKey(selected)}
+        disabled={directory.isPending || options.length === 0}
+        onValueChange={(value) => {
+          const option = options.find(
+            (option) => recipientKey(option) === value,
+          );
+          if (option) {
+            const { subjectType, subjectId } = option;
+            onSelect({ subjectType, subjectId });
+          }
+        }}
+      >
+        <SelectTrigger id={`${id}-recipient`} width="full">
+          <SelectValue placeholder={t("chooseWorkflowReportRecipient")} />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((option) => (
+            <SelectItem key={recipientKey(option)} value={recipientKey(option)}>
+              {options.some(
+                (other) => other !== option && other.name === option.name,
+              )
+                ? `${option.name} · ${t(option.subjectType === "team" ? "teamExecutor" : "partnerExecutor")}`
+                : option.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {!directory.isPending && !directory.isError && !options.length && (
+        <p className="type-ui text-content-secondary">
+          {t("noReportRecipients")}
+        </p>
+      )}
+      {directory.isError && (
+        <Button
+          type="button"
+          size="sm"
+          variant="link"
+          onClick={() => void directory.refetch()}
+        >
+          {t("retry")}
+        </Button>
       )}
     </div>
   );

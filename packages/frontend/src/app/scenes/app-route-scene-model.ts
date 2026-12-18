@@ -66,6 +66,17 @@ function routeTab(
   };
 }
 
+// 旧伙伴任务列表仍归伙伴设置，只有带任务标识的旧详情进入全局日历。
+export function legacyAutomaticTaskDetailHref(
+  pathname: string,
+  search: string,
+) {
+  const taskId = /^\/wakers\/[^/]+\/automatic-tasks\/([^/]+)\/?$/.exec(
+    pathname,
+  )?.[1];
+  return taskId ? `/automatic-tasks/${taskId}${search}` : undefined;
+}
+
 export function routeSceneForLocation(
   location: RouteSceneLocation,
   labels: RouteSceneLabels,
@@ -137,25 +148,16 @@ export function routeSceneForLocation(
     );
   if (navigation.moduleId === "resources")
     return routeTab("resources", labels.resources, location, "suspend");
-  const globalAutomatic = /^\/automatic-tasks(?:\/([^/]+))?$/.exec(pathname);
-  if (navigation.moduleId === "automatic-tasks" && globalAutomatic)
+  if (
+    navigation.moduleId === "automatic-tasks" ||
+    legacyAutomaticTaskDetailHref(pathname, search)
+  )
     return routeTab(
       "automatic-tasks",
       labels.automaticTask || labels.page,
       location,
       "suspend",
     );
-  const automatic = /^\/wakers\/([^/]+)\/automatic-tasks(?:\/([^/]+))?$/.exec(
-    pathname,
-  );
-  if (automatic?.[1]) {
-    return routeTab(
-      "automatic-tasks",
-      labels.automaticTask || labels.page,
-      location,
-      "suspend",
-    );
-  }
   const params = new URLSearchParams(search);
   const main = mainConversationScene(
     location,

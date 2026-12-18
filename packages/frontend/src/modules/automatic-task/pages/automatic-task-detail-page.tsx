@@ -1,12 +1,11 @@
+import { SchedulePanel, Prompt } from "#affectui/agent-schedules-panel";
 import { SceneBreadcrumbs } from "@/shared/ui/scene-breadcrumbs";
 import { applicationErrorMessage } from "@/shared/api/error-presentation";
-import { integrationServiceOptions } from "@/shared/api/integration-service";
 import { useRunViewing } from "@/shared/api/run-viewing";
 import { useQueryEvents } from "@/shared/api/use-query-events";
-import { listRuntimesOptions } from "@/shared/api/runtime-queries";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Play, Trash2 } from "lucide-react";
-import { lazy, Suspense, useState, useRef } from "react";
+import { ChevronDown, Pause, Play, Repeat2, Webhook, Zap } from "lucide-react";
+import { useState, useRef, useLayoutEffect } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Link,
@@ -14,47 +13,28 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
-import {
-  getChannelOptions,
-  checkAutomaticEventRuleMutation,
-  getProjectOptions,
-  getWorkflowOptions,
-  listAiAccountsOptions,
-} from "@/shared/api/generated/@tanstack/react-query.gen";
+import { checkAutomaticEventRuleMutation } from "@/shared/api/generated/@tanstack/react-query.gen";
 import {
   localApiErrorMessage,
   withLocalErrorMutation,
   withLocalErrorSurface,
 } from "@/shared/api/local-error-surface";
-import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
-import {
-  permissionLevelOf,
-  permissionLevelTranslationKeys,
-} from "@/shared/lib/runtime-permissions";
 import { Button } from "@/shared/ui/button";
-import { Card } from "@/shared/ui/card";
-import { ContentLoadingState } from "@/shared/ui/content-loading-state";
-import { DetailSection } from "@/shared/ui/detail-section";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
-import { EmptyState } from "@/shared/ui/empty-state";
-import { PageHeader } from "@/shared/ui/page-header";
 import { QueryState } from "@/shared/ui/query-state";
-import { ReadOnlyField } from "@/shared/ui/read-only-field";
-import { PaginatedTable } from "@/shared/ui/paginated-table";
-import { PageAction, ResourcePageSurface } from "@/shared/ui/resource-page";
-import { Switch } from "@/shared/ui/switch";
-import { Skeleton } from "@/shared/ui/skeleton";
-import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
+import { Pagination } from "@/shared/ui/pagination";
 import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/shared/ui/table";
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/shared/ui/collapsible";
+import { AutomaticTaskSettings } from "../components/automatic-task-settings";
+import { AutomaticTaskActions } from "../components/automatic-task-actions";
+import { AutomaticTaskRunRow } from "../components/automatic-task-run-row";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
-  getGlobalAutomaticTaskOptions,
+  taskDetailOptions,
   listAutomaticRunsOptions,
   refreshAutomaticTasks,
   setAutomaticTaskEnabledMutation,
@@ -67,10 +47,6 @@ import {
 import { schemaRecord } from "../model/workflow-inputs";
 
 import { WorkflowInputSummary } from "../components/workflow-input-summary";
-import { EventRuleDetails } from "../components/event-rule-details";
-import { TaskFormDialog } from "../components/task-dialogs";
-import { TaskDeleteDialog } from "../components/task-delete-dialog";
-import { CopyValue, apiExamples } from "../components/task-api-examples";
 import {
   formatTime,
   RunState,
@@ -78,18 +54,9 @@ import {
   useTaskPaginationLabels,
 } from "../components/task-presentation";
 import { SchedulePreview } from "../components/schedule-fields";
-import { TeamExecutionSummary } from "../components/team-execution-summary";
-import { automaticRunHref } from "../model/task-navigation";
-import type { TaskView } from "../model/types";
+import { automaticRunHref, automaticTaskHref } from "../model/task-navigation";
 
-const WorkflowAPIContract = lazy(() =>
-  import("../components/workflow-api-contract").then((module) => ({
-    default: module.WorkflowAPIContract,
-  })),
-);
-
-const executionGridClassName =
-  "grid min-w-0 grid-cols-1 gap-x-8 gap-y-4 @[32rem]/task-execution:grid-cols-2 @[54rem]/task-execution:grid-cols-4";
+const historySize = 5;
 
 export function AutomaticTaskDetailPage() {
   const { t, i18n } = useTranslation("automaticTask");
@@ -113,19 +80,19 @@ export function AutomaticTaskDetailPage() {
   const client = useQueryClient();
   const labels = useTaskPaginationLabels();
   const query = useQuery({
-    ...getGlobalAutomaticTaskOptions(
-      withLocalErrorSurface({ path: { taskId } }),
-    ),
+    ...taskDetailOptions(taskId),
     enabled: active && Boolean(taskId),
     subscribed: active,
   });
   const task = query.data;
-  const isPartnerTask = Boolean(task && !task.workflowId && !task.channelId);
   const wakerId = task?.wakerId || "";
   const path = { wakerId, taskId };
   const history = useQuery({
     ...listAutomaticRunsOptions(
-      withLocalErrorSurface({ path, query: { pageNum: page, pageSize: 20 } }),
+      withLocalErrorSurface({
+        path,
+        query: { pageNum: page, pageSize: historySize },
+      }),
     ),
     enabled: active && Boolean(wakerId),
     subscribed: active,
@@ -134,56 +101,12 @@ export function AutomaticTaskDetailPage() {
     topic: "automatic-tasks",
     resource: { kind: "automatic_task", id: taskId },
     queryKeys: [
-      getGlobalAutomaticTaskOptions({ path: { taskId } }).queryKey,
+      taskDetailOptions(taskId).queryKey,
       listAutomaticRunsOptions({ path }).queryKey,
     ],
     active,
     enabled: Boolean(taskId),
   });
-  const team = useQuery({
-    ...getChannelOptions({ path: { channelId: task?.channelId || "" } }),
-    enabled: active && Boolean(task?.channelId),
-    subscribed: active && Boolean(task?.channelId),
-  });
-  const runtimeNeeded = active && isPartnerTask && Boolean(task?.runtimeId);
-  const runtimes = useQuery({
-    ...listRuntimesOptions(),
-    enabled: runtimeNeeded,
-    subscribed: runtimeNeeded,
-  });
-  const workflow = useQuery({
-    ...getWorkflowOptions({ path: { id: task?.workflowId ?? "" } }),
-    enabled: active && Boolean(task?.workflowId),
-    subscribed: active && Boolean(task?.workflowId),
-  });
-  const accountNeeded =
-    active &&
-    isPartnerTask &&
-    Boolean(task?.accountId && task.accountId !== "system");
-  const accounts = useQuery({
-    ...listAiAccountsOptions(),
-    enabled: accountNeeded,
-    subscribed: accountNeeded,
-  });
-  const project = useQuery({
-    ...getProjectOptions(
-      withLocalErrorSurface({
-        path: { projectId: task?.projectId || "" },
-      }),
-    ),
-    enabled: active && Boolean(task?.projectId && !task.workingDirectory),
-    subscribed: active && Boolean(task?.projectId && !task.workingDirectory),
-  });
-  const apiNeeded =
-    active &&
-    Boolean(task && task.trigger !== "schedule" && task.trigger !== "event");
-  const api = useQuery({
-    ...integrationServiceOptions(),
-    enabled: apiNeeded,
-    subscribed: apiNeeded,
-  });
-  const [editing, setEditing] = useState<TaskView>();
-  const [deleting, setDeleting] = useState(false);
   const request = useRef<{ signature: string; id: string } | undefined>(
     undefined,
   );
@@ -226,58 +149,95 @@ export function AutomaticTaskDetailPage() {
       /* 同一次点击的网络重试复用原身份。 */
     }
   };
-  const backAction = {
-    label: t("common:backToList"),
-    onClick: () => navigate("/automatic-tasks"),
+  const calendarHref = automaticTaskHref(params);
+  const close = () => navigate(calendarHref, { replace: true });
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (active && !selectedRunId)
+      heading.current?.focus({ preventScroll: true });
+  }, [active, taskId, selectedRunId]);
+  const title = task?.name || t("title");
+  const onceFinished =
+    task?.trigger === "schedule" &&
+    task.schedule?.kind === "once" &&
+    !task.nextRunAt &&
+    Boolean(task.missedCount || task.lastRun);
+  const showPreview =
+    task?.trigger === "schedule" && task.enabled && !onceFinished;
+  const TriggerIcon =
+    task?.trigger === "api"
+      ? Webhook
+      : task?.trigger === "event"
+        ? Zap
+        : Repeat2;
+  const header = (
+    <header className="ui-ags-panel__head">
+      <SceneBreadcrumbs
+        ariaLabel={t("title")}
+        items={[{ label: t("title"), href: calendarHref }, { label: title }]}
+      />
+      <span className="ui-ags-row__mark" aria-hidden="true" />
+      <div className="ui-ags-panel__titles">
+        <h1 ref={heading} tabIndex={-1} className="ui-ags-panel__title">
+          {title}
+        </h1>
+        {task ? (
+          <div className="ui-ags-panel__sub">
+            <TriggerIcon className="size-icon-sm shrink-0" aria-hidden />
+            <span className="[overflow-wrap:anywhere]">
+              {task.trigger === "schedule"
+                ? scheduleSummary(task.schedule, t)
+                : t(task.trigger === "event" ? "event" : "api")}
+              {task.trigger === "schedule" &&
+              !showPreview &&
+              task.schedule?.timezone
+                ? ` · ${task.schedule.timezone}`
+                : null}
+              {task.workflowId ? (
+                <>
+                  {" "}
+                  ·{" "}
+                  <Link
+                    className="hover:underline"
+                    to={`/workflows/${task.workflowId}`}
+                  >
+                    {task.executorName || task.workflowId}
+                  </Link>
+                </>
+              ) : task.executorName ? (
+                ` · ${task.executorName}`
+              ) : null}
+              {!task.enabled ? (
+                <>
+                  {" "}
+                  · <span>{t("disabled")}</span>
+                </>
+              ) : null}
+            </span>
+          </div>
+        ) : null}
+      </div>
+    </header>
+  );
+  const panelProps = {
+    "aria-label": title,
+    className:
+      "bg-surface-scene scrollbar-hidden h-full min-w-0 overflow-y-auto overscroll-contain px-5 py-4 [overflow-wrap:anywhere]",
   };
-  if (query.isPending)
-    return (
-      <ResourcePageSurface>
-        <SceneBreadcrumbs
-          ariaLabel={t("title")}
-          items={[
-            { label: t("title"), href: "/automatic-tasks" },
-            { label: t("title") },
-          ]}
-        />
-        <PageHeader
-          layout="detail"
-          title={t("title")}
-          backAction={backAction}
-        />
-        <main className="mt-6">
-          <QueryState pending onRetry={() => void query.refetch()} />
-        </main>
-      </ResourcePageSurface>
-    );
   if (!task)
     return (
-      <ResourcePageSurface>
-        <SceneBreadcrumbs
-          ariaLabel={t("title")}
-          items={[
-            { label: t("title"), href: "/automatic-tasks" },
-            { label: t("title") },
-          ]}
-        />
-        <PageHeader
-          layout="detail"
-          title={t("title")}
-          backAction={backAction}
-        />
-        <main className="mt-6">
+      <aside {...panelProps}>
+        <SchedulePanel id={taskId}>
+          {header}
           <QueryState
+            pending={query.isPending}
             error={query.error}
             emptyLabel={t("loadFailed")}
             onRetry={() => void query.refetch()}
           />
-        </main>
-      </ResourcePageSurface>
+        </SchedulePanel>
+      </aside>
     );
-  const runtime = runtimes.data?.resources?.find(
-    (item) => item.id === task.runtimeId,
-  );
-  const model = runtime?.models?.find((item) => item.id === task.model);
   const disabledReason = !task.enabled
     ? t("disabledHint")
     : task.activeRunId && !task.reportDestination
@@ -285,19 +245,11 @@ export function AutomaticTaskDetailPage() {
       : task.configurationError
         ? t("configurationInvalid")
         : undefined;
-  const examples =
-    api.data?.publicBaseUrl && (!task.workflowId || task.workflowInputContract)
-      ? apiExamples(
-          taskId,
-          api.data.publicBaseUrl,
-          Boolean(task.workflowId),
-          task.workflowInputContract,
-        )
-      : undefined;
   const timezone = task.schedule?.timezone;
-  const identityFieldClassName = isPartnerTask
-    ? undefined
-    : "@[54rem]/task-execution:col-span-2";
+  const showMissed =
+    task.trigger === "schedule" &&
+    task.schedule?.kind !== "once" &&
+    (task.missedCount ?? 0) > 0;
   const errorLabel = (entry: {
     errorCode?: string;
     errorMessage?: string;
@@ -317,155 +269,123 @@ export function AutomaticTaskDetailPage() {
       : "—";
   };
   return (
-    <ResourcePageSurface>
-      <Dialog
-        open={active && Boolean(selectedRunId)}
-        onOpenChange={(open) => {
-          if (!open)
-            setParams(
-              (current) => {
-                const next = new URLSearchParams(current);
-                next.delete("run");
-                return next;
-              },
-              { replace: true },
-            );
-        }}
-      >
-        <DialogContent title={t("runFailureTitle")}>
-          <div ref={runResultRoot}>
-            {selectedRun.isPending ? (
-              <Skeleton className="h-control-md w-full" />
-            ) : selectedRun.data?.viewable ? (
-              <p
-                data-automatic-run-result
-                className="type-body text-destructive"
-              >
-                {errorLabel(selectedRun.data)}
-              </p>
-            ) : (
-              <p role="status" className="type-body text-content-secondary">
-                {t("runUnavailable")}
-              </p>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      <SceneBreadcrumbs
-        ariaLabel={t("title")}
-        items={[
-          { label: t("title"), href: "/automatic-tasks" },
-          { label: task.name || t("title") },
-        ]}
-      />
-      <PageHeader
-        layout="detail"
-        backAction={backAction}
-        title={task.name}
-        description={[
-          task.executorName,
-          t(task.trigger === "api" ? "api" : "schedule"),
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-        actions={
-          <>
-            <div className="flex items-center gap-2">
-              <Switch
-                hitArea="comfortable"
-                aria-label={t("toggle", { name: task.name })}
-                checked={Boolean(task.enabled)}
-                disabled={toggle.isPending}
-                onClick={() =>
-                  toggle.mutate({
-                    path,
-                    body: {
-                      revision: task.revision || 0,
-                      enabled: !task.enabled,
-                    },
-                  })
-                }
-              />
-              <span className="text-content-secondary type-body">
-                {t(task.enabled ? "enabled" : "disabled")}
-              </span>
+    <aside {...panelProps}>
+      <SchedulePanel id={taskId}>
+        {header}
+        <Dialog
+          open={active && Boolean(selectedRunId)}
+          onOpenChange={(open) => {
+            if (!open)
+              setParams(
+                (current) => {
+                  const next = new URLSearchParams(current);
+                  next.delete("run");
+                  return next;
+                },
+                { replace: true },
+              );
+          }}
+        >
+          <DialogContent title={t("runFailureTitle")}>
+            <div ref={runResultRoot}>
+              {selectedRun.isPending ? (
+                <Skeleton className="h-control-md w-full" />
+              ) : selectedRun.data?.viewable ? (
+                <p
+                  data-automatic-run-result
+                  className="type-body text-destructive"
+                >
+                  {errorLabel(selectedRun.data)}
+                </p>
+              ) : (
+                <p role="status" className="type-body text-content-secondary">
+                  {t("runUnavailable")}
+                </p>
+              )}
             </div>
-            <PageAction
-              intent="edit"
-              label={t("edit")}
-              onClick={() => setEditing(task)}
+          </DialogContent>
+        </Dialog>
+
+        <div className="ui-ags-panel__acts">
+          <span title={disabledReason}>
+            <Button
+              size="sm"
+              loading={run.isPending}
+              disabled={Boolean(disabledReason) || checkEvent.isPending}
+              onClick={() => {
+                if (task.trigger === "event") {
+                  setEventTestOpen(true);
+                } else if (
+                  task.workflowInputContract?.fields?.some(
+                    (field) => field.source === "api",
+                  )
+                ) {
+                  setManualArgs({});
+                  setManualOpen(true);
+                } else void start();
+              }}
             >
-              <Pencil />
-            </PageAction>
-            <PageAction
-              intent="delete"
-              label={t("remove")}
-              onClick={() => setDeleting(true)}
-            >
-              <Trash2 />
-            </PageAction>
-            {task.trigger === "event" ? (
-              <PageAction
-                intent="secondary"
-                label={t("eventCheck")}
-                disabled={
-                  !task.enabled || checkEvent.isPending || run.isPending
-                }
-                onClick={() => checkEvent.mutate({ path })}
-              />
-            ) : null}
-            <span title={disabledReason}>
-              <PageAction
-                intent="primary"
-                label={t(task.trigger === "event" ? "eventTest" : "run")}
-                disabled={
-                  Boolean(disabledReason) ||
-                  run.isPending ||
-                  checkEvent.isPending
-                }
-                onClick={() => {
-                  if (task.trigger === "event") {
-                    setEventTestOpen(true);
-                  } else if (
-                    task.workflowInputContract?.fields?.some(
-                      (field) => field.source === "api",
-                    )
-                  ) {
-                    setManualArgs({});
-                    setManualOpen(true);
-                  } else void start();
-                }}
-              >
-                <Play />
-              </PageAction>
-            </span>
-          </>
-        }
-      />
-      <Dialog open={eventTestOpen} onOpenChange={setEventTestOpen}>
-        <DialogContent title={t("eventTest")}>
-          <p className="type-body">{t("eventTestExplanation")}</p>
-          {run.error ? (
-            <p role="alert" className="type-ui text-destructive">
-              {localApiErrorMessage(run.error, t("actionFailed"))}
-            </p>
-          ) : null}
-          <DialogFooter>
+              <Play aria-hidden />
+              {t(task.trigger === "event" ? "eventTest" : "run")}
+            </Button>
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={toggle.isPending}
+            onClick={() =>
+              toggle.mutate({
+                path,
+                body: { revision: task.revision || 0, enabled: !task.enabled },
+              })
+            }
+          >
+            {task.enabled ? <Pause aria-hidden /> : <Play aria-hidden />}
+            {t(task.enabled ? "pauseTask" : "enableTask")}
+          </Button>
+          {task.trigger === "event" ? (
             <Button
               variant="secondary"
-              disabled={run.isPending}
-              onClick={() => setEventTestOpen(false)}
+              size="sm"
+              disabled={!task.enabled || run.isPending}
+              loading={checkEvent.isPending}
+              onClick={() => checkEvent.mutate({ path })}
             >
-              {t("cancel")}
+              {t("eventCheck")}
             </Button>
-            <Button loading={run.isPending} onClick={() => void start()}>
-              {t("eventTest")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <main className="mt-6 grid min-w-0 gap-8">
+          ) : null}
+          <div className="ml-auto">
+            <AutomaticTaskActions
+              task={task}
+              taskId={taskId}
+              wakerId={wakerId}
+              onDeleted={close}
+            />
+          </div>
+        </div>
+        <Dialog open={eventTestOpen} onOpenChange={setEventTestOpen}>
+          <DialogContent title={t("eventTest")}>
+            <p className="type-body">{t("eventTestExplanation")}</p>
+            {run.error ? (
+              <p role="alert" className="type-ui text-destructive">
+                {localApiErrorMessage(run.error, t("actionFailed"))}
+              </p>
+            ) : null}
+            <DialogFooter>
+              <Button
+                variant="secondary"
+                disabled={run.isPending}
+                onClick={() => setEventTestOpen(false)}
+              >
+                {t("cancel")}
+              </Button>
+              <Button loading={run.isPending} onClick={() => void start()}>
+                {t("eventTest")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         {query.isError ? (
           <QueryState
             error={query.error}
@@ -488,360 +408,116 @@ export function AutomaticTaskDetailPage() {
             )}
           </p>
         ) : null}
-        <DetailSection title={t("overview")} surface="wash">
-          <div className="grid min-w-0 gap-4">
-            <dl className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-8 gap-y-4">
-              {[
-                [
-                  t("lastRun"),
-                  formatTime(task.lastRun?.createdAt, timezone, i18n.language),
-                ],
-                [t("runCount"), t("countRuns", { count: task.runCount || 0 })],
-                [
-                  t("result"),
-                  <RunState state={task.lastRun?.state} key="state" />,
-                ],
-              ].map(([label, value], index) => (
-                <ReadOnlyField key={index} label={label}>
-                  {value}
-                </ReadOnlyField>
-              ))}
-            </dl>
-            {task.trigger === "schedule" ? (
-              <dl className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-8 gap-y-4">
-                <ReadOnlyField label={t("nextRun")}>
-                  {formatTime(task.nextRunAt, timezone, i18n.language)}
-                  {task.schedule?.kind === "once" && !task.nextRunAt
-                    ? ` · ${t(task.missedCount ? "onceMissed" : "onceDone")}`
-                    : ""}
-                </ReadOnlyField>
-                <ReadOnlyField label={t("lastMissed")}>
-                  {formatTime(task.lastMissedAt, timezone, i18n.language)}
-                </ReadOnlyField>
-                <ReadOnlyField label={t("missedCount")}>
-                  {task.missedCount || 0}
-                </ReadOnlyField>
-              </dl>
-            ) : null}
-            {task.activeRun?.chatId || task.activeRun?.workflowRunId ? (
-              <div className="flex flex-wrap items-center gap-3">
-                <RunState state={task.activeRun.state} />
-                <Button asChild variant="secondary" size="sm">
-                  <Link to={automaticRunHref(task.activeRun)}>
-                    {t(
-                      task.activeRun.workflowRunId
-                        ? "openWorkflowRun"
-                        : "openChat",
-                    )}
-                  </Link>
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        </DetailSection>
-        <DetailSection title={t("triggerAndExecution")}>
-          <div className="grid min-w-0 gap-6">
-            <Card asChild variant="section">
-              <section aria-label={t("triggerConfig")}>
-                {task.trigger === "schedule" ? (
-                  <div className="grid gap-4">
-                    <dl className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-x-8 gap-y-4">
-                      <ReadOnlyField label={t("rule")}>
-                        {scheduleSummary(task.schedule, t)}
-                      </ReadOnlyField>
-                      <ReadOnlyField label={t("timezone")}>
-                        {timezone}
-                      </ReadOnlyField>
-                    </dl>
-                    <SchedulePreview
-                      surface="plain"
-                      wakerId={wakerId}
-                      rule={task.schedule || {}}
-                    />
-                    <p className="text-content-secondary type-body">
-                      {t("scheduleHint")}
-                    </p>
-                  </div>
-                ) : task.trigger === "event" ? (
-                  <EventRuleDetails task={task} />
-                ) : (
-                  <div className="grid gap-4">
-                    {api.isPending ? (
-                      <div
-                        role="status"
-                        aria-busy="true"
-                        aria-label={t("common:detailState.loading")}
-                      >
-                        <Skeleton className="h-4 w-36" />
-                      </div>
-                    ) : api.data ? (
-                      <p
-                        className={
-                          api.data.available
-                            ? "text-success type-body"
-                            : "text-warning type-body"
-                        }
-                      >
-                        {t(
-                          api.data.available
-                            ? "apiAvailable"
-                            : "apiUnavailable",
-                        )}
-                      </p>
-                    ) : null}
-                    <p className="type-body text-content-secondary">
-                      {t("apiIntegrationHint")}
-                    </p>
-                    <CopyValue label={t("taskID")} value={taskId} />
-                    {task.workflowInputContract ? (
-                      <Suspense
-                        fallback={
-                          <div role="status" aria-busy="true">
-                            <Skeleton className="h-32 w-full" />
-                          </div>
-                        }
-                      >
-                        <WorkflowAPIContract
-                          contract={task.workflowInputContract}
-                        />
-                      </Suspense>
-                    ) : null}
-                    {examples ? (
-                      <>
-                        <CopyValue
-                          label={t("endpoint")}
-                          value={examples.endpoint}
-                        />
-                        <CopyValue
-                          label={t("triggerExample")}
-                          value={examples.trigger}
-                        />
-                        <CopyValue
-                          label={t("statusExample")}
-                          value={examples.status}
-                        />
-                        {task.workflowId ? (
-                          <>
-                            <CopyValue
-                              label={t("fileUploadExample")}
-                              value={examples.upload}
-                            />
-                            <CopyValue
-                              label={t("resultExample")}
-                              value={examples.result}
-                            />
-                            <CopyValue
-                              label={t("fileDownloadExample")}
-                              value={examples.download}
-                            />
-                          </>
-                        ) : null}
-                      </>
-                    ) : task.workflowId && !task.workflowInputContract ? (
-                      <p role="alert" className="text-destructive type-body">
-                        {t("configurationInvalid")}
-                      </p>
-                    ) : api.isError ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => void api.refetch()}
-                      >
-                        {t("retry")}
-                      </Button>
-                    ) : (
-                      <ContentLoadingState
-                        label={t("common:detailState.loading")}
-                      />
-                    )}
-                  </div>
+        {task.activeRun?.chatId || task.activeRun?.workflowRunId ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <RunState state={task.activeRun.state} />
+            <Button asChild variant="secondary" size="sm">
+              <Link to={automaticRunHref(task.activeRun)}>
+                {t(
+                  task.activeRun.workflowRunId ? "openWorkflowRun" : "openChat",
                 )}
-              </section>
-            </Card>
-            <Card asChild variant="section">
-              <section
-                aria-label={t("executionConfig")}
-                className="@container/task-execution"
-              >
-                <div className="grid min-w-0 gap-5">
-                  <dl className={executionGridClassName}>
-                    <ReadOnlyField
-                      label={t("executor")}
-                      className={identityFieldClassName}
-                    >
-                      {task.executorName || t("configurationInvalid")} ·{" "}
-                      {t(
-                        task.workflowId
-                          ? "workflowExecutor"
-                          : task.channelId
-                            ? "teamExecutor"
-                            : "partnerExecutor",
-                      )}
-                    </ReadOnlyField>
-                    {task.workflowId ? (
-                      <>
-                        <ReadOnlyField
-                          label={i18n.t("workflow:definition")}
-                          className={identityFieldClassName}
-                        >
-                          <Link
-                            className="text-link hover:underline"
-                            to={`/workflows/${task.workflowId}`}
-                          >
-                            {workflow.data?.definition?.title ??
-                              task.workflowId}
-                          </Link>
-                        </ReadOnlyField>
-                        <ReadOnlyField
-                          label={i18n.t("workflow:versionPolicy")}
-                          className={identityFieldClassName}
-                        >
-                          {i18n.t(
-                            task.workflowRevisionPolicy === "pinned"
-                              ? "workflow:usePinnedVersion"
-                              : "workflow:useCurrentVersion",
-                          )}{" "}
-                          {task.workflowRevisionId}
-                        </ReadOnlyField>
-                      </>
-                    ) : null}
-                    {isPartnerTask ? (
-                      <ReadOnlyField label={t("permission")}>
-                        {i18n.t(
-                          `common:${permissionLevelTranslationKeys[permissionLevelOf(task.permissionLevel) || "default"].label}`,
-                        )}
-                      </ReadOnlyField>
-                    ) : null}
-                    <ReadOnlyField
-                      label={t("workspace")}
-                      className={
-                        isPartnerTask
-                          ? "col-span-full @[54rem]/task-execution:col-span-2"
-                          : identityFieldClassName
-                      }
-                    >
-                      {task.workingDirectory ||
-                        workflow.data?.definition?.scopeBinding
-                          ?.workingDirectory ||
-                        project.data?.name ||
-                        (task.workflowId
-                          ? i18n.t("workflow:noScope")
-                          : task.projectId
-                            ? task.projectId
-                            : t("temporaryWorkspace"))}
-                    </ReadOnlyField>
-                  </dl>
-                  {task.channelId ? (
-                    <div className="min-w-0">
-                      {team.data ? (
-                        <TeamExecutionSummary
-                          team={team.data}
-                          overrides={task.memberConfigs}
-                        />
-                      ) : team.error ? (
-                        <p role="alert" className="text-destructive type-body">
-                          {localApiErrorMessage(
-                            team.error,
-                            t("configurationInvalid"),
-                          )}
-                        </p>
-                      ) : (
-                        <ContentLoadingState
-                          className="min-h-36"
-                          label={t("common:detailState.loading")}
-                        />
-                      )}
-                    </div>
-                  ) : isPartnerTask ? (
-                    <dl className={executionGridClassName}>
-                      <ReadOnlyField label={t("runtime")}>
-                        <span className="inline-flex min-w-0 items-start gap-2">
-                          <RuntimeCliIcon
-                            runtimeId={runtime?.baseRuntimeId || task.runtimeId}
-                          />
-                          <span className="min-w-0">
-                            {runtimeDisplayName(
-                              runtime || { id: task.runtimeId },
-                            )}
-                          </span>
-                        </span>
-                      </ReadOnlyField>
-                      <ReadOnlyField label={t("account")}>
-                        {task.accountId === "system" || !task.accountId
-                          ? t("nativeAccount")
-                          : accounts.data?.resources?.find(
-                              (item) => item.id === task.accountId,
-                            )?.name || t("configurationInvalid")}
-                      </ReadOnlyField>
-                      <ReadOnlyField label={t("model")}>
-                        {model?.name ||
-                          task.model ||
-                          i18n.t("common:executionSelection.inheritModel")}
-                      </ReadOnlyField>
-                      <ReadOnlyField label={t("reasoning")}>
-                        {model?.reasoningOptions?.find(
-                          (option) => option.id === task.reasoning,
-                        )?.name ||
-                          task.reasoning ||
-                          t("defaultReasoning")}
-                      </ReadOnlyField>
-                    </dl>
-                  ) : null}
-                  <dl>
-                    {task.workflowId ? (
-                      <ReadOnlyField label={t("workflowParameters")}>
-                        <WorkflowInputSummary task={task} />
-                      </ReadOnlyField>
-                    ) : (
-                      <ReadOnlyField label={t("instruction")}>
-                        <div className="bg-surface-scene min-h-16 rounded-md px-4 py-3">
-                          {task.instruction}
-                        </div>
-                      </ReadOnlyField>
-                    )}
-                  </dl>
-                </div>
-              </section>
-            </Card>
+              </Link>
+            </Button>
           </div>
-        </DetailSection>
-        <DetailSection title={t("history")}>
-          {history.isPending ? (
-            <ContentLoadingState
-              className="min-h-36"
-              label={t("common:detailState.loading")}
+        ) : null}
+
+        {task.workflowId ? (
+          <section className="ui-ags-section">
+            <h2 className="ui-ags-label">{t("workflowParameters")}</h2>
+            {task.workflowInputContract?.fields?.length ? (
+              <WorkflowInputSummary task={task} />
+            ) : (
+              <p className="type-body">—</p>
+            )}
+          </section>
+        ) : task.instruction ? (
+          <section className="ui-ags-section">
+            <h2 className="ui-ags-label">{t("instruction")}</h2>
+            <Prompt
+              text={task.instruction}
+              labels={{
+                more: t("calendar.readMore"),
+                less: t("calendar.less"),
+              }}
             />
-          ) : history.isError ? (
-            <EmptyState
-              title={t("loadFailed")}
-              description={localApiErrorMessage(
-                history.error,
-                t("actionFailed"),
+          </section>
+        ) : null}
+        <Collapsible>
+          <CollapsibleTrigger asChild>
+            <Button size="row" variant="plain" className="group">
+              {t("triggerAndExecution")}
+              <ChevronDown
+                aria-hidden
+                className="ml-auto transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+              />
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <AutomaticTaskSettings task={task} taskId={taskId} />
+          </CollapsibleContent>
+        </Collapsible>
+        {onceFinished ? (
+          <p className="type-body text-content-secondary">
+            {t(task.missedCount ? "onceMissed" : "onceDone")}
+          </p>
+        ) : showPreview ? (
+          <SchedulePreview
+            surface="plain"
+            wakerId={wakerId}
+            rule={task.schedule || {}}
+            nextRunAt={task.nextRunAt}
+          />
+        ) : null}
+        {showMissed ||
+        history.isPending ||
+        history.isError ||
+        history.data?.resources?.length ||
+        page > 1 ? (
+          <section className="ui-ags-section">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+              <h2 className="ui-ags-label">{t("history")}</h2>
+              {showMissed && (
+                <span className="type-caption text-content-secondary tabular-nums">
+                  {t("missedRuns", { count: task.missedCount })}
+                  {task.lastMissedAt
+                    ? ` · ${t("lastMissed", { time: formatTime(task.lastMissedAt, timezone, i18n.language) })}`
+                    : null}
+                </span>
               )}
-              actions={
-                <Button
-                  variant="secondary"
-                  onClick={() => void history.refetch()}
-                >
-                  {t("retry")}
-                </Button>
-              }
-            />
-          ) : !history.data?.resources?.length ? (
-            <EmptyState
-              density="compact"
-              title={t("noHistory")}
-              description={t("noHistoryHint")}
-            />
-          ) : (
-            <PaginatedTable
-              className="min-w-[700px]"
-              pagination={{
-                labels,
-                page,
-                pageSize: 20,
-                totalItems: history.data.totalSize || 0,
-                onPageChange: (value) =>
+            </div>
+            {history.isError || history.isPending ? (
+              <QueryState
+                dense
+                pending={history.isPending}
+                error={history.error}
+                onRetry={() => void history.refetch()}
+              />
+            ) : history.data?.resources?.length ? (
+              <ul
+                aria-label={t("history")}
+                className="ui-ags-card ui-ags-history"
+              >
+                {history.data.resources.map((entry) => (
+                  <AutomaticTaskRunRow
+                    key={entry.id}
+                    entry={entry}
+                    timezone={timezone}
+                    error={entry.errorCode ? errorLabel(entry) : undefined}
+                  />
+                ))}
+              </ul>
+            ) : page > 1 ? (
+              <p className="type-body text-content-secondary">
+                {t("noHistory")}
+              </p>
+            ) : null}
+            {(history.data?.totalSize ?? 0) > historySize || page > 1 ? (
+              <Pagination
+                labels={labels}
+                page={page}
+                pageSize={historySize}
+                totalItems={history.data?.totalSize ?? 0}
+                onPageChange={(value) =>
                   setParams(
                     (previous) => {
                       const next = new URLSearchParams(previous);
@@ -849,175 +525,57 @@ export function AutomaticTaskDetailPage() {
                       return next;
                     },
                     { replace: true },
-                  ),
-              }}
-            >
-              <TableHeader>
-                <TableRow>
-                  {[
-                    "triggeredAt",
-                    "source",
-                    "runResult",
-                    "reason",
-                    task.workflowId ? "openWorkflowRun" : "openChat",
-                  ].map((key) => (
-                    <TableHead key={key}>{t(key)}</TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {history.data.resources.map((entry) => (
-                  <TableRow key={entry.id}>
-                    <TableCell className="whitespace-nowrap">
-                      {formatTime(entry.createdAt, timezone, i18n.language)}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {t(
-                        entry.source === "schedule"
-                          ? "schedule"
-                          : entry.source === "api"
-                            ? "api"
-                            : entry.source === "event"
-                              ? "event"
-                              : entry.source === "event_test"
-                                ? "eventTest"
-                                : "manual",
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <RunState state={entry.state} />
-                      {entry.reportState === "quiet" ||
-                      entry.reportState === "pending" ||
-                      entry.reportState === "unavailable" ? (
-                        <div className="type-caption text-content-secondary mt-1">
-                          {t(
-                            entry.reportState === "quiet"
-                              ? "reportQuiet"
-                              : entry.reportState === "pending"
-                                ? "reportPending"
-                                : "reportUnavailable",
-                          )}
-                        </div>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>{errorLabel(entry)}</TableCell>
-                    <TableCell>
-                      {entry.reportHref ? (
-                        <Button asChild variant="ghost" size="sm">
-                          <Link to={entry.reportHref}>{t("reportOpen")}</Link>
-                        </Button>
-                      ) : null}
-                      {(entry.workflowRunId &&
-                        entry.configuration?.workflowId &&
-                        entry.errorCode !== "WorkflowNotFound") ||
-                      (entry.chatId && entry.errorCode !== "ChatNotFound") ? (
-                        <Button asChild variant="ghost" size="sm">
-                          <Link to={automaticRunHref(entry)}>
-                            {t(
-                              entry.workflowRunId
-                                ? "openWorkflowRun"
-                                : "openChat",
-                            )}
-                          </Link>
-                        </Button>
-                      ) : entry.id &&
-                        entry.errorCode &&
-                        !entry.chatId &&
-                        !entry.threadId &&
-                        !entry.workflowRunId &&
-                        (entry.admission === "failed" ||
-                          entry.admission === "interrupted") ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() =>
-                            setParams(
-                              (current) => {
-                                const next = new URLSearchParams(current);
-                                next.set("run", entry.id ?? "");
-                                return next;
-                              },
-                              { replace: true },
-                            )
-                          }
-                        >
-                          {t("openRunResult")}
-                        </Button>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </PaginatedTable>
-          )}
-        </DetailSection>
-      </main>
-      <TaskFormDialog
-        task={editing}
-        open={Boolean(editing)}
-        onOpenChange={(open) => {
-          if (!open) setEditing(undefined);
-        }}
-        wakerId={editing?.workflowId ? undefined : wakerId}
-        onSaved={() => setEditing(undefined)}
-      />
-      <Dialog
-        open={manualOpen}
-        onOpenChange={(open) => {
-          if (!run.isPending) setManualOpen(open);
-        }}
-      >
-        <DialogContent
-          title={t("manualInputTitle")}
-          description={t("manualInputHelp")}
-          size="lg"
-        >
-          <div className="grid min-h-0 gap-4 overflow-y-auto px-6 pb-5">
-            <WorkflowInputSummary task={task} configuredOnly />
-            <SchemaForm
-              fileWorkflowId={task.workflowId}
-              schema={task.workflowInputContract?.schema ?? {}}
-              value={manualArgs}
-              onChange={setManualArgs}
-              onValidityChange={manualValidity.onValidityChange}
-            />
-            {run.error ? (
-              <p role="alert" className="text-destructive type-body">
-                {localApiErrorMessage(run.error, t("actionFailed"))}
-              </p>
+                  )
+                }
+              />
             ) : null}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="secondary"
-              disabled={run.isPending}
-              onClick={() => setManualOpen(false)}
-            >
-              {t("cancel")}
-            </Button>
-            <Button
-              disabled={!manualValidity.valid}
-              loading={run.isPending}
-              onClick={() => void start(schemaRecord(manualArgs))}
-            >
-              {t("run")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      {deleting ? (
-        <TaskDeleteDialog
-          task={task}
-          path={path}
-          onClose={() => setDeleting(false)}
-          onDeleted={() => {
-            setDeleting(false);
-            navigate("/automatic-tasks");
+          </section>
+        ) : null}
+        <Dialog
+          open={manualOpen}
+          onOpenChange={(open) => {
+            if (!run.isPending) setManualOpen(open);
           }}
-        />
-      ) : null}
-    </ResourcePageSurface>
+        >
+          <DialogContent
+            title={t("manualInputTitle")}
+            description={t("manualInputHelp")}
+            size="lg"
+          >
+            <div className="grid min-h-0 gap-4 overflow-y-auto px-6 pb-5">
+              <WorkflowInputSummary task={task} configuredOnly />
+              <SchemaForm
+                fileWorkflowId={task.workflowId}
+                schema={task.workflowInputContract?.schema ?? {}}
+                value={manualArgs}
+                onChange={setManualArgs}
+                onValidityChange={manualValidity.onValidityChange}
+              />
+              {run.error ? (
+                <p role="alert" className="text-destructive type-body">
+                  {localApiErrorMessage(run.error, t("actionFailed"))}
+                </p>
+              ) : null}
+            </div>
+            <DialogFooter>
+              <Button
+                variant="secondary"
+                disabled={run.isPending}
+                onClick={() => setManualOpen(false)}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                disabled={!manualValidity.valid}
+                loading={run.isPending}
+                onClick={() => void start(schemaRecord(manualArgs))}
+              >
+                {t("run")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </SchedulePanel>
+    </aside>
   );
 }

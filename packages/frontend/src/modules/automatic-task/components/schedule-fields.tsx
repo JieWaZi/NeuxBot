@@ -1,6 +1,7 @@
+import { Skeleton } from "@/shared/ui/skeleton";
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
-import { CalendarDays, ChevronDown, Clock3, Repeat2 } from "lucide-react";
+import { ChevronDown, Clock3 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   previewAutomaticSchedule,
@@ -11,7 +12,6 @@ import {
   localApiErrorMessage,
 } from "@/shared/api/local-error-surface";
 import { DatePicker, TimePicker } from "@/shared/ui/date-time-picker";
-import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
 import {
   Collapsible,
@@ -22,7 +22,7 @@ import { withScheduleTimezone } from "../model/schedule-defaults";
 import { Input } from "@/shared/ui/input";
 import { FieldLabel } from "@/shared/ui/field-label";
 import { TimeZonePicker } from "@/shared/ui/time-zone-picker";
-import { SegmentedControl } from "@/shared/ui/segmented-control";
+import { cn } from "@/shared/lib/cn";
 import {
   Select,
   SelectContent,
@@ -36,13 +36,13 @@ import { formatTime } from "./task-presentation";
 export function SchedulePreview({
   wakerId,
   rule,
-  compact = false,
-  surface = "muted",
+  surface = "form",
+  nextRunAt,
 }: {
   wakerId?: string;
   rule: TaskSchedule;
-  compact?: boolean;
-  surface?: "muted" | "plain";
+  surface?: "form" | "plain";
+  nextRunAt?: number;
 }) {
   const { t, i18n } = useTranslation("automaticTask");
   const schedule = withScheduleTimezone(rule);
@@ -72,131 +72,149 @@ export function SchedulePreview({
     retry: false,
     enabled: ready,
   });
-  const Heading = surface === "plain" ? "h3" : "p";
+  if (surface === "plain") {
+    const previewTimes = preview.data?.nextRuns ?? [];
+    // 已保存任务的下一次时间由调度器决定。规则预览只补齐后续时间。
+    const times = nextRunAt
+      ? [nextRunAt, ...previewTimes.filter((time) => time > nextRunAt)]
+      : previewTimes;
+    return (
+      <section className="ui-ags-section" aria-live="polite">
+        <h2 className="ui-ags-label flex flex-wrap items-center justify-between gap-1">
+          {t("upcomingRuns")}
+          <span className="type-caption">{schedule.timezone}</span>
+        </h2>
+        {times.length ? (
+          <ul
+            aria-label={t("upcomingRuns")}
+            className="ui-ags-card ui-ags-list tabular-nums"
+          >
+            {times.slice(0, 3).map((time) => (
+              <li className="ui-ags-list__when" key={time}>
+                <time dateTime={new Date(time).toISOString()}>
+                  {formatTime(time, schedule.timezone, i18n.language)}
+                </time>
+              </li>
+            ))}
+          </ul>
+        ) : ready && preview.isPending ? (
+          <Skeleton className="h-24 w-full" />
+        ) : !preview.isError ? (
+          <p className="type-body text-content-secondary">{t("noFuture")}</p>
+        ) : null}
+        {preview.isError ? (
+          <p role="alert" className="type-ui text-destructive">
+            {localApiErrorMessage(preview.error, t("actionFailed"))}
+          </p>
+        ) : null}
+        {(preview.data?.runsIn24Hours ?? 0) >= 24 ? (
+          <p className="text-warning type-ui mt-2">
+            {t("highFrequency", { count: preview.data?.runsIn24Hours })}
+          </p>
+        ) : null}
+      </section>
+    );
+  }
+  if (!ready) return null;
+  const [first, ...later] = preview.data?.nextRuns ?? [];
   return (
     <div
-      className={
-        surface === "plain"
-          ? "type-body min-w-0"
-          : "bg-surface-tertiary type-ui rounded-md p-3"
-      }
+      className="type-ui text-content-secondary grid gap-1"
       aria-live="polite"
     >
-      <Heading
-        className={cn(
-          "flex items-center gap-2 font-medium",
-          surface === "plain" && "type-label",
-        )}
-      >
-        {surface === "muted" ? (
-          <Clock3 aria-hidden className="size-icon-sm text-content-secondary" />
-        ) : null}
-        {t("preview")}
-      </Heading>
-      {!ready ? (
-        <p className="text-content-secondary mt-1">{t("previewHint")}</p>
-      ) : preview.isPending ? (
-        <p className="text-content-secondary mt-1">{t("common:pageLoading")}</p>
+      {preview.isPending ? (
+        <Skeleton className="h-5 w-44" />
       ) : preview.isError ? (
-        <p role="alert" className="text-destructive mt-1">
+        <p role="alert" className="text-destructive">
           {localApiErrorMessage(preview.error, t("actionFailed"))}
         </p>
-      ) : (
-        <>
-          {preview.data?.nextRuns?.length ? (
-            <ul className="text-content-secondary mt-1 space-y-1">
-              {preview.data.nextRuns
-                .slice(0, compact ? 1 : undefined)
-                .map((value) => (
-                  <li key={value}>
-                    {formatTime(value, schedule.timezone, i18n.language)}
+      ) : first ? (
+        <Collapsible>
+          <CollapsibleTrigger asChild>
+            <Button
+              type="button"
+              size="sm"
+              variant="plain"
+              className="group max-w-full px-0"
+            >
+              <Clock3 aria-hidden />
+              {t("nextRun")}
+              <time
+                className="tabular-nums"
+                dateTime={new Date(first).toISOString()}
+              >
+                {formatTime(first, schedule.timezone, i18n.language)}
+              </time>
+              <ChevronDown
+                aria-hidden
+                className="transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+              />
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            {later.length > 0 && (
+              <ul className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                {later.map((time) => (
+                  <li key={time}>
+                    {formatTime(time, schedule.timezone, i18n.language)}
                   </li>
                 ))}
-            </ul>
-          ) : (
-            <p className="text-content-secondary mt-1">{t("noFuture")}</p>
-          )}
-          {(preview.data?.runsIn24Hours ?? 0) >= 24 ? (
-            <p className="text-warning mt-2">
-              {t("highFrequency", { count: preview.data?.runsIn24Hours })}
-            </p>
-          ) : null}
-        </>
+              </ul>
+            )}
+            <p className="mt-1">{t("scheduleHint")}</p>
+          </CollapsibleContent>
+        </Collapsible>
+      ) : (
+        <p>{t("noFuture")}</p>
+      )}
+      {(preview.data?.runsIn24Hours ?? 0) >= 24 && (
+        <p className="text-warning">
+          {t("highFrequency", { count: preview.data?.runsIn24Hours })}
+        </p>
       )}
     </div>
   );
 }
 
+const frequencies = [
+  "once",
+  "hourly",
+  "daily",
+  "weekly",
+  "monthly",
+  "cron",
+] as const;
+
 export function ScheduleFields({
   wakerId,
   rule,
   onChange,
-  compact = false,
 }: {
   wakerId?: string;
   rule: TaskSchedule;
   onChange: (value: TaskSchedule) => void;
-  compact?: boolean;
 }) {
   const { t } = useTranslation("automaticTask");
   const id = useId();
   const schedule = withScheduleTimezone(rule);
   const set = (values: Partial<TaskSchedule>) =>
     onChange(withScheduleTimezone({ ...rule, ...values }));
-  const recurringKinds = [
-    "hourly",
-    "daily",
-    "weekly",
-    "monthly",
-    "cron",
-  ] as const;
-  const once = rule.kind === "once";
-  const time =
-    typeof rule.hour === "number" && typeof rule.minute === "number"
-      ? `${String(rule.hour).padStart(2, "0")}:${String(rule.minute).padStart(2, "0")}`
-      : "";
-  const timezone = (
-    <Collapsible className="grid gap-2">
-      <CollapsibleTrigger asChild>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="group justify-self-start"
-          aria-label={t("timezone")}
-        >
-          <span>{t("timezone")}</span>
-          <span className="text-content-secondary">{schedule.timezone}</span>
-          <ChevronDown
-            aria-hidden
-            className="transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none"
-          />
-        </Button>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <TimeZonePicker
-          id={`${id}-timezone`}
-          aria-label={t("timezone")}
-          value={schedule.timezone ?? ""}
-          onChange={(timezone) => set({ timezone })}
-        />
-      </CollapsibleContent>
-    </Collapsible>
-  );
-  const numeric = (
-    key: "hour" | "minute" | "dayOfMonth",
-    min: number,
-    max: number,
-  ) => (
-    <div className="grid gap-2">
-      <FieldLabel
-        required
-        htmlFor={`${id}-${key}`}
-        className="type-ui font-medium"
-      >
+  const { kind } = schedule;
+  const [date, onceTime] = rule.onceAt?.split("T") ?? [];
+  const hour = rule.hour ?? 9;
+  const minute = rule.minute ?? 0;
+  const time = [hour, minute]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+  const dayField = kind === "weekly" || kind === "monthly";
+  const numeric = (key: "minute" | "dayOfMonth", min: number, max: number) => (
+    <div className="grid min-w-0 gap-2">
+      <FieldLabel required htmlFor={`${id}-${key}`}>
         {t(key)}
       </FieldLabel>
       <Input
         id={`${id}-${key}`}
+        size="md"
         aria-label={t(key)}
         type="number"
         min={min}
@@ -208,183 +226,154 @@ export function ScheduleFields({
     </div>
   );
   return (
-    <div className="grid gap-4">
-      <div className="grid gap-2">
-        <FieldLabel required>{t("scheduleType")}</FieldLabel>
-        <SegmentedControl
-          ariaLabel={t("scheduleType")}
-          value={once ? "once" : "recurring"}
-          options={[
-            { value: "recurring", label: t("recurring"), icon: <Repeat2 /> },
-            { value: "once", label: t("kinds.once"), icon: <CalendarDays /> },
-          ]}
-          onValueChange={(mode) =>
-            set({ kind: mode === "once" ? "once" : "daily" })
-          }
-        />
-      </div>
-      {once ? (
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4">
-          <div className="grid gap-2">
-            <FieldLabel
-              required
-              htmlFor={`${id}-once`}
-              className="type-ui font-medium"
+    <div className="@container/schedule grid min-w-0 gap-2">
+      <div
+        className={cn(
+          "grid min-w-0 items-end gap-3 @min-[23rem]/schedule:grid-cols-2",
+          !dayField && kind !== "once" && "@min-[34rem]/schedule:grid-cols-3",
+          (dayField || kind === "once") && "@min-[40rem]/schedule:grid-cols-4",
+        )}
+      >
+        <div className="grid min-w-0 gap-2">
+          <FieldLabel required htmlFor={`${id}-kind`}>
+            {t("repeat")}
+          </FieldLabel>
+          <Select
+            value={kind}
+            onValueChange={(value) => {
+              const next = frequencies.find((item) => item === value);
+              if (!next || next === kind) return;
+              set({
+                kind: next,
+                hour,
+                minute,
+                ...(next === "weekly" ? { weekday: rule.weekday ?? 1 } : {}),
+                ...(next === "cron" && !rule.cron
+                  ? { cron: `${minute} ${hour} * * *` }
+                  : {}),
+                ...(next === "monthly"
+                  ? { dayOfMonth: rule.dayOfMonth || 1 }
+                  : {}),
+              });
+            }}
+          >
+            <SelectTrigger
+              id={`${id}-kind`}
+              aria-label={t("repeat")}
+              aria-required
+              size="md"
             >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {frequencies.map((item) => (
+                <SelectItem key={item} value={item}>
+                  {t(`kinds.${item}`)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {kind === "once" && (
+          <div className="grid min-w-0 gap-2">
+            <FieldLabel required htmlFor={`${id}-once`}>
               {t("onceAt")}
             </FieldLabel>
-            <div className="grid grid-cols-2 gap-3">
-              <DatePicker
-                required
-                id={`${id}-once`}
-                aria-label={t("onceAt")}
-                value={rule.onceAt?.split("T")[0] ?? ""}
-                onChange={(date) =>
-                  set({
-                    onceAt: `${date}T${rule.onceAt?.split("T")[1] || "09:00"}`,
-                  })
+            <DatePicker
+              required
+              id={`${id}-once`}
+              aria-label={t("onceAt")}
+              value={date ?? ""}
+              onChange={(value) =>
+                set({ onceAt: value ? `${value}T${onceTime || time}` : "" })
+              }
+            />
+          </div>
+        )}
+        {kind === "weekly" && (
+          <div className="grid min-w-0 gap-2">
+            <FieldLabel required htmlFor={`${id}-weekday`}>
+              {t("weekday")}
+            </FieldLabel>
+            <Select
+              value={String(rule.weekday ?? 1)}
+              onValueChange={(day) => set({ weekday: Number(day) })}
+            >
+              <SelectTrigger
+                id={`${id}-weekday`}
+                aria-label={t("weekday")}
+                aria-required
+                size="md"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Array.from({ length: 7 }, (_, day) => (
+                  <SelectItem key={day} value={String(day)}>
+                    {t(`weekdays.${day}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {kind === "monthly" && numeric("dayOfMonth", 1, 31)}
+        {kind === "cron" ? (
+          <div className="grid min-w-0 gap-2">
+            <FieldLabel required htmlFor={`${id}-cron`}>
+              {t("cron")}
+            </FieldLabel>
+            <Input
+              size="md"
+              id={`${id}-cron`}
+              aria-label={t("cron")}
+              required
+              maxLength={120}
+              placeholder="0 9 * * 1-5"
+              value={rule.cron ?? ""}
+              onChange={(e) => set({ cron: e.target.value })}
+            />
+          </div>
+        ) : kind === "hourly" ? (
+          numeric("minute", 0, 59)
+        ) : (
+          <div className="grid min-w-0 gap-2">
+            <FieldLabel required htmlFor={`${id}-time`}>
+              {t("runAt")}
+            </FieldLabel>
+            <TimePicker
+              required
+              id={`${id}-time`}
+              aria-label={t("runAt")}
+              value={kind === "once" ? onceTime || time : time}
+              disabled={kind === "once" && !date}
+              onChange={(value) => {
+                if (kind === "once") {
+                  if (date) set({ onceAt: `${date}T${value}` });
+                  return;
                 }
-              />
-              <TimePicker
-                required
-                aria-label={t("runAt")}
-                value={rule.onceAt?.split("T")[1] || "09:00"}
-                onChange={(time) => {
-                  const date = rule.onceAt?.split("T")[0];
-                  if (date) set({ onceAt: `${date}T${time}` });
-                }}
-                disabled={!rule.onceAt}
-              />
-            </div>
+                const [hour, minute] = value.split(":").map(Number);
+                set({ hour, minute });
+              }}
+            />
           </div>
+        )}
+        <div className="grid min-w-0 gap-2">
+          <FieldLabel htmlFor={`${id}-timezone`}>{t("timezone")}</FieldLabel>
+          <TimeZonePicker
+            id={`${id}-timezone`}
+            aria-label={t("timezone")}
+            value={schedule.timezone ?? ""}
+            onChange={(timezone) => set({ timezone })}
+          />
         </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4">
-            <div className="grid gap-2">
-              <FieldLabel
-                required
-                htmlFor={`${id}-kind`}
-                className="type-ui font-medium"
-              >
-                {t("repeat")}
-              </FieldLabel>
-              <Select
-                value={rule.kind}
-                onValueChange={(value) => {
-                  const kind = recurringKinds.find((kind) => kind === value);
-                  if (kind) set({ kind });
-                }}
-              >
-                <SelectTrigger
-                  id={`${id}-kind`}
-                  aria-label={t("repeat")}
-                  aria-required
-                  size="md"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {recurringKinds.map((kind) => (
-                    <SelectItem key={kind} value={kind}>
-                      {t(`kinds.${kind}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {rule.kind === "cron" ? null : rule.kind === "hourly" ? (
-              numeric("minute", 0, 59)
-            ) : (
-              <div className="grid gap-2">
-                <FieldLabel
-                  required
-                  htmlFor={`${id}-time`}
-                  className="type-ui font-medium"
-                >
-                  {t("runAt")}
-                </FieldLabel>
-                <TimePicker
-                  required
-                  id={`${id}-time`}
-                  aria-label={t("runAt")}
-                  value={time}
-                  onChange={(value) => {
-                    const [hour, minute] = value.split(":").map(Number);
-                    set({ hour, minute });
-                  }}
-                />
-              </div>
-            )}
-          </div>
-          {rule.kind === "cron" ? (
-            <div className="grid gap-2">
-              <FieldLabel
-                required
-                htmlFor={`${id}-cron`}
-                className="type-ui font-medium"
-              >
-                {t("cron")}
-              </FieldLabel>
-              <Input
-                id={`${id}-cron`}
-                aria-label={t("cron")}
-                required
-                maxLength={120}
-                placeholder="0 9 * * 1-5"
-                value={rule.cron ?? ""}
-                onChange={(e) => set({ cron: e.target.value })}
-              />
-              <p className="text-content-secondary type-caption">
-                {t("cronHint")}
-              </p>
-            </div>
-          ) : rule.kind === "monthly" || rule.kind === "weekly" ? (
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4">
-              {rule.kind === "monthly" && numeric("dayOfMonth", 1, 31)}
-              {rule.kind === "weekly" ? (
-                <div className="grid gap-2">
-                  <FieldLabel
-                    required
-                    htmlFor={`${id}-weekday`}
-                    className="type-ui font-medium"
-                  >
-                    {t("weekday")}
-                  </FieldLabel>
-                  <Select
-                    value={String(rule.weekday ?? 1)}
-                    onValueChange={(day) => set({ weekday: Number(day) })}
-                  >
-                    <SelectTrigger
-                      id={`${id}-weekday`}
-                      aria-label={t("weekday")}
-                      aria-required
-                      size="md"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {Array.from({ length: 7 }, (_, day) => (
-                        <SelectItem key={day} value={String(day)}>
-                          {t(`weekdays.${day}`)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          {rule.kind === "monthly" ? (
-            <p className="text-content-secondary type-caption">
-              {t("monthHint")}
-            </p>
-          ) : null}
-        </>
-      )}
-      {timezone}
-      <SchedulePreview compact={compact} wakerId={wakerId} rule={rule} />
-      <p className="text-content-secondary type-caption">{t("scheduleHint")}</p>
+      </div>
+      {kind === "monthly" || kind === "cron" ? (
+        <p className="text-content-secondary type-caption">
+          {t(kind === "monthly" ? "monthHint" : "cronHint")}
+        </p>
+      ) : null}
+      <SchedulePreview wakerId={wakerId} rule={rule} />
     </div>
   );
 }

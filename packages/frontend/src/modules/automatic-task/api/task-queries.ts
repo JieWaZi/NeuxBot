@@ -6,26 +6,34 @@ export {
   getAutomaticTaskOptions,
   getAutomaticTaskQueryKey,
   listAutomaticTasksOptions,
-  listGlobalAutomaticTasksOptions,
-  getGlobalAutomaticTaskOptions,
+  listTeamAutomaticTasksOptions,
   listAutomaticTasksQueryKey,
   listAutomaticRunsOptions,
   listAutomaticRunsQueryKey,
-  listGlobalAutomaticTasksQueryKey,
+  listTeamAutomaticTasksQueryKey,
   getGlobalAutomaticTaskQueryKey,
   setAutomaticTaskEnabledMutation,
   triggerAutomaticTaskMutation,
   updateAutomaticTaskMutation,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
 
+import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  getGlobalAutomaticTaskOptions,
   getAutomaticTaskQueryKey,
   listAutomaticTasksQueryKey,
   listAutomaticRunsQueryKey,
-  listGlobalAutomaticTasksQueryKey,
   getGlobalAutomaticTaskQueryKey,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
+
+export const taskCalendarKey = [{ _id: "getAutomaticTaskCalendar" }] as const;
+
+export function taskDetailOptions(taskId: string) {
+  return getGlobalAutomaticTaskOptions(
+    withLocalErrorSurface({ path: { taskId } }),
+  );
+}
 
 export async function refreshAutomaticTasks(
   client: QueryClient,
@@ -33,7 +41,8 @@ export async function refreshAutomaticTasks(
   taskId?: string,
 ) {
   await Promise.all([
-    client.invalidateQueries({ queryKey: listGlobalAutomaticTasksQueryKey() }),
+    client.invalidateQueries({ queryKey: taskCalendarKey }),
+    client.invalidateQueries({ queryKey: [{ _id: "listTeamAutomaticTasks" }] }),
     client.invalidateQueries({
       queryKey: listAutomaticTasksQueryKey({ path: { wakerId } }),
     }),

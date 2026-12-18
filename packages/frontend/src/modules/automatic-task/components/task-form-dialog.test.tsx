@@ -63,6 +63,7 @@ vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
           id: "codex",
           name: "Codex",
           baseRuntimeId: "codex",
+          installed: true,
           enabled: true,
           state: "ready",
           isDefault: true,
@@ -84,6 +85,7 @@ vi.mock("@/shared/api/generated/sdk.gen", async (original) => ({
           id: "claude",
           name: "Claude",
           baseRuntimeId: "claude",
+          installed: true,
           enabled: true,
           state: "ready",
         },
@@ -230,7 +232,8 @@ it("自动任务可以选择全局目录第 101 个项目", async () => {
   );
 });
 
-it("新建监控复用定时任务入口", async () => {
+it("新建和编辑共用紧凑调度控件，展开下次运行才显示说明", async () => {
+  const user = userEvent.setup();
   render(
     <QueryClientProvider
       client={
@@ -249,6 +252,24 @@ it("新建监控复用定时任务入口", async () => {
   await screen.findByLabelText("任务名称");
   expect(screen.queryByRole("radio", { name: "事件" })).not.toBeInTheDocument();
   expect(screen.getByRole("radio", { name: "定时" })).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "运行频率" })).toHaveTextContent(
+    "每天",
+  );
+  expect(screen.getByRole("combobox", { name: "时区" })).toHaveTextContent(
+    "Asia/Shanghai",
+  );
+  expect(screen.queryByText("调度类型")).not.toBeInTheDocument();
+  expect(screen.queryByText(/应用需要保持运行/)).not.toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: /下次运行/ }));
+  expect(screen.getByText(/应用需要保持运行/)).toBeVisible();
+  await user.click(screen.getByRole("radio", { name: "伙伴" }));
+  expect(screen.getByRole("combobox", { name: "执行者" })).toHaveTextContent(
+    "私人助理",
+  );
+  await user.click(screen.getByRole("radio", { name: "API" }));
+  expect(
+    screen.queryByRole("combobox", { name: "运行频率" }),
+  ).not.toBeInTheDocument();
 });
 
 it("知识库周期入口预填每周维护计划且保存前不创建任务", async () => {
@@ -537,7 +558,7 @@ it("编辑保留启停、执行配置和编辑版本，保存失败时保留草�
   });
 });
 
-it("指令框内选择默认模型、推理和权限，并保存同一份执行配置", async () => {
+it("从统一面板选择默认模型、推理和权限，并保存同一份执行配置", async () => {
   const user = userEvent.setup();
   render(
     <QueryClientProvider
@@ -569,16 +590,17 @@ it("指令框内选择默认模型、推理和权限，并保存同一份执行�
   );
   await vi.dynamicImportSettled();
   await screen.findByLabelText("任务名称");
+  expect(screen.getByLabelText("执行指令")).toHaveAttribute("rows", "3");
+  expect(screen.queryByTestId("composer-runtime-control")).toBeNull();
   const model = await screen.findByRole("button", { name: /^模型一/ });
   await user.click(model);
-  await user.click(screen.getByRole("button", { name: "选择模型" }));
+  expect(screen.queryByRole("slider")).toBeNull();
   await user.click(screen.getByRole("radio", { name: "默认模型" }));
-  const slider = screen.getByRole("slider");
-  await waitFor(() => expect(slider).toHaveFocus());
-  await user.keyboard("{End}");
-  expect(slider).toHaveAttribute("aria-valuetext", "High");
+  await user.click(screen.getByRole("combobox", { name: "选择强度" }));
+  await user.click(screen.getByRole("option", { name: "高" }));
+  await user.keyboard("{Escape}");
   await user.click(screen.getByTestId("composer-permission-control"));
-  await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
+  await user.click(screen.getByRole("option", { name: /^完全访问/ }));
   expect(screen.getByLabelText("执行指令")).toHaveValue("整理项目资料");
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
@@ -622,6 +644,7 @@ it("定时表单在一次性与定期之间切换，并将运行时间保存为�
             kind: "daily",
             hour: 9,
             minute: 0,
+            dayOfMonth: 0,
           },
         }}
       />
@@ -630,21 +653,25 @@ it("定时表单在一次性与定期之间切换，并将运行时间保存为�
   await vi.dynamicImportSettled();
   await screen.findByLabelText("任务名称");
 
-  expect(screen.getByRole("button", { name: "时区" })).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
-  expect(screen.getByRole("button", { name: "时区" })).toHaveTextContent(
+  expect(screen.getByRole("combobox", { name: "时区" })).toHaveTextContent(
     "Asia/Shanghai",
   );
-  expect(
-    screen.queryByRole("combobox", { name: "时区" }),
-  ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("radio", { name: "一次性" }));
-  expect(screen.getByRole("button", { name: "日期与时间" })).toBeEnabled();
+  expect(screen.queryByText("调度类型")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("combobox", { name: "运行频率" }));
+  await user.click(screen.getByRole("option", { name: "每月" }));
+  expect(screen.getByRole("spinbutton", { name: "每月日期" })).toHaveValue(1);
+  await user.click(screen.getByRole("combobox", { name: "运行频率" }));
+  await user.click(screen.getByRole("option", { name: "自定义 Cron" }));
+  expect(screen.getByRole("textbox", { name: "Cron 表达式" })).toHaveValue(
+    "0 9 * * *",
+  );
+  await user.click(screen.getByRole("combobox", { name: "运行频率" }));
+  await user.click(screen.getByRole("option", { name: "一次性" }));
+  expect(screen.getByRole("button", { name: "运行日期" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "运行时间" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
-  await user.click(screen.getByRole("radio", { name: "定期" }));
+  await user.click(screen.getByRole("combobox", { name: "运行频率" }));
+  await user.click(screen.getByRole("option", { name: "每天" }));
   expect(screen.getByRole("button", { name: "运行时间" })).toHaveTextContent(
     "09:00",
   );
@@ -673,7 +700,6 @@ it("定时表单在一次性与定期之间切换，并将运行时间保存为�
   expect(screen.getByRole("button", { name: "运行时间" })).toHaveTextContent(
     "13:45",
   );
-  await user.click(screen.getByRole("button", { name: "时区" }));
   expect(screen.getByRole("combobox", { name: "时区" })).toHaveAttribute(
     "aria-required",
     "false",
@@ -703,7 +729,7 @@ it("定时表单在一次性与定期之间切换，并将运行时间保存为�
   });
 });
 
-it("全局新建选择团队；输入框默认继承成员设置且不创建覆盖", async () => {
+it("全局新建选择团队；默认继承成员设置且不创建覆盖", async () => {
   const user = userEvent.setup();
   render(
     <QueryClientProvider
@@ -733,7 +759,7 @@ it("全局新建选择团队；输入框默认继承成员设置且不创建覆�
   expect(
     screen.queryByRole("combobox", { name: "智能体" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByTestId("composer-runtime-control")).toBeVisible();
+  expect(screen.getByTestId("composer-model-control")).toBeVisible();
   expect(screen.getByRole("button", { name: "配置成员" })).toHaveTextContent(
     "资料助手",
   );
@@ -815,8 +841,8 @@ it("编辑团队任务可切换成员自定义配置并分别恢复团队设置"
   );
   expect(screen.getByRole("button", { name: /自动审批/ })).toBeVisible();
   await user.click(screen.getByTestId("composer-model-control"));
-  await user.click(screen.getByRole("button", { name: "选择模型" }));
   await user.click(await screen.findByRole("radio", { name: "模型一" }));
+  await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "配置成员" }));
   await user.click(
     await screen.findByRole("menuitemradio", { name: /资料助手/ }),
@@ -936,24 +962,24 @@ it.each(
   );
   await vi.dynamicImportSettled();
   await screen.findByLabelText("任务名称");
-  if (kind === "model") {
-    await user.click(await screen.findByTestId("composer-model-control"));
-    await user.click(screen.getByRole("button", { name: "选择模型" }));
-    await user.click(screen.getByRole("radio", { name: "默认模型" }));
-  } else {
-    await user.click(await screen.findByTestId("composer-runtime-control"));
-    await user.click(
-      screen.getByRole("menuitemradio", {
-        name: kind === "runtime" ? /Claude/ : /Codex/,
-      }),
-    );
-    if (kind === "account")
-      await user.click(screen.getByRole("menuitemradio", { name: "测试账号" }));
+  await user.click(await screen.findByTestId("composer-model-control"));
+  if (kind === "runtime") {
+    await user.click(screen.getByRole("button", { name: /Claude/ }));
+  } else if (kind === "account") {
+    await user.click(screen.getByRole("combobox", { name: "账号" }));
+    await user.click(screen.getByRole("option", { name: "测试账号" }));
   }
+  await user.click(screen.getByRole("radio", { name: "默认模型" }));
+  await user.keyboard("{Escape}");
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "保存" })).toBeEnabled(),
   );
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+  expect(update.mock.calls[0]?.[0].body).toMatchObject({
+    runtimeId: kind === "runtime" ? "claude" : "codex",
+    accountId: kind === "account" ? "managed" : "system",
+    model: "",
+  });
   expect(update.mock.calls[0]?.[0].body.fast).toBeUndefined();
 });

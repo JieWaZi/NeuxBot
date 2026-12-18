@@ -3,6 +3,7 @@ import { ArrowUpRight, Clock3, Pause, Play, Plus } from "lucide-react";
 import { lazy, Suspense, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
+import { useSettingsPaneTransition } from "@/shared/hooks/use-settings-pane-transition";
 import { SettingsCard, SettingsNavigationRow } from "@/modules/settings";
 import {
   localApiErrorMessage,
@@ -23,8 +24,8 @@ import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
   listAutomaticTasksOptions,
   listAutomaticTasksQueryKey,
-  listGlobalAutomaticTasksOptions,
-  listGlobalAutomaticTasksQueryKey,
+  listTeamAutomaticTasksOptions,
+  listTeamAutomaticTasksQueryKey,
   refreshAutomaticTasks,
   setAutomaticTaskEnabledMutation,
   triggerAutomaticTaskMutation,
@@ -59,15 +60,17 @@ export function PartnerAutomaticTasks({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [form, setForm] = useState<TaskView | null>();
+  useSettingsPaneTransition(form !== undefined);
   const submissions = useRef(new Map<string, string>());
   const path = { wakerId };
   const filter = { query: search, pageNum: page, pageSize };
   const partnerOptions = listAutomaticTasksOptions(
     withLocalErrorSurface({ path, query: { ...filter, directExecutor: true } }),
   );
-  const teamOptions = listGlobalAutomaticTasksOptions(
+  const teamOptions = listTeamAutomaticTasksOptions(
     withLocalErrorSurface({
-      query: { ...filter, channelId, executorKind: "team" },
+      path: { channelId: channelId || "" },
+      query: filter,
     }),
   );
   const partnerQuery = useQuery({
@@ -86,7 +89,7 @@ export function PartnerAutomaticTasks({
     resource: channelId ? { kind: "global" } : { kind: "waker", id: wakerId },
     queryKeys: [
       channelId
-        ? listGlobalAutomaticTasksQueryKey()
+        ? listTeamAutomaticTasksQueryKey({ path: { channelId } })
         : listAutomaticTasksQueryKey({ path }),
     ],
     active,
@@ -236,10 +239,9 @@ export function PartnerAutomaticTasks({
       <div
         key={taskId}
         role="listitem"
-        className="before:bg-border-subtle hover:bg-action-quiet-hover relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 pr-2 before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:z-10 before:h-px first:before:hidden"
+        className="before:bg-border-subtle relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 pr-2 before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:z-10 before:h-px first:before:hidden"
       >
         <SettingsNavigationRow
-          className="hover:bg-transparent"
           density="compact"
           title={<span className="block truncate">{name}</span>}
           description={<span className="block truncate">{description}</span>}
@@ -303,7 +305,11 @@ export function PartnerAutomaticTasks({
                 {rows}
               </ul>
             ) : (
-              <SettingsCard aria-label={title} role="list">
+              <SettingsCard
+                navigation={rows.length > 1}
+                aria-label={title}
+                role="list"
+              >
                 {rows}
               </SettingsCard>
             )

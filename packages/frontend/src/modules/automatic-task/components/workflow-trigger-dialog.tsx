@@ -41,7 +41,7 @@ import type {
   TaskView,
 } from "../model/types";
 import {
-  DEFAULT_SCHEDULE_TIMEZONE,
+  defaultTaskSchedule,
   withScheduleTimezone,
 } from "../model/schedule-defaults";
 import { ScheduleFields } from "./schedule-fields";
@@ -131,12 +131,6 @@ type TriggerDraft = {
   bindings: InputBindings;
   valid: boolean;
 };
-const defaultRule = (): TaskSchedule => ({
-  kind: "daily",
-  timezone: DEFAULT_SCHEDULE_TIMEZONE,
-  hour: 9,
-  minute: 0,
-});
 function WorkflowTriggerForm({
   definitionId,
   tasks,
@@ -170,14 +164,14 @@ function WorkflowTriggerForm({
           trigger: task.trigger === "api" ? "api" : "schedule",
           schedule:
             task.trigger === "schedule"
-              ? withScheduleTimezone(task.schedule ?? defaultRule())
-              : defaultRule(),
+              ? withScheduleTimezone(task.schedule ?? defaultTaskSchedule())
+              : defaultTaskSchedule(),
         }))
       : [
           {
             key: crypto.randomUUID(),
             trigger: "schedule",
-            schedule: defaultRule(),
+            schedule: defaultTaskSchedule(),
             bindings: {},
             valid: true,
           },
@@ -323,7 +317,6 @@ function WorkflowTriggerForm({
             />
             {trigger.trigger === "schedule" ? (
               <ScheduleFields
-                compact
                 rule={trigger.schedule}
                 onChange={(schedule) => setTrigger(trigger.key, { schedule })}
               />
@@ -361,7 +354,7 @@ function WorkflowTriggerForm({
                 {
                   key: crypto.randomUUID(),
                   trigger: "schedule",
-                  schedule: defaultRule(),
+                  schedule: defaultTaskSchedule(),
                   bindings: {},
                   valid: true,
                 },

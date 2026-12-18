@@ -168,7 +168,6 @@ describe("应用 Scene 模型", () => {
     ["/wakers/w1/skills/new", "", "waker:w1:resources"],
     ["/resources", "?category=workflows&search=demo", "resources"],
     ["/workflows/f1/runs/r1", "?result=1", "workflow:f1"],
-    ["/wakers/w1/automatic-tasks/t1", "", "automatic-tasks"],
     ["/unknown", "?search=demo", "route:/unknown"],
   ])("模块解析接入后 %s 保留 Scene 身份与完整 URL", (pathname, search, id) => {
     const scene = routeSceneForLocation({ pathname, search });

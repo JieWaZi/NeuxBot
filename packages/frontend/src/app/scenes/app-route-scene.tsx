@@ -13,7 +13,6 @@ import {
   Route,
   createRoutesFromElements,
   useRoutes,
-  useParams,
   useLocation,
   useSearchParams,
 } from "react-router-dom";
@@ -41,7 +40,7 @@ import {
 } from "@/shared/lib/partner-settings-navigation";
 import {
   AutomaticTaskDetailPage,
-  AutomaticTaskListPage,
+  AutomaticTaskPage,
 } from "@/modules/automatic-task";
 import { WorkflowDetailPage, WorkflowListPage } from "@/modules/workflow";
 
@@ -57,6 +56,7 @@ import {
   WakerSkillsPage,
 } from "./waker-partner-routes";
 
+import { legacyAutomaticTaskDetailHref } from "./app-route-scene-model";
 import { MainConversationEntry } from "./main-conversation-entry";
 import { mainConversationPath } from "./main-conversation-route";
 import { MainConversationPage } from "@/modules/chat/pages/main-conversation-page";
@@ -126,23 +126,6 @@ function UsageScene() {
               ]
             : [],
         ) ?? []
-      }
-    />
-  );
-}
-
-function LegacyAutomaticTaskRoute() {
-  const { wakerId, taskId } = useParams();
-  const location = useLocation();
-  const params = new URLSearchParams(location.search);
-  if (wakerId && !taskId) params.set("wakerId", wakerId);
-  return (
-    <Navigate
-      replace
-      to={
-        taskId
-          ? `/automatic-tasks/${taskId}${location.search}`
-          : `/automatic-tasks?${params}`
       }
     />
   );
@@ -224,19 +207,9 @@ const sceneRoutes = createRoutesFromElements(
       <Route index element={<></>} />
       <Route path="runs/:runId" element={<></>} />
     </Route>
-    <Route path="automatic-tasks" element={<AutomaticTaskListPage />} />
-    <Route
-      path="automatic-tasks/:taskId"
-      element={<AutomaticTaskDetailPage />}
-    />
-    <Route
-      path="wakers/:wakerId/automatic-tasks"
-      element={<LegacyAutomaticTaskRoute />}
-    />
-    <Route
-      path="wakers/:wakerId/automatic-tasks/:taskId"
-      element={<LegacyAutomaticTaskRoute />}
-    />
+    <Route path="automatic-tasks" element={<AutomaticTaskPage />}>
+      <Route path=":taskId" element={<AutomaticTaskDetailPage />} />
+    </Route>
     <Route path="wakers/:wakerId/projects" element={<ProjectListPage />} />
     <Route
       path="wakers/:wakerId/projects/:projectId"
@@ -283,13 +256,13 @@ export function AppRouteScene({
     () => ({ ...outletContext, renderPartnerSettings: PartnerSettingsPanel }),
     [outletContext],
   );
-  const partnerSettingsHref = legacyPartnerSettingsHref(
-    parsed.pathname ?? "",
-    parsed.search ?? "",
-  );
-  if (partnerSettingsHref) {
+  const { pathname = "", search = "" } = parsed;
+  const legacyHref =
+    legacyAutomaticTaskDetailHref(pathname, search) ??
+    legacyPartnerSettingsHref(pathname, search);
+  if (legacyHref) {
     return routeCurrent ? (
-      <Navigate replace to={partnerSettingsHref} state={locationState} />
+      <Navigate replace to={legacyHref} state={locationState} />
     ) : null;
   }
   return (

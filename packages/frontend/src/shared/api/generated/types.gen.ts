@@ -230,6 +230,28 @@ export type GithubComJieWaZiNeuxBotServerApisAutomaticTasksAutomaticTaskReferenc
 };
 
 /**
+ * 任务日历条目
+ */
+export type GithubComJieWaZiNeuxBotServerApisAutomaticTasksCalendarTask = {
+    /**
+     * 任务名称
+     */
+    name?: string;
+    /**
+     * 未来排期
+     */
+    planned?: Array<number>;
+    /**
+     * 触发记录
+     */
+    runs?: Array<number>;
+    /**
+     * 任务标识
+     */
+    taskId?: string;
+};
+
+/**
  * ListAutomaticEventSourcesResponse 提供规则编辑器使用的来源目录。
  */
 export type GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticEventSourcesResponse = {
@@ -265,7 +287,6 @@ export type GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticRunsResp
  * 自动任务列表响应
  */
 export type GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticTasksResponse = {
-    counts?: GithubComJieWaZiNeuxBotServerRepositoriesControllersAutomaticTaskCounts & unknown;
     /**
      * 页码
      */
@@ -310,6 +331,20 @@ export type GithubComJieWaZiNeuxBotServerApisAutomaticTasksSetAutomaticTaskEnabl
      * 配置版本
      */
     revision: number;
+};
+
+/**
+ * 自动任务日历响应
+ */
+export type GithubComJieWaZiNeuxBotServerApisAutomaticTasksTaskCalendar = {
+    /**
+     * 部分结果
+     */
+    partial?: boolean;
+    /**
+     * 任务排期
+     */
+    resources?: Array<GithubComJieWaZiNeuxBotServerApisAutomaticTasksCalendarTask>;
 };
 
 /**
@@ -3738,6 +3773,10 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationRe
      */
     pendingInputs?: Array<GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQueuedInput>;
     /**
+     * 待回信的发件
+     */
+    pendingPartnerMessages?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingPartnerMessage>;
+    /**
      * 团队问答
      */
     teamQuestions?: Array<GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationQuestion>;
@@ -3818,11 +3857,23 @@ export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationSo
 };
 
 export type GithubComJieWaZiNeuxBotServerApisMainConversationsMainConversationSourceResponse = GithubComJieWaZiNeuxBotServerServicesChatMessageHistoryPage & {
+    /**
+     * 已答复异常执行
+     */
+    answeredFailureExecutionId?: string;
     chat?: GithubComJieWaZiNeuxBotServerRepositoriesModelsChat & unknown;
     /**
      * 所属主会话标识
      */
     conversationId?: string;
+    /**
+     * 默认来源
+     */
+    defaultSource?: boolean;
+    /**
+     * 可查看执行轨迹
+     */
+    executionTraceAvailable?: boolean;
     /**
      * 主会话原输入
      */
@@ -7098,6 +7149,16 @@ export type GithubComJieWaZiNeuxBotServerApisWorkBoardWorkBoardSummary = GithubC
      */
     actionPreview?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention>;
     /**
+     * 最近活动日期分布
+     */
+    activityDays?: {
+        [key: string]: number;
+    };
+    /**
+     * 活动日历结束日期
+     */
+    activityThrough?: string;
+    /**
      * AwaitingViewPreview 是最多五个待查看原工作。
      */
     awaitingViewPreview?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardEntry>;
@@ -7106,9 +7167,17 @@ export type GithubComJieWaZiNeuxBotServerApisWorkBoardWorkBoardSummary = GithubC
      */
     endedCount?: number;
     /**
+     * 最近工作预览
+     */
+    recentPreview?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardEntry>;
+    /**
      * 进行中工作数
      */
     runningCount?: number;
+    /**
+     * 执行中工作预览
+     */
+    runningPreview?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardEntry>;
     /**
      * 工作总数
      */
@@ -7204,6 +7273,10 @@ export type GithubComJieWaZiNeuxBotServerApisWorkTicketsTransferWorkTicketRespon
  */
 export type GithubComJieWaZiNeuxBotServerApisWorkTicketsworkTicketActivity = {
     /**
+     * 执行结束时间
+     */
+    completedAt?: number;
+    /**
      * 委派正文
      */
     content?: string;
@@ -7235,6 +7308,10 @@ export type GithubComJieWaZiNeuxBotServerApisWorkTicketsworkTicketActivity = {
      * 伙伴回信标识
      */
     replyId?: string;
+    /**
+     * 本轮开始时间
+     */
+    roundStartedAt?: number;
     /**
      * 实际运行时
      */
@@ -10277,6 +10354,10 @@ export type GithubComJieWaZiNeuxBotServerInternalChatMessageviewTraceSpan = {
      */
     summary?: string;
     /**
+     * 可见思考正文
+     */
+    thinkingText?: string;
+    /**
      * 阶段标题
      */
     title?: string;
@@ -12340,32 +12421,6 @@ export type GithubComJieWaZiNeuxBotServerInternalWorkspacefilesScope = {
 };
 
 /**
- * AutomaticTaskCounts 是当前查询范围全部任务按触发和启停分类的数量。
- */
-export type GithubComJieWaZiNeuxBotServerRepositoriesControllersAutomaticTaskCounts = {
-    /**
-     * API 是采用本机 API 触发的任务数。
-     */
-    api?: number;
-    /**
-     * Enabled 是当前已启用的任务数。
-     */
-    enabled?: number;
-    /**
-     * Event 是采用来源观察触发的任务数。
-     */
-    event?: number;
-    /**
-     * Scheduled 是采用定时触发的任务数。
-     */
-    scheduled?: number;
-    /**
-     * Total 是伙伴拥有的全部任务数。
-     */
-    total?: number;
-};
-
-/**
  * WorkflowChatRequest 保留实际节点的请求身份，聊天和画布提交到同一入口。
  */
 export type GithubComJieWaZiNeuxBotServerRepositoriesControllersWorkflowChatRequest = {
@@ -13431,6 +13486,7 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsExecutorAttentionChat
      * Requests 定位这条公开会话归属的有效请求。
      */
     requests?: Array<GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention>;
+    sidebarChat?: GithubComJieWaZiNeuxBotServerRepositoriesModelsSidebarChat & unknown;
     /**
      * Title 是公开会话的原名称。
      */
@@ -13469,6 +13525,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsExecutorAttentionSumm
      */
     mainConversationPending?: boolean;
     mainConversationPreview?: GithubComJieWaZiNeuxBotServerRepositoriesModelsMainConversationPreview & unknown;
+    /**
+     * 主会话运行中
+     */
+    mainConversationRunning?: boolean;
     /**
      * 主会话未读代次
      */
@@ -14293,6 +14353,20 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingElicitation = 
 };
 
 /**
+ * PendingPartnerMessage 待回信的发件
+ */
+export type GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingPartnerMessage = {
+    /**
+     * 发件标识
+     */
+    messageId?: string;
+    /**
+     * 对方执行中
+     */
+    running?: boolean;
+};
+
+/**
  * Plugin 保存稳定的本机插件资源，展示名不参与身份判断。
  */
 export type GithubComJieWaZiNeuxBotServerRepositoriesModelsPlugin = {
@@ -14439,6 +14513,36 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsRunViewingState = Git
      * Viewed 表示该原运行的可见结果已被查看。
      */
     viewed?: boolean;
+};
+
+/**
+ * SidebarChat 是伙伴侧栏中活动或刚结束的独立会话，执行结果沿用所属会话摘要。
+ */
+export type GithubComJieWaZiNeuxBotServerRepositoriesModelsSidebarChat = {
+    /**
+     * 自动运行标识
+     */
+    automaticRunId?: string;
+    /**
+     * 创建时间
+     */
+    createdAt?: number;
+    /**
+     * 执行结束时间
+     */
+    endedAt?: number;
+    /**
+     * 自动任务名称
+     */
+    name?: string;
+    /**
+     * 本轮开始时间
+     */
+    roundStartedAt?: number;
+    /**
+     * 智能体标识
+     */
+    runtimeId?: string;
 };
 
 /**
@@ -14701,13 +14805,14 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWakerPlugin = {
 };
 
 /**
- * WorkBoardAttention 是一个有效用户交互的只读定位信息。
+ * WorkBoardAttention 定位有效用户请求，看板当前页另带可直接处理的审批。
  */
 export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention = {
     /**
      * ActorName 是实际等待操作的成员或工作流名称。
      */
     actorName?: string;
+    approval?: GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingApproval & unknown;
     /**
      * ChannelID 是所属团队身份。
      */
@@ -14744,6 +14849,7 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention = 
      * Kind 是审批、输入或验收的操作类别。
      */
     kind?: string;
+    operation?: GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowOperationRequest & unknown;
     /**
      * OwnerID 是事项所属的原工作身份。
      */
@@ -19835,40 +19941,188 @@ export type RefreshAiAccountModelsResponses = {
 
 export type RefreshAiAccountModelsResponse = RefreshAiAccountModelsResponses[keyof RefreshAiAccountModelsResponses];
 
-export type ListGlobalAutomaticTasksData = {
+export type CreateWorkflowAutomaticTaskData = {
+    body: GithubComJieWaZiNeuxBotServerRepositoriesModelsAutomaticTaskConfiguration & unknown;
+    path?: never;
+    query?: never;
+    url: '/api/v1/automatic-tasks';
+};
+
+export type CreateWorkflowAutomaticTaskErrors = {
+    /**
+     * >
+     * * `[AutomaticScheduleInvalid][40000001001]`
+     * * `[AutomaticTaskInputInvalid][40000001003]`
+     * * `[AutomaticTaskWorkspaceInvalid][40000001002]`
+     * * `[BadRequest][40000000001]`
+     * * `[ChannelLeadInvalid][40000000019]`
+     * * `[ChannelMemberCountInvalid][40000000018]`
+     * * `[KnowledgeInvalid][40000009501]`
+     * * `[WorkflowCapabilityUnsupported][40000003003]`
+     * * `[WorkflowResourceInvalid][40000003004]`
+     * * `[WorkflowSchemaInvalid][40000003002]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AutomaticTaskNotFound][40400000018]`
+     * * `[ChannelMemberNotFound][40400000014]`
+     * * `[WorkflowNotFound][40400003001]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AutomaticTaskAdmissionRevoked][40900000037]`
+     * * `[AutomaticTaskInputChanged][40900003005]`
+     * * `[AutomaticTaskRevisionConflict][40900000036]`
+     *
+     */
+    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[KnowledgeUnsupported][42200009502]`
+     *
+     */
+    422: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AutomaticTaskServiceInvalid][50000001001]`
+     * * `[AutomaticTaskTokenGenerationFailed][50000001002]`
+     * * `[ProjectSourceUnavailable][50000000005]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type CreateWorkflowAutomaticTaskError = CreateWorkflowAutomaticTaskErrors[keyof CreateWorkflowAutomaticTaskErrors];
+
+export type CreateWorkflowAutomaticTaskResponses = {
+    200: GithubComJieWaZiNeuxBotServerServicesScheduleSavedTask;
+};
+
+export type CreateWorkflowAutomaticTaskResponse = CreateWorkflowAutomaticTaskResponses[keyof CreateWorkflowAutomaticTaskResponses];
+
+export type GetAutomaticTaskCalendarData = {
     body?: never;
     path?: never;
-    query?: {
+    query: {
         /**
          * 团队标识
          */
         channelId?: string;
         /**
-         * Enabled 是可选启停状态筛选。
+         * 启停状态
          */
         enabled?: boolean;
         /**
-         * ExecutorKind 是伙伴、团队或工作流类型筛选，空值表示全部。
+         * 执行者类型
          */
         executorKind?: string;
         /**
-         * PageNum 是从一开始的页码。
+         * 起始毫秒
          */
-        pageNum?: number;
+        from: number;
         /**
-         * PageSize 是单页返回数量。
-         */
-        pageSize?: number;
-        /**
-         * Query 是任务名称或指令的搜索词。
+         * 搜索词
          */
         query?: string;
         trigger?: GithubComJieWaZiNeuxBotServerConstantsAutomaticTaskTrigger & unknown;
+        /**
+         * 截止毫秒
+         */
+        until: number;
     };
-    url: '/api/v1/automatic-tasks';
+    url: '/api/v1/automatic-tasks/calendar';
 };
 
-export type ListGlobalAutomaticTasksErrors = {
+export type GetAutomaticTaskCalendarErrors = {
+    /**
+     * >
+     * * `[AutomaticScheduleInvalid][40000001001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[OperationCanceled][40800000001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type GetAutomaticTaskCalendarError = GetAutomaticTaskCalendarErrors[keyof GetAutomaticTaskCalendarErrors];
+
+export type GetAutomaticTaskCalendarResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisAutomaticTasksTaskCalendar;
+};
+
+export type GetAutomaticTaskCalendarResponse = GetAutomaticTaskCalendarResponses[keyof GetAutomaticTaskCalendarResponses];
+
+export type ListAutomaticEventSourcesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/automatic-tasks/event-sources';
+};
+
+export type ListAutomaticEventSourcesResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticEventSourcesResponse;
+};
+
+export type ListAutomaticEventSourcesResponse = ListAutomaticEventSourcesResponses[keyof ListAutomaticEventSourcesResponses];
+
+export type PreviewGlobalAutomaticScheduleData = {
+    body: GithubComJieWaZiNeuxBotServerInternalSchedulecalcAutomaticTaskSchedule & unknown;
+    path?: never;
+    query?: never;
+    url: '/api/v1/automatic-tasks/schedule-preview';
+};
+
+export type PreviewGlobalAutomaticScheduleErrors = {
+    /**
+     * >
+     * * `[AutomaticScheduleInvalid][40000001001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type PreviewGlobalAutomaticScheduleError = PreviewGlobalAutomaticScheduleErrors[keyof PreviewGlobalAutomaticScheduleErrors];
+
+export type PreviewGlobalAutomaticScheduleResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisAutomaticTasksSchedulePreview;
+};
+
+export type PreviewGlobalAutomaticScheduleResponse = PreviewGlobalAutomaticScheduleResponses[keyof PreviewGlobalAutomaticScheduleResponses];
+
+export type ListTeamAutomaticTasksData = {
+    body?: never;
+    path: {
+        /**
+         * 团队标识
+         */
+        channelId: string;
+    };
+    query?: {
+        /**
+         * 页码
+         */
+        pageNum?: number;
+        /**
+         * 单页数量
+         */
+        pageSize?: number;
+        /**
+         * 搜索词
+         */
+        query?: string;
+    };
+    url: '/api/v1/automatic-tasks/team/{channelId}';
+};
+
+export type ListTeamAutomaticTasksErrors = {
     /**
      * >
      * * `[AIAccountConfigurationInvalid][40000000020]`
@@ -20254,113 +20508,13 @@ export type ListGlobalAutomaticTasksErrors = {
     504: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
 };
 
-export type ListGlobalAutomaticTasksError = ListGlobalAutomaticTasksErrors[keyof ListGlobalAutomaticTasksErrors];
+export type ListTeamAutomaticTasksError = ListTeamAutomaticTasksErrors[keyof ListTeamAutomaticTasksErrors];
 
-export type ListGlobalAutomaticTasksResponses = {
+export type ListTeamAutomaticTasksResponses = {
     200: GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticTasksResponse;
 };
 
-export type ListGlobalAutomaticTasksResponse = ListGlobalAutomaticTasksResponses[keyof ListGlobalAutomaticTasksResponses];
-
-export type CreateWorkflowAutomaticTaskData = {
-    body: GithubComJieWaZiNeuxBotServerRepositoriesModelsAutomaticTaskConfiguration & unknown;
-    path?: never;
-    query?: never;
-    url: '/api/v1/automatic-tasks';
-};
-
-export type CreateWorkflowAutomaticTaskErrors = {
-    /**
-     * >
-     * * `[AutomaticScheduleInvalid][40000001001]`
-     * * `[AutomaticTaskInputInvalid][40000001003]`
-     * * `[AutomaticTaskWorkspaceInvalid][40000001002]`
-     * * `[BadRequest][40000000001]`
-     * * `[ChannelLeadInvalid][40000000019]`
-     * * `[ChannelMemberCountInvalid][40000000018]`
-     * * `[KnowledgeInvalid][40000009501]`
-     * * `[WorkflowCapabilityUnsupported][40000003003]`
-     * * `[WorkflowResourceInvalid][40000003004]`
-     * * `[WorkflowSchemaInvalid][40000003002]`
-     *
-     */
-    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[AutomaticTaskNotFound][40400000018]`
-     * * `[ChannelMemberNotFound][40400000014]`
-     * * `[WorkflowNotFound][40400003001]`
-     *
-     */
-    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[AutomaticTaskAdmissionRevoked][40900000037]`
-     * * `[AutomaticTaskInputChanged][40900003005]`
-     * * `[AutomaticTaskRevisionConflict][40900000036]`
-     *
-     */
-    409: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[KnowledgeUnsupported][42200009502]`
-     *
-     */
-    422: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
-     * * `[AutomaticTaskServiceInvalid][50000001001]`
-     * * `[AutomaticTaskTokenGenerationFailed][50000001002]`
-     * * `[ProjectSourceUnavailable][50000000005]`
-     *
-     */
-    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-};
-
-export type CreateWorkflowAutomaticTaskError = CreateWorkflowAutomaticTaskErrors[keyof CreateWorkflowAutomaticTaskErrors];
-
-export type CreateWorkflowAutomaticTaskResponses = {
-    200: GithubComJieWaZiNeuxBotServerServicesScheduleSavedTask;
-};
-
-export type CreateWorkflowAutomaticTaskResponse = CreateWorkflowAutomaticTaskResponses[keyof CreateWorkflowAutomaticTaskResponses];
-
-export type ListAutomaticEventSourcesData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/v1/automatic-tasks/event-sources';
-};
-
-export type ListAutomaticEventSourcesResponses = {
-    200: GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticEventSourcesResponse;
-};
-
-export type ListAutomaticEventSourcesResponse = ListAutomaticEventSourcesResponses[keyof ListAutomaticEventSourcesResponses];
-
-export type PreviewGlobalAutomaticScheduleData = {
-    body: GithubComJieWaZiNeuxBotServerInternalSchedulecalcAutomaticTaskSchedule & unknown;
-    path?: never;
-    query?: never;
-    url: '/api/v1/automatic-tasks/schedule-preview';
-};
-
-export type PreviewGlobalAutomaticScheduleErrors = {
-    /**
-     * >
-     * * `[AutomaticScheduleInvalid][40000001001]`
-     *
-     */
-    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-};
-
-export type PreviewGlobalAutomaticScheduleError = PreviewGlobalAutomaticScheduleErrors[keyof PreviewGlobalAutomaticScheduleErrors];
-
-export type PreviewGlobalAutomaticScheduleResponses = {
-    200: GithubComJieWaZiNeuxBotServerApisAutomaticTasksSchedulePreview;
-};
-
-export type PreviewGlobalAutomaticScheduleResponse = PreviewGlobalAutomaticScheduleResponses[keyof PreviewGlobalAutomaticScheduleResponses];
+export type ListTeamAutomaticTasksResponse = ListTeamAutomaticTasksResponses[keyof ListTeamAutomaticTasksResponses];
 
 export type GetGlobalAutomaticTaskData = {
     body?: never;
@@ -22626,6 +22780,7 @@ export type SendMessageData = {
 export type SendMessageErrors = {
     /**
      * >
+     * * `[AIAccountConfigurationInvalid][40000000020]`
      * * `[BadRequest][40000000001]`
      * * `[MessageAttachmentInvalid][40000000017]`
      *
@@ -22639,8 +22794,11 @@ export type SendMessageErrors = {
     403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
+     * * `[AIAccountNotFound][40400000017]`
+     * * `[ChannelNotFound][40400000012]`
      * * `[ChatNotFound][40400000005]`
      * * `[ChatReplyTargetUnavailable][40400007202]`
+     * * `[WakerNotFound][40400000001]`
      *
      */
     404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
@@ -22654,6 +22812,8 @@ export type SendMessageErrors = {
     /**
      * >
      * * `[ChatHasActiveExecution][40900000006]`
+     * * `[ChatLogNativeOutcomePending][40900007203]`
+     * * `[Conflict][40900000001]`
      * * `[CreateRequestConflict][40900000023]`
      * * `[CreateRequestInProgress][40900000022]`
      * * `[WorkTicketAttemptUnavailable][40900007212]`
@@ -22673,6 +22833,8 @@ export type SendMessageErrors = {
      * * `[ChatLogRecordInvalid][50000000016]`
      * * `[DatabaseError][50000000002]`
      * * `[InternalServerError][50000000001]`
+     * * `[RuntimeAuthRequired][50000000044]`
+     * * `[RuntimeModelSelectionFailed][50000000053]`
      * * `[RuntimePolicyUnsupported][50000000011]`
      * * `[RuntimeUnavailable][50000000006]`
      * * `[StorageCleanupFailed][50000009705]`
@@ -35068,6 +35230,72 @@ export type ResolveMainConversationSourceElicitationResponses = {
 
 export type ResolveMainConversationSourceElicitationResponse = ResolveMainConversationSourceElicitationResponses[keyof ResolveMainConversationSourceElicitationResponses];
 
+export type GetMainConversationDefaultSourceExecutionTraceData = {
+    body?: never;
+    path: {
+        /**
+         * 执行标识
+         */
+        executionId: string;
+        /**
+         * 主体标识
+         */
+        subjectId: string;
+        /**
+         * 主体类型
+         */
+        subjectType: string;
+        /**
+         * 来源对话
+         */
+        workChatId: string;
+    };
+    query?: {
+        /**
+         * 独立团队会话
+         */
+        conversationId?: string;
+    };
+    url: '/api/v1/main-conversations/{subjectType}/{subjectId}/sources/{workChatId}/executions/{executionId}/trace';
+};
+
+export type GetMainConversationDefaultSourceExecutionTraceErrors = {
+    /**
+     * >
+     * * `[BadRequest][40000000001]`
+     *
+     */
+    400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[AgentOperationForbidden][40300009001]`
+     *
+     */
+    403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatNotFound][40400000005]`
+     * * `[ExecutionNotFound][40400000004]`
+     *
+     */
+    404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[ChatLogCorrupted][50000000014]`
+     * * `[ChatLogError][50000000004]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type GetMainConversationDefaultSourceExecutionTraceError = GetMainConversationDefaultSourceExecutionTraceErrors[keyof GetMainConversationDefaultSourceExecutionTraceErrors];
+
+export type GetMainConversationDefaultSourceExecutionTraceResponses = {
+    200: GithubComJieWaZiNeuxBotServerInternalChatMessageviewExecutionTrace;
+};
+
+export type GetMainConversationDefaultSourceExecutionTraceResponse = GetMainConversationDefaultSourceExecutionTraceResponses[keyof GetMainConversationDefaultSourceExecutionTraceResponses];
+
 export type GetMainConversationSourceData = {
     body?: never;
     path: {
@@ -35185,6 +35413,7 @@ export type SendMainConversationSourceMessageData = {
 export type SendMainConversationSourceMessageErrors = {
     /**
      * >
+     * * `[AIAccountConfigurationInvalid][40000000020]`
      * * `[AgentInputInvalid][40000009001]`
      * * `[BadRequest][40000000001]`
      * * `[ChatIDInvalid][40000000010]`
@@ -35207,10 +35436,13 @@ export type SendMainConversationSourceMessageErrors = {
     403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
+     * * `[AIAccountNotFound][40400000017]`
      * * `[AgentReceiptNotFound][40400009001]`
+     * * `[ChannelNotFound][40400000012]`
      * * `[ChatMessageNotFound][40400007201]`
      * * `[ChatNotFound][40400000005]`
      * * `[ChatReplyTargetUnavailable][40400007202]`
+     * * `[WakerNotFound][40400000001]`
      *
      */
     404: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
@@ -35225,6 +35457,8 @@ export type SendMainConversationSourceMessageErrors = {
      * >
      * * `[AgentCommandRequestConflict][40900009002]`
      * * `[ChatHasActiveExecution][40900000006]`
+     * * `[ChatLogNativeOutcomePending][40900007203]`
+     * * `[Conflict][40900000001]`
      * * `[CreateRequestConflict][40900000023]`
      * * `[CreateRequestInProgress][40900000022]`
      * * `[MainConversationDispatchLimitReached][40900007214]`
@@ -35242,6 +35476,8 @@ export type SendMainConversationSourceMessageErrors = {
      * * `[InternalServerError][50000000001]`
      * * `[ManagedWorkspaceError][50000000033]`
      * * `[MessageAttachmentStorageError][50000000032]`
+     * * `[RuntimeAuthRequired][50000000044]`
+     * * `[RuntimeModelSelectionFailed][50000000053]`
      * * `[RuntimePolicyUnsupported][50000000011]`
      * * `[RuntimeSessionRestoreFailed][50000000055]`
      * * `[RuntimeSessionStartFailed][50000000054]`
@@ -45897,7 +46133,12 @@ export type ListAutomaticTaskAttentionData = {
          */
         wakerId: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * 仅个人主会话
+         */
+        mainConversation?: boolean;
+    };
     url: '/api/v1/wakers/{wakerId}/automatic-tasks/attention';
 };
 
@@ -51199,12 +51440,6 @@ export type ListWorkTicketActivityErrors = {
     400: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
     /**
      * >
-     * * `[AgentOperationForbidden][40300009001]`
-     *
-     */
-    403: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
-    /**
-     * >
      * * `[ChatNotFound][40400000005]`
      * * `[ExecutionNotFound][40400000004]`
      *
@@ -51360,7 +51595,6 @@ export type TransferWorkTicketErrors = {
      * >
      * * `[DatabaseError][50000000002]`
      * * `[InternalServerError][50000000001]`
-     * * `[RuntimeUnavailable][50000000006]`
      *
      */
     500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;

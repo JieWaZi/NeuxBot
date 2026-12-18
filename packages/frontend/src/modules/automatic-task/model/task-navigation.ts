@@ -18,3 +18,16 @@ export function automaticRunHref(run: RunView) {
     ? chatHref(run.chatId, run.wakerId || "")
     : `/automatic-tasks/${run.taskId}`;
 }
+
+/** 在日历与详情之间切换时保留日期和筛选，清除仅属于前一个任务的状态。 */
+export function automaticTaskHref(params: URLSearchParams, taskId?: string) {
+  const calendar = new URLSearchParams(params);
+  calendar.delete("historyPage");
+  calendar.delete("run");
+  calendar.delete("create");
+  const search = calendar.toString();
+  return (
+    (taskId ? `/automatic-tasks/${taskId}` : "/automatic-tasks") +
+    (search ? `?${search}` : "")
+  );
+}

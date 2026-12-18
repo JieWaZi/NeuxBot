@@ -1,10 +1,11 @@
+import { TextArea } from "#affectui/text-area-clean";
 import { cva, type VariantProps } from "class-variance-authority";
-import type { ReactNode, TextareaHTMLAttributes } from "react";
+import type { ComponentPropsWithRef } from "react";
 
 import { cn } from "@/shared/lib/cn";
 
 const textareaVariants = cva(
-  "border-field-border bg-field placeholder:text-content-muted duration-quick ease-ui w-full resize-none rounded-md border text-foreground transition-[background-color,border-color,box-shadow] outline-none aria-invalid:border-destructive aria-invalid:hover:border-destructive aria-invalid:focus:border-destructive hover:border-field-border-hover hover:bg-field-hover focus:border-field-border-active focus:ring-2 focus:ring-ring disabled:opacity-50",
+  "border-field-border bg-field placeholder:text-content-muted duration-quick ease-ui w-full resize-none rounded-md border text-foreground transition-[background-color,border-color,box-shadow] outline-none aria-invalid:border-destructive aria-invalid:hover:border-destructive aria-invalid:focus:border-destructive hover:border-field-border-hover hover:bg-field-hover focus:border-field-border-active disabled:opacity-50",
   {
     variants: {
       appearance: {
@@ -28,45 +29,27 @@ const textareaVariants = cva(
   },
 );
 
-type TextareaProps = TextareaHTMLAttributes<HTMLTextAreaElement> &
-  VariantProps<typeof textareaVariants> & {
-    /** 复合指令输入的内部底栏；与文字输入共享同一个字段边界。 */
-    footer?: ReactNode;
-  };
+type TextareaProps = ComponentPropsWithRef<"textarea"> &
+  VariantProps<typeof textareaVariants>;
 
 export function Textarea({
   className,
   size,
   appearance = "field",
-  footer,
   ...props
 }: TextareaProps) {
-  if (footer) {
+  // 可手动缩放或由编辑区管理高度的字段不参与自动测高。
+  if (appearance === "field" && !className && !props.style) {
+    const { rows, ...field } = props;
     return (
-      <div
-        className={
-          appearance === "catalog"
-            ? "border-resource-border-strong bg-resource-control focus-within:border-resource-muted rounded-md border"
-            : appearance === "field"
-              ? "border-field-border bg-field duration-quick ease-ui hover:border-field-border-hover focus-within:border-field-border-active rounded-md border transition-[background-color,border-color]"
-              : undefined
+      <TextArea
+        {...field}
+        className="w-full"
+        minRows={
+          rows ??
+          (size === "compact" ? 2 : size === "sm" ? 3 : size === "lg" ? 5 : 4)
         }
-      >
-        <textarea
-          className={cn(
-            textareaVariants({
-              size: appearance === "catalog" ? null : size,
-              appearance,
-            }),
-            "border-0 bg-transparent hover:bg-transparent focus:ring-0",
-            className,
-          )}
-          {...props}
-        />
-        <div className="flex flex-wrap items-center justify-end gap-1 p-2">
-          {footer}
-        </div>
-      </div>
+      />
     );
   }
   return (

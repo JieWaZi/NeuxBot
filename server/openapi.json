@@ -2693,12 +2693,132 @@
       }
     },
     "/api/v1/automatic-tasks": {
+      "post": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks"
+        ],
+        "summary": "CreateWorkflowAutomaticTask 由工作流接纳绑定内部执行伙伴，客户端无须知道其身份。",
+        "operationId": "CreateWorkflowAutomaticTask",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesModelsAutomaticTaskConfiguration"
+                  },
+                  {
+                    "description": "Body 是包含工作流目标的完整触发配置。",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerServicesScheduleSavedTask"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[AutomaticScheduleInvalid][40000001001]`\n* `[AutomaticTaskInputInvalid][40000001003]`\n* `[AutomaticTaskWorkspaceInvalid][40000001002]`\n* `[BadRequest][40000000001]`\n* `[ChannelLeadInvalid][40000000019]`\n* `[ChannelMemberCountInvalid][40000000018]`\n* `[KnowledgeInvalid][40000009501]`\n* `[WorkflowCapabilityUnsupported][40000003003]`\n* `[WorkflowResourceInvalid][40000003004]`\n* `[WorkflowSchemaInvalid][40000003002]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AutomaticScheduleInvalid][40000001001]",
+              "[AutomaticTaskInputInvalid][40000001003]",
+              "[AutomaticTaskWorkspaceInvalid][40000001002]",
+              "[BadRequest][40000000001]",
+              "[ChannelLeadInvalid][40000000019]",
+              "[ChannelMemberCountInvalid][40000000018]",
+              "[KnowledgeInvalid][40000009501]",
+              "[WorkflowCapabilityUnsupported][40000003003]",
+              "[WorkflowResourceInvalid][40000003004]",
+              "[WorkflowSchemaInvalid][40000003002]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[AutomaticTaskNotFound][40400000018]`\n* `[ChannelMemberNotFound][40400000014]`\n* `[WorkflowNotFound][40400003001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AutomaticTaskNotFound][40400000018]",
+              "[ChannelMemberNotFound][40400000014]",
+              "[WorkflowNotFound][40400003001]"
+            ]
+          },
+          "409": {
+            "description": ">\n* `[AutomaticTaskAdmissionRevoked][40900000037]`\n* `[AutomaticTaskInputChanged][40900003005]`\n* `[AutomaticTaskRevisionConflict][40900000036]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AutomaticTaskAdmissionRevoked][40900000037]",
+              "[AutomaticTaskInputChanged][40900003005]",
+              "[AutomaticTaskRevisionConflict][40900000036]"
+            ]
+          },
+          "422": {
+            "description": ">\n* `[KnowledgeUnsupported][42200009502]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[KnowledgeUnsupported][42200009502]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[AutomaticTaskServiceInvalid][50000001001]`\n* `[AutomaticTaskTokenGenerationFailed][50000001002]`\n* `[ProjectSourceUnavailable][50000000005]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AutomaticTaskServiceInvalid][50000001001]",
+              "[AutomaticTaskTokenGenerationFailed][50000001002]",
+              "[ProjectSourceUnavailable][50000000005]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/automatic-tasks/calendar": {
       "get": {
         "tags": [
           "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks"
         ],
-        "summary": "ListGlobalAutomaticTasks 返回全局任务列表，执行者类型由显式筛选决定。",
-        "operationId": "ListGlobalAutomaticTasks",
+        "summary": "自动任务日历",
+        "operationId": "GetAutomaticTaskCalendar",
         "parameters": [
           {
             "name": "channelId",
@@ -2716,10 +2836,10 @@
           {
             "name": "enabled",
             "in": "query",
-            "description": "Enabled 是可选启停状态筛选。",
+            "description": "启停状态",
             "schema": {
               "type": "boolean",
-              "description": "Enabled 是可选启停状态筛选。",
+              "description": "启停状态",
               "x-go-field-name": "Enabled",
               "x-go-star-level": 1,
               "x-tag-in": "query",
@@ -2729,10 +2849,10 @@
           {
             "name": "executorKind",
             "in": "query",
-            "description": "ExecutorKind 是伙伴、团队或工作流类型筛选，空值表示全部。",
+            "description": "执行者类型",
             "schema": {
               "type": "string",
-              "description": "ExecutorKind 是伙伴、团队或工作流类型筛选，空值表示全部。",
+              "description": "执行者类型",
               "x-go-field-name": "ExecutorKind",
               "x-tag-in": "query",
               "x-tag-name": "executorKind",
@@ -2740,38 +2860,27 @@
             }
           },
           {
-            "name": "pageNum",
+            "name": "from",
             "in": "query",
-            "description": "PageNum 是从一开始的页码。",
+            "description": "起始毫秒",
+            "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
-              "description": "PageNum 是从一开始的页码。",
-              "x-go-field-name": "PageNum",
+              "format": "int64",
+              "description": "起始毫秒",
+              "x-go-field-name": "From",
               "x-tag-in": "query",
-              "x-tag-name": "pageNum"
-            }
-          },
-          {
-            "name": "pageSize",
-            "in": "query",
-            "description": "PageSize 是单页返回数量。",
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "description": "PageSize 是单页返回数量。",
-              "x-go-field-name": "PageSize",
-              "x-tag-in": "query",
-              "x-tag-name": "pageSize"
+              "x-tag-name": "from",
+              "x-tag-validate": "required"
             }
           },
           {
             "name": "query",
             "in": "query",
-            "description": "Query 是任务名称或指令的搜索词。",
+            "description": "搜索词",
             "schema": {
               "type": "string",
-              "description": "Query 是任务名称或指令的搜索词。",
+              "description": "搜索词",
               "x-go-field-name": "Query",
               "x-tag-in": "query",
               "x-tag-name": "query"
@@ -2786,13 +2895,203 @@
                   "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerConstantsAutomaticTaskTrigger"
                 },
                 {
-                  "description": "Trigger 是定时或 API 筛选，空值表示全部。",
+                  "description": "触发方式",
                   "x-go-field-name": "Trigger",
                   "x-tag-in": "query",
                   "x-tag-name": "trigger",
                   "x-tag-validate": "omitempty,oneof=schedule api event"
                 }
               ]
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "截止毫秒",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "description": "截止毫秒",
+              "x-go-field-name": "Until",
+              "x-tag-in": "query",
+              "x-tag-name": "until",
+              "x-tag-validate": "required"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisAutomaticTasksTaskCalendar"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[AutomaticScheduleInvalid][40000001001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AutomaticScheduleInvalid][40000001001]"
+            ]
+          },
+          "408": {
+            "description": ">\n* `[OperationCanceled][40800000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[OperationCanceled][40800000001]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/automatic-tasks/event-sources": {
+      "get": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks"
+        ],
+        "summary": "ListAutomaticEventSources 返回可用来源和表单字段。",
+        "operationId": "ListAutomaticEventSources",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticEventSourcesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/automatic-tasks/schedule-preview": {
+      "post": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks"
+        ],
+        "summary": "PreviewGlobalAutomaticSchedule 预览尚未绑定执行者的定时规则。",
+        "operationId": "PreviewGlobalAutomaticSchedule",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerInternalSchedulecalcAutomaticTaskSchedule"
+                  },
+                  {
+                    "description": "Body 是用户编辑中的定时规则。",
+                    "x-go-field-name": "Body",
+                    "x-tag-in": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisAutomaticTasksSchedulePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[AutomaticScheduleInvalid][40000001001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AutomaticScheduleInvalid][40000001001]"
+            ]
+          }
+        }
+      }
+    },
+    "/api/v1/automatic-tasks/team/{channelId}": {
+      "get": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks"
+        ],
+        "summary": "ListTeamAutomaticTasks 仅供团队设置读取当前团队的任务。",
+        "operationId": "ListTeamAutomaticTasks",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "description": "团队标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "团队标识",
+              "x-go-field-name": "ChannelID",
+              "x-tag-in": "path",
+              "x-tag-name": "channelId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "pageNum",
+            "in": "query",
+            "description": "页码",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "description": "页码",
+              "x-go-field-name": "PageNum",
+              "x-tag-in": "query",
+              "x-tag-name": "pageNum"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "单页数量",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "description": "单页数量",
+              "x-go-field-name": "PageSize",
+              "x-tag-in": "query",
+              "x-tag-name": "pageSize"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "description": "搜索词",
+            "schema": {
+              "type": "string",
+              "description": "搜索词",
+              "x-go-field-name": "Query",
+              "x-tag-in": "query",
+              "x-tag-name": "query"
             }
           }
         ],
@@ -3279,198 +3578,6 @@
             },
             "x-status-errors": [
               "[KnowledgeRemoteOutcomeUnknown][50400009501]"
-            ]
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks"
-        ],
-        "summary": "CreateWorkflowAutomaticTask 由工作流接纳绑定内部执行伙伴，客户端无须知道其身份。",
-        "operationId": "CreateWorkflowAutomaticTask",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesModelsAutomaticTaskConfiguration"
-                  },
-                  {
-                    "description": "Body 是包含工作流目标的完整触发配置。",
-                    "x-go-field-name": "Body",
-                    "x-tag-in": "body"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerServicesScheduleSavedTask"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": ">\n* `[AutomaticScheduleInvalid][40000001001]`\n* `[AutomaticTaskInputInvalid][40000001003]`\n* `[AutomaticTaskWorkspaceInvalid][40000001002]`\n* `[BadRequest][40000000001]`\n* `[ChannelLeadInvalid][40000000019]`\n* `[ChannelMemberCountInvalid][40000000018]`\n* `[KnowledgeInvalid][40000009501]`\n* `[WorkflowCapabilityUnsupported][40000003003]`\n* `[WorkflowResourceInvalid][40000003004]`\n* `[WorkflowSchemaInvalid][40000003002]`\n",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
-                }
-              }
-            },
-            "x-status-errors": [
-              "[AutomaticScheduleInvalid][40000001001]",
-              "[AutomaticTaskInputInvalid][40000001003]",
-              "[AutomaticTaskWorkspaceInvalid][40000001002]",
-              "[BadRequest][40000000001]",
-              "[ChannelLeadInvalid][40000000019]",
-              "[ChannelMemberCountInvalid][40000000018]",
-              "[KnowledgeInvalid][40000009501]",
-              "[WorkflowCapabilityUnsupported][40000003003]",
-              "[WorkflowResourceInvalid][40000003004]",
-              "[WorkflowSchemaInvalid][40000003002]"
-            ]
-          },
-          "404": {
-            "description": ">\n* `[AutomaticTaskNotFound][40400000018]`\n* `[ChannelMemberNotFound][40400000014]`\n* `[WorkflowNotFound][40400003001]`\n",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
-                }
-              }
-            },
-            "x-status-errors": [
-              "[AutomaticTaskNotFound][40400000018]",
-              "[ChannelMemberNotFound][40400000014]",
-              "[WorkflowNotFound][40400003001]"
-            ]
-          },
-          "409": {
-            "description": ">\n* `[AutomaticTaskAdmissionRevoked][40900000037]`\n* `[AutomaticTaskInputChanged][40900003005]`\n* `[AutomaticTaskRevisionConflict][40900000036]`\n",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
-                }
-              }
-            },
-            "x-status-errors": [
-              "[AutomaticTaskAdmissionRevoked][40900000037]",
-              "[AutomaticTaskInputChanged][40900003005]",
-              "[AutomaticTaskRevisionConflict][40900000036]"
-            ]
-          },
-          "422": {
-            "description": ">\n* `[KnowledgeUnsupported][42200009502]`\n",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
-                }
-              }
-            },
-            "x-status-errors": [
-              "[KnowledgeUnsupported][42200009502]"
-            ]
-          },
-          "500": {
-            "description": ">\n* `[AutomaticTaskServiceInvalid][50000001001]`\n* `[AutomaticTaskTokenGenerationFailed][50000001002]`\n* `[ProjectSourceUnavailable][50000000005]`\n",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
-                }
-              }
-            },
-            "x-status-errors": [
-              "[AutomaticTaskServiceInvalid][50000001001]",
-              "[AutomaticTaskTokenGenerationFailed][50000001002]",
-              "[ProjectSourceUnavailable][50000000005]"
-            ]
-          }
-        }
-      }
-    },
-    "/api/v1/automatic-tasks/event-sources": {
-      "get": {
-        "tags": [
-          "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks"
-        ],
-        "summary": "ListAutomaticEventSources 返回可用来源和表单字段。",
-        "operationId": "ListAutomaticEventSources",
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticEventSourcesResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/automatic-tasks/schedule-preview": {
-      "post": {
-        "tags": [
-          "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks"
-        ],
-        "summary": "PreviewGlobalAutomaticSchedule 预览尚未绑定执行者的定时规则。",
-        "operationId": "PreviewGlobalAutomaticSchedule",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerInternalSchedulecalcAutomaticTaskSchedule"
-                  },
-                  {
-                    "description": "Body 是用户编辑中的定时规则。",
-                    "x-go-field-name": "Body",
-                    "x-tag-in": "body"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisAutomaticTasksSchedulePreview"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": ">\n* `[AutomaticScheduleInvalid][40000001001]`\n",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
-                }
-              }
-            },
-            "x-status-errors": [
-              "[AutomaticScheduleInvalid][40000001001]"
             ]
           }
         }
@@ -7710,7 +7817,7 @@
             }
           },
           "400": {
-            "description": ">\n* `[BadRequest][40000000001]`\n* `[MessageAttachmentInvalid][40000000017]`\n",
+            "description": ">\n* `[AIAccountConfigurationInvalid][40000000020]`\n* `[BadRequest][40000000001]`\n* `[MessageAttachmentInvalid][40000000017]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -7719,6 +7826,7 @@
               }
             },
             "x-status-errors": [
+              "[AIAccountConfigurationInvalid][40000000020]",
               "[BadRequest][40000000001]",
               "[MessageAttachmentInvalid][40000000017]"
             ]
@@ -7737,7 +7845,7 @@
             ]
           },
           "404": {
-            "description": ">\n* `[ChatNotFound][40400000005]`\n* `[ChatReplyTargetUnavailable][40400007202]`\n",
+            "description": ">\n* `[AIAccountNotFound][40400000017]`\n* `[ChannelNotFound][40400000012]`\n* `[ChatNotFound][40400000005]`\n* `[ChatReplyTargetUnavailable][40400007202]`\n* `[WakerNotFound][40400000001]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -7746,8 +7854,11 @@
               }
             },
             "x-status-errors": [
+              "[AIAccountNotFound][40400000017]",
+              "[ChannelNotFound][40400000012]",
               "[ChatNotFound][40400000005]",
-              "[ChatReplyTargetUnavailable][40400007202]"
+              "[ChatReplyTargetUnavailable][40400007202]",
+              "[WakerNotFound][40400000001]"
             ]
           },
           "408": {
@@ -7765,7 +7876,7 @@
             ]
           },
           "409": {
-            "description": ">\n* `[ChatHasActiveExecution][40900000006]`\n* `[CreateRequestConflict][40900000023]`\n* `[CreateRequestInProgress][40900000022]`\n* `[WorkTicketAttemptUnavailable][40900007212]`\n* `[WorkTicketCannotContinue][40900007211]`\n",
+            "description": ">\n* `[ChatHasActiveExecution][40900000006]`\n* `[ChatLogNativeOutcomePending][40900007203]`\n* `[Conflict][40900000001]`\n* `[CreateRequestConflict][40900000023]`\n* `[CreateRequestInProgress][40900000022]`\n* `[WorkTicketAttemptUnavailable][40900007212]`\n* `[WorkTicketCannotContinue][40900007211]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -7775,6 +7886,8 @@
             },
             "x-status-errors": [
               "[ChatHasActiveExecution][40900000006]",
+              "[ChatLogNativeOutcomePending][40900007203]",
+              "[Conflict][40900000001]",
               "[CreateRequestConflict][40900000023]",
               "[CreateRequestInProgress][40900000022]",
               "[WorkTicketAttemptUnavailable][40900007212]",
@@ -7795,7 +7908,7 @@
             ]
           },
           "500": {
-            "description": ">\n* `[ChatLogCorrupted][50000000014]`\n* `[ChatLogRecordInvalid][50000000016]`\n* `[DatabaseError][50000000002]`\n* `[InternalServerError][50000000001]`\n* `[RuntimePolicyUnsupported][50000000011]`\n* `[RuntimeUnavailable][50000000006]`\n* `[StorageCleanupFailed][50000009705]`\n",
+            "description": ">\n* `[ChatLogCorrupted][50000000014]`\n* `[ChatLogRecordInvalid][50000000016]`\n* `[DatabaseError][50000000002]`\n* `[InternalServerError][50000000001]`\n* `[RuntimeAuthRequired][50000000044]`\n* `[RuntimeModelSelectionFailed][50000000053]`\n* `[RuntimePolicyUnsupported][50000000011]`\n* `[RuntimeUnavailable][50000000006]`\n* `[StorageCleanupFailed][50000009705]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -7808,6 +7921,8 @@
               "[ChatLogRecordInvalid][50000000016]",
               "[DatabaseError][50000000002]",
               "[InternalServerError][50000000001]",
+              "[RuntimeAuthRequired][50000000044]",
+              "[RuntimeModelSelectionFailed][50000000053]",
               "[RuntimePolicyUnsupported][50000000011]",
               "[RuntimeUnavailable][50000000006]",
               "[StorageCleanupFailed][50000009705]"
@@ -32074,6 +32189,152 @@
         }
       }
     },
+    "/api/v1/main-conversations/{subjectType}/{subjectId}/sources/{workChatId}/executions/{executionId}/trace": {
+      "get": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/main_conversations"
+        ],
+        "summary": "获取工作来源执行轨迹",
+        "operationId": "GetMainConversationDefaultSourceExecutionTrace",
+        "parameters": [
+          {
+            "name": "executionId",
+            "in": "path",
+            "description": "执行标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "执行标识",
+              "x-go-field-name": "ExecutionID",
+              "x-tag-in": "path",
+              "x-tag-name": "executionId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "subjectId",
+            "in": "path",
+            "description": "主体标识",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "主体标识",
+              "x-go-field-name": "SubjectID",
+              "x-tag-in": "path",
+              "x-tag-name": "subjectId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "subjectType",
+            "in": "path",
+            "description": "主体类型",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "主体类型",
+              "x-go-field-name": "SubjectType",
+              "x-tag-in": "path",
+              "x-tag-name": "subjectType",
+              "x-tag-validate": "required,oneof=waker team"
+            }
+          },
+          {
+            "name": "workChatId",
+            "in": "path",
+            "description": "来源对话",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "来源对话",
+              "x-go-field-name": "WorkChatID",
+              "x-tag-in": "path",
+              "x-tag-name": "workChatId",
+              "x-tag-validate": "required,max=32"
+            }
+          },
+          {
+            "name": "conversationId",
+            "in": "query",
+            "description": "独立团队会话",
+            "schema": {
+              "type": "string",
+              "description": "独立团队会话",
+              "x-go-field-name": "ConversationID",
+              "x-tag-in": "query",
+              "x-tag-name": "conversationId",
+              "x-tag-validate": "omitempty,len=32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerInternalChatMessageviewExecutionTrace"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ">\n* `[BadRequest][40000000001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[BadRequest][40000000001]"
+            ]
+          },
+          "403": {
+            "description": ">\n* `[AgentOperationForbidden][40300009001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[AgentOperationForbidden][40300009001]"
+            ]
+          },
+          "404": {
+            "description": ">\n* `[ChatNotFound][40400000005]`\n* `[ExecutionNotFound][40400000004]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChatNotFound][40400000005]",
+              "[ExecutionNotFound][40400000004]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[ChatLogCorrupted][50000000014]`\n* `[ChatLogError][50000000004]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[ChatLogCorrupted][50000000014]",
+              "[ChatLogError][50000000004]"
+            ]
+          }
+        }
+      }
+    },
     "/api/v1/main-conversations/{subjectType}/{subjectId}/sources/{workChatId}/messages": {
       "get": {
         "tags": [
@@ -32377,7 +32638,7 @@
             }
           },
           "400": {
-            "description": ">\n* `[AgentInputInvalid][40000009001]`\n* `[BadRequest][40000000001]`\n* `[ChatIDInvalid][40000000010]`\n* `[MessageAttachmentInvalid][40000000017]`\n* `[WorkflowCapabilityUnsupported][40000003003]`\n",
+            "description": ">\n* `[AIAccountConfigurationInvalid][40000000020]`\n* `[AgentInputInvalid][40000009001]`\n* `[BadRequest][40000000001]`\n* `[ChatIDInvalid][40000000010]`\n* `[MessageAttachmentInvalid][40000000017]`\n* `[WorkflowCapabilityUnsupported][40000003003]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -32386,6 +32647,7 @@
               }
             },
             "x-status-errors": [
+              "[AIAccountConfigurationInvalid][40000000020]",
               "[AgentInputInvalid][40000009001]",
               "[BadRequest][40000000001]",
               "[ChatIDInvalid][40000000010]",
@@ -32420,7 +32682,7 @@
             ]
           },
           "404": {
-            "description": ">\n* `[AgentReceiptNotFound][40400009001]`\n* `[ChatMessageNotFound][40400007201]`\n* `[ChatNotFound][40400000005]`\n* `[ChatReplyTargetUnavailable][40400007202]`\n",
+            "description": ">\n* `[AIAccountNotFound][40400000017]`\n* `[AgentReceiptNotFound][40400009001]`\n* `[ChannelNotFound][40400000012]`\n* `[ChatMessageNotFound][40400007201]`\n* `[ChatNotFound][40400000005]`\n* `[ChatReplyTargetUnavailable][40400007202]`\n* `[WakerNotFound][40400000001]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -32429,10 +32691,13 @@
               }
             },
             "x-status-errors": [
+              "[AIAccountNotFound][40400000017]",
               "[AgentReceiptNotFound][40400009001]",
+              "[ChannelNotFound][40400000012]",
               "[ChatMessageNotFound][40400007201]",
               "[ChatNotFound][40400000005]",
-              "[ChatReplyTargetUnavailable][40400007202]"
+              "[ChatReplyTargetUnavailable][40400007202]",
+              "[WakerNotFound][40400000001]"
             ]
           },
           "408": {
@@ -32450,7 +32715,7 @@
             ]
           },
           "409": {
-            "description": ">\n* `[AgentCommandRequestConflict][40900009002]`\n* `[ChatHasActiveExecution][40900000006]`\n* `[CreateRequestConflict][40900000023]`\n* `[CreateRequestInProgress][40900000022]`\n* `[MainConversationDispatchLimitReached][40900007214]`\n* `[WorkTicketAttemptUnavailable][40900007212]`\n* `[WorkTicketCannotContinue][40900007211]`\n",
+            "description": ">\n* `[AgentCommandRequestConflict][40900009002]`\n* `[ChatHasActiveExecution][40900000006]`\n* `[ChatLogNativeOutcomePending][40900007203]`\n* `[Conflict][40900000001]`\n* `[CreateRequestConflict][40900000023]`\n* `[CreateRequestInProgress][40900000022]`\n* `[MainConversationDispatchLimitReached][40900007214]`\n* `[WorkTicketAttemptUnavailable][40900007212]`\n* `[WorkTicketCannotContinue][40900007211]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -32461,6 +32726,8 @@
             "x-status-errors": [
               "[AgentCommandRequestConflict][40900009002]",
               "[ChatHasActiveExecution][40900000006]",
+              "[ChatLogNativeOutcomePending][40900007203]",
+              "[Conflict][40900000001]",
               "[CreateRequestConflict][40900000023]",
               "[CreateRequestInProgress][40900000022]",
               "[MainConversationDispatchLimitReached][40900007214]",
@@ -32469,7 +32736,7 @@
             ]
           },
           "500": {
-            "description": ">\n* `[ChatDirectoryOwnershipInvalid][50000000007]`\n* `[ChatLogError][50000000004]`\n* `[ConversationReplyDeliveryFailed][50000009201]`\n* `[DatabaseError][50000000002]`\n* `[InternalServerError][50000000001]`\n* `[ManagedWorkspaceError][50000000033]`\n* `[MessageAttachmentStorageError][50000000032]`\n* `[RuntimePolicyUnsupported][50000000011]`\n* `[RuntimeSessionRestoreFailed][50000000055]`\n* `[RuntimeSessionStartFailed][50000000054]`\n* `[RuntimeUnavailable][50000000006]`\n* `[StorageCleanupFailed][50000009705]`\n",
+            "description": ">\n* `[ChatDirectoryOwnershipInvalid][50000000007]`\n* `[ChatLogError][50000000004]`\n* `[ConversationReplyDeliveryFailed][50000009201]`\n* `[DatabaseError][50000000002]`\n* `[InternalServerError][50000000001]`\n* `[ManagedWorkspaceError][50000000033]`\n* `[MessageAttachmentStorageError][50000000032]`\n* `[RuntimeAuthRequired][50000000044]`\n* `[RuntimeModelSelectionFailed][50000000053]`\n* `[RuntimePolicyUnsupported][50000000011]`\n* `[RuntimeSessionRestoreFailed][50000000055]`\n* `[RuntimeSessionStartFailed][50000000054]`\n* `[RuntimeUnavailable][50000000006]`\n* `[StorageCleanupFailed][50000009705]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -32485,6 +32752,8 @@
               "[InternalServerError][50000000001]",
               "[ManagedWorkspaceError][50000000033]",
               "[MessageAttachmentStorageError][50000000032]",
+              "[RuntimeAuthRequired][50000000044]",
+              "[RuntimeModelSelectionFailed][50000000053]",
               "[RuntimePolicyUnsupported][50000000011]",
               "[RuntimeSessionRestoreFailed][50000000055]",
               "[RuntimeSessionStartFailed][50000000054]",
@@ -50234,6 +50503,18 @@
               "x-tag-name": "wakerId",
               "x-tag-validate": "required"
             }
+          },
+          {
+            "name": "mainConversation",
+            "in": "query",
+            "description": "仅个人主会话",
+            "schema": {
+              "type": "boolean",
+              "description": "仅个人主会话",
+              "x-go-field-name": "MainConversation",
+              "x-tag-in": "query",
+              "x-tag-name": "mainConversation"
+            }
           }
         ],
         "responses": {
@@ -59000,19 +59281,6 @@
               "[BadRequest][40000000001]"
             ]
           },
-          "403": {
-            "description": ">\n* `[AgentOperationForbidden][40300009001]`\n",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
-                }
-              }
-            },
-            "x-status-errors": [
-              "[AgentOperationForbidden][40300009001]"
-            ]
-          },
           "404": {
             "description": ">\n* `[ChatNotFound][40400000005]`\n* `[ExecutionNotFound][40400000004]`\n",
             "content": {
@@ -59345,7 +59613,7 @@
             ]
           },
           "500": {
-            "description": ">\n* `[DatabaseError][50000000002]`\n* `[InternalServerError][50000000001]`\n* `[RuntimeUnavailable][50000000006]`\n",
+            "description": ">\n* `[DatabaseError][50000000002]`\n* `[InternalServerError][50000000001]`\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -59355,8 +59623,7 @@
             },
             "x-status-errors": [
               "[DatabaseError][50000000002]",
-              "[InternalServerError][50000000001]",
-              "[RuntimeUnavailable][50000000006]"
+              "[InternalServerError][50000000001]"
             ]
           },
           "503": {
@@ -74263,6 +74530,44 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisAutomaticTasksAutomaticTaskReference",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks.AutomaticTaskReference"
       },
+      "GithubComJieWaZiNeuxBotServerApisAutomaticTasksCalendarTask": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "任务名称",
+            "x-go-field-name": "Name"
+          },
+          "planned": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "未来排期",
+            "x-go-field-name": "Planned",
+            "x-tag-json": "planned,omitempty"
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "触发记录",
+            "x-go-field-name": "Runs",
+            "x-tag-json": "runs,omitempty"
+          },
+          "taskId": {
+            "type": "string",
+            "description": "任务标识",
+            "x-go-field-name": "TaskID"
+          }
+        },
+        "description": "任务日历条目",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisAutomaticTasksCalendarTask",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks.CalendarTask"
+      },
       "GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticEventSourcesResponse": {
         "type": "object",
         "properties": {
@@ -74316,17 +74621,6 @@
       "GithubComJieWaZiNeuxBotServerApisAutomaticTasksListAutomaticTasksResponse": {
         "type": "object",
         "properties": {
-          "counts": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersAutomaticTaskCounts"
-              },
-              {
-                "description": "概览统计",
-                "x-go-field-name": "Counts"
-              }
-            ]
-          },
           "pageNum": {
             "type": "integer",
             "format": "int32",
@@ -74403,6 +74697,27 @@
         "description": "自动任务启停请求",
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisAutomaticTasksSetAutomaticTaskEnabledRequest",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks.SetAutomaticTaskEnabledRequest"
+      },
+      "GithubComJieWaZiNeuxBotServerApisAutomaticTasksTaskCalendar": {
+        "type": "object",
+        "properties": {
+          "partial": {
+            "type": "boolean",
+            "description": "部分结果",
+            "x-go-field-name": "Partial"
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisAutomaticTasksCalendarTask"
+            },
+            "description": "任务排期",
+            "x-go-field-name": "Resources"
+          }
+        },
+        "description": "自动任务日历响应",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisAutomaticTasksTaskCalendar",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/automatic_tasks.TaskCalendar"
       },
       "GithubComJieWaZiNeuxBotServerApisAutomaticTasksTriggerAutomaticTaskRequest": {
         "type": "object",
@@ -80539,6 +80854,15 @@
                 "x-go-field-name": "PendingInputs",
                 "x-tag-json": "pendingInputs,omitempty"
               },
+              "pendingPartnerMessages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingPartnerMessage"
+                },
+                "description": "待回信的发件",
+                "x-go-field-name": "PendingPartnerMessages",
+                "x-tag-json": "pendingPartnerMessages,omitempty"
+              },
               "teamQuestions": {
                 "type": "array",
                 "items": {
@@ -80714,6 +81038,12 @@
           {
             "type": "object",
             "properties": {
+              "answeredFailureExecutionId": {
+                "type": "string",
+                "description": "已答复异常执行",
+                "x-go-field-name": "AnsweredFailureExecutionID",
+                "x-tag-json": "answeredFailureExecutionId,omitempty"
+              },
               "chat": {
                 "allOf": [
                   {
@@ -80730,6 +81060,17 @@
                 "description": "所属主会话标识",
                 "x-go-field-name": "ConversationID",
                 "x-tag-json": "conversationId,omitempty"
+              },
+              "defaultSource": {
+                "type": "boolean",
+                "description": "默认来源",
+                "x-go-field-name": "DefaultSource",
+                "x-tag-json": "defaultSource,omitempty"
+              },
+              "executionTraceAvailable": {
+                "type": "boolean",
+                "description": "可查看执行轨迹",
+                "x-go-field-name": "ExecutionTraceAvailable"
               },
               "inputTriggers": {
                 "type": "array",
@@ -86291,6 +86632,23 @@
                 "description": "ActionPreview 是最多五个原有效请求。",
                 "x-go-field-name": "ActionPreview"
               },
+              "activityDays": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "description": "最近活动日期分布",
+                "x-go-field-name": "ActivityDays"
+              },
+              "activityThrough": {
+                "type": "string",
+                "description": "活动日历结束日期",
+                "x-go-field-name": "ActivityThrough"
+              },
               "awaitingViewPreview": {
                 "type": "array",
                 "items": {
@@ -86305,11 +86663,27 @@
                 "description": "已结束工作数",
                 "x-go-field-name": "EndedCount"
               },
+              "recentPreview": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardEntry"
+                },
+                "description": "最近工作预览",
+                "x-go-field-name": "RecentPreview"
+              },
               "runningCount": {
                 "type": "integer",
                 "format": "int64",
                 "description": "进行中工作数",
                 "x-go-field-name": "RunningCount"
+              },
+              "runningPreview": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardEntry"
+                },
+                "description": "执行中工作预览",
+                "x-go-field-name": "RunningPreview"
               },
               "workCount": {
                 "type": "integer",
@@ -86463,6 +86837,13 @@
       "GithubComJieWaZiNeuxBotServerApisWorkTicketsworkTicketActivity": {
         "type": "object",
         "properties": {
+          "completedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "执行结束时间",
+            "x-go-field-name": "CompletedAt",
+            "x-tag-json": "completedAt,omitempty"
+          },
           "content": {
             "type": "string",
             "description": "委派正文",
@@ -86510,6 +86891,13 @@
             "description": "伙伴回信标识",
             "x-go-field-name": "ReplyID",
             "x-tag-json": "replyId,omitempty"
+          },
+          "roundStartedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "本轮开始时间",
+            "x-go-field-name": "RoundStartedAt",
+            "x-tag-json": "roundStartedAt,omitempty"
           },
           "runtimeId": {
             "type": "string",
@@ -92001,6 +92389,12 @@
             "x-go-field-name": "Summary",
             "x-tag-json": "summary,omitempty"
           },
+          "thinkingText": {
+            "type": "string",
+            "description": "可见思考正文",
+            "x-go-field-name": "ThinkingText",
+            "x-tag-json": "thinkingText,omitempty"
+          },
           "title": {
             "type": "string",
             "description": "阶段标题",
@@ -95751,44 +96145,6 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerInternalWorkspacefilesScope",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/internal/workspacefiles.Scope"
       },
-      "GithubComJieWaZiNeuxBotServerRepositoriesControllersAutomaticTaskCounts": {
-        "type": "object",
-        "properties": {
-          "api": {
-            "type": "integer",
-            "format": "int64",
-            "description": "API 是采用本机 API 触发的任务数。",
-            "x-go-field-name": "API"
-          },
-          "enabled": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Enabled 是当前已启用的任务数。",
-            "x-go-field-name": "Enabled"
-          },
-          "event": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Event 是采用来源观察触发的任务数。",
-            "x-go-field-name": "Event"
-          },
-          "scheduled": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Scheduled 是采用定时触发的任务数。",
-            "x-go-field-name": "Scheduled"
-          },
-          "total": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Total 是伙伴拥有的全部任务数。",
-            "x-go-field-name": "Total"
-          }
-        },
-        "description": "AutomaticTaskCounts 是当前查询范围全部任务按触发和启停分类的数量。",
-        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerRepositoriesControllersAutomaticTaskCounts",
-        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/repositories/controllers.AutomaticTaskCounts"
-      },
       "GithubComJieWaZiNeuxBotServerRepositoriesControllersWorkflowChatRequest": {
         "type": "object",
         "properties": {
@@ -97725,6 +98081,19 @@
             "description": "Requests 定位这条公开会话归属的有效请求。",
             "x-go-field-name": "Requests"
           },
+          "sidebarChat": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesModelsSidebarChat"
+              },
+              {
+                "description": "侧栏会话",
+                "x-go-field-name": "SidebarChat",
+                "x-go-star-level": 1,
+                "x-tag-json": "sidebarChat,omitempty"
+              }
+            ]
+          },
           "title": {
             "type": "string",
             "description": "Title 是公开会话的原名称。",
@@ -97821,6 +98190,12 @@
                     "x-tag-json": "mainConversationPreview,omitempty"
                   }
                 ]
+              },
+              "mainConversationRunning": {
+                "type": "boolean",
+                "description": "主会话运行中",
+                "x-go-field-name": "MainConversationRunning",
+                "x-tag-json": "mainConversationRunning,omitempty"
               },
               "mainConversationUnreadGeneration": {
                 "type": "integer",
@@ -99117,6 +99492,24 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingElicitation",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/repositories/models.PendingElicitation"
       },
+      "GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingPartnerMessage": {
+        "type": "object",
+        "properties": {
+          "messageId": {
+            "type": "string",
+            "description": "发件标识",
+            "x-go-field-name": "MessageID"
+          },
+          "running": {
+            "type": "boolean",
+            "description": "对方执行中",
+            "x-go-field-name": "Running"
+          }
+        },
+        "description": "PendingPartnerMessage 待回信的发件",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingPartnerMessage",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/repositories/models.PendingPartnerMessage"
+      },
       "GithubComJieWaZiNeuxBotServerRepositoriesModelsPlugin": {
         "type": "object",
         "properties": {
@@ -99375,6 +99768,52 @@
             "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/repositories/models.RunViewingState"
           }
         ]
+      },
+      "GithubComJieWaZiNeuxBotServerRepositoriesModelsSidebarChat": {
+        "type": "object",
+        "properties": {
+          "automaticRunId": {
+            "type": "string",
+            "description": "自动运行标识",
+            "x-go-field-name": "AutomaticRunID",
+            "x-tag-json": "automaticRunId,omitempty"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "创建时间",
+            "x-go-field-name": "CreatedAt"
+          },
+          "endedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "执行结束时间",
+            "x-go-field-name": "EndedAt",
+            "x-tag-json": "endedAt,omitempty"
+          },
+          "name": {
+            "type": "string",
+            "description": "自动任务名称",
+            "x-go-field-name": "Name",
+            "x-tag-json": "name,omitempty"
+          },
+          "roundStartedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "本轮开始时间",
+            "x-go-field-name": "RoundStartedAt",
+            "x-tag-json": "roundStartedAt,omitempty"
+          },
+          "runtimeId": {
+            "type": "string",
+            "description": "智能体标识",
+            "x-go-field-name": "RuntimeID",
+            "x-tag-json": "runtimeId,omitempty"
+          }
+        },
+        "description": "SidebarChat 是伙伴侧栏中活动或刚结束的独立会话，执行结果沿用所属会话摘要。",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerRepositoriesModelsSidebarChat",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/repositories/models.SidebarChat"
       },
       "GithubComJieWaZiNeuxBotServerRepositoriesModelsSkillPackage": {
         "type": "object",
@@ -99862,6 +100301,19 @@
             "description": "ActorName 是实际等待操作的成员或工作流名称。",
             "x-go-field-name": "ActorName"
           },
+          "approval": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesModelsPendingApproval"
+              },
+              {
+                "description": "队首工具审批",
+                "x-go-field-name": "Approval",
+                "x-go-star-level": 1,
+                "x-tag-json": "approval,omitempty"
+              }
+            ]
+          },
           "channelId": {
             "type": "string",
             "description": "ChannelID 是所属团队身份。",
@@ -99912,6 +100364,19 @@
             "type": "string",
             "description": "Kind 是审批、输入或验收的操作类别。",
             "x-go-field-name": "Kind"
+          },
+          "operation": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkflowOperationRequest"
+              },
+              {
+                "description": "工作流操作",
+                "x-go-field-name": "Operation",
+                "x-go-star-level": 1,
+                "x-tag-json": "operation,omitempty"
+              }
+            ]
           },
           "ownerId": {
             "type": "string",
@@ -99988,7 +100453,7 @@
             "x-tag-json": "workflowId,omitempty"
           }
         },
-        "description": "WorkBoardAttention 是一个有效用户交互的只读定位信息。",
+        "description": "WorkBoardAttention 定位有效用户请求，看板当前页另带可直接处理的审批。",
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/repositories/models.WorkBoardAttention"
       },

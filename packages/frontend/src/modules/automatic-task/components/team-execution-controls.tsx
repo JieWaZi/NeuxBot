@@ -1,5 +1,6 @@
+import { Select, SelectMenuItem } from "@/shared/ui/select";
 import { useEffect, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { FieldControlChevron } from "@/shared/ui/field-control-trigger";
 import { useTranslation } from "react-i18next";
 import type { GithubComJieWaZiNeuxBotServerApisChannelsChannelDetail as Team } from "@/shared/api/generated/types.gen";
 import { useExecutionSelection } from "@/shared/hooks/use-execution-selection";
@@ -7,13 +8,8 @@ import { Avatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
 import { ExecutionConfigurationControls } from "@/shared/ui/execution-configuration-controls";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
 import type { TaskConfiguration } from "../model/types";
 
@@ -21,7 +17,7 @@ type MemberConfiguration = NonNullable<
   TaskConfiguration["memberConfigs"]
 >[number];
 
-/** 输入框内按成员配置任务覆盖；未编辑成员在每次运行时继承团队设置。 */
+/** 按成员配置任务覆盖；未编辑成员在每次运行时继承团队设置。 */
 export function TeamExecutionControls({
   team,
   overrides,
@@ -54,8 +50,12 @@ export function TeamExecutionControls({
   useEffect(() => onValidityChange(valid), [onValidityChange, valid]);
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
+      <Select
+        variant="menu"
+        align="end"
+        value={selectedId}
+        onValueChange={setMemberId}
+        trigger={
           <Button
             type="button"
             size="sm"
@@ -72,60 +72,56 @@ export function TeamExecutionControls({
               animated={false}
             />
             <span className="truncate">{member?.waker?.name}</span>
-            <ChevronDown className="size-icon-xs" />
+            <FieldControlChevron />
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuRadioGroup
-            value={selectedId}
-            onValueChange={setMemberId}
-          >
-            {team.members?.map((item) =>
-              item.waker?.id ? (
-                <DropdownMenuRadioItem
-                  key={item.waker.id}
-                  value={item.waker.id}
-                >
-                  <Avatar
-                    name={item.waker.name || ""}
-                    src={item.waker.avatar}
-                    size="xs"
-                    interactive={false}
-                    animated={false}
-                  />
-                  {item.waker.name}
-                  {item.waker.id === team.channel?.leadWakerId ? (
-                    <span className="text-content-secondary type-caption">
-                      {t("teamLead")}
-                    </span>
-                  ) : null}
-                  {overrides.some(
-                    (config) => config.wakerId === item.waker?.id,
-                  ) ? (
-                    <span className="text-content-secondary type-caption">
-                      {t("customMemberConfiguration")}
-                    </span>
-                  ) : null}
-                </DropdownMenuRadioItem>
-              ) : null,
-            )}
-          </DropdownMenuRadioGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            disabled={!override}
-            onSelect={() =>
-              onChange(overrides.filter((item) => item.wakerId !== selectedId))
-            }
-          >
-            {t("inheritTeamConfiguration")}
-          </DropdownMenuItem>
-          {missingMember ? (
-            <DropdownMenuItem onSelect={() => onChange([])}>
-              {t("inheritAllTeamConfiguration")}
+        }
+        footer={
+          <>
+            {" "}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              disabled={!override}
+              onSelect={() =>
+                onChange(
+                  overrides.filter((item) => item.wakerId !== selectedId),
+                )
+              }
+            >
+              {t("inheritTeamConfiguration")}
             </DropdownMenuItem>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
+            {missingMember ? (
+              <DropdownMenuItem onSelect={() => onChange([])}>
+                {t("inheritAllTeamConfiguration")}
+              </DropdownMenuItem>
+            ) : null}{" "}
+          </>
+        }
+      >
+        {team.members?.map((item) =>
+          item.waker?.id ? (
+            <SelectMenuItem key={item.waker.id} value={item.waker.id}>
+              <Avatar
+                name={item.waker.name || ""}
+                src={item.waker.avatar}
+                size="xs"
+                interactive={false}
+                animated={false}
+              />
+              {item.waker.name}
+              {item.waker.id === team.channel?.leadWakerId ? (
+                <span className="text-content-secondary type-caption">
+                  {t("teamLead")}
+                </span>
+              ) : null}
+              {overrides.some((config) => config.wakerId === item.waker?.id) ? (
+                <span className="text-content-secondary type-caption">
+                  {t("customMemberConfiguration")}
+                </span>
+              ) : null}
+            </SelectMenuItem>
+          ) : null,
+        )}
+      </Select>
       {missingMember ? (
         <span
           role="alert"
