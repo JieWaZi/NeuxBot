@@ -192,6 +192,7 @@ export function installWorkspaceAttention(options: Options) {
       const needsTarget =
         isRequest(event) ||
         event.work.kind === "chat" ||
+        event.work.kind === "automatic_run" ||
         event.work.kind === "main_conversation";
       let target: WorkspaceAttentionTarget | undefined;
       do {

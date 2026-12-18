@@ -39,6 +39,14 @@ type WorkBoardSummary struct {
 	models.AttentionMetrics
 	// AttentionCompleteness 是范围完整性及当前 Core 进程。
 	models.AttentionCompleteness
+	// 最近活动日期分布
+	ActivityDays map[string]int64 `json:"activityDays"`
+	// 活动日历结束日期
+	ActivityThrough string `json:"activityThrough"`
+	// 最近工作预览
+	RecentPreview []models.WorkBoardEntry `json:"recentPreview"`
+	// 执行中工作预览
+	RunningPreview []models.WorkBoardEntry `json:"runningPreview"`
 	// ActionPreview 是最多五个原有效请求。
 	ActionPreview []models.WorkBoardAttention `json:"actionPreview"`
 	// AwaitingViewPreview 是最多五个待查看原工作。
@@ -76,10 +84,11 @@ func (d *GetWorkBoardSummary) Output(ctx *gin.Context) (interface{}, error) {
 func (d *GetWorkBoardSummary) readSummary(request context.Context) (WorkBoardSummary, error) {
 	query := controllers.WorkBoardQuery{ExecutorID: d.ExecutorID, Source: d.Source, Limit: 5}
 	var value WorkBoardSummary
+	now := time.Now()
 	history := query
 	history.From, history.To = d.From, d.To
 	if history.From == 0 {
-		history.From = time.Now().AddDate(0, 0, -30).UnixMilli()
+		history.From = now.AddDate(0, 0, -30).UnixMilli()
 	}
 	counts, err := global.WorkBoardControllerManager.Counts(request, history)
 	if err != nil {
@@ -90,6 +99,44 @@ func (d *GetWorkBoardSummary) readSummary(request context.Context) (WorkBoardSum
 		query.IsolatedChats = isolated()
 	}
 	board := global.WorkBoardControllerManager
+	// 预览与历史记录使用相同的筛选和排序。空窗口不再读取详情。
+	value.RecentPreview = []models.WorkBoardEntry{}
+	value.RunningPreview = []models.WorkBoardEntry{}
+	history.IsolatedChats = query.IsolatedChats
+	if counts.Total > 0 {
+		recent := history
+		recent.Limit = 3
+		rows, err := board.List(request, recent)
+		if err != nil {
+			return value, err
+		}
+		value.RecentPreview = rows[:min(len(rows), recent.Limit)]
+	}
+	if counts.Running > 0 {
+		running := history
+		running.Activity = constants.ChannelActivityStateRunning
+		rows, err := board.List(request, running)
+		if err != nil {
+			return value, err
+		}
+		value.RunningPreview = rows[:min(len(rows), running.Limit)]
+	}
+	// 默认日历包含今天在内的 40 周，按自然日切分以兼容夏令时。
+	calendar := query
+	if d.To > 0 {
+		now = time.UnixMilli(d.To)
+	}
+	value.ActivityThrough = now.Format(time.DateOnly)
+	tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
+	calendar.From = max(d.From, tomorrow.AddDate(0, 0, -40*7).UnixMilli())
+	calendar.To = tomorrow.UnixMilli() - 1
+	if d.To > 0 {
+		calendar.To = d.To
+	}
+	value.ActivityDays, err = board.ActivityDays(request, calendar)
+	if err != nil {
+		return value, err
+	}
 	metrics, missing, err := board.ReadingMetrics(request, constants.LocalReaderID, query)
 	if err != nil {
 		return value, err
