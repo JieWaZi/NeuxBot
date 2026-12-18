@@ -1003,6 +1003,12 @@ button:disabled {
   background: var(--selection-surface);
 }
 
+.bg-user-message-background::selection,
+.bg-user-message-background *::selection {
+  background-color: var(--user-message-selection);
+  color: var(--user-message-content);
+}
+
 ::-webkit-scrollbar {
   width: 9px;
   height: 9px;

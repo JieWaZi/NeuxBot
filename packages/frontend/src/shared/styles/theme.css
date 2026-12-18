@@ -371,6 +371,7 @@
   --main-conversation-message-background: var(--shell-control-active);
   --user-message-background: var(--ref-neutral-1000);
   --user-message-content: var(--ref-neutral-0);
+  --user-message-selection: var(--ref-blue-600);
 
   /* 资源目录 */
   --resource-canvas: var(--shell-surface-canvas);

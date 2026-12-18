@@ -120,6 +120,19 @@ async function createWindow(): Promise<BrowserWindow> {
     windowAppearance,
     desktopLogs,
   );
+  current.webContents.on(
+    "context-menu",
+    (_event, { selectionText, editFlags }) => {
+      if (!selectionText || !editFlags.canCopy) return;
+      // 由原生复制命令读取当前选区，保留换行并与快捷键行为一致。
+      Menu.buildFromTemplate([
+        {
+          role: "copy",
+          label: windowLanguage(current) === "en-US" ? "Copy" : "复制",
+        },
+      ]).popup({ window: current });
+    },
+  );
   current.webContents.on("will-prevent-unload", (event) => {
     const en = windowLanguage(current) === "en-US";
     const answer = dialog.showMessageBoxSync(current, {
