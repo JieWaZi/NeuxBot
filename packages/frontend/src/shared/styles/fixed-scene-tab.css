@@ -42,8 +42,8 @@
 }
 .shell-header-tab-track[data-tab-track-scrolled] .shell-header-tab[data-fixed] {
   background: var(
-    --window-solid-shell-surface-frame,
-    var(--shell-surface-frame)
+    --window-solid-surface-module-rail,
+    var(--surface-module-rail)
   );
 }
 /* 横向滚动时，固定页签覆盖从下方经过的内容与滑动底色。 */

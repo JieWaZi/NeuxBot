@@ -74,7 +74,7 @@ app -> modules -> shared
 
 - Tailwind CSS 4 是唯一页面样式体系；
 - shadcn/ui 源码组件位于 `shared/ui`，Radix 用于复杂交互原语；
-- affectUI 使用 [共享前端的组件配置](../../packages/frontend/components.json)。将 `AFFECTUI_TOKEN` 写入本机 `packages/frontend/.env.local`，在仓库根目录运行 `pnpm dlx shadcn@latest add @affectui/<组件名> -c packages/frontend --dry-run` 核对目标文件，确认后去掉 `--dry-run` 安装。普通会话的官方组件源码在 `packages/frontend/vendor/affectui`，升级时对照 registry 核对原生样式、交互和宿主适配。布局宽度与输入框层色由普通会话约束，避免在全局重写组件色板；
+- affectUI 使用 [共享前端的组件配置](../../packages/frontend/components.json)。将 `AFFECTUI_TOKEN` 写入本机 `packages/frontend/.env.local`，在仓库根目录运行 `pnpm dlx shadcn@latest add @affectui/<组件名> -c packages/frontend --dry-run` 核对目标文件，确认后去掉 `--dry-run` 安装。共享控件与普通会话使用的 Clean 源码及适配位于 `packages/frontend/vendor/affectui`，业务页面从 `shared/ui` 使用基础控件。升级时对照 registry 核对原生样式、交互和宿主适配，保留路由状态、表单语义、国际化和原生浮层避让。布局宽度与输入框层色由普通会话约束，避免在全局重写组件色板；
 - Lucide 是默认图标库；
 - 变体使用 `cva`，class 合并使用统一 `cn`；
 - 禁止引入第二套组件或样式体系；
@@ -82,11 +82,11 @@ app -> modules -> shared
 - 颜色、间距、圆角、阴影、排版和状态必须使用语义 Token；
 - 基础组件来自 `shared/ui`，业务页面不得覆盖其高度、字号、圆角、图标尺寸或阴影；
 - 基础控件负责高度、内边距、圆角和状态，页面布局负责可用空间；业务页面不得根据占位文案随手指定输入框宽度，也不得通过 `containerClassName` 重复资源页搜索框宽度；
-- 选择控件按职责复用 `Select`、`ResourceFilterSelect` 和 `SearchableMultiSelect`；字段附着的展开层由共享组件匹配触发框宽度并限制在视口内。业务层使用 `PopoverContent` 的 `width` 变体，不用局部 `className` 重新定义浮层宽度；专用异步选择流程仅组合共享浮层与控件，不复制通用选择器；
+- 下拉选择统一使用 `Select`（单选）和 `MultiSelect`（多选）；字段附着的展开层由共享组件匹配触发框宽度并限制在视口内。业务层使用 `PopoverContent` 的 `width` 变体，不用局部 `className` 重新定义浮层宽度；专用异步选择流程仅组合共享浮层与控件，不复制通用选择器；
 - Popover 型执行者选择与日期范围触发框复用 `FieldControlTrigger`，与单选及多选字段共享背景、边框和圆角；不得使用操作 Button 的灰底变体充当列表筛选字段；
 - 普通文字 Button 通过 `size="sm | md | lg"` 使用既有阶梯，普通页面操作和 Dialog 默认使用 `md`；资源目录、详情与表单按[角色矩阵](resource-ui-cn.md#2-组件角色与操作矩阵)选择共享变体及宿主上下文，不将同一个 catalog 尺寸当作所有操作规范。业务页面不得用 `h-*`、`text-*`、`px-*` 或 `rounded-*` 复刻按钮尺寸；
 - 普通文字 Button、Scene Tab 和分段控件外轨统一使用 `radius-control`，分段选项使用 `radius-control-inner`；只有圆形图标操作、头像、开关、状态点或显式 `shape="capsule"` 才使用全圆角；
-- 项目、记忆、技能、连接器、伙伴和团队等列表页必须复用 `ResourcePageSurface`、`ResourcePageHeader`、`ResourcePageToolbar`、`ResourcePageSearchField` 和 `ResourceCardGrid` 中适用的部分；日期范围与枚举筛选分别复用 `DateRangePicker` 和 `ResourceFilterSelect`；
+- 项目、记忆、技能、连接器、伙伴和团队等列表页必须复用 `ResourcePageSurface`、`ResourcePageHeader`、`ResourcePageToolbar`、`ResourcePageSearchField` 和 `ResourceCardGrid` 中适用的部分；日期范围与枚举筛选分别复用 `DateRangePicker` 和 `Select variant="filter"`；
 - 插件、技能、连接器的目录、详情与添加页，以及工作流资源目录，按[资源 UI 标准](resource-ui-cn.md)的组件角色、Shell 和业务约束实现；验证边界见[界面核对](../discussions/workbench-ui-review-cn.md)；
 - 普通资源卡片网格按所属 Scene 内容容器使用三列、两列、单列的等分轨道响应，卡片不设置固定宽度；资源 catalog 浏览行另按专用规范，不能互套；不得使用会让不足三张的普通卡片自动拉伸为半屏的 `auto-fit`；
 - Scene 内页面的响应式判断以主内容容器的实际宽度为准，不能只使用 `sm:`、`md:`、`lg:`、`xl:` 等视口断点决定卡片列数或工具栏布局；侧栏、分屏和检查器都可能让 Scene 内容显著窄于窗口；

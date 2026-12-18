@@ -89,7 +89,7 @@ test("透明窗口使用系统材质并切换主题、语言和原生缩放", ()
       }).transparencySupported,
       false,
     );
-    assert.deepEqual(calls.at(-2), ["background", "#f5f5f6"]);
+    assert.deepEqual(calls.at(-2), ["background", "#f8f8f8"]);
   } finally {
     Object.defineProperty(process, "platform", descriptor);
   }
@@ -127,7 +127,7 @@ test("持久透明偏好在创建窗口前恢复，构造参数直接包含材�
     await restored.set(false);
     assert.deepEqual(appearance.windowAppearanceOptions(false), {
       visualEffectState: "active",
-      backgroundColor: "#f5f5f6",
+      backgroundColor: "#f8f8f8",
     });
     const broken = await appearance.loadWindowAppearance(
       path.join(directory, "missing", "appearance.json"),
@@ -187,7 +187,7 @@ test("已在构造时开启的材质不因语言或缩放重建，主题监听�
     assert.equal(nativeTheme.themeSource, "system");
     nativeTheme.shouldUseDarkColors = true;
     nativeTheme.emit("updated");
-    assert.equal(backgrounds.at(-1), "#1a1a1a");
+    assert.equal(backgrounds.at(-1), "#0e0e10");
     window.emit("closed");
     assert.equal(nativeTheme.listenerCount("updated"), 0);
   } finally {

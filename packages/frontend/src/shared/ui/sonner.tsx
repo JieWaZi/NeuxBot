@@ -18,11 +18,14 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
 } from "react";
 import { Toaster as Sonner, toast as sonnerToast } from "sonner";
 import { useTranslation } from "react-i18next";
 
+import { useReducedMotionPreference } from "@/shared/hooks/use-reduced-motion-preference";
+import { useScrollFadeRef } from "@/shared/hooks/use-scroll-fade";
 import { useTheme } from "@/shared/theme";
 import { Button } from "@/shared/ui/button";
 import { registerNativeOverlayRegion } from "@/shared/ui/native-overlay";
@@ -33,6 +36,12 @@ import {
   notificationExitDuration,
   useNotifications,
 } from "@/shared/ui/notification-store";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/shared/ui/tooltip";
 
 export { toast } from "@/shared/ui/notification-store";
 
@@ -43,40 +52,95 @@ const exitTiming: CSSProperties & { "--notification-exit-duration": string } = {
 };
 const icons = {
   error: (
-    <OctagonX className="text-destructive size-icon-md" strokeWidth={1.5} />
+    <OctagonX
+      className="text-status-danger-content size-icon-md"
+      strokeWidth={1.5}
+    />
   ),
   info: (
-    <Info className="text-muted-foreground size-icon-md" strokeWidth={1.5} />
+    <Info className="text-status-info-content size-icon-md" strokeWidth={1.5} />
   ),
   success: (
-    <CircleCheck className="text-success size-icon-md" strokeWidth={1.5} />
+    <CircleCheck
+      className="text-status-success-content size-icon-md"
+      strokeWidth={1.5}
+    />
   ),
 };
 
 type Notifications = ReturnType<typeof useNotifications>;
 const ExpandedContext = createContext(false);
+// 通知自己的 Tooltip 先处理 Escape 时，通知列表仍可一并收起。
+const notificationTooltipEscapes = new WeakSet<KeyboardEvent>();
 
-function Countdown({ expiresAt }: { expiresAt: number }) {
+function NotificationIconButton({
+  label,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "size" | "variant"> & {
+  label: string;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          {...props}
+          type="button"
+          size="icon"
+          variant="ghost"
+          aria-label={label}
+        />
+      </TooltipTrigger>
+      <TooltipContent
+        side="left"
+        className="z-100"
+        onEscapeKeyDown={(event) => notificationTooltipEscapes.add(event)}
+      >
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function Countdown({
+  expiresAt,
+  visible,
+}: {
+  expiresAt: number;
+  visible: boolean;
+}) {
   const fuse = useRef<HTMLSpanElement>(null);
+  const reducedMotion = useReducedMotionPreference(visible);
   useEffect(() => {
-    const animation = fuse.current?.animate?.(
-      [{ transform: "scaleX(1)" }, { transform: "scaleX(0)" }],
-      { duration: notificationDuration, easing: "linear", fill: "forwards" },
-    );
-    if (!animation) return;
-    animation.currentTime = Math.max(
-      0,
-      notificationDuration - (expiresAt - performance.now()),
-    );
-    return () => animation.cancel();
-  }, [expiresAt]);
+    if (!visible || reducedMotion) return;
+    let animation: Animation | undefined;
+    const sync = () => {
+      animation?.cancel();
+      animation = undefined;
+      if (document.hidden) return;
+      animation = fuse.current?.animate?.(
+        [{ transform: "scaleX(1)" }, { transform: "scaleX(0)" }],
+        { duration: notificationDuration, easing: "linear", fill: "forwards" },
+      );
+      if (animation)
+        animation.currentTime = Math.max(
+          0,
+          notificationDuration - (expiresAt - performance.now()),
+        );
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      animation?.cancel();
+    };
+  }, [expiresAt, reducedMotion, visible]);
 
   return (
     <span
       ref={fuse}
       aria-hidden="true"
       data-toast-fuse=""
-      className="via-accent pointer-events-none absolute inset-x-0 bottom-0 h-0.5 origin-left bg-linear-to-r from-transparent to-transparent motion-reduce:hidden"
+      className="bg-content-muted pointer-events-none absolute inset-x-4 bottom-px h-px origin-left motion-reduce:hidden"
     />
   );
 }
@@ -91,6 +155,7 @@ function NotificationCard({
   onMeasure: (slot: number, height: number) => void;
 }) {
   const { t } = useTranslation("notification");
+  const titleId = useId();
   const expanded = useContext(ExpandedContext);
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -126,49 +191,47 @@ function NotificationCard({
   return (
     <div
       ref={content}
-      className="text-foreground relative flex flex-col gap-2 p-4"
+      role="article"
+      aria-labelledby={titleId}
+      className="text-foreground relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-3 p-4"
     >
-      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2 pr-5">
-        {notice.pendingLabel && typeof notice.title === "string" ? (
-          <div className="col-span-2 min-w-0">
-            <ThinkingLoader
-              variant="plain"
-              phases={[notice.pendingLabel]}
-              phase={0}
-              done={notice.kind === "success"}
-              doneLabel={notice.title}
-            />
-          </div>
-        ) : (
-          <>
-            <span
-              aria-hidden="true"
-              className="size-icon-lg flex items-center justify-center"
-            >
-              {notice.icon ?? icons[notice.kind]}
-            </span>
-            <div
-              role={notice.kind === "error" ? "alert" : "status"}
-              className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]"
-            >
-              <div className="type-body font-medium">{notice.title}</div>
-              {notice.description && (
-                <div className="text-muted-foreground type-body">
-                  {notice.description}
-                </div>
-              )}
+      {notice.pendingLabel && typeof notice.title === "string" ? (
+        <div id={titleId} className="col-span-2 min-w-0">
+          <ThinkingLoader
+            variant="plain"
+            phases={[notice.pendingLabel]}
+            phase={0}
+            done={notice.kind === "success"}
+            doneLabel={notice.title}
+          />
+        </div>
+      ) : (
+        <>
+          <span
+            aria-hidden="true"
+            className="size-icon-lg flex items-center justify-center"
+          >
+            {notice.icon ?? icons[notice.kind]}
+          </span>
+          <div
+            role={notice.kind === "error" ? "alert" : "status"}
+            className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]"
+          >
+            <div id={titleId} className="type-body font-semibold">
+              {notice.title}
             </div>
-          </>
-        )}
-      </div>
-      <Button
+            {notice.description && (
+              <div className="text-content-secondary type-body">
+                {notice.description}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+      <NotificationIconButton
         data-notification-close=""
-        type="button"
-        size="icon"
-        variant="ghost"
-        shape="circle"
-        className="absolute top-1 right-1"
-        aria-label={
+        className="-me-2 -mt-2"
+        label={
           typeof notice.title === "string"
             ? t("inApp.closeNamed", { title: notice.title })
             : t("inApp.close")
@@ -176,16 +239,24 @@ function NotificationCard({
         onClick={() => closeNotification(notice.id)}
       >
         <X aria-hidden="true" />
-      </Button>
+      </NotificationIconButton>
       {notice.action && (
-        <div className="flex justify-end">
-          <Button type="button" size="sm" onClick={notice.action.onClick}>
+        <div className="col-span-2 col-start-2 flex justify-end">
+          <Button
+            type="button"
+            size="md"
+            variant="secondary"
+            onClick={notice.action.onClick}
+          >
             {notice.action.label}
           </Button>
         </div>
       )}
       {notice.expiresAt !== undefined && (
-        <Countdown expiresAt={notice.expiresAt} />
+        <Countdown
+          expiresAt={notice.expiresAt}
+          visible={!notice.exiting && (slot === 0 || expanded)}
+        />
       )}
     </div>
   );
@@ -202,6 +273,7 @@ function NotificationPage({
   const channel = useId();
   const { resolvedTheme } = useTheme();
   const host = useRef<HTMLDivElement>(null);
+  const scrollRef = useScrollFadeRef(host);
   const projected = useRef<Notifications>([]);
 
   const heights = useRef(Array<number>(pageSize).fill(0));
@@ -269,7 +341,7 @@ function NotificationPage({
 
   return (
     <div
-      ref={host}
+      ref={scrollRef}
       data-notification-scroll=""
       className="min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
     >
@@ -329,20 +401,31 @@ function NotificationStack({ notices }: { notices: Notifications }) {
     if (scroll) scroll.scrollTop = 0;
   }, [currentPage]);
   useEffect(() => {
-    if (!pinned) return;
+    if (!showExpanded) return;
+    const collapse = () => {
+      setHovered(false);
+      setPinned(false);
+    };
     const closeFromOutside = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
         !viewport.current?.contains(event.target)
-      ) {
-        setHovered(false);
-        setPinned(false);
-      }
+      )
+        collapse();
+    };
+    const escapeFromOutside = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.defaultPrevented && !notificationTooltipEscapes.has(event))
+        return;
+      if (!viewport.current?.contains(document.activeElement)) collapse();
     };
     document.addEventListener("pointerdown", closeFromOutside, true);
-    return () =>
+    window.addEventListener("keydown", escapeFromOutside);
+    return () => {
       document.removeEventListener("pointerdown", closeFromOutside, true);
-  }, [pinned]);
+      window.removeEventListener("keydown", escapeFromOutside);
+    };
+  }, [showExpanded]);
   useEffect(() => {
     if (showExpanded || page === 0) return;
     const list = viewport.current?.querySelector("[data-sonner-toaster]");
@@ -393,11 +476,15 @@ function NotificationStack({ notices }: { notices: Notifications }) {
     <section
       ref={viewport}
       aria-label={t("inApp.title")}
+      aria-keyshortcuts="Alt+T"
       data-notification-viewport=""
       style={exitTiming}
       className="fixed top-[calc(var(--shell-titlebar-height)_+_var(--shell-inset)_+_8px)] right-[calc(var(--shell-inset)_+_12px)] z-100 flex max-h-[calc(100dvh_-_var(--shell-titlebar-height)_-_var(--shell-inset)_-_24px)] w-96 max-w-[calc(100vw_-_24px_-_var(--shell-inset))] flex-col"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocusCapture={(event) => {
+        if (event.target.closest("[data-sonner-toast]")) setPinned(true);
+      }}
       onBlurCapture={(event) => {
         if (
           event.relatedTarget &&
@@ -407,7 +494,17 @@ function NotificationStack({ notices }: { notices: Notifications }) {
         }
       }}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || !showExpanded) return;
+        if (
+          event.key !== "Escape" ||
+          !showExpanded ||
+          event.nativeEvent.isComposing
+        )
+          return;
+        if (
+          event.defaultPrevented &&
+          !notificationTooltipEscapes.has(event.nativeEvent)
+        )
+          return;
         event.stopPropagation();
         event.currentTarget
           .querySelector<HTMLButtonElement>("[data-notification-toggle]")
@@ -429,8 +526,8 @@ function NotificationStack({ notices }: { notices: Notifications }) {
           data-notification-toggle=""
           type="button"
           size="sm"
-          variant="ghost"
-          className="bg-surface-elevated self-end [@media(hover:hover)]:sr-only [@media(hover:hover)]:focus:not-sr-only"
+          variant="secondary"
+          className="self-end [@media(hover:hover)]:sr-only [@media(hover:hover)]:focus:not-sr-only"
           aria-controls={listId}
           aria-expanded={showExpanded}
           onClick={() => {
@@ -458,30 +555,26 @@ function NotificationStack({ notices }: { notices: Notifications }) {
             if (event.button === 0) setPinned(true);
           }}
         >
-          <div className="bg-surface-elevated text-muted-foreground type-ui flex min-h-0 items-center justify-end overflow-hidden rounded-lg px-1 shadow-sm">
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t("inApp.previous")}
+          <div className="notification-pagination-controls text-content-secondary type-ui flex min-h-0 items-center justify-end overflow-hidden rounded-lg px-1">
+            <NotificationIconButton
+              label={t("inApp.previous")}
               aria-disabled={currentPage === 0}
               className="aria-disabled:opacity-45"
               onClick={() => changePage(currentPage - 1)}
             >
               <ChevronLeft aria-hidden="true" />
-            </Button>
+            </NotificationIconButton>
             <span>
               {t("inApp.page", { page: currentPage + 1, total: lastPage + 1 })}
             </span>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t("inApp.next")}
+            <NotificationIconButton
+              label={t("inApp.next")}
               aria-disabled={currentPage === lastPage}
               className="aria-disabled:opacity-45"
               onClick={() => changePage(currentPage + 1)}
             >
               <ChevronRight aria-hidden="true" />
-            </Button>
+            </NotificationIconButton>
           </div>
         </div>
       )}
@@ -493,5 +586,9 @@ function NotificationStack({ notices }: { notices: Notifications }) {
 export function Toaster() {
   const notices = useNotifications();
   if (!notices.length) return null;
-  return <NotificationStack notices={notices} />;
+  return (
+    <TooltipProvider>
+      <NotificationStack notices={notices} />
+    </TooltipProvider>
+  );
 }

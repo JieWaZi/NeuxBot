@@ -1,5 +1,6 @@
+import { TextField } from "#affectui/text-field-clean";
 import { cva, type VariantProps } from "class-variance-authority";
-import type { InputHTMLAttributes } from "react";
+import type { ComponentPropsWithRef } from "react";
 
 import { cn } from "@/shared/lib/cn";
 
@@ -33,7 +34,7 @@ const inputVariants = cva(
   },
 );
 
-type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "size"> &
+type InputProps = Omit<ComponentPropsWithRef<"input">, "size"> &
   VariantProps<typeof inputVariants>;
 
 export function Input({
@@ -43,6 +44,34 @@ export function Input({
   size,
   ...props
 }: InputProps) {
+  // 密码可见性由宿主控制，文件、地址栏和特殊形状保留原生输入结构。
+  if (
+    (appearance == null ||
+      appearance === "default" ||
+      appearance === "catalog") &&
+    shape !== "pill" &&
+    size !== "lg" &&
+    props.type !== "file" &&
+    props.prefix == null
+  ) {
+    const catalog = appearance === "catalog";
+    return (
+      <TextField
+        {...props}
+        revealPassword={false}
+        className={cn("w-full min-w-0", className)}
+        inputClassName={cn(
+          "rounded-md",
+          catalog
+            ? "h-control-catalog type-label"
+            : size === "md"
+              ? "h-control-md"
+              : "h-control-sm",
+        )}
+        size={catalog ? "md" : size === "md" ? "lg" : "sm"}
+      />
+    );
+  }
   return (
     <input
       className={cn(

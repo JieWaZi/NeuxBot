@@ -1,3 +1,4 @@
+import { SelectMenuGroup, SelectMenuItem } from "./select";
 import { Folder, FolderOpen } from "lucide-react";
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,8 +9,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -74,12 +73,12 @@ export function WorkspaceScopePicker({
                   : "availableProjects",
               )}
             </DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={projectId ?? ""}>
+            <SelectMenuGroup value={projectId ?? ""}>
               {projects.length === 0 ? (
                 <DropdownMenuItem disabled>{t("noProjects")}</DropdownMenuItem>
               ) : (
                 projects.map((project) => (
-                  <DropdownMenuRadioItem
+                  <SelectMenuItem
                     key={project.id}
                     value={project.id ?? ""}
                     disabled={!project.available}
@@ -112,10 +111,10 @@ export function WorkspaceScopePicker({
                           : t("projectUnavailable")}
                       </span>
                     </span>
-                  </DropdownMenuRadioItem>
+                  </SelectMenuItem>
                 ))
               )}
-            </DropdownMenuRadioGroup>
+            </SelectMenuGroup>
             {onManageProjects || ownerId ? (
               <>
                 <DropdownMenuSeparator />

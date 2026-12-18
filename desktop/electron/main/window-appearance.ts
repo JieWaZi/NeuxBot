@@ -30,7 +30,7 @@ export function supportsWindowTransparency() {
 function backgroundColor(theme: Appearance["theme"]) {
   const dark =
     theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
-  return dark ? "#1a1a1a" : "#f5f5f6";
+  return dark ? "#0e0e10" : "#f8f8f8";
 }
 
 /** 创建前读取主进程偏好，macOS 的合成窗口必须从构造时就具备 vibrancy。 */

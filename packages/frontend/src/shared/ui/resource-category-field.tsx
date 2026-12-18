@@ -1,9 +1,9 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { listResourceCategoriesOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
-import { CreatableMultiSelect } from "./creatable-multi-select";
 import { QueryRefreshError } from "./query-state";
 
 /** 资源共用词库查询与标签输入；创建随所属表单保存，不在编辑草稿时写库。 */
@@ -31,7 +31,8 @@ export function ResourceCategoryField({
       >
         {t("resourceCategory.label")}
       </label>
-      <CreatableMultiSelect
+      <MultiSelect
+        variant="tags"
         appearance="catalog"
         id={id}
         label={t("resourceCategory.label")}

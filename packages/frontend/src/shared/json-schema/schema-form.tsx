@@ -18,6 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/select";
+import { PickerChoice, PickerList, PickerPanel } from "@/shared/ui/picker";
 import { Checkbox } from "@/shared/ui/checkbox";
 import { Switch } from "@/shared/ui/switch";
 import { RadioGroup, RadioGroupItem } from "@/shared/ui/radio-group";
@@ -764,33 +765,32 @@ function SchemaField({
           onChange={(next) => onChange(next, true)}
         />
       ) : multipleChoices ? (
-        <div role="group" aria-label={label} className="grid gap-2">
-          {multipleChoices.map((item, index) => (
-            <label
-              key={jsonText(item)}
-              className="type-body flex items-center gap-2"
-            >
-              <Checkbox
-                checked={
-                  Array.isArray(value) &&
-                  value.some((entry) => jsonText(entry) === jsonText(item))
-                }
-                onCheckedChange={(checked) => {
-                  const current = Array.isArray(value) ? value : [];
-                  onChange(
-                    checked
-                      ? [...current, item]
-                      : current.filter(
-                          (entry) => jsonText(entry) !== jsonText(item),
-                        ),
-                    true,
-                  );
-                }}
-              />
-              {choiceLabel(item, index)}
-            </label>
-          ))}
-        </div>
+        <PickerPanel>
+          <PickerList role="group" aria-label={label}>
+            {multipleChoices.map((item, index) => (
+              <PickerChoice key={jsonText(item)}>
+                <Checkbox
+                  checked={
+                    Array.isArray(value) &&
+                    value.some((entry) => jsonText(entry) === jsonText(item))
+                  }
+                  onCheckedChange={(checked) => {
+                    const current = Array.isArray(value) ? value : [];
+                    onChange(
+                      checked
+                        ? [...current, item]
+                        : current.filter(
+                            (entry) => jsonText(entry) !== jsonText(item),
+                          ),
+                      true,
+                    );
+                  }}
+                />
+                {choiceLabel(item, index)}
+              </PickerChoice>
+            ))}
+          </PickerList>
+        </PickerPanel>
       ) : type === "array" ? (
         <ArrayField
           schema={schema}

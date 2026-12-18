@@ -160,7 +160,6 @@
     "zod": "4.4.3"
   },
   "dependencies": {
-    "@neuxbot/bloub": "github:JieWaZi/bloub#581e8577ecf9830836e3da242c70c6b518e50710",
-    "@paper-design/shaders": "0.0.80"
+    "@neuxbot/bloub": "github:JieWaZi/bloub#581e8577ecf9830836e3da242c70c6b518e50710"
   }
 }

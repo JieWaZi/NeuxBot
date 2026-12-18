@@ -1,0 +1,154 @@
+/* affectUI Clean 的浮层表面。定位、焦点、开合动效与原生视图避让由宿主统一管理。 */
+.ui-dlgc__panel {
+  --ui-dlgc-surface: var(--aui-overlay, var(--aui-surface, #ffffff));
+  --ui-dlgc-shadow: var(
+    --aui-shadow-popover,
+    0 0 0 0.5px var(--aui-border-strong, rgba(0, 0, 0, 0.1)),
+    0 24px 48px -12px rgba(0, 0, 0, 0.22),
+    0 4px 12px -4px rgba(0, 0, 0, 0.06)
+  );
+  background: var(--ui-dlgc-surface);
+  box-shadow: var(--ui-dlgc-shadow);
+  border-radius: calc(var(--aui-radius-lg, 10px) + 4px);
+}
+:where(.dark, [data-theme="dark"]) .ui-dlgc__panel {
+  --ui-dlgc-surface: var(--aui-overlay, var(--aui-surface, #1b1b1e));
+  --ui-dlgc-shadow: var(
+    --aui-shadow-popover,
+    0 0 0 0.5px var(--aui-border-strong, rgba(255, 255, 255, 0.14)),
+    0 24px 48px -12px rgba(0, 0, 0, 0.6)
+  );
+}
+
+.ui-dmc__panel {
+  --ui-dmc-surface: var(--aui-overlay, var(--aui-surface, #ffffff));
+  --ui-dmc-shadow: var(
+    --aui-shadow-popover,
+    0 0 0 0.5px var(--aui-border-strong, rgba(0, 0, 0, 0.1)),
+    0 12px 32px -8px rgba(0, 0, 0, 0.16)
+  );
+  background: var(--ui-dmc-surface);
+  box-shadow: var(--ui-dmc-shadow);
+  border-radius: calc(var(--aui-radius-lg, 10px) + 2px);
+}
+:where(.dark, [data-theme="dark"]) .ui-dmc__panel {
+  --ui-dmc-surface: var(--aui-overlay, var(--aui-surface, #1b1b1e));
+  --ui-dmc-shadow: var(
+    --aui-shadow-popover,
+    0 0 0 0.5px var(--aui-border-strong, rgba(255, 255, 255, 0.14)),
+    0 12px 32px -8px rgba(0, 0, 0, 0.6)
+  );
+}
+
+.ui-popc {
+  --ui-popc-surface: var(--aui-overlay, var(--aui-surface, #ffffff));
+  --ui-popc-shadow: var(
+    --aui-shadow-popover,
+    0 0 0 0.5px var(--aui-border-strong, rgba(0, 0, 0, 0.1)),
+    0 12px 32px -8px rgba(0, 0, 0, 0.16)
+  );
+  background: var(--ui-popc-surface);
+  box-shadow: var(--ui-popc-shadow);
+  border-radius: calc(var(--aui-radius-lg, 10px) + 2px);
+}
+:where(.dark, [data-theme="dark"]) .ui-popc {
+  --ui-popc-surface: var(--aui-overlay, var(--aui-surface, #1b1b1e));
+  --ui-popc-shadow: var(
+    --aui-shadow-popover,
+    0 0 0 0.5px var(--aui-border-strong, rgba(255, 255, 255, 0.14)),
+    0 12px 32px -8px rgba(0, 0, 0, 0.6)
+  );
+}
+
+.ui-selc__list {
+  --ui-selc-menu: var(--aui-surface, #ffffff);
+  --ui-selc-shadow-menu:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 8px 24px -6px rgba(0, 0, 0, 0.14),
+    0 2px 6px -2px rgba(0, 0, 0, 0.06);
+  background: var(--ui-selc-menu);
+  box-shadow: var(--ui-selc-shadow-menu);
+  border-radius: 10px;
+}
+:where(.dark, [data-theme="dark"]) .ui-selc__list {
+  --ui-selc-menu: var(--aui-surface, #1f1f22);
+  --ui-selc-shadow-menu:
+    0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 12px 32px -8px rgba(0, 0, 0, 0.6);
+}
+
+.ui-tipc {
+  --ui-tipc-bg: rgba(24, 24, 27, 0.92);
+  --ui-tipc-ink: #fcfcfc;
+  --ui-tipc-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.24);
+  background: var(--ui-tipc-bg);
+  box-shadow: var(--ui-tipc-shadow);
+  border-radius: var(--aui-radius, 6px);
+  backdrop-filter: blur(8px);
+  color: var(--ui-tipc-ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+:where(.dark, [data-theme="dark"]) .ui-tipc {
+  --ui-tipc-bg: rgba(250, 250, 250, 0.94);
+  --ui-tipc-ink: #111113;
+  --ui-tipc-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.6);
+}
+
+.ui-selc__chevron {
+  transition: transform 240ms var(--aui-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+[data-state="open"] > .ui-selc__chevron {
+  transform: rotate(180deg);
+}
+.ui-dmc__tick,
+.ui-selc__tick {
+  stroke-dasharray: 1;
+  animation: ui-selc-draw 280ms 40ms
+    var(--aui-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+@keyframes ui-selc-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-selc__chevron {
+    transition: none;
+  }
+  .ui-dmc__tick,
+  .ui-selc__tick {
+    animation: none;
+  }
+}
+
+.ui-selc__trigger {
+  --ui-selc-shadow:
+    0 0 0 0.5px var(--aui-border, rgba(0, 0, 0, 0.08)),
+    0 1px 1px -1px rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --ui-selc-shadow-hover:
+    0 0 0 0.5px var(--aui-border-strong, rgba(0, 0, 0, 0.13)),
+    0 1px 1px -1px rgba(0, 0, 0, 0.12), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
+  --ui-selc-shadow-open:
+    0 0 0 1px var(--aui-border-strong, rgba(0, 0, 0, 0.28)),
+    0 1px 2px 0 rgba(0, 0, 0, 0.06);
+  box-shadow: var(--ui-selc-shadow);
+}
+:where(.dark, [data-theme="dark"]) .ui-selc__trigger {
+  --ui-selc-shadow:
+    0 0 0 0.5px var(--aui-border, rgba(255, 255, 255, 0.14)),
+    0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --ui-selc-shadow-hover:
+    0 0 0 0.5px var(--aui-border-strong, rgba(255, 255, 255, 0.2)),
+    0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --ui-selc-shadow-open:
+    0 0 0 1px var(--aui-border-strong, rgba(255, 255, 255, 0.3)),
+    0 1px 2px 0 rgba(0, 0, 0, 0.4);
+}
+.ui-selc__trigger:hover:not(:disabled) {
+  box-shadow: var(--ui-selc-shadow-hover);
+}
+.ui-selc__trigger[aria-expanded="true"] {
+  box-shadow: var(--ui-selc-shadow-open);
+}

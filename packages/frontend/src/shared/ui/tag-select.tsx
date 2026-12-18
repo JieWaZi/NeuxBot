@@ -1,13 +1,18 @@
-import { Check, Plus, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { Plus, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { cn } from "@/shared/lib/cn";
-import { consumeOverlayWheelScroll } from "@/shared/lib/overlay-scroll-wheel";
 import { Skeleton } from "./skeleton";
 import { Badge } from "./badge";
-import { Button } from "./button";
-import { Popover, PopoverAnchor, PopoverContent } from "./popover";
+import {
+  SelectionPanel,
+  PickerList,
+  PickerOption,
+  PickerEmpty,
+  PickerHighlight,
+  usePickerCursor,
+} from "@/shared/ui/picker";
 
-type Props = {
+export type TagSelectProps = {
   id?: string;
   "aria-describedby"?: string;
   label: string;
@@ -25,7 +30,7 @@ type Props = {
 };
 
 /** 多选标签仅在显式确认后加入草稿；复合字段只保留外层边界，内层不重复焦点外框。 */
-export function CreatableMultiSelect({
+export function TagSelect({
   id,
   "aria-describedby": describedBy,
   label,
@@ -40,14 +45,12 @@ export function CreatableMultiSelect({
   loadingLabel,
   disabled = false,
   appearance = "default",
-}: Props) {
-  const listId = useId();
+}: TagSelectProps) {
   const field = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(-1);
   const name = query.trim();
   const choices = [...new Set([...options, ...value])];
   const visible = choices.filter((item) =>
@@ -55,12 +58,8 @@ export function CreatableMultiSelect({
   );
   const canCreate = Boolean(name && !choices.includes(name));
   const count = visible.length + Number(canCreate);
-  useEffect(() => {
-    if (open && active >= 0)
-      document
-        .getElementById(`${listId}-${active}`)
-        ?.scrollIntoView({ block: "nearest" });
-  }, [open, active, listId]);
+  const cursor = usePickerCursor(count);
+  const { active, listId } = cursor;
   const choose = (item: string) => {
     onValueChange(
       value.includes(item)
@@ -68,7 +67,7 @@ export function CreatableMultiSelect({
         : [...value, item],
     );
     setQuery("");
-    setActive(-1);
+    cursor.reset();
     input.current?.focus();
   };
   const keepInputFocus = (event: {
@@ -79,8 +78,12 @@ export function CreatableMultiSelect({
       event.preventDefault();
   };
   return (
-    <Popover open={open && !disabled} onOpenChange={setOpen}>
-      <PopoverAnchor asChild>
+    <SelectionPanel
+      anchor="input"
+      open={open}
+      disabled={disabled}
+      onOpenChange={setOpen}
+      trigger={
         <div
           ref={field}
           className={cn(
@@ -125,7 +128,7 @@ export function CreatableMultiSelect({
             aria-controls={open ? listId : undefined}
             aria-autocomplete="list"
             aria-activedescendant={
-              open && active >= 0 ? `${listId}-${active}` : undefined
+              open && !disabled ? cursor.activeId : undefined
             }
             className={cn(
               "min-w-24 flex-1 bg-transparent outline-none focus-visible:outline-none",
@@ -140,7 +143,7 @@ export function CreatableMultiSelect({
             onClick={() => setOpen(true)}
             onChange={(event) => {
               setQuery(event.target.value);
-              setActive(-1);
+              cursor.reset();
               setOpen(true);
             }}
             onCompositionStart={() => {
@@ -176,14 +179,7 @@ export function CreatableMultiSelect({
               } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
                 setOpen(true);
-                if (count)
-                  setActive((current) =>
-                    event.key === "ArrowDown"
-                      ? (current + 1) % count
-                      : current <= 0
-                        ? count - 1
-                        : current - 1,
-                  );
+                cursor.move(event.key);
               } else if (event.key === "Escape" && open) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -194,84 +190,59 @@ export function CreatableMultiSelect({
             }}
           />
         </div>
-      </PopoverAnchor>
-      <PopoverContent
-        width="trigger"
-        align="start"
-        className="p-1"
-        onOpenAutoFocus={(event) => event.preventDefault()}
-        onCloseAutoFocus={(event) => event.preventDefault()}
-        onFocusOutside={keepInputFocus}
-        onPointerDownOutside={keepInputFocus}
+      }
+      width="trigger"
+      align="start"
+      className="p-1"
+      onOpenAutoFocus={(event) => event.preventDefault()}
+      onCloseAutoFocus={(event) => event.preventDefault()}
+      onFocusOutside={keepInputFocus}
+      onPointerDownOutside={keepInputFocus}
+    >
+      <PickerList
+        id={listId}
+        role="listbox"
+        aria-label={label}
+        aria-multiselectable="true"
       >
-        <div
-          id={listId}
-          role="listbox"
-          aria-label={label}
-          aria-multiselectable="true"
-          className="max-h-56 overflow-y-auto overscroll-contain"
-          onWheel={consumeOverlayWheelScroll}
-        >
-          {visible.map((item, index) => (
-            <Button
-              key={item}
-              id={`${listId}-${index}`}
-              type="button"
-              role="option"
-              tabIndex={-1}
-              aria-selected={value.includes(item)}
-              size="option"
-              variant="ghost"
-              className={cn(active === index && "bg-action-quiet-hover")}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => choose(item)}
-            >
-              <Check
-                className={cn(
-                  "text-accent-content shrink-0",
-                  !value.includes(item) && "invisible",
-                )}
-              />
-              <span className="min-w-0 break-words">{item}</span>
-            </Button>
-          ))}
-          {canCreate && (
-            <Button
-              id={`${listId}-${visible.length}`}
-              type="button"
-              role="option"
-              tabIndex={-1}
-              aria-selected="false"
-              size="option"
-              variant="ghost"
-              className={cn(
-                active === visible.length && "bg-action-quiet-hover",
-              )}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => choose(name)}
-            >
-              <Plus className="shrink-0" />
-              <span className="min-w-0 break-words">{createLabel(name)}</span>
-            </Button>
-          )}
-          {loading && (
-            <div
-              role="status"
-              aria-busy="true"
-              aria-label={loadingLabel}
-              className="grid gap-2 p-2"
-            >
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-1/2" />
-            </div>
-          )}
-          {!count && !loading && (
-            <p className="text-content-secondary type-ui px-2 py-3">
-              {emptyLabel}
-            </p>
-          )}
-        </div>
-      </PopoverContent>
-    </Popover>
+        {visible.map((item, index) => (
+          <PickerOption
+            key={item}
+            {...cursor.option(index)}
+            aria-label={item}
+            aria-selected={value.includes(item)}
+            onClick={() => choose(item)}
+          >
+            <span className="min-w-0 break-words">
+              <PickerHighlight text={item} query={name} />
+            </span>
+          </PickerOption>
+        ))}
+        {canCreate && (
+          <PickerOption
+            {...cursor.option(visible.length)}
+            role="option"
+            aria-selected="false"
+            className="ui-cbxc__create"
+            onClick={() => choose(name)}
+          >
+            <Plus className="size-icon-sm shrink-0" />
+            <span className="min-w-0 break-words">{createLabel(name)}</span>
+          </PickerOption>
+        )}
+        {loading && (
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label={loadingLabel}
+            className="grid gap-2 p-2"
+          >
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-1/2" />
+          </div>
+        )}
+        {!count && !loading && <PickerEmpty>{emptyLabel}</PickerEmpty>}
+      </PickerList>
+    </SelectionPanel>
   );
 }

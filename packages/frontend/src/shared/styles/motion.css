@@ -56,8 +56,53 @@
   animation: fade-out var(--duration-slow) var(--ease-ui-exit) both;
 }
 
-[data-chat-canvas-layout] [data-chat-right-panel-host] {
-  transition-duration: var(--duration-slow);
+/* 折叠先停止交互，待面板退出后再隐藏。拖拽时宽度直接跟手。 */
+@media (prefers-reduced-motion: no-preference) {
+  [data-chat-right-panel-host][data-panel-mode]:not([data-resizing]) {
+    --panel-offset: 16px;
+    transition:
+      width var(--duration-slow) var(--ease-ui),
+      opacity var(--duration-standard) ease,
+      visibility 0s;
+
+    &[data-panel-mode="overlay"] {
+      --panel-offset: 100%;
+      width: var(--workbench-content-width, var(--chat-right-panel-width));
+    }
+
+    & [data-workbench-region] {
+      transition:
+        translate var(--duration-slow) var(--ease-ui),
+        visibility 0s;
+    }
+
+    /* 模态菜单也会临时写入 aria-hidden，只有工作台自身收起才退出。 */
+    &[data-panel-collapsed] {
+      opacity: 0;
+      transition-delay: 0s, 0s, var(--duration-slow);
+
+      & [data-workbench-region] {
+        translate: var(--panel-offset) 0;
+        transition-delay: 0s, var(--duration-slow);
+      }
+    }
+  }
+
+  [data-workbench-side="left"]
+    [data-chat-right-panel-host][data-panel-collapsed]
+    [data-workbench-region] {
+    translate: calc(-1 * var(--panel-offset)) 0;
+  }
+}
+
+[data-workbench-chrome][data-workbench-layout-motion] {
+  transition: opacity var(--duration-standard) ease;
+  &[inert] {
+    opacity: 0;
+  }
+  @starting-style {
+    opacity: 0;
+  }
 }
 
 [data-scene-chrome-accessory-wrapper]:has(
@@ -79,7 +124,148 @@
   animation: collapse-out var(--duration-quick) var(--ease-ui-exit) both;
 }
 
-[data-running-shimmer="true"]::after {
+[data-sidebar-work-visible="false"] [data-history-status] {
+  animation-play-state: paused;
+}
+
+/* Agent Ledger 先为任务撑开空间，再从上方淡入。手动开合保留已挂载的行。 */
+@media (prefers-reduced-motion: no-preference) {
+  [data-sidebar-work-panel] {
+    --work-grow: 520ms;
+    --work-ease: cubic-bezier(0.32, 0.72, 0.24, 1);
+    transition: grid-template-rows var(--duration-standard) var(--ease-ui);
+  }
+
+  [data-sidebar-work-panel][data-state="open"] {
+    transition: grid-template-rows var(--work-grow) var(--work-ease);
+  }
+
+  [data-sidebar-work-panel] > [data-sidebar-work-motion-list] {
+    transition:
+      opacity var(--duration-quick) var(--ease-ui),
+      translate var(--duration-quick) var(--ease-ui);
+  }
+
+  [data-sidebar-work-panel][inert] > [data-sidebar-work-motion-list] {
+    opacity: 0;
+    translate: 0 -0.25rem;
+  }
+
+  [data-sidebar-work-panel][data-state="open"]
+    > [data-sidebar-work-motion-list] {
+    transition-duration: var(--duration-slow);
+    transition-delay: var(--duration-quick);
+    transition-timing-function: var(--work-ease);
+  }
+
+  [data-sidebar-work-enter] {
+    animation: sidebar-work-grow var(--work-grow) var(--work-ease) backwards;
+  }
+
+  [data-sidebar-work-enter] > div {
+    animation: sidebar-work-in var(--duration-slow) var(--work-ease)
+      var(--duration-quick) backwards;
+  }
+
+  /* 同一组展开时依次画出分支，节点接在弯道末端。滚动和计时更新不重播。 */
+  [data-sidebar-work-panel] li:nth-child(2) {
+    --branch-delay: var(--duration-instant);
+  }
+
+  [data-sidebar-work-panel] li:nth-child(3) {
+    --branch-delay: calc(2 * var(--duration-instant));
+  }
+
+  [data-sidebar-work-panel] li:nth-child(n + 4) {
+    --branch-delay: calc(3 * var(--duration-instant));
+  }
+
+  [data-sidebar-work-branch],
+  [data-sidebar-work-branch] path[pathLength] {
+    transition: color var(--duration-quick) var(--ease-ui);
+  }
+
+  [data-sidebar-work-flow] {
+    animation: fade-in var(--duration-standard) ease backwards;
+  }
+
+  [data-sidebar-work-panel][data-state="open"]
+    [data-sidebar-work-branch]
+    path[pathLength] {
+    stroke-dasharray: 1;
+    animation: sidebar-work-draw 380ms var(--work-ease) var(--branch-delay, 0ms)
+      backwards;
+  }
+
+  [data-sidebar-work-panel][data-state="open"]
+    [data-sidebar-work-branch]
+    + *
+    [data-history-status]
+    > svg {
+    transform-origin: center;
+    animation: sidebar-work-node 180ms var(--work-ease)
+      calc(var(--branch-delay, 0ms) + var(--duration-quick)) backwards;
+  }
+}
+
+@keyframes sidebar-work-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes sidebar-work-node {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
+@keyframes sidebar-work-grow {
+  from {
+    grid-template-rows: 0fr;
+  }
+}
+
+@keyframes sidebar-work-in {
+  from {
+    opacity: 0;
+    translate: 0 -0.25rem;
+  }
+}
+
+.ui-thinkc__shimmer::after,
+[data-running-shimmer="true"][data-text]::after {
+  content: attr(data-text);
+  content: attr(data-text) / "";
+  position: absolute;
+  inset: 0;
+  white-space: inherit;
+  overflow-wrap: inherit;
+  color: transparent;
+  background: linear-gradient(
+      90deg,
+      transparent 38%,
+      var(--text-shimmer-highlight) 50%,
+      transparent 62%
+    )
+    100% 0 / 300% 100% no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: ui-thinkc-sweep 1.6s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes ui-thinkc-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+[data-running-shimmer="true"]:not([data-text])::after {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -145,6 +331,24 @@
 @keyframes workflow-connection-flow {
   to {
     stroke-dashoffset: -8;
+  }
+}
+
+/* 多条曲线与渐变填充沿同一个时间轴展开，网格和命中区始终保持静止。 */
+@media (prefers-reduced-motion: no-preference) {
+  [data-motion="usage-trend"] {
+    animation: usage-trend-draw calc(2 * var(--duration-deliberate))
+      cubic-bezier(0.33, 0, 0.2, 1) backwards;
+    animation-play-state: var(--trend-play, running);
+  }
+}
+
+@keyframes usage-trend-draw {
+  from {
+    clip-path: inset(-8px 100% -8px -8px);
+  }
+  to {
+    clip-path: inset(-8px);
   }
 }
 
@@ -289,6 +493,39 @@
   line-height: 0;
 }
 
+/* 宿主 Markdown 是块级容器。正文末尾把同款光标放在行内，代码和表格沿用组件的块后光标。 */
+.ui-ansc__answer:has(> .ui-ansc__caret) {
+  &
+    > :nth-last-child(2)
+    .chat-markdown
+    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  &
+    > :nth-last-child(2)
+    .chat-markdown
+    > :is(ul, ol):last-child
+    > li:last-child::after {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 4px;
+    border-radius: 1.5px;
+    background: var(--ui-ansc-accent);
+    vertical-align: 0.1em;
+    @media (prefers-reduced-motion: no-preference) {
+      animation: ui-ansc-pulse 1s ease-in-out infinite;
+    }
+  }
+  &:has(
+      > :nth-last-child(2)
+        .chat-markdown
+        > :is(p, h1, h2, h3, h4, h5, h6, ul, ol):last-child
+    )
+    > .ui-ansc__caret {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   /* 第一帧从舞台上方开始，定位前隐藏静态落点。 */
   :not([data-pile-static]) > .work-board-avatar-piece:not([data-falling]) {
@@ -320,18 +557,133 @@
   }
 }
 
+/* 正文接手流式反馈时，保留过程标题、计时和展开操作，暂停重复的循环。 */
+[data-thinking-history] [aria-hidden="true"] i,
+[data-thinking-history] [data-text]::after {
+  animation: none;
+}
+
+/* 保留 affectUI 共享扫光，外层按真实内容占位。已有读取延时的消息列表无需再等待。 */
+[data-slot="skeleton"] > .ui-shm {
+  --ui-shm-base: var(--skeleton-fill);
+  --ui-shm-glow: var(--skeleton-sheen);
+  --ui-shm-dur: 1.6s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot="skeleton"]:not([data-skeleton-immediate] *) {
+    animation: fade-in 300ms ease 150ms backwards;
+  }
+}
+
+[data-skeleton-motion="paused"] [data-slot="skeleton"] {
+  animation: none;
+  & > .ui-shm {
+    animation: none;
+    background-image: none;
+  }
+}
+
+/* 列表仍由原生滚动容器负责命中、滚轮和键盘导航。 */
+.hover-list {
+  position: relative;
+  isolation: isolate;
+}
+
+.hover-list-fill {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  border-radius: var(--radius-sm);
+  background: var(--shell-control-hover);
+  transition: opacity var(--duration-quick) ease-out;
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.hover-list-fill[data-glide="true"] {
+  transition: var(
+    --picker-glide,
+    transform var(--duration-standard) var(--ease-ui),
+    height var(--duration-standard) var(--ease-ui),
+    width var(--duration-standard) var(--ease-ui)
+  );
+}
+.ui-cbxc__list > .hover-list-fill[hidden] {
+  opacity: 0;
+  transition:
+    opacity var(--duration-quick) ease,
+    display var(--duration-quick) allow-discrete;
+}
+
+/* 选择列表只移动一块底色，选中值始终由勾号标识。 */
+.ui-cbxc__list:has(> .hover-list-fill:not([hidden]))
+  .ui-cbxc__option:not(:active) {
+  background-color: transparent;
+}
+
+/* 其他列表保留选中底色和键盘焦点环。 */
+.hover-list:has(> .hover-list-fill:not([hidden]))
+  [data-hover-row]:is(:hover, :focus-visible, [data-highlighted]):not(
+    :active,
+    [data-state="checked"],
+    [aria-pressed="true"],
+    [aria-selected="true"],
+    [aria-current="page"],
+    [data-state="open"],
+    :has([aria-current="page"])
+  ) {
+  background-color: transparent;
+}
+
+.hover-list
+  [data-hover-row]
+  > [role="treeitem"]:not([aria-selected="true"]):hover,
+.hover-list [data-hover-row] > [aria-expanded]:hover {
+  background-color: transparent;
+}
+
+/* 只在仍有内容的边缘遮罩，不改变滚动定位，也不遮挡首尾行。 */
+:is([data-scroll-before], [data-scroll-after]) {
+  --scroll-fade-start: 0px;
+  --scroll-fade-end: 0px;
+  &[data-scroll-before] {
+    --scroll-fade-start: 12px;
+  }
+  &[data-chat-scroll-viewport][data-scroll-before] {
+    --scroll-fade-start: 20px;
+  }
+  &[data-scroll-after] {
+    --scroll-fade-end: 12px;
+  }
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black var(--scroll-fade-start),
+    black calc(100% - var(--scroll-fade-end)),
+    transparent
+  );
+}
+
 @media (prefers-reduced-motion: reduce) {
   .work-board-avatar-piece[data-falling] {
     transform: none !important;
   }
 
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  /* 层内的无障碍规则优先于组件运行时注入的循环动画。 */
+  @layer base {
+    *,
+    *::before,
+    *::after {
+      scroll-behavior: auto !important;
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      transition-delay: 0s !important;
+    }
   }
 
   [data-motion] {
@@ -339,6 +691,7 @@
     transition: none !important;
   }
 
+  .ui-thinkc__shimmer::after,
   [data-running-shimmer="true"]::after,
   [data-workflow-completed-flow="true"]::after {
     display: none;

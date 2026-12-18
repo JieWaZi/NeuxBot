@@ -1,3 +1,4 @@
+import { Badge as CleanBadge } from "#affectui/badge-clean";
 import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import type { ComponentProps } from "react";
@@ -24,13 +25,29 @@ const badgeVariants = cva(
 type BadgeProps = ComponentProps<"span"> &
   VariantProps<typeof badgeVariants> & { asChild?: boolean };
 
-/** shadcn Badge：供紧凑状态、范围和策略标签复用。 */
+const tones = {
+  default: "neutral",
+  secondary: "neutral",
+  destructive: "danger",
+  warning: "warning",
+  success: "success",
+} as const;
 export function Badge({
   asChild = false,
   className,
   variant,
   ...props
 }: BadgeProps) {
+  if (!asChild && variant !== "outline") {
+    return (
+      <CleanBadge
+        data-slot="badge"
+        tone={tones[variant ?? "default"]}
+        className={className}
+        {...props}
+      />
+    );
+  }
   const Component = asChild ? Slot : "span";
   return (
     <Component

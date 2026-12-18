@@ -4,6 +4,10 @@
 @source "../../../../../desktop/src";
 @import "./fixed-scene-tab.css";
 @import "./theme.css";
+@import "../../../vendor/affectui/overlay-clean.css" layer(components);
+@import "../../../vendor/affectui/picker-clean.css" layer(components);
+@import "../../../vendor/affectui/badge-clean.css" layer(components);
+@import "../../../vendor/affectui/pagination-clean.css" layer(components);
 @import "./window-glass.css";
 @import "./resource-catalog.css";
 @import "../assets/fonts/inter/inter.css";
@@ -32,6 +36,8 @@
   --color-resource-muted: var(--resource-muted);
   --color-resource-placeholder: var(--resource-placeholder);
   --color-resource-primary: var(--resource-primary);
+  --color-resource-logo-light: var(--resource-logo-light);
+  --color-resource-logo-dark: var(--resource-logo-dark);
   --color-resource-on-primary: var(--resource-on-primary);
   --color-resource-category-code: var(--resource-category-code);
   --color-resource-category-design: var(--resource-category-design);
@@ -65,6 +71,7 @@
   --color-surface-canvas: var(--surface-canvas);
   --color-surface-panel: var(--surface-panel);
   --color-surface-raised: var(--surface-raised);
+  --color-surface-popover: var(--aui-overlay);
   --color-surface-scene: var(--surface-scene);
   --color-surface-workbench: var(--surface-workbench);
   --color-surface-tertiary: var(--surface-tertiary);
@@ -113,6 +120,12 @@
   --color-status-success-content: var(--status-success-content);
   --color-status-success-surface: var(--status-success-surface);
   --color-status-success-border: var(--status-success-border);
+  --color-usage-input: var(--aui-blue);
+  --color-usage-output: var(--aui-teal);
+  --color-usage-cache-write: var(--aui-orange);
+  --color-usage-cache-read: var(--aui-purple);
+  --color-usage-reasoning: color-mix(in srgb, var(--aui-blue), var(--aui-teal));
+
   --color-status-info-content: var(--status-info-content);
   --color-status-info-surface: var(--status-info-surface);
   --color-status-info-border: var(--status-info-border);
@@ -124,15 +137,21 @@
   --color-status-danger-border: var(--status-danger-border);
   --color-field: var(--field-background);
   --color-field-hover: var(--field-background-hover);
+  --color-choice-border: var(--aui-placeholder);
   --color-field-border: var(--field-border);
   --color-field-border-hover: var(--field-border-hover);
   --color-field-border-focus: var(--field-border-focus);
   --color-field-border-active: var(--field-border-active);
   --color-control-switch-thumb: var(--control-switch-thumb);
+  --color-control-switch-thumb-checked: var(--control-switch-thumb-checked);
+  --color-control-switch-track: var(--control-switch-track);
+  --color-control-switch-track-hover: var(--control-switch-track-hover);
   --color-control-switch-track-checked: var(--control-switch-track-checked);
+  --color-control-switch-track-checked-hover: var(
+    --control-switch-track-checked-hover
+  );
   --color-control-highlight: var(--control-highlight-background);
   --color-control-highlight-foreground: var(--control-highlight-content);
-  --color-control-switch-track: var(--control-switch-track);
   --color-control-launcher: var(--control-launcher-background);
   --color-control-launcher-hover: var(--control-launcher-background-hover);
   --color-control-launcher-pressed: var(--control-launcher-background-pressed);
@@ -195,6 +214,7 @@
   --spacing-avatar-md: 2.5rem;
   --spacing-avatar-navigation: 3.25rem;
   --spacing-avatar-lg: 3.5rem;
+  --spacing-avatar-preview: 4.5rem;
   --spacing-avatar-xl: 5rem;
   --spacing-avatar-hero: 8rem;
   --spacing-avatar-docked: 10rem;
@@ -202,19 +222,19 @@
   --spacing-row-default: 2.5rem;
   --spacing-row-settings: 2rem;
   --spacing-row-detail: 4rem;
-  --container-settings-content: 49rem;
   --container-chat-question: 33.75rem;
   --spacing-row-navigation: 2.75rem;
   --spacing-row-entity: 3.25rem;
   --spacing-row-rich: 3.5rem;
-  --spacing-work-board-focus-min: calc(3 * var(--spacing-row-rich) + 4rem);
+  --spacing-sidebar-work: calc(4 * var(--spacing-control-sm));
   --spacing-work-board-focus-list: calc(5 * var(--spacing-row-rich) + 3.5rem);
   /* 连接器内容区与技能卡片的 128px 基线一致，标签固定同行，说明保留两行。 */
   --spacing-connector-card-content: 8rem;
-  --spacing-shell-content-top: 1rem;
-  /* 插件目录与详情共用资源内容宽度和留白。 */
-  --container-resource-catalog: 55rem;
-  --spacing-resource-content-top: 2.5rem;
+  /* 设置、资源及常规阅读页的正文净宽与顶部留白。 */
+  --container-page-content: 55rem;
+  --spacing-page-content-top: 2.5rem;
+  /* 消息和输入区共用 848px 正文与两侧各 24px 留白。 */
+  --container-chat-thread: 56rem;
   --spacing-resource-icon: 2.5rem;
   --spacing-resource-logo: 55%;
   --spacing-resource-brand-logo: 75%;
@@ -233,6 +253,7 @@
   --radius-4xl: 2rem;
   --radius-control: 0.75rem;
   --radius-control-inner: 0.5rem;
+  --shadow-control-switch: var(--control-switch-shadow);
   --shadow-xs: var(--elevation-xs);
   --shadow-sm: var(--elevation-sm);
   --shadow-md: var(--elevation-md);
@@ -387,41 +408,13 @@
   --shell-titlebar-navigation-width: calc(
     var(--shell-navigation-leading-inset) + 60px
   );
-  --shell-scene-radius: 24px;
-  --shell-inset: 0px;
-  --shell-gap: 0px;
+  --shell-scene-radius: var(--radius-lg);
+  --shell-inset: 8px;
   --traffic-light-close: #ff5f57;
   --traffic-light-minimize: #febc2e;
   --traffic-light-expand: #28c840;
 }
 
-/* 窗口与模块栏共用底板，不属于业务 Card。 */
-.app-window-shell {
-  --surface-canvas: var(--shell-surface-canvas);
-  --surface-scene: var(--shell-surface-canvas);
-  --surface-workbench: var(--shell-surface-canvas);
-  --surface-chrome: var(--shell-surface-frame);
-  --surface-module-rail: var(--shell-surface-frame);
-}
-
-/* 窗口内的 affectUI 组件共享中性色，保留组件的品牌色与阴影。 */
-:root[data-theme="light"] .app-window-shell {
-  --aui-ink: var(--content-primary);
-  --aui-muted: var(--content-secondary);
-  --aui-placeholder: var(--content-muted);
-  --aui-border: var(--border-default);
-  --aui-surface: var(--surface-raised);
-  --aui-subtle: var(--surface-subtle);
-}
-:root[data-theme="light"] [data-chat-history-list] {
-  color: var(--content-secondary);
-}
-:root[data-theme="dark"]
-  [data-main-conversation]
-  [data-chat-message-bubble].bg-user-message-background {
-  --user-message-background: var(--main-conversation-user-background);
-  --user-message-content: var(--content-primary);
-}
 [data-main-conversation] [data-chat-message-card] {
   --message-card-background: var(--main-conversation-message-background);
 }
@@ -430,8 +423,6 @@
 [data-main-conversation]
   [data-chat-message-card]
   [data-chat-markdown="assistant"] {
-  --link: var(--file-link-blue);
-
   &
     :is(
       [data-streamdown="code-block"],
@@ -461,26 +452,31 @@
   border-radius: 0;
 }
 
+/* 保留原生标题栏的拖动区，图标栏和页签外侧共用 Agent Chat Rail 的页底。 */
+.app-window-shell {
+  --surface-chrome: var(--surface-module-rail);
+}
 .app-module-rail {
-  padding-block: calc(var(--shell-titlebar-height) + 4px) 12px;
+  scrollbar-width: none;
+  padding-block: calc(var(--shell-titlebar-height) + 4px)
+    calc(var(--shell-inset) + 2px);
 }
 .app-workspace-frame {
-  --shell-window-edge: 4px;
   --shell-sidebar-toolbar-end-inset: 4px;
   --shell-sidebar-compact-width: calc(
     var(--shell-sidebar-header-inset) + var(--shell-titlebar-history-width) +
       2 * var(--spacing-control-md) + var(--shell-sidebar-toolbar-end-inset)
   );
-  padding-inline-end: calc(var(--shell-window-edge) + 1px);
-  padding-block-end: calc(var(--shell-window-edge) + 1px);
+  padding-inline-end: calc(var(--shell-inset) + 1px);
+  padding-block-end: calc(var(--shell-inset) + 1px);
 }
 .app-workspace-surface {
   position: absolute;
   z-index: -1;
-  inset: calc(var(--shell-titlebar-height) - 1px) var(--shell-window-edge)
-    var(--shell-window-edge) 0;
+  inset: calc(var(--shell-titlebar-height) - 1px) var(--shell-inset)
+    var(--shell-inset) 0;
   border: 1px solid var(--shell-border-edge);
-  border-radius: var(--radius-xl);
+  border-radius: var(--shell-scene-radius);
   background: var(--surface-scene);
   pointer-events: none;
 }
@@ -491,6 +487,9 @@
   position: absolute;
   z-index: 1;
   inset-block: var(--shell-sidebar-header-height) 0;
+  background: var(--shell-surface-frame);
+  border-start-start-radius: calc(var(--shell-scene-radius) - 1px);
+  border-end-start-radius: calc(var(--shell-scene-radius) - 1px);
   inset-inline-start: 0;
   inline-size: calc(var(--shell-context-width) + 1px);
 }
@@ -521,18 +520,56 @@
 /* 正文自身裁切，顶栏、resizer、Dock overlay 与右下历史均保持在裁切层之外。 */
 .app-scene-body-clip {
   overflow: hidden;
-  border-start-end-radius: calc(var(--radius-xl) - 1px);
-  border-end-end-radius: calc(var(--radius-xl) - 1px);
+  border-start-end-radius: calc(var(--shell-scene-radius) - 1px);
+  border-end-end-radius: calc(var(--shell-scene-radius) - 1px);
 }
 [data-content-spans-sidebar] .app-scene-body-clip {
-  border-start-start-radius: calc(var(--radius-xl) - 1px);
-  border-end-start-radius: calc(var(--radius-xl) - 1px);
+  border-start-start-radius: calc(var(--shell-scene-radius) - 1px);
+  border-end-start-radius: calc(var(--shell-scene-radius) - 1px);
 }
 [data-sidebar-entity-body],
 [data-sidebar-page-nav] {
   inline-size: var(--shell-context-width);
-  border-start-start-radius: calc(var(--radius-xl) - 1px);
-  border-end-start-radius: calc(var(--radius-xl) - 1px);
+}
+/* 分配列宽时，工作台正文保持目标宽度，避免树、表格与工具栏在每一帧重新换行。 */
+[data-chat-layout]:not([data-chat-canvas-layout])
+  > [data-panel-mode="docked"]
+  [data-workbench-region] {
+  width: calc(var(--workbench-content-width) - var(--workbench-gap, 0px));
+  left: var(--workbench-gap, 0px);
+  right: auto;
+}
+[data-chat-layout][data-workbench-side="left"]:not([data-chat-canvas-layout])
+  > [data-panel-mode="docked"]
+  [data-workbench-region] {
+  right: var(--workbench-gap, 0px);
+  left: auto;
+}
+
+/* 并排工作台的间隙留在面板内部，保持分隔手柄和原生页签的坐标一致。 */
+:root:not([data-window-transparent="true"]) [data-docked-workbench] {
+  --workbench-gap: calc(var(--shell-inset) / 2);
+  background: var(--surface-module-rail);
+
+  & [data-workbench-region] {
+    border-radius: var(--shell-scene-radius);
+    overflow: clip;
+    background: var(--surface-panel);
+    box-shadow: inset 0 0 0 1px var(--shell-separator);
+  }
+
+  &[data-workbench-side="right"] {
+    > main {
+      border-end-end-radius: var(--shell-scene-radius);
+      border-start-end-radius: var(--shell-scene-radius);
+    }
+  }
+  &[data-workbench-side="left"] {
+    > main {
+      border-start-start-radius: var(--shell-scene-radius);
+      border-end-start-radius: var(--shell-scene-radius);
+    }
+  }
 }
 .app-content-header {
   margin-inline-start: max(
@@ -892,6 +929,12 @@
   }
 }
 
+/* 授权时完整展示原生工具操作，窄列内换行。 */
+[data-chat-approval-card] .ui-apc__title {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* 目录控件只对键盘焦点提供主题色反馈，鼠标点击不画布局外框。 */
 .catalog-focus:focus-visible {
   outline: none;
@@ -1037,6 +1080,16 @@ button:disabled {
     color-mix(in srgb, var(--control-highlight-background) 28%, transparent),
     transparent 68%
   );
+}
+
+/* 队列与顶栏同时出现时平接，只有紧贴书写区的底边需要叠放。 */
+[data-chat-composer-layer-stack]:has(+ * [data-chat-composer-tray]) {
+  margin-bottom: 0;
+  padding-bottom: var(--spacing);
+}
+
+[data-chat-composer-layer-stack] + * [data-chat-composer-tray] {
+  border-radius: 0;
 }
 
 [data-chat-composer-surface] {
@@ -1396,7 +1449,7 @@ button:disabled {
   width: var(--spacing-control-sm);
   height: var(--spacing-control-sm);
   border: 1px solid transparent;
-  border-radius: 9999px;
+  border-radius: var(--radius-md);
   background: var(--button-primary-background);
   transition: background-color var(--duration-quick) var(--ease-ui);
 }
@@ -1448,6 +1501,7 @@ button:disabled {
 }
 .page-action[data-variant="primary"] {
   --page-action-fill: var(--button-primary-background);
+  color: var(--primary-foreground);
 }
 .page-action[data-variant="primary"]:hover {
   --page-action-fill: var(--button-primary-background-hover);
@@ -1504,21 +1558,23 @@ button:disabled {
 /* 文件引用的文字与悬停底色共用类型语义色，SVG 保留上游原始配色。 */
 @layer components {
   .file-reference {
+    --file-reference-bubble-color: color-mix(
+      in srgb,
+      var(--file-reference-default-color) 75%,
+      var(--content-primary)
+    );
     --file-reference-color: var(--file-reference-default-color);
     color: var(--file-reference-color);
   }
-  .bg-user-message-background .file-reference {
-    --file-reference-color: var(--file-reference-user-color);
+  .bg-user-message-background .file-reference,
+  [data-main-conversation] [data-chat-message-card] .file-reference {
+    --file-reference-color: var(--file-reference-bubble-color);
   }
-  [data-main-conversation] [data-chat-message-card] .file-reference,
-  :root[data-theme="dark"]
-    [data-main-conversation]
-    [data-chat-message-bubble]
-    .file-reference {
-    --file-reference-color: color-mix(
+  .bg-user-message-background .file-reference {
+    --file-reference-bubble-color: color-mix(
       in srgb,
-      var(--file-reference-default-color) 60%,
-      var(--content-primary)
+      var(--file-reference-default-color) 65%,
+      var(--user-message-content)
     );
   }
   /* 用户消息内的表格和代码块恢复正文表面，链接也使用正文的明度。 */
@@ -1535,42 +1591,32 @@ button:disabled {
   }
   .file-reference[data-file-tone="neutral"] {
     --file-reference-default-color: var(--file-link-neutral);
-    --file-reference-user-color: var(--user-file-link-neutral);
   }
   .file-reference[data-file-tone="blue"] {
     --file-reference-default-color: var(--file-link-blue);
-    --file-reference-user-color: var(--user-file-link-blue);
   }
   .file-reference[data-file-tone="cyan"] {
     --file-reference-default-color: var(--file-link-cyan);
-    --file-reference-user-color: var(--user-file-link-cyan);
   }
   .file-reference[data-file-tone="teal"] {
     --file-reference-default-color: var(--file-link-teal);
-    --file-reference-user-color: var(--user-file-link-teal);
   }
   .file-reference[data-file-tone="green"] {
     --file-reference-default-color: var(--file-link-green);
-    --file-reference-user-color: var(--user-file-link-green);
   }
   .file-reference[data-file-tone="lime"] {
     --file-reference-default-color: var(--file-link-lime);
-    --file-reference-user-color: var(--user-file-link-lime);
   }
   .file-reference[data-file-tone="amber"] {
     --file-reference-default-color: var(--file-link-amber);
-    --file-reference-user-color: var(--user-file-link-amber);
   }
   .file-reference[data-file-tone="orange"] {
     --file-reference-default-color: var(--file-link-orange);
-    --file-reference-user-color: var(--user-file-link-orange);
   }
   .file-reference[data-file-tone="red"] {
     --file-reference-default-color: var(--file-link-red);
-    --file-reference-user-color: var(--user-file-link-red);
   }
   .file-reference[data-file-tone="purple"] {
     --file-reference-default-color: var(--file-link-purple);
-    --file-reference-user-color: var(--user-file-link-purple);
   }
 }

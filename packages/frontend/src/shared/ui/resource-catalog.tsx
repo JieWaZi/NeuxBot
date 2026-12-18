@@ -2,6 +2,12 @@ import type { ComponentProps, ReactNode } from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { cn } from "@/shared/lib/cn";
 
+export function ResourceCatalogToolbar({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
+  );
+}
+
 /** 源端分类标题与轻量列表之间的统一间距。 */
 export function ResourceCatalogGroup({
   title,

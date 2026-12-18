@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { CreatableMultiSelect } from "./creatable-multi-select";
+import { MultiSelect } from "./multi-select";
 
 function Field({
   onChange = () => undefined,
@@ -17,7 +17,8 @@ function Field({
         throw new Error("Enter submitted the form");
       }}
     >
-      <CreatableMultiSelect
+      <MultiSelect
+        variant="tags"
         label="分类"
         placeholder="选择或输入分类"
         options={["开发", "开发工具", "写作"]}
@@ -34,7 +35,7 @@ function Field({
   );
 }
 
-describe("CreatableMultiSelect", () => {
+describe("MultiSelect tags", () => {
   it("filters existing options, selects several, and removes tags", async () => {
     const user = userEvent.setup();
     const changed = vi.fn();

@@ -44,7 +44,7 @@ export function OverviewCard({
       asChild
       variant="section"
       className={cn(
-        "group/overview focus-visible:ring-status-success-content relative isolate flex cursor-pointer flex-col gap-3 overflow-hidden p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-45",
+        "group/overview focus-visible:ring-ring relative isolate flex cursor-pointer flex-col gap-3 overflow-hidden p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-45",
         metric && "min-h-28",
         className,
       )}

@@ -2,11 +2,12 @@ import { useTranslation } from "react-i18next";
 
 import { cn } from "@/shared/lib/cn";
 import { Card, CardBody, CardFooter } from "./card";
+import { ContentLoadingState } from "./content-loading-state";
 import { ResourceCardGrid } from "./resource-page";
 import { Skeleton } from "./skeleton";
 
 export type ResourceLoadingLayout =
-  "cards" | "rows" | "detail" | "catalog-detail" | "content";
+  "cards" | "rows" | "catalog-rows" | "detail" | "catalog-detail" | "content";
 
 /** 首次读取按内容布局占位；页头、筛选与页签由调用方保持可用。 */
 export function ResourceLoadingState({
@@ -19,6 +20,14 @@ export function ResourceLoadingState({
   label?: string;
 }) {
   const { t } = useTranslation("common");
+  if (layout === "rows")
+    return (
+      <ContentLoadingState
+        label={label ?? t("loading")}
+        layout="rows"
+        className={className}
+      />
+    );
   return (
     <div
       role="status"
@@ -26,7 +35,7 @@ export function ResourceLoadingState({
       aria-label={label ?? t("loading")}
       className={cn("min-w-0", className)}
     >
-      {layout === "rows" ? (
+      {layout === "catalog-rows" ? (
         <ResourceCardGrid appearance="catalog" aria-hidden="true">
           {Array.from({ length: 9 }, (_, index) => (
             <div key={index} className="flex min-w-0 items-center gap-3 p-2">

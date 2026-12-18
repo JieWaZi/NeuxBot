@@ -1,6 +1,7 @@
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 
+import { selectionSurface } from "./selection-row";
 import { cn } from "@/shared/lib/cn";
 import { NativeOverlayPresence } from "@/shared/ui/native-overlay";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
@@ -40,7 +41,7 @@ export const PopoverAnchor = PopoverPrimitive.Anchor;
 export const PopoverClose = PopoverPrimitive.Close;
 
 type PopoverContentProps = ComponentProps<typeof PopoverPrimitive.Content> & {
-  variant?: "default" | "navigation" | "selection";
+  variant?: "default" | "navigation" | "selection" | "picker";
   width?: "default" | "compact" | "wide" | "trigger";
 };
 
@@ -64,12 +65,15 @@ export function PopoverContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "border-border-default bg-surface-raised shadow-menu z-50 max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-32px)] origin-(--radix-popover-content-transform-origin) overscroll-contain border outline-none",
+          variant === "picker"
+            ? selectionSurface
+            : "ui-popc z-50 max-w-[calc(100vw-32px)]",
+          "max-h-[var(--radix-popover-content-available-height)] origin-(--radix-popover-content-transform-origin) overscroll-contain outline-none",
           variant === "navigation"
             ? "flex min-h-0 w-auto overflow-hidden rounded-2xl p-1"
             : cn(
                 "overflow-y-auto",
-                variant === "selection" ? "rounded-xl p-3" : "rounded-lg p-3",
+                variant === "selection" ? "rounded-xl p-3" : "p-3",
                 width === "trigger"
                   ? "w-(--radix-popover-trigger-width)"
                   : width === "wide"

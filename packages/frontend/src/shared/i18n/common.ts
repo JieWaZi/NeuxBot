@@ -1,9 +1,11 @@
 /** 欢迎、连接和共享基础设施使用的首帧文案；领域文案在工作台入口注册。 */
 export const commonZh = {
   close: "关闭",
+  moreBreadcrumbs: "显示其余 {{count}} 级路径",
   renderFailed: "当前页面暂时无法显示",
   reload: "重新载入",
   sceneWorkspace: "场景工作区",
+  justNow: "刚刚",
   fromDate: "{{date}}起",
   languages: {
     chinese: "简体中文",
@@ -391,6 +393,10 @@ export const commonZh = {
   },
   partnerNavigation: {
     sidebarSearch: "搜索会话",
+    searchTasks: "任务会话",
+    searchJump: "切换分组",
+    searchMove: "选择结果",
+    searchToggle: "切换搜索",
     clearSidebarSearch: "清除搜索",
     searchEverything: "搜索伙伴、团队和会话…",
     filterChats: "筛选聊天",
@@ -401,9 +407,10 @@ export const commonZh = {
     sidebarSearchResults: "会话搜索结果",
     closeSidebarSearch: "关闭搜索",
     sidebarView: "左侧栏视图",
+    sidebarAutomatic: "自动任务",
+    sidebarAssigned: "派工",
+    sidebarDelegated: "受托",
     sidebarReceived: "来自 {{name}}",
-    expandSidebarWork: "展开工作记录",
-    collapseSidebarWork: "收起工作记录",
     sidebarWorkStates: {
       pending: "待处理",
       queued: "排队中",
@@ -429,6 +436,7 @@ export const commonZh = {
     searchMoreScopes: "继续搜索其他伙伴与团队",
     working: "工作中",
     recentFailed: "最近运行失败",
+    unread: "未读消息",
     unreadMessages: "{{count}} 条未读消息",
     needsAction: "需要操作",
     needsMe: "需要我",
@@ -560,9 +568,11 @@ export const commonZh = {
 
 export const commonEn = {
   close: "Close",
+  moreBreadcrumbs: "Show hidden levels ({{count}})",
   renderFailed: "This page is temporarily unavailable",
   reload: "Reload",
   sceneWorkspace: "Scene workspace",
+  justNow: "just now",
   fromDate: "From {{date}}",
   languages: {
     chinese: "简体中文",
@@ -619,6 +629,10 @@ export const commonEn = {
   },
   partnerNavigation: {
     sidebarSearch: "Search conversations",
+    searchTasks: "Task conversations",
+    searchJump: "to jump between sections",
+    searchMove: "to navigate",
+    searchToggle: "to toggle search",
     clearSidebarSearch: "Clear search",
     searchEverything: "Search partners, teams and conversations…",
     filterChats: "Filter chats",
@@ -629,9 +643,10 @@ export const commonEn = {
     sidebarSearchResults: "Conversation search results",
     closeSidebarSearch: "Close search",
     sidebarView: "Sidebar view",
+    sidebarAutomatic: "Automatic",
+    sidebarAssigned: "Assigned",
+    sidebarDelegated: "Delegated",
     sidebarReceived: "From {{name}}",
-    expandSidebarWork: "Expand work records",
-    collapseSidebarWork: "Collapse work records",
     sidebarWorkStates: {
       pending: "Pending",
       queued: "Queued",
@@ -675,6 +690,7 @@ export const commonEn = {
     },
     working: "Working",
     recentFailed: "Most recent run failed",
+    unread: "Unread messages",
     unreadMessages: "{{count}} unread messages",
     needsAction: "Needs action",
     needsMe: "Needs me",

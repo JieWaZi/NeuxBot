@@ -17,6 +17,7 @@
 
 [data-notification-expanded="false"] [data-notification-scroll] {
   overflow: hidden;
+  mask-image: none;
 }
 
 [data-notification-expanded="true"]
@@ -30,8 +31,10 @@
   inset-inline: 4px;
   top: 4px;
   border-radius: var(--radius-lg);
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-sm);
+  background: var(--aui-overlay);
+  box-shadow:
+    inset 0 0 0 1px var(--border-default),
+    var(--shadow-sm);
   transition:
     transform var(--duration-content-swap) var(--ease-ui),
     height var(--duration-content-swap) var(--ease-ui),
@@ -42,17 +45,27 @@
   transition: opacity var(--duration-quick) var(--ease-ui);
 }
 
-.notification-sonner-card[data-expanded="true"][data-front="false"]
+[data-notification-expanded="true"]
+  .notification-sonner-card[data-front="false"]
   > [data-content] {
   transition-delay: var(--duration-instant);
 }
 
-.notification-sonner-card[data-expanded="false"][data-front="false"]
+/* Escape 收起时指针可仍停在 Sonner 内部，其悬停位置必须沿用页面的收起状态。 */
+[data-notification-expanded="false"]
+  .notification-sonner-card[data-expanded="true"][data-mounted="true"][data-front="false"][data-removed="false"] {
+  --y: translateY(calc(var(--lift-amount) * var(--toasts-before)))
+    scale(calc(1 - 0.05 * var(--toasts-before)));
+  height: var(--front-toast-height);
+}
+
+[data-notification-expanded="false"]
+  .notification-sonner-card[data-front="false"]
   > [data-content] {
   opacity: 0;
 }
 
-.notification-sonner-card[data-expanded="false"][data-index="3"] {
+[data-notification-expanded="false"] .notification-sonner-card[data-index="3"] {
   opacity: 0;
 }
 
@@ -60,10 +73,9 @@
   pointer-events: none;
 }
 
-.notification-sonner-card[data-notification-exiting]:is(
-    [data-front="true"],
-    [data-expanded="true"]
-  ) {
+.notification-sonner-card[data-notification-exiting][data-front="true"],
+[data-notification-expanded="true"]
+  .notification-sonner-card[data-notification-exiting] {
   animation: notification-card-exit var(--notification-exit-duration)
     var(--ease-ui-exit) both;
 }
@@ -95,6 +107,11 @@
   transition-delay: 0ms, var(--duration-instant);
 }
 
+.notification-pagination-controls {
+  background: var(--aui-overlay);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-notification-viewport] .notification-sonner-list[data-sonner-toaster],
   .notification-sonner-list [data-sonner-toast].notification-sonner-card,
@@ -103,10 +120,7 @@
     transition: none;
   }
 
-  .notification-sonner-card[data-notification-exiting]:is(
-      [data-front="true"],
-      [data-expanded="true"]
-    ) {
+  .notification-sonner-card[data-notification-exiting] {
     animation: none;
   }
 }

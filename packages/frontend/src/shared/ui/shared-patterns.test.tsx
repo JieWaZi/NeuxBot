@@ -22,7 +22,7 @@ import {
   NavigationSection,
 } from "./navigation-panel";
 import { PageHeader } from "./page-header";
-import { ResourceFilterSelect } from "./resource-filter-select";
+import { Select } from "./select";
 import { SceneTabStrip } from "./scene-tab-strip";
 import { SceneChromeActionsProvider } from "./scene-chrome-actions";
 import { SearchField } from "./search-field";
@@ -188,7 +188,8 @@ describe("共享界面模式", () => {
       <ResourcePageSurface>
         <PageAction>新建项目</PageAction>
         <ResourcePageSearchField aria-label="搜索项目" />
-        <ResourceFilterSelect
+        <Select
+          variant="filter"
           ariaLabel="状态筛选"
           onValueChange={() => undefined}
           options={[
@@ -254,8 +255,8 @@ describe("共享界面模式", () => {
     ).not.toHaveClass("grow-[2]", "min-w-field-date-range-min");
     expect(screen.getByTestId("resource-grid")).toHaveClass(
       "grid-cols-1",
-      "@[36rem]/resource-page:grid-cols-2",
-      "@[56rem]/resource-page:grid-cols-3",
+      "@[33rem]:grid-cols-2",
+      "@[53rem]:grid-cols-3",
       "gap-3",
     );
   });
@@ -465,8 +466,10 @@ describe("共享界面模式", () => {
     );
     expect(sceneTab).toHaveClass("rounded-control");
     const control = screen.getByRole("switch", { name: "功能开关" });
-    expect(control).toHaveClass("h-4", "w-7", "duration-quick");
-    expect(control.firstElementChild).toHaveClass("size-3", "duration-quick");
+    expect(control).toHaveClass("size-control-hit-target");
+    const track = control.firstElementChild;
+    expect(track).toHaveClass("h-5", "w-8", "duration-quick");
+    expect(track?.firstElementChild).toHaveClass("size-4", "duration-quick");
   });
 
   it("特殊启动器的几何由 Button 变体统一提供", () => {
@@ -497,17 +500,18 @@ describe("共享界面模式", () => {
     );
   });
 
-  it("Composer 发送按钮使用 28px 圆形 primary 样式", () => {
+  it("Composer 发送按钮使用 28px 圆角方形和浅色禁用态", () => {
     render(<ComposerSendButton aria-label="发送" />);
 
     expect(screen.getByRole("button", { name: "发送" })).toHaveClass(
       "size-control-sm",
-      "rounded-full",
+      "rounded-md",
+      "disabled:bg-action-quiet-pressed",
       "bg-button-primary",
     );
   });
 
-  it("Composer 停止按钮使用圆底方形指示", () => {
+  it("Composer 停止按钮使用圆角方形底和方形指示", () => {
     render(<ComposerStopButton aria-label="停止" />);
 
     expect(screen.getByRole("button", { name: "停止" })).toHaveAttribute(

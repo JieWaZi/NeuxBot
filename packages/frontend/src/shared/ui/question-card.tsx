@@ -56,9 +56,10 @@ export function QuestionActions({
   disabled: boolean;
   submitting: boolean;
   onSkip?: () => void;
-  onSubmit: () => void;
+  onSubmit?: () => void;
 }) {
   const { t } = useTranslation("chat");
+  if (!onSkip && !onSubmit) return null;
   return (
     <div className="flex flex-wrap justify-end gap-2 pt-1">
       {onSkip && (
@@ -72,16 +73,18 @@ export function QuestionActions({
           {t("elicitation.skip")}
         </Button>
       )}
-      <Button
-        type="button"
-        size="sm"
-        disabled={disabled || !canSubmit}
-        onClick={onSubmit}
-      >
-        {submitting && <Loader2 className="animate-spin" />}
-        {t("elicitation.next")}
-        {!submitting && <CornerDownLeft aria-hidden="true" />}
-      </Button>
+      {onSubmit && (
+        <Button
+          type="button"
+          size="sm"
+          disabled={disabled || !canSubmit}
+          onClick={onSubmit}
+        >
+          {submitting && <Loader2 className="animate-spin" />}
+          {t("elicitation.next")}
+          {!submitting && <CornerDownLeft aria-hidden="true" />}
+        </Button>
+      )}
     </div>
   );
 }

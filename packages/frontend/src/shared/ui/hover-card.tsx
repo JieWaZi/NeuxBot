@@ -23,7 +23,7 @@ export function HoverCardContent({
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          "border-border-default bg-surface-raised shadow-menu z-50 max-h-[min(20rem,var(--radix-hover-card-content-available-height))] w-100 max-w-[calc(100vw-32px)] origin-(--radix-hover-card-content-transform-origin) overflow-y-auto overscroll-contain rounded-2xl border p-5 outline-none",
+          "border-border-default bg-surface-popover shadow-menu z-50 max-h-[min(20rem,var(--radix-hover-card-content-available-height))] w-100 max-w-[calc(100vw-32px)] origin-(--radix-hover-card-content-transform-origin) overflow-y-auto overscroll-contain rounded-2xl border p-5 outline-none",
           className,
         )}
         {...props}

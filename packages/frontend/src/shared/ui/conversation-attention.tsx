@@ -26,6 +26,27 @@ export function companionAttention(
   if (mark.request === "approval") return { kind: "waiting-approval" };
 }
 
+export function ConversationUnreadDot({
+  label,
+  className,
+}: {
+  label: string;
+  className?: string;
+}) {
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      data-conversation-attention="unread"
+      className={cn(
+        "bg-accent-secondary size-1.5 shrink-0 rounded-full",
+        className,
+      )}
+    />
+  );
+}
+
 export function ConversationAttentionMark({
   mark,
   className,
@@ -52,18 +73,7 @@ export function ConversationAttentionMark({
           ? t("partnerNavigation.recentFailed")
           : t("partnerNavigation.unreadMessages", { count: mark.count });
   if (mark.kind === "unread" && variant === "tab")
-    return (
-      <span
-        role="img"
-        aria-label={label}
-        title={label}
-        data-conversation-attention={mark.kind}
-        className={cn(
-          "bg-accent-secondary size-1.5 shrink-0 rounded-full",
-          className,
-        )}
-      />
-    );
+    return <ConversationUnreadDot label={label} className={className} />;
   const attention = variant === "tab" ? companionAttention(mark) : undefined;
   if (attention && attention.kind !== "unread") {
     const { kind } = attention;

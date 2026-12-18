@@ -1,8 +1,15 @@
+import {
+  selectionList,
+  selectionSurface,
+  selectionRow,
+  SelectionCheck,
+} from "./selection-row";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
-import { Check, ChevronRight, Pin } from "lucide-react";
+import { ChevronRight, Pin } from "lucide-react";
 import type { ComponentProps } from "react";
 
 import { cn } from "@/shared/lib/cn";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import { NativeOverlayPresence } from "@/shared/ui/native-overlay";
 
 export const DropdownMenu = DropdownMenuPrimitive.Root;
@@ -10,16 +17,22 @@ export const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
 export const DropdownMenuRadioGroup = DropdownMenuPrimitive.RadioGroup;
 export const DropdownMenuSub = DropdownMenuPrimitive.Sub;
 
-export const menuContentClass =
-  "border-border-default bg-surface-raised z-50 max-w-[calc(100vw-32px)] min-w-[160px] overflow-y-auto overscroll-contain rounded-lg border p-1 shadow-menu";
+const menuList = cn(selectionList, "overflow-y-auto p-1");
+export const menuContentClass = cn(
+  menuList,
+  "ui-dmc__panel z-50 max-w-[calc(100vw-32px)] min-w-[160px]",
+);
 
 export function DropdownMenuContent({
+  variant = "default",
   children,
   className,
   collisionPadding = 16,
   sideOffset = 6,
   ...props
-}: ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+}: ComponentProps<typeof DropdownMenuPrimitive.Content> & {
+  variant?: "default" | "picker";
+}) {
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
@@ -27,13 +40,16 @@ export function DropdownMenuContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          menuContentClass,
+          variant === "picker"
+            ? cn(selectionSurface, menuList)
+            : menuContentClass,
           "max-h-[min(320px,var(--radix-dropdown-menu-content-available-height))] origin-(--radix-dropdown-menu-content-transform-origin)",
           className,
         )}
         {...props}
       >
         <NativeOverlayPresence />
+        <HoverListFill />
         {children}
       </DropdownMenuPrimitive.Content>
     </DropdownMenuPrimitive.Portal>
@@ -61,6 +77,7 @@ export function DropdownMenuSubContent({
         {...props}
       >
         <NativeOverlayPresence />
+        <HoverListFill />
         {children}
       </DropdownMenuPrimitive.SubContent>
     </DropdownMenuPrimitive.Portal>
@@ -108,6 +125,7 @@ export function DropdownMenuItem({
 }) {
   return (
     <DropdownMenuPrimitive.Item
+      data-hover-row={variant === "destructive" ? undefined : ""}
       className={cn(
         menuItemClass,
         variant === "destructive" &&
@@ -126,13 +144,12 @@ export function DropdownMenuCheckboxItem({
 }: ComponentProps<typeof DropdownMenuPrimitive.CheckboxItem>) {
   return (
     <DropdownMenuPrimitive.CheckboxItem
-      className={cn(menuItemClass, className)}
+      data-hover-row=""
+      className={cn(selectionRow, "[&>svg]:size-icon-sm", className)}
       {...props}
     >
       {children}
-      <DropdownMenuPrimitive.ItemIndicator className="text-accent-content ml-auto shrink-0">
-        <Check className="size-icon-sm" strokeWidth={1.5} />
-      </DropdownMenuPrimitive.ItemIndicator>
+      <SelectionCheck />
     </DropdownMenuPrimitive.CheckboxItem>
   );
 }
@@ -153,6 +170,7 @@ export function DropdownMenuPinnableItem({
   return (
     <div
       role="none"
+      data-hover-row=""
       className="group/menu-row hover:bg-muted has-[[data-highlighted]]:bg-muted flex items-center rounded-sm"
     >
       <DropdownMenuPrimitive.Item
@@ -195,13 +213,12 @@ export function DropdownMenuRadioItem({
 }: ComponentProps<typeof DropdownMenuPrimitive.RadioItem>) {
   return (
     <DropdownMenuPrimitive.RadioItem
-      className={cn(menuItemClass, className)}
+      data-hover-row=""
+      className={cn(selectionRow, className)}
       {...props}
     >
       {children}
-      <DropdownMenuPrimitive.ItemIndicator className="text-accent-content ml-auto shrink-0">
-        <Check className="size-icon-sm" strokeWidth={1.5} />
-      </DropdownMenuPrimitive.ItemIndicator>
+      <SelectionCheck />
     </DropdownMenuPrimitive.RadioItem>
   );
 }
@@ -221,6 +238,7 @@ export function DropdownMenuSubTrigger({
 }: DropdownMenuSubTriggerProps) {
   return (
     <DropdownMenuPrimitive.SubTrigger
+      data-hover-row=""
       className={cn(menuItemClass, "data-[state=open]:bg-muted", className)}
       {...props}
     >

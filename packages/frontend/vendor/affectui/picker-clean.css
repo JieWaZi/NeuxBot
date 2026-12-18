@@ -1,0 +1,78 @@
+/* affectUI Combobox Clean / Model Picker Clean. Scroll geometry and focus belong to the host. */
+.ui-cbxc__list {
+  --ui-cbxc-ease: var(--ease-ui);
+  --ui-cbxc-muted: var(--content-secondary);
+  --ui-cbxc-mark: var(--selection-surface);
+  scrollbar-width: thin;
+  --picker-glide:
+    transform 90ms ease-out, height 90ms ease-out, width 90ms ease-out,
+    opacity 140ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-picker-list] {
+    transition: height 300ms var(--ui-cbxc-ease);
+  }
+}
+.ui-cbxc__option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--spacing-row-compact);
+  padding: 0 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.ui-cbxc__list ::highlight(aui-picker-match) {
+  background-color: var(--ui-cbxc-mark);
+}
+.ui-cbxc__empty {
+  padding: 12px 8px 10px;
+  text-align: center;
+  color: var(--ui-cbxc-muted, var(--content-secondary));
+  animation: ui-cbxc-in 240ms var(--ui-cbxc-ease, var(--ease-ui)) both;
+  overflow-wrap: anywhere;
+}
+.ui-cbxc__create {
+  animation: ui-cbxc-in 240ms var(--ui-cbxc-ease, var(--ease-ui)) both;
+}
+@keyframes ui-cbxc-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.ui-cbxc__option:not(
+    [data-state="checked"],
+    [aria-selected="true"],
+    [aria-pressed="true"]
+  )
+  > .ui-mdpc__check {
+  visibility: hidden;
+  animation: none;
+}
+.ui-mdpc__check {
+  color: var(--accent-content);
+  animation: ui-mdpc-pop 320ms var(--ease-ui) both;
+}
+@keyframes ui-mdpc-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-cbxc__list > .hover-list-fill,
+  .ui-cbxc__empty,
+  .ui-cbxc__create,
+  .ui-mdpc__check {
+    animation: none;
+    transition: none;
+  }
+}

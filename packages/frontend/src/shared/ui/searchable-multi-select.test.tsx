@@ -1,12 +1,13 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { SearchableMultiSelect } from "@/shared/ui/searchable-multi-select";
+import { MultiSelect } from "@/shared/ui/multi-select";
 
-describe("SearchableMultiSelect", () => {
+describe("MultiSelect search", () => {
   it("展开层跟随完整字段宽度，不被固定宽度截断", () => {
     render(
-      <SearchableMultiSelect
+      <MultiSelect
+        variant="search"
         options={[{ value: "model", label: "model" }]}
         value={[]}
         onValueChange={() => undefined}
@@ -28,7 +29,8 @@ describe("SearchableMultiSelect", () => {
 
   it("滚轮在列表上改变 scrollTop", () => {
     render(
-      <SearchableMultiSelect
+      <MultiSelect
+        variant="search"
         options={Array.from({ length: 30 }, (_, index) => ({
           value: `model-${index}`,
           label: `model-${index}`,
@@ -56,7 +58,8 @@ describe("SearchableMultiSelect", () => {
 it("允许在当前搜索中创建自定义选项，普通选择仍保留原行为", () => {
   let selected: string[] = [];
   render(
-    <SearchableMultiSelect
+    <MultiSelect
+      variant="search"
       options={[]}
       value={[]}
       onValueChange={(value) => {

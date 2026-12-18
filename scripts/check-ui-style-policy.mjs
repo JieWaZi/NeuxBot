@@ -166,6 +166,26 @@ for (const fileUrl of (
   }
 
   const isTestFile = /\.(?:test|spec)\.(?:ts|tsx)$/.test(file);
+  if (
+    !isTestFile &&
+    /^(?:packages\/frontend|web|desktop)\/src\/(?:app|modules)\//.test(file)
+  ) {
+    for (const match of source.matchAll(
+      /<(?:select|ResourceFilterSelect|FieldCheckboxDropdown|SearchableMultiSelect|CreatableMultiSelect|DropdownMenuRadioGroup|PickerContent)\b/g,
+    )) {
+      violations.push({
+        file,
+        line: lineForOffset(source, match.index),
+        excerpt: excerptForOffset(source, match.index),
+        rule: {
+          name: "未复用共享选择器",
+          guidance: "下拉单选使用 Select，多选使用 MultiSelect。",
+        },
+        value: match[0],
+      });
+    }
+  }
+
   const isBusinessSource =
     /^desktop\/src\/(?:app|modules)\//.test(file) && !isTestFile;
   if (isBusinessSource) {
@@ -181,19 +201,6 @@ for (const fileUrl of (
             "普通输入框使用 shared/ui/input；原生 input 仅保留隐藏的文件选择控件。",
         },
         value: "原生 input",
-      });
-    }
-
-    for (const match of source.matchAll(/<select\b[^>]*>/gs)) {
-      violations.push({
-        file,
-        line: lineForOffset(source, match.index),
-        excerpt: excerptForOffset(source, match.index),
-        rule: {
-          name: "未复用 Select",
-          guidance: "选择控件统一使用 shared/ui/select。",
-        },
-        value: "原生 select",
       });
     }
 

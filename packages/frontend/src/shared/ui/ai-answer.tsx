@@ -127,7 +127,7 @@ export function AIAnswer({
     <CleanAnswer
       framed={framed}
       answer=""
-      sources={sources}
+      sources={streaming ? [] : sources}
       streaming={streaming}
       animate={animate}
       host={{

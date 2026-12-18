@@ -31,7 +31,7 @@ export type ThinkingStep =
       moreLabel?: string;
       lessLabel?: string;
     }
-  | { kind: "step"; label: string };
+  | { kind: "step"; label: string; content?: ReactNode };
 
 // The host owns the run, visible steps and expansion. Never advance a real execution on a demo timer.
 export type ThinkingStateProps = {
@@ -42,6 +42,7 @@ export type ThinkingStateProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   duration?: ReactNode;
+  headerAction?: ReactNode;
   details?: ReactNode;
   className?: string;
 };
@@ -49,7 +50,7 @@ export type ThinkingStateProps = {
 const CHIP_MS = 160;
 
 export function ThinkingState({
-  steps, label, doneLabel, running, open, onOpenChange, duration, details, className,
+  steps, label, doneLabel, running, open, onOpenChange, duration, headerAction, details, className,
 }: ThinkingStateProps) {
   const done = !running;
   const expandable = !!details || steps.length > 0;
@@ -61,27 +62,30 @@ export function ThinkingState({
         {css}
       </style>
 
-      <Header type={expandable ? "button" : undefined} className="ui-thinkc__head" aria-expanded={expandable ? open : undefined} onClick={expandable ? () => onOpenChange(!open) : undefined}>
-        {/* A 3×3 pixel mark: the squares twinkle while it thinks and settle once it's done */}
-        <span className="ui-thinkc__mark" aria-hidden="true">
-          {Array.from({ length: 9 }, (_, i) => (
-            <i key={i} style={{ animationDelay: `${PIXEL_DELAYS[i]}ms` }} />
-          ))}
-        </span>
-        <span className="ui-thinkc__title" key={done ? "done" : "busy"}>
-          {done ? label : (
-            <span className="ui-thinkc__shimmer" data-text={label}>
-              {label}
-            </span>
-          )}
+      <div className="ui-thinkc__header">
+        <Header type={expandable ? "button" : undefined} className="ui-thinkc__head" aria-expanded={expandable ? open : undefined} onClick={expandable ? () => onOpenChange(!open) : undefined}>
+          {/* A 3×3 pixel mark: the squares twinkle while it thinks and settle once it's done */}
+          <span className="ui-thinkc__mark" aria-hidden="true">
+            {Array.from({ length: 9 }, (_, i) => (
+              <i key={i} style={{ animationDelay: `${PIXEL_DELAYS[i]}ms` }} />
+            ))}
+          </span>
+          <span className="ui-thinkc__title" key={done ? "done" : "busy"}>
+            {done ? label : (
+              <span className="ui-thinkc__shimmer" data-text={label}>
+                {label}
+              </span>
+            )}
+          </span>
           {duration != null && <span className="ui-thinkc__time">{duration}</span>}
-        </span>
-        {expandable && <span className="ui-thinkc__chevron" aria-hidden="true">
-          <svg viewBox="0 0 16 16">
-            <path d="M4.5 6.25 8 9.75l3.5-3.5" />
-          </svg>
-        </span>}
-      </Header>
+          {expandable && <span className="ui-thinkc__chevron" aria-hidden="true">
+            <svg viewBox="0 0 16 16">
+              <path d="M4.5 6.25 8 9.75l3.5-3.5" />
+            </svg>
+          </span>}
+        </Header>
+        {headerAction && <div className="ui-thinkc__action">{headerAction}</div>}
+      </div>
 
       {/* Only the steps fold away – the header row always stays in view */}
       <div className="ui-thinkc__body" data-open={open} inert={!open} aria-hidden={!open}>
@@ -117,13 +121,15 @@ export function ThinkingSteps({ steps, running, doneLabel }: Pick<ThinkingStateP
                     )}
                   </span>
                   <div className="ui-thinkc__content">
-                    <span
-                      className={isActive ? "ui-thinkc__label ui-thinkc__shimmer" : "ui-thinkc__label"}
-                      data-text={label}
-                      dir="auto"
-                    >
-                      {label}
-                    </span>
+                    {step.kind === "step" && step.content != null ? step.content : (
+                      <span
+                        className={isActive ? "ui-thinkc__label ui-thinkc__shimmer" : "ui-thinkc__label"}
+                        data-text={label}
+                        dir="auto"
+                      >
+                        {label}
+                      </span>
+                    )}
                     {step.kind === "search" && step.sources.length > 0 && (
                       <div className="ui-thinkc__sources">
                         {[...step.sources, ...(expanded.has(i) ? (step.moreSources ?? []) : [])].map((source, j) => (
@@ -230,7 +236,7 @@ const tidy = (steps: unknown): ThinkingStep[] =>
         .map((s) =>
           s.kind === "search"
             ? { ...s, label: String(s.label ?? ""), sources: sourcesOf(s.sources), moreSources: sourcesOf(s.moreSources) }
-            : { kind: "step" as const, label: String(s.label ?? "") },
+            : { kind: "step" as const, label: String(s.label ?? ""), content: s.content },
         )
     : [];
 
@@ -251,7 +257,6 @@ const css = /* css */ `
   --ui-tkc-fill: rgba(0, 0, 0, 0.06);
   --ui-tkc-wash: var(--aui-subtle, rgba(0, 0, 0, 0.03));
   --ui-tkc-accent: rgba(0, 96, 226, 0.765);
-  --ui-tkc-shine: rgba(255, 255, 255, 0.82);
   /* Strokes are shadows: a 0.5px hairline plus a soft lift */
   --ui-tkc-shadow: var(--aui-shadow-card, 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 1px -1px rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.05));
   --ui-tkc-shadow-pop: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 12px 28px -10px rgba(0, 0, 0, 0.16), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
@@ -285,19 +290,36 @@ const css = /* css */ `
   outline-offset: 2px;
 }
 
-/* Header row: pixel mark + "Thinking 4s" / "Worked for 18s" + chevron – only as wide as its words, so only they take the hover */
-.ui-thinkc__head {
-  display: flex;
+/* Mark, title, independent action, time and chevron share one row without nesting buttons. */
+.ui-thinkc__header {
+  display: grid;
+  grid-template-columns: max-content minmax(0, max-content) max-content max-content max-content;
   width: fit-content;
-  align-items: center;
-  gap: 10px;
   max-width: 100%;
-  height: 36px;
+  align-items: center;
+}
+.ui-thinkc__head {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-row: 1;
+  grid-column: 1 / -1;
+  min-width: 0;
+  width: 100%;
+  align-items: center;
   padding: 0 8px;
+  height: 36px;
   border-radius: calc(var(--aui-radius, 7px) + 1px);
   text-align: left;
 }
+.ui-thinkc__action {
+  grid-row: 1;
+  grid-column: 3;
+  z-index: 1;
+  margin: 0 2px;
+}
 .ui-thinkc__mark {
+  grid-column: 1;
+  margin-right: 10px;
   display: grid;
   grid-template-columns: repeat(3, 3px);
   grid-auto-rows: 3px;
@@ -315,9 +337,9 @@ const css = /* css */ `
   animation: ui-thinkc-settle 420ms var(--ui-tkc-ease) both;
 }
 .ui-thinkc__title {
+  grid-column: 2;
   display: inline-flex;
   min-width: 0;
-  gap: 8px;
   font-weight: 500;
   white-space: nowrap;
   color: var(--ui-tkc-ink);
@@ -327,25 +349,29 @@ const css = /* css */ `
 /* Hover: no fill – the words just lighten */
 .ui-thinkc__head:hover .ui-thinkc__title { color: var(--ui-tkc-muted); }
 .ui-thinkc__title .ui-thinkc__shimmer {
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ui-tkc-muted);
 }
+.ui-thinkc__head:only-child .ui-thinkc__time { margin-left: 8px; }
 .ui-thinkc__time {
+  grid-column: 4;
+  white-space: nowrap;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   color: var(--aui-placeholder, var(--ui-tkc-faint));
 }
-/* The chevron sits right after the words and shows on hover (or keyboard focus) */
 .ui-thinkc__chevron {
+  grid-column: 5;
   display: grid;
   place-items: center;
   width: 16px;
   height: 16px;
-  margin-left: -4px;
+  margin-left: 6px;
   color: var(--ui-tkc-icon);
-  opacity: 0;
-  transition: opacity 160ms ease;
+  transition: color 160ms ease;
 }
-.ui-thinkc__head:is(:hover, :focus-visible) .ui-thinkc__chevron { opacity: 0.6; }
+.ui-thinkc__head:is(:hover, :focus-visible) .ui-thinkc__chevron { color: var(--ui-tkc-ink); }
 .ui-thinkc__chevron svg {
   width: 16px;
   height: 16px;
@@ -587,27 +613,9 @@ a.ui-thinkc__source:hover {
   height: 100%;
 }
 
-/* Shimmer over the working label – a darker band runs through the gray text */
 .ui-thinkc__shimmer {
   position: relative;
 }
-.ui-thinkc__shimmer::after {
-  content: attr(data-text);
-  content: attr(data-text) / "";
-  position: absolute;
-  inset: 0;
-  /* wraps exactly like the text below it, so a long label keeps its sweep inside the card */
-  white-space: inherit;
-  overflow-wrap: inherit;
-  color: transparent;
-  background: linear-gradient(90deg, transparent 38%, var(--ui-tkc-shine) 50%, transparent 62%) 100% 0 / 300% 100%
-    no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: ui-thinkc-sweep 1.6s linear infinite;
-  pointer-events: none;
-}
-
 @keyframes ui-thinkc-in {
   from { opacity: 0; transform: translateY(6px); filter: blur(3px); }
   to { opacity: 1; transform: none; filter: none; }
@@ -639,14 +647,9 @@ a.ui-thinkc__source:hover {
 @keyframes ui-thinkc-draw {
   to { stroke-dashoffset: 0; }
 }
-@keyframes ui-thinkc-sweep {
-  from { background-position: 100% 0; }
-  to { background-position: 0% 0; }
-}
 
 /* Narrow (phones) */
 @container (max-width: 360px) {
-  .ui-thinkc__head { padding: 0 8px; }
   .ui-thinkc__list { padding: 8px 8px 0; }
 }
 /* Touch screens: bigger tap targets */
@@ -662,9 +665,6 @@ a.ui-thinkc__source:hover {
     animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
-  }
-  .ui-thinkc__shimmer::after {
-    display: none;
   }
   .ui-thinkc__check path {
     stroke-dashoffset: 0;
@@ -685,7 +685,6 @@ a.ui-thinkc__source:hover {
   --ui-tkc-fill: rgba(255, 255, 255, 0.08);
   --ui-tkc-wash: var(--aui-subtle, rgba(255, 255, 255, 0.04));
   --ui-tkc-accent: var(--aui-blue, #4fb0fe);
-  --ui-tkc-shine: #ffffff;
   --ui-tkc-shadow: var(--aui-shadow-card, 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.4));
   --ui-tkc-shadow-pop: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 12px 28px -10px rgba(0, 0, 0, 0.6);
   --ui-tkc-ring: 0 0 0 0.5px rgba(255, 255, 255, 0.14);

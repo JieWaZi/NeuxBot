@@ -4,6 +4,7 @@ import type { ComponentProps } from "react";
 
 import { cn } from "@/shared/lib/cn";
 import { menuContentClass, menuItemClass } from "./dropdown-menu";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import { NativeOverlayPresence } from "./native-overlay";
 
 export const ContextMenu = ContextMenuPrimitive.Root;
@@ -58,6 +59,7 @@ export function ContextMenuContent({
         {...props}
       >
         <NativeOverlayPresence />
+        <HoverListFill />
         {children}
       </ContextMenuPrimitive.Content>
     </ContextMenuPrimitive.Portal>
@@ -73,6 +75,7 @@ export function ContextMenuItem({
 }) {
   return (
     <ContextMenuPrimitive.Item
+      data-hover-row={variant === "destructive" ? undefined : ""}
       className={cn(
         menuItemClass,
         variant === "destructive" &&
@@ -102,6 +105,7 @@ export function ContextMenuSubTrigger({
 }: ComponentProps<typeof ContextMenuPrimitive.SubTrigger>) {
   return (
     <ContextMenuPrimitive.SubTrigger
+      data-hover-row=""
       className={cn(menuItemClass, "data-[state=open]:bg-muted", className)}
       {...props}
     >
@@ -126,6 +130,7 @@ export function ContextMenuSubContent({
         {...props}
       >
         <NativeOverlayPresence />
+        <HoverListFill />
         {children}
       </ContextMenuPrimitive.SubContent>
     </ContextMenuPrimitive.Portal>

@@ -7,7 +7,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Slottable } from "@radix-ui/react-slot";
+import { Plus } from "lucide-react";
 
+import { useScrollFadeRef } from "@/shared/hooks/use-scroll-fade";
+import {
+  pageColumnClassName,
+  pageGutterClassName,
+  pageVerticalClassName,
+} from "./page-layout";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "./button";
 import { PageHeader, PageHeaderBack } from "./page-header";
@@ -113,6 +120,26 @@ export function PageAction({
   );
 }
 
+export function PageCreateAction({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <PageAction
+      intent="primary"
+      hitArea="comfortable"
+      aria-label={label}
+      onClick={onClick}
+    >
+      <Plus />
+      <PageActionLabel>{label}</PageActionLabel>
+    </PageAction>
+  );
+}
+
 export function ResourcePageHeader({
   title,
   description,
@@ -153,6 +180,7 @@ export function ResourcePageHeader({
     <PageHeader
       title={title}
       description={description}
+      className={description ? undefined : "min-h-0 items-center pb-6"}
       actions={actions}
       backAction={backAction}
     />
@@ -219,6 +247,7 @@ export function ResourcePageSurface({
   appearance?: "default" | "catalog";
   contentWidth?: "full" | "reading";
 }) {
+  const viewportRef = useScrollFadeRef();
   const [footerHost, setFooterHost] = useState<HTMLDivElement | null>(null);
   return (
     <ResourcePageFooterHost.Provider value={footerHost}>
@@ -237,20 +266,16 @@ export function ResourcePageSurface({
       >
         <div
           data-slot="resource-page-viewport"
+          ref={contentLayout === "pane" ? undefined : viewportRef}
           className={cn(
-            "min-h-0 flex-1 px-4 @[42.5rem]/resource-page:px-6",
-            appearance === "catalog"
-              ? cn(
-                  "pt-resource-content-top",
-                  contentLayout !== "pane" && "pb-8",
-                )
-              : "pt-shell-content-top",
-            contentLayout !== "pane"
-              ? cn(
-                  "scrollbar-hidden scroll-pb-scene-bottom overflow-y-auto",
-                  appearance === "default" && "pb-scene-bottom",
-                )
-              : "overflow-hidden",
+            "min-h-0 flex-1",
+            pageGutterClassName,
+            contentLayout === "pane"
+              ? "pt-page-content-top overflow-hidden"
+              : cn(
+                  pageVerticalClassName,
+                  "scrollbar-hidden scroll-pb-scene-bottom overflow-y-auto overscroll-contain",
+                ),
             contentClassName,
           )}
         >
@@ -258,7 +283,8 @@ export function ResourcePageSurface({
             <div
               data-slot="resource-page-content"
               className={cn(
-                "max-w-resource-catalog @container/resource-catalog mx-auto w-full min-w-0",
+                pageColumnClassName,
+                "@container/resource-catalog",
                 contentLayout === "form" && "flex min-h-full flex-col",
                 contentLayout === "pane" && "flex h-full min-h-0 flex-col",
               )}
@@ -292,14 +318,20 @@ export function ResourcePageFooter({
       data-slot="resource-page-footer"
       {...props}
       className={cn(
-        "shrink-0 px-4 @[42.5rem]/resource-page:px-6",
+        "shrink-0",
+        pageGutterClassName,
         appearance === "page"
           ? "bg-resource-surface border-resource-border min-h-15 border-t py-3"
           : "py-4",
         className,
       )}
     >
-      <div className="max-w-resource-catalog mx-auto flex w-full min-w-0 flex-wrap items-center justify-between gap-3">
+      <div
+        className={cn(
+          pageColumnClassName,
+          "flex flex-wrap items-center justify-between gap-3",
+        )}
+      >
         {children}
       </div>
     </footer>
@@ -319,7 +351,7 @@ export function ResourceCardGrid({
         "grid grid-cols-1",
         appearance === "catalog"
           ? "gap-x-6 gap-y-1 @[41.5rem]/resource-catalog:grid-cols-2"
-          : "gap-3 @[36rem]/resource-page:grid-cols-2 @[56rem]/resource-page:grid-cols-3",
+          : "gap-3 @[33rem]:grid-cols-2 @[53rem]:grid-cols-3",
         className,
       )}
       {...props}

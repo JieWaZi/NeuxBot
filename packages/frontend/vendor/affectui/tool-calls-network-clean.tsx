@@ -133,6 +133,8 @@ export type ToolCallsNetworkProps = {
   openId?: string | null;
   defaultOpenId?: string | null;
   onOpenChange?: (id: string | null, call?: NetworkCall) => void;
+  /** Optional call-specific detail tab, shown first when opening that call. */
+  renderDetailContent?: (call: NetworkCall) => { label: string; content: ReactNode } | undefined;
   /** How many rows the list shows before it scrolls (default 12) – the height stays fixed */
   rows?: number;
   /** Names the list for screen readers */
@@ -156,7 +158,7 @@ const LIMIT = 20_000;
 
 type Filter = "stage" | "all" | "llm" | "tool" | "errors" | "retries";
 type SortKey = "kind" | "start" | "name" | "time" | "size";
-type Tab = "request" | "response" | "timing" | "retries";
+type Tab = "request" | "response" | "timing" | "retries" | "content";
 const fin = (n: unknown): number | undefined => (typeof n === "number" && Number.isFinite(n) ? n : undefined);
 const pos = (n: unknown) => Math.max(0, fin(n) ?? 0);
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
@@ -547,6 +549,7 @@ export function ToolCallsNetwork({
   openId,
   defaultOpenId = null,
   onOpenChange,
+  renderDetailContent,
   rows: rowsProp = 12,
   title = "Tool calls",
   className,
@@ -789,11 +792,13 @@ export function ToolCallsNetwork({
   const [innerOpen, setInnerOpen] = useState<string | null>(defaultOpenId);
   const wantOpen = openId === undefined ? innerOpen : openId;
   const openItem = wantOpen ? items.find((it) => it.c.id === wantOpen) : undefined;
+  const [selectedTab, setTab] = useState<Tab>("request");
+  const [selectedContentTab, setContentTab] = useState<Tab>("content");
   const setOpen = (id: string | null) => {
+    if (id !== wantOpen && renderDetailContent) setContentTab("content");
     setInnerOpen(id);
     onOpenChange?.(id, id ? calls.find((c) => c.id === id) : undefined);
   };
-  const [selectedTab, setTab] = useState<Tab>("request");
   // The details close with a short slide – the last call stays drawn while they go
   const [closing, setClosing] = useState<Item | null>(null);
   const lastOpen = useRef<Item | undefined>(undefined);
@@ -1044,12 +1049,20 @@ export function ToolCallsNetwork({
     const c = it.c;
     const who = whoOf(c.agent);
     const tries = (c.retries ?? []).filter((r) => fin(r.start) !== undefined);
+    const detailContent = renderDetailContent?.(c);
     const TABS: { id: Tab; label: string }[] = [];
+    if (detailContent) TABS.push({ id: "content", label: detailContent.label });
     if (req) TABS.push({ id: "request", label: labels.input });
     if (res || c.error) TABS.push({ id: "response", label: res ? labels.output : labels.status.failed });
     TABS.push({ id: "timing", label: labels.timing });
     if (tries.length) TABS.push({ id: "retries", label: "Retries" });
-    const tab = TABS.some((t) => t.id === selectedTab) ? selectedTab : req ? "request" : res ? "response" : "timing";
+    const preferredTab = detailContent ? selectedContentTab : selectedTab;
+    const selectTab = detailContent ? setContentTab : setTab;
+    let defaultTab: Tab = "timing";
+    if (detailContent) defaultTab = "content";
+    else if (req) defaultTab = "request";
+    else if (res) defaultTab = "response";
+    const tab = TABS.some((t) => t.id === preferredTab) ? preferredTab : defaultTab;
     const main = c.kind === "llm" ? "Streaming" : labels.kind[c.kind];
     const phases = [
       ...(c.phases?.queued !== undefined || c.status === "queued" ? [{ id: "queued", label: labels.status.queued, ms: it.q, at: it.start }] : []),
@@ -1066,7 +1079,7 @@ export function ToolCallsNetwork({
       e.preventDefault();
       const t = TABS[(next + TABS.length) % TABS.length]?.id;
       if (!t) return;
-      setTab(t);
+      selectTab(t);
       e.currentTarget.parentElement?.querySelector<HTMLElement>(`#${uid}-tab-${t}`)?.focus();
     };
     return (
@@ -1107,7 +1120,7 @@ export function ToolCallsNetwork({
               aria-selected={tab === t.id}
               aria-controls={`${uid}-tabpanel`}
               tabIndex={tab === t.id ? 0 : -1}
-              onClick={() => setTab(t.id)}
+              onClick={() => selectTab(t.id)}
               onKeyDown={onTabKey}
             >
               {t.label}
@@ -1116,6 +1129,7 @@ export function ToolCallsNetwork({
           ))}
         </div>
         <div className="ui-tcnc__panel-body" id={`${uid}-tabpanel`} role="tabpanel" aria-labelledby={`${uid}-tab-${tab}`} key={`${c.id}-${tab}`}>
+          {tab === "content" && detailContent?.content}
           {tab === "request" && req && <Code text={req} label={labels.input} labels={labels} />}
           {tab === "response" && (
             <>

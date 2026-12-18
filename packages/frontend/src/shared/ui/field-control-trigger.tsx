@@ -1,15 +1,16 @@
 import { cva, type VariantProps } from "class-variance-authority";
-import { ChevronDown } from "lucide-react";
+import { SelectChevron } from "#affectui/overlay-clean";
 import type { ButtonHTMLAttributes } from "react";
 
 import { cn } from "@/shared/lib/cn";
 
 export const fieldControlTriggerVariants = cva(
-  "border-field-border bg-field duration-quick ease-ui flex items-center justify-between gap-2 rounded-md border text-foreground transition-[background-color,border-color,box-shadow] outline-none hover:border-field-border-hover hover:bg-field-hover focus-visible:border-field-border-focus focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 [&>span]:min-w-0 [&>span]:truncate",
+  "border-field-border bg-field duration-quick ease-ui flex items-center justify-between gap-2 rounded-md border text-foreground transition-[background-color,border-color,box-shadow] outline-none hover:border-field-border-hover hover:bg-field-hover focus-visible:border-field-border-focus disabled:cursor-not-allowed disabled:opacity-50 [&>span]:min-w-0 [&>span]:truncate",
   {
     variants: {
       appearance: {
-        default: null,
+        default:
+          "ui-selc__trigger border-0 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
         toolbar:
           "border-transparent bg-transparent hover:border-transparent hover:bg-action-quiet-hover",
         settings:
@@ -63,13 +64,18 @@ export function FieldControlTrigger({
       {...props}
     >
       {children}
-      {showChevron ? (
-        <ChevronDown
-          className="text-muted-foreground size-icon-sm shrink-0"
-          strokeWidth={1.5}
-          aria-hidden
-        />
-      ) : null}
+      {showChevron ? <FieldControlChevron /> : null}
     </button>
+  );
+}
+
+export function FieldControlChevron() {
+  return (
+    <span
+      className="ui-selc__chevron text-muted-foreground size-icon-sm shrink-0"
+      aria-hidden="true"
+    >
+      <SelectChevron />
+    </span>
   );
 }

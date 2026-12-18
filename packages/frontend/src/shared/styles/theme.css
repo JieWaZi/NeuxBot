@@ -1,7 +1,7 @@
 /* NeuxBot 语义主题；业务组件不得直接依赖参考色阶。 */
 
 :root {
-  /* 文件类型色板：普通正文与反色用户气泡分别选择适合的明度。 */
+  /* 文件引用与图标保持相同色系。 */
   --ref-file-neutral-light: #555555;
   --ref-file-neutral-dark: #c9c9cc;
   --ref-file-blue-light: #185abc;
@@ -23,9 +23,8 @@
   --ref-file-lime-light: #626c0a;
   --ref-file-lime-dark: #c5cc65;
 
-  --surface-module-rail: var(--surface-chrome);
-  /* 欢迎字标浅色绿到黑、暗色绿到白，两种渲染方式共用同一组颜色。 */
-  --welcome-wordmark-start: var(--accent-default);
+  /* 欢迎字标沿用中性文字层次。 */
+  --welcome-wordmark-start: var(--content-secondary);
   --welcome-wordmark-end: var(--ref-neutral-1000);
 
   /* 伙伴卡壳的固定低饱和反光色，不参与身体图片的材质或颜色。 */
@@ -88,6 +87,9 @@
   --ref-neutral-900: #1c1c1f;
   --ref-neutral-950: #0e0e10;
   --ref-neutral-1000: #000000;
+  /* 只有单套图标时，保留品牌图所需的固定底色。 */
+  --resource-logo-light: var(--ref-neutral-0);
+  --resource-logo-dark: var(--ref-neutral-900);
   --ref-navy-950: #101a27;
   --ref-blue-300: #93c5fd;
   --ref-blue-400: #60a5fa;
@@ -100,59 +102,64 @@
   --ref-purple-600: #7c6b99;
   --ref-purple-700: #655680;
   --ref-pink-600: #db2777;
-  --ref-bot-green-light: oklch(84.92% 0.127 150);
-  --ref-bot-green-dark: oklch(72% 0.13 150);
   --ref-green-550: #1aa73e;
   --ref-amber-550: #ff8c00;
   --ref-red-650: #ec221f;
 }
 
+/* affectUI design tokens */
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  /* 文件引用文字与图标主色协调，并适配正文及悬停表面的对比度。 */
-  --file-link-neutral: var(--ref-file-neutral-light);
-  --user-file-link-neutral: var(--ref-file-neutral-dark);
-  --file-link-blue: var(--ref-file-blue-light);
-  --user-file-link-blue: var(--ref-file-blue-dark);
-  --file-link-cyan: var(--ref-file-cyan-light);
-  --user-file-link-cyan: var(--ref-file-cyan-dark);
-  --file-link-green: var(--ref-file-green-light);
-  --user-file-link-green: var(--ref-file-green-dark);
-  --file-link-amber: var(--ref-file-amber-light);
-  --user-file-link-amber: var(--ref-file-amber-dark);
-  --file-link-orange: var(--ref-file-orange-light);
-  --user-file-link-orange: var(--ref-file-orange-dark);
-  --file-link-red: var(--ref-file-red-light);
-  --user-file-link-red: var(--ref-file-red-dark);
-  --file-link-purple: var(--ref-file-purple-light);
-  --user-file-link-purple: var(--ref-file-purple-dark);
-  --file-link-teal: var(--ref-file-teal-light);
-  --user-file-link-teal: var(--ref-file-teal-dark);
-  --file-link-lime: var(--ref-file-lime-light);
-  --user-file-link-lime: var(--ref-file-lime-dark);
 
-  /* 不透明窗口用中性灰模拟侧栏材质，内容区与各模块共用纯白底。 */
-  --shell-surface-frame: #edeced;
-  --shell-surface-canvas: var(--ref-neutral-0);
-  --shell-border-edge: rgba(28, 26, 23, 0.07);
-  --shell-separator: var(--shell-border-edge);
-  --shell-separator-strong: rgba(28, 26, 23, 0.1);
-  --shell-control-hover: rgba(28, 26, 23, 0.04);
-  --shell-control-active: rgba(28, 26, 23, 0.07);
-  --shell-tabs-track: var(--shell-control-active);
-  --shell-tabs-pill: var(--surface-raised);
+  /* Agent Chat Rail 的 App Shell、Agent Thread 和 Chat Composer Clean。 */
+  --aui-surface: #ffffff;
+  --aui-overlay: #ffffff;
+  --aui-ink: rgba(0, 0, 0, 0.88);
+  --aui-muted: rgba(0, 0, 0, 0.61);
+  --aui-placeholder: rgba(0, 0, 0, 0.56);
+  --aui-primary: rgba(0, 0, 0, 0.88);
+  --aui-on-primary: #ffffff;
+  --aui-border: rgba(0, 0, 0, 0.06);
+  --aui-border-strong: rgba(0, 0, 0, 0.1);
+  --aui-focus: rgba(0, 96, 226, 0.7);
+  --aui-info: #0070d6;
+  --aui-warning: #b25e00;
+  --aui-success: #1e8a4f;
+  --aui-danger: #c4320a;
+  --aui-purple: #a651f0;
+  --aui-green: #5fc88a;
+  --aui-orange: #f28a2e;
+  --aui-blue: #0190fe;
+  --aui-amber: #e8b000;
+  --aui-teal: #13b3a0;
+  --aui-pink: #ee3e9e;
+  --aui-red: #f04438;
+
+  /* 窗口与导航 */
+  --shell-surface-frame: #fcfcfc;
+  --shell-surface-canvas: #ffffff;
+  --shell-control-hover: rgba(0, 0, 0, 0.03);
+  --shell-control-active: rgba(0, 0, 0, 0.055);
   --shell-menu-shadow: transparent;
-  /* 资源目录与详情的表面和文字层级。 */
-  --resource-canvas: var(--shell-surface-canvas);
-  --resource-surface: var(--surface-raised);
-  --resource-control: var(--resource-surface);
-  --resource-raised: var(--surface-raised);
-  --resource-content: var(--content-primary);
-  --resource-secondary: var(--content-secondary);
-  --resource-muted: var(--content-muted);
-  --resource-placeholder: var(--field-placeholder);
-  --resource-accent-text: #0064c8;
+
+  /* 内容表面 */
+  --surface-tertiary: #fafafa;
+  --surface-module-rail: #f8f8f8;
+
+  /* 文件引用 */
+  --file-link-neutral: var(--ref-file-neutral-light);
+  --file-link-blue: var(--ref-file-blue-light);
+  --file-link-cyan: var(--ref-file-cyan-light);
+  --file-link-green: var(--ref-file-green-light);
+  --file-link-amber: var(--ref-file-amber-light);
+  --file-link-orange: var(--ref-file-orange-light);
+  --file-link-red: var(--ref-file-red-light);
+  --file-link-purple: var(--ref-file-purple-light);
+  --file-link-teal: var(--ref-file-teal-light);
+  --file-link-lime: var(--ref-file-lime-light);
+
+  /* 资源分类与插画保留独立辨识色。 */
   --resource-category-code: #466c99;
   --resource-category-design: #8764a2;
   --resource-category-data: #4c8077;
@@ -163,35 +170,11 @@
   --resource-category-business: #788045;
   --resource-category-communication: #a6586f;
   --resource-category-tools: #65778e;
-  --resource-category-content: #ffffff;
-  /* NeuxBot 试用卡：浅色柔和、暗色沉静，CSS 与 shader 共用同一套主题配色。 */
-  --resource-artwork-lilac: #c4bce5;
-  --resource-artwork-ember: #e4c194;
-  --resource-artwork-mint: #a6d7c2;
-  --resource-artwork-blue: #a3c5df;
-  --resource-artwork-sky: #c1dce7;
-  --resource-artwork-indigo: #a8b6dc;
-  --resource-artwork-cyan: #a5d4d4;
-  --resource-artwork-terracotta: #d9b5a0;
-  --resource-artwork-coral: #dfb6b2;
-  --resource-artwork-magenta: #d3b3ce;
-  --resource-artwork-dim: #aab8bc;
-  --resource-artwork-canvas: var(--resource-canvas);
-  --resource-artwork-violet-deep: #a99acb;
-  --resource-artwork-red-deep: #c99b98;
-  --resource-artwork-green-deep: #83b6a4;
-  --resource-artwork-blue-deep: #87a9c3;
-  --resource-artwork-plum-deep: #b79bb8;
-  --resource-artwork-silver: #d6e0df;
 
-  --resource-primary: var(--content-primary);
-  --resource-on-primary: #ffffff;
-
+  /* 编辑器语法 */
   --editor-syntax-black: #383a42;
   --editor-syntax-gray: #a0a1a7;
   --editor-syntax-faint-gray: #4f525e;
-  --editor-syntax-white: #ffffff;
-  --editor-syntax-off-white: #fafafa;
   --editor-syntax-red: #e45649;
   --editor-syntax-green: #50a14f;
   --editor-syntax-yellow: #c18401;
@@ -203,262 +186,98 @@
   --editor-selection: rgba(0, 0, 0, 0.12);
   --editor-active-line: rgba(0, 0, 0, 0.03);
 
-  --surface-canvas: var(--shell-surface-canvas);
-  --surface-panel: var(--shell-surface-canvas);
-  --surface-raised: #fffffe;
-  --surface-scene: var(--shell-surface-canvas);
-  --surface-workbench: var(--shell-surface-canvas);
-  --surface-tertiary: #f5f4f2;
-  --surface-chrome: var(--shell-surface-frame);
-  --surface-subtle: var(--shell-control-hover);
-  /* 无边框 Card 以表面明度区分，交互时只加深色阶。 */
+  /* 控件与状态 */
   --card-surface: var(--surface-tertiary);
-  --card-hover: #eeece8;
+  --card-hover: #f0f0f0;
   --document-page-surface: var(--ref-neutral-0);
   --companion-card-wash-strong: 62%;
   --companion-card-wash-soft: 34%;
   --companion-card-frost: hsl(222 15% 82%);
   --companion-card-bloom: 76%;
-
-  --content-caption: var(--content-muted);
-  --message-card-background: var(--surface-scene);
-  --main-conversation-message-background: #edebe9;
-  --user-message-background: #000000;
-  --user-message-content: var(--ref-neutral-0);
-  --content-primary: #1c1a17;
-  --content-secondary: #5c5852;
-  --content-muted: #69645d;
-  --content-disabled: rgba(28, 26, 23, 0.3);
+  --content-disabled: rgba(0, 0, 0, 0.27);
   --content-inverse: var(--ref-neutral-0);
-
-  --accent-default: var(--ref-bot-green-light);
-  --accent-hover: var(--ref-bot-green-dark);
-  --accent-content: color-mix(
-    in srgb,
-    var(--accent-default) 40%,
-    var(--ref-neutral-1000)
-  );
-  --accent-disabled: color-mix(in srgb, var(--accent-default) 30%, transparent);
-  --accent-surface-subtle: color-mix(
-    in srgb,
-    var(--accent-default) 5%,
-    transparent
-  );
-  --accent-surface: color-mix(in srgb, var(--accent-default) 9%, transparent);
-  --accent-surface-strong: color-mix(
-    in srgb,
-    var(--accent-default) 15%,
-    transparent
-  );
-  --accent-border-subtle: color-mix(
-    in srgb,
-    var(--accent-default) 25%,
-    transparent
-  );
-  --accent-border: color-mix(in srgb, var(--accent-default) 40%, transparent);
-  --accent-secondary: var(--ref-purple-600);
-  --accent-secondary-hover: var(--ref-purple-700);
-  --accent-secondary-surface: color-mix(
-    in srgb,
-    var(--accent-secondary) 9%,
-    transparent
-  );
-  --accent-secondary-surface-strong: color-mix(
-    in srgb,
-    var(--accent-secondary) 15%,
-    transparent
-  );
-  --accent-secondary-border: color-mix(
-    in srgb,
-    var(--accent-secondary) 25%,
-    transparent
-  );
-
-  --link-default: color-mix(
-    in srgb,
-    var(--accent-default) 55%,
-    var(--ref-neutral-1000)
-  );
-  --link-hover: var(--accent-content);
-  --border-subtle: var(--shell-border-edge);
-  --border-default: #e2dfda;
-  --border-strong: rgba(28, 26, 23, 0.34);
-
-  --action-neutral-surface: var(--shell-control-hover);
-  --action-neutral-hover: var(--shell-control-active);
-  --action-neutral-pressed: rgba(28, 26, 23, 0.1);
-  --action-neutral-border: var(--border-subtle);
-  --action-neutral-content: var(--content-primary);
-  --action-neutral-content-disabled: var(--content-disabled);
-  --action-primary: var(--content-primary);
-  --action-primary-hover: color-mix(
-    in srgb,
-    var(--action-primary) 85%,
-    var(--surface-raised)
-  );
-  --action-primary-pressed: var(--ref-neutral-1000);
-  --action-primary-content: var(--ref-neutral-0);
-  --action-secondary: var(--surface-tertiary);
-  --action-secondary-hover: var(--shell-control-active);
-  --action-secondary-pressed: var(--action-neutral-pressed);
-  --action-secondary-content: var(--content-primary);
-  --action-quiet-hover: var(--shell-control-hover);
-  --action-quiet-pressed: var(--shell-control-active);
-  --action-quiet-content: var(--content-secondary);
-  --selection-surface: var(--action-neutral-hover);
-
+  --text-shimmer-highlight: rgba(255, 255, 255, 0.82);
+  --action-neutral-pressed: rgba(0, 0, 0, 0.1);
+  --action-primary-hover: rgba(0, 0, 0, 0.78);
+  --action-primary-pressed: #000000;
   --field-group-background: var(--surface-subtle);
-  --field-background: var(--surface-raised);
-  --field-background-hover: var(--field-background);
-  --field-placeholder: var(--content-muted);
-  --field-border: var(--border-default);
-  --field-border-hover: rgba(28, 26, 23, 0.2);
-  --field-border-focus: var(--focus-ring);
-  --field-border-active: var(--field-border-hover);
-  --focus-ring: var(--accent-content);
-  --overlay-scrim: rgba(28, 26, 23, 0.2);
-  --scrollbar-thumb: var(--action-neutral-pressed);
-  --control-highlight-background: var(--accent-default);
-  --control-highlight-content: var(--ref-neutral-0);
+  --field-border-hover: rgba(0, 0, 0, 0.2);
+  --field-border-active: var(--field-border-focus);
+  --overlay-scrim: rgba(0, 0, 0, 0.2);
   --control-launcher-background: var(--action-neutral-hover);
-  --control-launcher-background-hover: color-mix(
-    in srgb,
-    var(--control-highlight-background) 20%,
-    transparent
-  );
-  --control-launcher-background-pressed: color-mix(
-    in srgb,
-    var(--control-highlight-background) 30%,
-    transparent
-  );
-  --control-launcher-content: var(--action-neutral-content);
-  --control-launcher-content-hover: var(--control-highlight-background);
-  --control-switch-track: var(--action-neutral-pressed);
-  --control-switch-track-checked: var(--control-highlight-background);
-  --control-switch-thumb: var(--ref-neutral-0);
-
-  --button-content: var(--action-neutral-content);
+  --control-switch-track: rgba(0, 0, 0, 0.12);
+  --control-switch-track-hover: rgba(0, 0, 0, 0.18);
+  --control-switch-track-checked-hover: var(--action-primary-hover);
+  --skeleton-fill: rgba(0, 0, 0, 0.06);
+  --skeleton-sheen: rgba(255, 255, 255, 0.7);
   --button-outline-border: var(--action-neutral-hover);
   --button-fill-background: var(--action-neutral-hover);
-  --button-fill-background-hover: var(--action-neutral-hover);
   --button-fill-background-pressed: var(--action-neutral-hover);
-  --button-primary-background: var(--action-primary);
-  --button-primary-background-hover: var(--action-primary-hover);
-  --button-primary-background-pressed: var(--action-primary-pressed);
-  --composer-border: var(--field-border);
-  --composer-context-background: var(--surface-subtle);
-
-  --status-info-emphasis: var(--ref-blue-550);
-  --status-success-emphasis: var(--ref-green-550);
-  --status-warning-emphasis: var(--ref-amber-550);
-  --status-danger-emphasis: var(--ref-red-650);
-  --status-info-content: color-mix(
-    in srgb,
-    var(--status-info-emphasis) 76%,
-    var(--ref-neutral-1000)
-  );
-  --status-success-content: color-mix(
-    in srgb,
-    var(--status-success-emphasis) 68%,
-    var(--ref-neutral-1000)
-  );
-  --status-warning-content: color-mix(
-    in srgb,
-    var(--status-warning-emphasis) 54%,
-    var(--ref-neutral-1000)
-  );
-  --status-danger-content: color-mix(
-    in srgb,
-    var(--status-danger-emphasis) 80%,
-    var(--ref-neutral-1000)
-  );
-  --status-success-surface: color-mix(
-    in srgb,
-    var(--status-success-emphasis) 10%,
-    transparent
-  );
-  --status-info-surface: color-mix(
-    in srgb,
-    var(--status-info-emphasis) 10%,
-    transparent
-  );
-  --status-warning-surface: color-mix(
-    in srgb,
-    var(--status-warning-emphasis) 10%,
-    transparent
-  );
-  --status-danger-surface: color-mix(
-    in srgb,
-    var(--status-danger-emphasis) 10%,
-    transparent
-  );
-  --status-info-border: color-mix(
-    in srgb,
-    var(--status-info-emphasis) 30%,
-    transparent
-  );
-  --status-success-border: color-mix(
-    in srgb,
-    var(--status-success-emphasis) 30%,
-    transparent
-  );
-  --status-warning-border: color-mix(
-    in srgb,
-    var(--status-warning-emphasis) 30%,
-    transparent
-  );
-  --status-danger-border: color-mix(
-    in srgb,
-    var(--status-danger-emphasis) 30%,
-    transparent
-  );
-
-  --elevation-xs: 0 1px 2px rgba(28, 26, 23, 0.04);
-  --elevation-sm: 0 2px 4px rgba(28, 26, 23, 0.055);
-  --elevation-md: 0 4px 8px rgba(28, 26, 23, 0.07);
-  --elevation-lg: 0 8px 16px rgba(28, 26, 23, 0.09);
-  --elevation-xl: 0 12px 24px rgba(28, 26, 23, 0.11);
-  --scene-edge-shadow: -4px 0 12px -6px rgba(28, 26, 23, 0.08);
+  --status-info-content: #0064be;
+  --status-success-content: #197442;
+  --status-warning-content: #9b5200;
+  --status-danger-content: #ba300a;
+  --elevation-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --elevation-sm: 0 2px 4px rgba(0, 0, 0, 0.055);
+  --elevation-md: 0 4px 8px rgba(0, 0, 0, 0.07);
+  --elevation-lg: 0 8px 16px rgba(0, 0, 0, 0.09);
+  --elevation-xl: 0 12px 24px rgba(0, 0, 0, 0.11);
+  --scene-edge-shadow: -4px 0 12px -6px rgba(0, 0, 0, 0.08);
   --composer-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
   --menu-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  /* 文件引用文字与图标主色协调，并适配正文及悬停表面的对比度。 */
-  --file-link-neutral: var(--ref-file-neutral-dark);
-  --user-file-link-neutral: var(--ref-file-neutral-light);
-  --file-link-blue: var(--ref-file-blue-dark);
-  --user-file-link-blue: var(--ref-file-blue-light);
-  --file-link-cyan: var(--ref-file-cyan-dark);
-  --user-file-link-cyan: var(--ref-file-cyan-light);
-  --file-link-green: var(--ref-file-green-dark);
-  --user-file-link-green: var(--ref-file-green-light);
-  --file-link-amber: var(--ref-file-amber-dark);
-  --user-file-link-amber: var(--ref-file-amber-light);
-  --file-link-orange: var(--ref-file-orange-dark);
-  --user-file-link-orange: var(--ref-file-orange-light);
-  --file-link-red: var(--ref-file-red-dark);
-  --user-file-link-red: var(--ref-file-red-light);
-  --file-link-purple: var(--ref-file-purple-dark);
-  --user-file-link-purple: var(--ref-file-purple-light);
-  --file-link-teal: var(--ref-file-teal-dark);
-  --user-file-link-teal: var(--ref-file-teal-light);
-  --file-link-lime: var(--ref-file-lime-dark);
-  --user-file-link-lime: var(--ref-file-lime-light);
 
-  /* 对应桌面 tokens.css，不读取 React Native 专属 tokens-native.css。 */
-  --shell-surface-frame: #0d0d0d;
-  --shell-surface-canvas: #1a1a1a;
-  --resource-canvas: var(--shell-surface-canvas);
-  --resource-surface: #212121;
-  --resource-control: var(--resource-surface);
-  --resource-raised: #242424;
-  --resource-content: #ffffff;
-  --resource-secondary: #dcdcdc;
-  --resource-muted: #979797;
-  --resource-placeholder: #bfbfbf;
-  --resource-accent-text: #42a0ff;
+  /* Agent Chat Rail 的 App Shell、Agent Thread 和 Chat Composer Clean。 */
+  --aui-surface: #1c1c1e;
+  --aui-overlay: #1b1b1e;
+  --aui-ink: rgba(255, 255, 255, 0.9);
+  --aui-muted: rgba(255, 255, 255, 0.62);
+  --aui-placeholder: rgba(255, 255, 255, 0.55);
+  --aui-primary: #f4f4f5;
+  --aui-on-primary: #111113;
+  --aui-border: rgba(255, 255, 255, 0.08);
+  --aui-border-strong: rgba(255, 255, 255, 0.14);
+  --aui-focus: rgba(77, 141, 255, 0.8);
+  --aui-info: #4fb0fe;
+  --aui-warning: #ffb35c;
+  --aui-success: #7dcf9f;
+  --aui-danger: #ff8a7a;
+  --aui-purple: #b98af0;
+  --aui-green: #7dcf9f;
+  --aui-orange: #f2a15c;
+  --aui-blue: #4fb0fe;
+  --aui-amber: #e6c24d;
+  --aui-teal: #4fc3b4;
+  --aui-pink: #f06db5;
+  --aui-red: #ff6b5f;
+
+  /* 窗口与导航 */
+  --shell-surface-frame: #111113;
+  --shell-surface-canvas: #141416;
+  --shell-control-hover: rgba(255, 255, 255, 0.05);
+  --shell-control-active: rgba(255, 255, 255, 0.08);
+  --shell-menu-shadow: rgba(0, 0, 0, 0.45);
+
+  /* 内容表面 */
+  --surface-tertiary: #18181b;
+  --surface-module-rail: #0e0e10;
+
+  /* 文件引用 */
+  --file-link-neutral: var(--ref-file-neutral-dark);
+  --file-link-blue: var(--ref-file-blue-dark);
+  --file-link-cyan: var(--ref-file-cyan-dark);
+  --file-link-green: var(--ref-file-green-dark);
+  --file-link-amber: var(--ref-file-amber-dark);
+  --file-link-orange: var(--ref-file-orange-dark);
+  --file-link-red: var(--ref-file-red-dark);
+  --file-link-purple: var(--ref-file-purple-dark);
+  --file-link-teal: var(--ref-file-teal-dark);
+  --file-link-lime: var(--ref-file-lime-dark);
+
+  /* 资源分类与插画保留独立辨识色。 */
   --resource-category-code: #547aa5;
   --resource-category-design: #9572b0;
   --resource-category-data: #578b81;
@@ -469,42 +288,11 @@
   --resource-category-business: #858e51;
   --resource-category-communication: #b2657c;
   --resource-category-tools: #73869e;
-  --resource-category-content: #ffffff;
-  --resource-artwork-lilac: #786794;
-  --resource-artwork-ember: #967749;
-  --resource-artwork-mint: #4f907c;
-  --resource-artwork-blue: #4f7e9c;
-  --resource-artwork-sky: #648f9f;
-  --resource-artwork-indigo: #656f9c;
-  --resource-artwork-cyan: #4b8e92;
-  --resource-artwork-terracotta: #976f5d;
-  --resource-artwork-coral: #9a6c70;
-  --resource-artwork-magenta: #8b6689;
-  --resource-artwork-dim: #526568;
-  --resource-artwork-violet-deep: #403653;
-  --resource-artwork-red-deep: #583d3c;
-  --resource-artwork-green-deep: #2c544a;
-  --resource-artwork-blue-deep: #2c455d;
-  --resource-artwork-plum-deep: #50384e;
-  --resource-artwork-silver: #798d8b;
-  --resource-primary: #f0f0f0;
-  --resource-on-primary: #141414;
-  --shell-border-edge: rgba(255, 255, 255, 0.035);
-  --shell-separator: rgba(255, 255, 255, 0.035);
-  --shell-separator-strong: rgba(255, 255, 255, 0.045);
-  --shell-control-hover: #242424;
-  --shell-control-active: #2a2a2a;
-  --shell-tabs-track: #212121;
-  --shell-tabs-pill: #2a2a2a;
-  --shell-menu-shadow: rgba(0, 0, 0, 0.45);
 
-  --welcome-wordmark-end: var(--ref-neutral-0);
-
+  /* 编辑器语法 */
   --editor-syntax-black: #282c34;
   --editor-syntax-gray: #abb2bf;
   --editor-syntax-faint-gray: #5c6370;
-  --editor-syntax-white: #ffffff;
-  --editor-syntax-off-white: #fafafa;
   --editor-syntax-red: #e06c75;
   --editor-syntax-green: #98c379;
   --editor-syntax-yellow: #e5c07b;
@@ -516,211 +304,37 @@
   --editor-selection: rgba(255, 255, 255, 0.22);
   --editor-active-line: rgba(255, 255, 255, 0.04);
 
-  --surface-canvas: var(--ref-neutral-950);
-  --surface-panel: var(--ref-neutral-900);
-  --surface-raised: var(--ref-neutral-900);
-  --surface-scene: var(--ref-neutral-900);
-  --surface-workbench: var(--ref-neutral-950);
-  --surface-tertiary: var(--ref-neutral-950);
-  --surface-chrome: var(--ref-neutral-950);
-  --surface-subtle: rgba(255, 255, 255, 0.06);
-  --card-surface: color-mix(
-    in srgb,
-    var(--surface-raised) 96%,
-    var(--ref-neutral-200)
-  );
-  --card-hover: color-mix(
-    in srgb,
-    var(--surface-raised) 92%,
-    var(--ref-neutral-200)
-  );
+  /* 控件与状态 */
+  --welcome-wordmark-end: var(--ref-neutral-0);
+  --card-surface: var(--aui-surface);
+  --card-hover: #262629;
   --companion-card-wash-strong: 28%;
   --companion-card-wash-soft: 14%;
   --companion-card-frost: hsl(224 10% 18%);
   --companion-card-bloom: 40%;
-
-  --content-caption: var(--ref-neutral-450);
-  --message-card-background: var(--ref-neutral-850);
-  --main-conversation-message-background: var(--ref-neutral-850);
-  --main-conversation-user-background: var(--ref-neutral-800);
-  --user-message-background: var(--ref-neutral-100);
-  --user-message-content: var(--ref-neutral-950);
-  --content-primary: var(--ref-neutral-200);
-  --content-secondary: var(--ref-neutral-350);
-  --content-muted: var(--ref-neutral-450);
-  --content-disabled: var(--ref-neutral-750);
+  --content-disabled: rgba(255, 255, 255, 0.28);
   --content-inverse: var(--ref-neutral-950);
-
-  --accent-default: var(--ref-bot-green-dark);
-  --accent-hover: var(--ref-bot-green-light);
-  --accent-content: var(--accent-hover);
-  --accent-disabled: color-mix(in srgb, var(--accent-default) 30%, transparent);
-  --accent-surface-subtle: color-mix(
-    in srgb,
-    var(--accent-default) 5%,
-    transparent
-  );
-  --accent-surface: color-mix(in srgb, var(--accent-default) 9%, transparent);
-  --accent-surface-strong: color-mix(
-    in srgb,
-    var(--accent-default) 15%,
-    transparent
-  );
-  --accent-border-subtle: color-mix(
-    in srgb,
-    var(--accent-default) 25%,
-    transparent
-  );
-  --accent-border: color-mix(in srgb, var(--accent-default) 40%, transparent);
-  --accent-secondary: var(--ref-purple-500);
-  --accent-secondary-hover: var(--ref-purple-600);
-  --accent-secondary-surface: color-mix(
-    in srgb,
-    var(--accent-secondary) 9%,
-    transparent
-  );
-  --accent-secondary-surface-strong: color-mix(
-    in srgb,
-    var(--accent-secondary) 15%,
-    transparent
-  );
-  --accent-secondary-border: color-mix(
-    in srgb,
-    var(--accent-secondary) 25%,
-    transparent
-  );
-
-  --link-default: var(--accent-default);
-  --link-hover: var(--accent-hover);
-  --border-subtle: rgba(255, 255, 255, 0.12);
-  --border-default: rgba(255, 255, 255, 0.18);
-  --border-strong: rgba(255, 255, 255, 0.3);
-
-  --action-neutral-surface: rgba(255, 255, 255, 0.1);
-  --action-neutral-hover: rgba(255, 255, 255, 0.12);
+  --text-shimmer-highlight: var(--ref-neutral-0);
   --action-neutral-pressed: rgba(255, 255, 255, 0.15);
-  --action-neutral-border: rgba(255, 255, 255, 0.18);
-  --action-neutral-content: var(--ref-neutral-350);
-  --action-neutral-content-disabled: var(--ref-neutral-750);
-  --action-primary: rgba(255, 255, 255, 0.16);
-  --action-primary-hover: rgba(255, 255, 255, 0.24);
-  --action-primary-pressed: rgba(255, 255, 255, 0.2);
-  --action-primary-content: var(--ref-neutral-100);
-  --action-secondary: rgba(255, 255, 255, 0.06);
-  --action-secondary-hover: rgba(255, 255, 255, 0.1);
-  --action-secondary-pressed: rgba(255, 255, 255, 0.12);
-  --action-secondary-content: var(--ref-neutral-200);
-  --action-quiet-hover: rgba(255, 255, 255, 0.06);
-  --action-quiet-pressed: rgba(255, 255, 255, 0.1);
-  --action-quiet-content: var(--ref-neutral-350);
-  --selection-surface: var(--action-neutral-hover);
-
+  --action-primary-hover: #ffffff;
+  --action-primary-pressed: #d4d4d8;
   --field-group-background: var(--surface-tertiary);
-  --field-background: var(--ref-neutral-900);
-  --field-background-hover: rgba(255, 255, 255, 0.06);
-  --field-placeholder: var(--ref-neutral-550);
-  --field-border: rgba(255, 255, 255, 0.18);
   --field-border-hover: rgba(255, 255, 255, 0.24);
-  --field-border-focus: var(--focus-ring);
   --field-border-active: var(--field-border-focus);
-  --focus-ring: var(--accent-default);
   --overlay-scrim: rgba(0, 0, 0, 0.56);
-  --scrollbar-thumb: var(--action-neutral-pressed);
-  --control-highlight-background: var(--accent-default);
-  --control-highlight-content: var(--ref-neutral-0);
   --control-launcher-background: var(--action-neutral-pressed);
-  --control-launcher-background-hover: color-mix(
-    in srgb,
-    var(--control-highlight-background) 20%,
-    transparent
-  );
-  --control-launcher-background-pressed: color-mix(
-    in srgb,
-    var(--control-highlight-background) 30%,
-    transparent
-  );
-  --control-launcher-content: var(--action-neutral-content);
-  --control-launcher-content-hover: var(--control-highlight-background);
-  --control-switch-track: var(--ref-neutral-750);
-  --control-switch-track-checked: var(--control-highlight-background);
-  --control-switch-thumb: var(--ref-neutral-0);
-
-  --button-content: var(--action-neutral-content);
+  --control-switch-track: rgba(255, 255, 255, 0.16);
+  --control-switch-track-hover: rgba(255, 255, 255, 0.22);
+  --control-switch-track-checked-hover: rgba(255, 255, 255, 0.8);
+  --skeleton-fill: rgba(255, 255, 255, 0.09);
+  --skeleton-sheen: rgba(255, 255, 255, 0.06);
   --button-outline-border: var(--action-neutral-border);
   --button-fill-background: var(--action-neutral-surface);
-  --button-fill-background-hover: var(--action-neutral-hover);
   --button-fill-background-pressed: var(--action-neutral-pressed);
-  --button-primary-background: var(--action-primary);
-  --button-primary-background-hover: var(--action-primary-hover);
-  --button-primary-background-pressed: var(--action-primary-pressed);
-  --composer-border: var(--field-border);
-  --composer-context-background: var(--surface-subtle);
-
-  --status-info-emphasis: var(--ref-blue-550);
-  --status-success-emphasis: var(--ref-green-550);
-  --status-warning-emphasis: var(--ref-amber-550);
-  --status-danger-emphasis: var(--ref-red-650);
-  --status-info-content: color-mix(
-    in srgb,
-    var(--status-info-emphasis) 62%,
-    var(--ref-neutral-0)
-  );
-  --status-success-content: color-mix(
-    in srgb,
-    var(--status-success-emphasis) 70%,
-    var(--ref-neutral-0)
-  );
-  --status-warning-content: color-mix(
-    in srgb,
-    var(--status-warning-emphasis) 94%,
-    var(--ref-neutral-0)
-  );
-  --status-danger-content: color-mix(
-    in srgb,
-    var(--status-danger-emphasis) 58%,
-    var(--ref-neutral-0)
-  );
-  --status-success-surface: color-mix(
-    in srgb,
-    var(--status-success-emphasis) 10%,
-    transparent
-  );
-  --status-info-surface: color-mix(
-    in srgb,
-    var(--status-info-emphasis) 10%,
-    transparent
-  );
-  --status-warning-surface: color-mix(
-    in srgb,
-    var(--status-warning-emphasis) 10%,
-    transparent
-  );
-  --status-danger-surface: color-mix(
-    in srgb,
-    var(--status-danger-emphasis) 10%,
-    transparent
-  );
-  --status-info-border: color-mix(
-    in srgb,
-    var(--status-info-emphasis) 30%,
-    transparent
-  );
-  --status-success-border: color-mix(
-    in srgb,
-    var(--status-success-emphasis) 30%,
-    transparent
-  );
-  --status-warning-border: color-mix(
-    in srgb,
-    var(--status-warning-emphasis) 30%,
-    transparent
-  );
-  --status-danger-border: color-mix(
-    in srgb,
-    var(--status-danger-emphasis) 30%,
-    transparent
-  );
-
+  --status-info-content: var(--aui-info);
+  --status-success-content: var(--aui-success);
+  --status-warning-content: var(--aui-warning);
+  --status-danger-content: var(--aui-danger);
   --elevation-xs: 0 1px 2px rgba(0, 0, 0, 0.9);
   --elevation-sm: 0 2px 4px rgba(0, 0, 0, 0.8);
   --elevation-md: 0 4px 8px rgba(0, 0, 0, 0.7);
@@ -735,6 +349,184 @@
 :root,
 [data-theme="light"],
 [data-theme="dark"] {
+  /* 窗口与表面 */
+  --shell-border-edge: var(--aui-border);
+  --shell-separator: var(--shell-border-edge);
+  --shell-separator-strong: var(--aui-border-strong);
+  --shell-tabs-track: var(--shell-control-active);
+  --shell-tabs-pill: var(--surface-raised);
+  --aui-radius: var(--radius-md);
+  --aui-radius-sm: var(--radius-sm);
+  --aui-radius-lg: var(--radius-lg);
+  --aui-font: var(--font-sans);
+  --aui-font-mono: var(--font-mono);
+  --surface-canvas: var(--shell-surface-canvas);
+  --surface-panel: var(--shell-surface-canvas);
+  --surface-raised: var(--aui-surface);
+  --surface-scene: var(--shell-surface-canvas);
+  --surface-workbench: var(--shell-surface-canvas);
+  --surface-chrome: var(--shell-surface-frame);
+  --surface-subtle: var(--shell-control-hover);
+  --message-card-background: var(--surface-scene);
+  --main-conversation-message-background: var(--shell-control-active);
+  --user-message-background: var(--ref-neutral-1000);
+  --user-message-content: var(--ref-neutral-0);
+
+  /* 资源目录 */
+  --resource-canvas: var(--shell-surface-canvas);
+  --resource-surface: var(--surface-raised);
+  --resource-control: var(--resource-surface);
+  --resource-raised: var(--aui-overlay);
+  --resource-content: var(--content-primary);
+  --resource-secondary: var(--content-secondary);
+  --resource-muted: var(--content-muted);
+  --resource-placeholder: var(--field-placeholder);
+  --resource-accent-text: var(--link-default);
+  --resource-category-content: #ffffff;
+  --resource-primary: var(--action-primary);
+  --resource-on-primary: var(--action-primary-content);
+
+  /* 文字与操作 */
+  --content-caption: var(--content-muted);
+  --content-primary: var(--aui-ink);
+  --content-secondary: var(--aui-muted);
+  --content-muted: var(--aui-placeholder);
+  --accent-default: var(--aui-primary);
+  --accent-hover: var(--action-primary-hover);
+  --accent-content: var(--aui-ink);
+  --accent-disabled: color-mix(in srgb, var(--accent-default) 30%, transparent);
+  --accent-surface-subtle: color-mix(
+    in srgb,
+    var(--accent-default) 5%,
+    transparent
+  );
+  --accent-surface: color-mix(in srgb, var(--accent-default) 9%, transparent);
+  --accent-surface-strong: color-mix(
+    in srgb,
+    var(--accent-default) 15%,
+    transparent
+  );
+  --accent-border-subtle: color-mix(
+    in srgb,
+    var(--accent-default) 25%,
+    transparent
+  );
+  --accent-border: color-mix(in srgb, var(--accent-default) 40%, transparent);
+  --accent-secondary: var(--content-secondary);
+  --accent-secondary-hover: var(--content-primary);
+  --accent-secondary-surface: color-mix(
+    in srgb,
+    var(--accent-secondary) 9%,
+    transparent
+  );
+  --accent-secondary-surface-strong: color-mix(
+    in srgb,
+    var(--accent-secondary) 15%,
+    transparent
+  );
+  --accent-secondary-border: color-mix(
+    in srgb,
+    var(--accent-secondary) 25%,
+    transparent
+  );
+  --link-default: var(--status-info-content);
+  --link-hover: color-mix(
+    in srgb,
+    var(--link-default) 80%,
+    var(--content-primary)
+  );
+  --action-neutral-surface: var(--shell-control-hover);
+  --action-neutral-hover: var(--shell-control-active);
+  --action-neutral-border: var(--border-subtle);
+  --action-neutral-content: var(--content-primary);
+  --action-neutral-content-disabled: var(--content-disabled);
+  --action-primary: var(--aui-primary);
+  --action-primary-content: var(--aui-on-primary);
+  --action-secondary: var(--surface-tertiary);
+  --action-secondary-hover: var(--shell-control-active);
+  --action-secondary-pressed: var(--action-neutral-pressed);
+  --action-secondary-content: var(--content-primary);
+  --action-quiet-hover: var(--shell-control-hover);
+  --action-quiet-pressed: var(--shell-control-active);
+  --action-quiet-content: var(--content-secondary);
+  --selection-surface: var(--action-neutral-hover);
+
+  /* 控件 */
+  --border-subtle: var(--shell-border-edge);
+  --border-default: var(--aui-border);
+  --border-strong: var(--aui-border-strong);
+  --field-background: var(--surface-raised);
+  --field-background-hover: var(--field-background);
+  --field-placeholder: var(--aui-placeholder);
+  --field-border: var(--aui-border-strong);
+  --field-border-focus: var(--focus-ring);
+  --focus-ring: var(--aui-focus);
+  --scrollbar-thumb: var(--action-neutral-pressed);
+  --control-highlight-background: var(--aui-primary);
+  --control-highlight-content: var(--aui-on-primary);
+  --control-launcher-background-hover: color-mix(
+    in srgb,
+    var(--control-highlight-background) 20%,
+    transparent
+  );
+  --control-launcher-background-pressed: color-mix(
+    in srgb,
+    var(--control-highlight-background) 30%,
+    transparent
+  );
+  --control-launcher-content: var(--action-neutral-content);
+  --control-launcher-content-hover: var(--control-highlight-background);
+  --control-switch-track-checked: var(--aui-primary);
+  --control-switch-thumb: var(--ref-neutral-0);
+  --control-switch-thumb-checked: var(--aui-on-primary);
+  --control-switch-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --button-content: var(--action-neutral-content);
+  --button-fill-background-hover: var(--action-neutral-hover);
+  --button-primary-background: var(--action-primary);
+  --button-primary-background-hover: var(--action-primary-hover);
+  --button-primary-background-pressed: var(--action-primary-pressed);
+  --composer-border: var(--field-border);
+  --composer-context-background: var(--surface-subtle);
+
+  /* 状态文字单独校验着色底上的对比度。 */
+  --status-info-emphasis: var(--aui-info);
+  --status-success-emphasis: var(--aui-success);
+  --status-warning-emphasis: var(--aui-warning);
+  --status-danger-emphasis: var(--aui-danger);
+  --status-success-surface: var(--aui-success-soft);
+  --status-info-surface: var(--aui-info-soft);
+  --status-warning-surface: var(--aui-warning-soft);
+  --status-danger-surface: var(--aui-danger-soft);
+  --status-info-border: color-mix(
+    in srgb,
+    var(--status-info-emphasis) 30%,
+    transparent
+  );
+  --status-success-border: color-mix(
+    in srgb,
+    var(--status-success-emphasis) 30%,
+    transparent
+  );
+  --status-warning-border: color-mix(
+    in srgb,
+    var(--status-warning-emphasis) 30%,
+    transparent
+  );
+  --status-danger-border: color-mix(
+    in srgb,
+    var(--status-danger-emphasis) 30%,
+    transparent
+  );
+  --aui-info-soft: color-mix(in srgb, var(--aui-info) 12%, transparent);
+  --aui-warning-soft: color-mix(in srgb, var(--aui-warning) 12%, transparent);
+  --aui-danger-soft: color-mix(in srgb, var(--aui-danger) 12%, transparent);
+  --aui-success-soft: color-mix(in srgb, var(--aui-success) 12%, transparent);
+
+  /* 编辑器语法 */
+  --editor-syntax-white: #ffffff;
+  --editor-syntax-off-white: #fafafa;
+
   --background: var(--surface-canvas);
   --canvas: var(--surface-workbench);
   --surface: var(--surface-panel);
@@ -747,7 +539,7 @@
   --primary-foreground: var(--action-primary-content);
   --link: var(--link-default);
   --accent: var(--accent-default);
-  --accent-foreground: var(--ref-neutral-1000);
+  --accent-foreground: var(--aui-on-primary);
   --destructive: var(--status-danger-content);
   --destructive-foreground: var(--ref-neutral-0);
   --ring: var(--focus-ring);

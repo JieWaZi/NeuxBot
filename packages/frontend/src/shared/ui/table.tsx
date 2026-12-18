@@ -1,3 +1,4 @@
+import { Card as CleanCard } from "#affectui/card-clean";
 import type {
   HTMLAttributes,
   TableHTMLAttributes,
@@ -6,6 +7,7 @@ import type {
 } from "react";
 
 import { cn } from "@/shared/lib/cn";
+import { Skeleton } from "./skeleton";
 
 type TableProps = TableHTMLAttributes<HTMLTableElement> & {
   containerClassName?: string;
@@ -13,9 +15,9 @@ type TableProps = TableHTMLAttributes<HTMLTableElement> & {
 
 export function Table({ className, containerClassName, ...props }: TableProps) {
   return (
-    <div
+    <CleanCard
       className={cn(
-        "border-border/70 bg-surface-elevated w-full overflow-x-auto rounded-lg border",
+        "block w-full overflow-x-auto p-0 shadow-none",
         containerClassName,
       )}
     >
@@ -23,7 +25,7 @@ export function Table({ className, containerClassName, ...props }: TableProps) {
         className={cn("type-body w-full border-collapse", className)}
         {...props}
       />
-    </div>
+    </CleanCard>
   );
 }
 
@@ -99,4 +101,30 @@ export function TableEmptyRows({ columnCount, count }: TableEmptyRowsProps) {
       <TableCell colSpan={columnCount} />
     </TableRow>
   ));
+}
+
+export function TableLoadingRows({
+  columnCount,
+  count = 5,
+}: {
+  columnCount: number;
+  count?: number;
+}) {
+  return Array.from({ length: count }, (_, row) => (
+    <TableRow key={row} aria-hidden="true">
+      {Array.from({ length: columnCount }, (_, column) => (
+        <TableCell key={column}>
+          <Skeleton className={cn("h-3", column === 0 ? "w-4/5" : "w-3/5")} />
+        </TableCell>
+      ))}
+    </TableRow>
+  ));
+}
+
+export function TableLoadingCaption({ label }: { label: string }) {
+  return (
+    <caption className="sr-only">
+      <span role="status" aria-busy="true" aria-label={label} />
+    </caption>
+  );
 }

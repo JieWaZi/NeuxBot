@@ -1,100 +1,31 @@
-import { useEffect, useRef } from "react";
-import type { ShaderMount } from "@paper-design/shaders";
-import {
-  articleGradient,
-  articleGradientCss,
-  articleGradientUniforms,
-} from "@/shared/lib/resource-gradient";
+import { useContext, useRef } from "react";
+import { FoldedGradient } from "#affectui/folded-gradient";
+import { useReducedMotionPreference } from "@/shared/hooks/use-reduced-motion-preference";
+import { useContentVisibility } from "@/shared/lib/content-presentation";
+import { ContentVisibility } from "@/shared/lib/content-visibility";
 
-/** 沿用 SkillGradient 的动态行为，配色读取宿主主题；离屏、隐藏或减少动态效果时释放 shader。 */
+const gradients = ["iris", "lagoon", "apricot"] as const;
+
+// 沿用试用卡的名称哈希，切换主题、刷新或重新进入详情时保持同一款背景。
+function hashTitle(title: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < title.length; index += 1) {
+    hash ^= title.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash;
+}
+
 export function ResourceGradient({ seed }: { seed: string }) {
   const host = useRef<HTMLDivElement>(null);
-  const profile = articleGradient(seed);
-  useEffect(() => {
-    const element = host.current;
-    if (!element || !window.matchMedia || !window.IntersectionObserver) return;
-    const gradient = articleGradient(seed);
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let mount: ShaderMount | undefined,
-      visible = false,
-      disposed = false,
-      generation = 0,
-      failed = false;
-    const stop = () => {
-      generation++;
-      mount?.dispose();
-      mount = undefined;
-    };
-    const refresh = async () => {
-      if (disposed || !visible || document.hidden || reduced.matches) {
-        stop();
-        return;
-      }
-      if (mount || failed) return;
-      const attempt = ++generation;
-      try {
-        const shader = await import("@paper-design/shaders");
-        if (disposed || attempt !== generation) return;
-        mount = new shader.ShaderMount(
-          element,
-          shader.meshGradientFragmentShader,
-          articleGradientUniforms(gradient, (color) => {
-            const token = /^var\((--[a-z-]+)\)$/.exec(color)?.[1];
-            return shader.getShaderColorFromString(
-              token
-                ? getComputedStyle(element).getPropertyValue(token).trim()
-                : color,
-            );
-          }),
-          undefined,
-          0.6,
-          gradient.frame,
-        );
-      } catch {
-        failed = true;
-        stop();
-      }
-    };
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry?.isIntersecting ?? false;
-      void refresh();
-    });
-    const update = () => {
-      void refresh();
-    };
-    const lost = () => {
-      failed = true;
-      stop();
-    };
-    // Shader 的颜色只在创建时解析，主题切换后按权威 data-theme 重新物化。
-    const themeObserver = new MutationObserver(() => {
-      stop();
-      void refresh();
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-    observer.observe(element);
-    reduced.addEventListener("change", update);
-    document.addEventListener("visibilitychange", update);
-    element.addEventListener("webglcontextlost", lost, true);
-    return () => {
-      disposed = true;
-      stop();
-      observer.disconnect();
-      themeObserver.disconnect();
-      reduced.removeEventListener("change", update);
-      document.removeEventListener("visibilitychange", update);
-      element.removeEventListener("webglcontextlost", lost, true);
-    };
-  }, [seed]);
+  const shown = useContext(ContentVisibility);
+  const reduced = useReducedMotionPreference(shown);
+  const active = useContentVisibility(host, shown && !reduced, "viewport");
+  const variant = gradients[hashTitle(seed) % gradients.length] ?? gradients[0];
+
   return (
-    <div
-      ref={host}
-      aria-hidden="true"
-      className="catalog-try-gradient"
-      style={{ background: articleGradientCss(profile) }}
-    />
+    <div ref={host} className="catalog-try-gradient">
+      <FoldedGradient variant={variant} active={active} />
+    </div>
   );
 }

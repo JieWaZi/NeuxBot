@@ -1,3 +1,7 @@
+import {
+  SegmentContent,
+  segmentTarget,
+} from "#affectui/segmented-control-clean";
 import { cva, type VariantProps } from "class-variance-authority";
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
 
@@ -59,7 +63,7 @@ const segmentedControlVariants = cva("items-stretch", {
 });
 
 const segmentedOptionVariants = cva(
-  "duration-quick ease-ui focus-visible:ring-status-success-content flex min-w-0 font-normal transition-[background-color,border-color,color,opacity] outline-none focus-visible:ring-2 [&_svg]:shrink-0",
+  "duration-quick ease-ui focus-visible:ring-ring flex min-w-0 font-normal transition-[background-color,border-color,color,opacity] outline-none focus-visible:ring-2 [&_svg]:shrink-0",
   {
     variants: {
       appearance: {
@@ -136,43 +140,22 @@ export function SegmentedControl<T extends string>({
     appearance === "catalog-form";
   const controlSize = iconOnly || appearance === "catalog-form" ? null : size;
   const segmentRefs = useRef(new Map<string, HTMLButtonElement>());
-  const tabStop = options.some((option) => option.value === value)
+  const tabStop = options.some(
+    (option) => option.value === value && !option.disabled,
+  )
     ? value
     : options.find((option) => !option.disabled)?.value;
 
   const moveSelection = (
     event: KeyboardEvent<HTMLButtonElement>,
-    currentIndex: number,
+    current: SegmentedOption<T>,
   ) => {
     if (disabled) return;
-    const enabledOptions = options
-      .map((option, index) => ({ index, option }))
-      .filter(({ option }) => !option.disabled);
-    if (enabledOptions.length === 0) return;
-
-    const currentEnabledIndex = enabledOptions.findIndex(
-      ({ index }) => index === currentIndex,
-    );
-    let target: (typeof enabledOptions)[number] | undefined;
-
-    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      const offset = event.key === "ArrowRight" ? 1 : -1;
-      const nextIndex =
-        (currentEnabledIndex + offset + enabledOptions.length) %
-        enabledOptions.length;
-      target = enabledOptions[nextIndex];
-    } else if (event.key === "Home") {
-      target = enabledOptions[0];
-    } else if (event.key === "End") {
-      target = enabledOptions[enabledOptions.length - 1];
-    } else {
-      return;
-    }
-
+    const target = segmentTarget(options, current, event.key);
     if (!target) return;
     event.preventDefault();
-    onValueChange(target.option.value);
-    segmentRefs.current.get(target.option.value)?.focus();
+    if (target.value !== value) onValueChange(target.value);
+    segmentRefs.current.get(target.value)?.focus();
   };
 
   const groupProps = {
@@ -180,7 +163,7 @@ export function SegmentedControl<T extends string>({
     "aria-label": ariaLabel,
     "aria-disabled": disabled || undefined,
   };
-  const optionElements = options.map((option, index) => {
+  const optionElements = options.map((option) => {
     const selected = option.value === value;
     if (appearance === "resources") {
       return (
@@ -199,7 +182,7 @@ export function SegmentedControl<T extends string>({
           disabled={disabled || option.disabled}
           tabIndex={option.value === tabStop ? 0 : -1}
           onClick={() => onValueChange(option.value)}
-          onKeyDown={(event) => moveSelection(event, index)}
+          onKeyDown={(event) => moveSelection(event, option)}
         />
       );
     }
@@ -222,7 +205,7 @@ export function SegmentedControl<T extends string>({
         disabled={disabled || option.disabled}
         tabIndex={option.value === tabStop ? 0 : -1}
         onClick={() => onValueChange(option.value)}
-        onKeyDown={(event) => moveSelection(event, index)}
+        onKeyDown={(event) => moveSelection(event, option)}
         className={cn(
           segmentedOptionVariants({
             appearance,
@@ -248,19 +231,24 @@ export function SegmentedControl<T extends string>({
             "pointer-events-none opacity-45",
         )}
       >
-        {option.icon}
         {appearance === "cards" ? (
-          <span className="grid min-w-0 gap-1">
-            <span className="type-body font-medium">{option.label}</span>
-            {option.description ? (
-              <span className="text-content-secondary type-ui">
-                {option.description}
-              </span>
-            ) : null}
-          </span>
-        ) : !iconOnly ? (
-          <span className="whitespace-nowrap">{option.label}</span>
-        ) : null}
+          <>
+            {option.icon}
+            <span className="grid min-w-0 gap-1">
+              <span className="type-body font-medium">{option.label}</span>
+              {option.description ? (
+                <span className="text-content-secondary type-ui">
+                  {option.description}
+                </span>
+              ) : null}
+            </span>
+          </>
+        ) : (
+          <SegmentContent
+            icon={option.icon}
+            label={iconOnly ? undefined : option.label}
+          />
+        )}
       </button>
     );
     return iconOnly ? (
@@ -345,10 +333,10 @@ export function SegmentedControl<T extends string>({
                   option.disabled && "opacity-45",
                 )}
               >
-                {option.icon}
-                {!iconOnly ? (
-                  <span className="whitespace-nowrap">{option.label}</span>
-                ) : null}
+                <SegmentContent
+                  icon={option.icon}
+                  label={iconOnly ? undefined : option.label}
+                />
               </span>
             ))}
         </SegmentedControlHighlight>

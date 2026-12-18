@@ -1,5 +1,5 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { X } from "lucide-react";
+import { DialogCloseIcon } from "#affectui/overlay-clean";
 import type { ComponentProps, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -23,7 +23,7 @@ export function DialogDrawerContent({
     <DialogPrimitive.Portal container={container}>
       <DialogPrimitive.Content
         data-motion="side-popup"
-        className="border-border-default bg-surface-raised shadow-menu absolute top-2 right-2 z-50 max-h-[calc(100%-1rem)] w-80 max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-2xl border p-5 outline-none"
+        className="ui-dlgc__panel absolute top-2 right-2 z-50 max-h-[calc(100%-1rem)] w-80 max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain p-5 outline-none"
       >
         <NativeOverlayPresence />
         <DialogPrimitive.Title className="sr-only">
@@ -60,7 +60,7 @@ const dialogSizeClass = {
 const dialogLayoutClass = {
   content: "",
   form: "h-[min(800px,calc(100dvh-48px))]",
-  search: "max-h-[min(28rem,calc(85dvh-1rem))]",
+  search: "max-w-[600px] max-h-[min(28rem,calc(85dvh-1rem))]",
 } as const;
 
 export function DialogContent({
@@ -99,12 +99,14 @@ export function DialogContent({
           layout === "stage"
             ? "w-auto max-w-[calc(100vw-40px)] overflow-visible bg-transparent"
             : cn(
-                "border-border-default bg-surface-raised shadow-menu overflow-hidden rounded-2xl border",
+                layout !== "search" && "ui-dlgc__panel overflow-hidden",
                 container
                   ? "max-h-[calc(100%-48px)] w-[calc(100%-48px)]"
                   : "max-h-[calc(100dvh-48px)] w-[calc(100vw-40px)]",
               ),
-          layout === "stage" ? undefined : dialogSizeClass[size],
+          layout === "stage" || layout === "search"
+            ? undefined
+            : dialogSizeClass[size],
           layout === "stage" ? undefined : dialogLayoutClass[layout],
           className,
         )}
@@ -157,7 +159,7 @@ export function DialogContent({
                 )}
                 aria-label={t("close")}
               >
-                <X className="size-icon-md" strokeWidth={1.5} />
+                <DialogCloseIcon />
               </DialogPrimitive.Close>
             </header>
             {description ? (

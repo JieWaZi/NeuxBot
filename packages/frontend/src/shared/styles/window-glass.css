@@ -5,7 +5,7 @@
   --window-solid-shell-surface-frame: var(--shell-surface-frame);
   --window-glass-shell-surface-frame: color-mix(
     in srgb,
-    var(--shell-surface-frame) 14%,
+    var(--surface-module-rail) 14%,
     transparent
   );
   --window-solid-shell-surface-canvas: var(--shell-surface-canvas);
@@ -133,7 +133,7 @@
   --window-solid-surface-module-rail: var(--surface-module-rail);
   --window-glass-sidebar: color-mix(
     in srgb,
-    var(--shell-surface-canvas) 20%,
+    var(--shell-surface-frame) 20%,
     transparent
   );
   --window-glass-card: color-mix(

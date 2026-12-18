@@ -19,10 +19,7 @@ export function TooltipContent({
       <TooltipPrimitive.Content
         data-motion="presence"
         sideOffset={sideOffset}
-        className={cn(
-          "border-border-default bg-surface-raised type-ui text-foreground z-50 max-w-60 rounded-md border px-3 py-2 shadow-sm",
-          className,
-        )}
+        className={cn("ui-tipc type-ui z-50 max-w-60 px-2 py-1", className)}
         {...props}
       >
         <NativeOverlayPresence />

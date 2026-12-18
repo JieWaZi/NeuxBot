@@ -33,6 +33,7 @@ export function ThinkingLoader({
 export type ThinkingStep = {
   id: string;
   label: string;
+  content?: ReactNode;
   network?: boolean;
   domains?: string[];
   sources?: string[];
@@ -85,7 +86,7 @@ function nativeSteps(
 ): NativeStep[] {
   return steps.map((step) => {
     const { label } = step;
-    if (!step.network) return { kind: "step", label };
+    if (!step.network) return { kind: "step", label, content: step.content };
     const sources = searchSources(step, open);
     return {
       kind: "search",
@@ -143,6 +144,7 @@ export function ThinkingState({
   phase,
   streamingAnswer = false,
   label,
+  headerAction,
   open,
   onOpenChange,
   startedAt = 0,
@@ -153,6 +155,7 @@ export function ThinkingState({
   phase: Phase;
   streamingAnswer?: boolean;
   label: string;
+  headerAction?: ReactNode;
   open: boolean;
   onOpenChange: (value: boolean) => void;
   startedAt?: number;
@@ -178,11 +181,12 @@ export function ThinkingState({
       <NativeSteps steps={items} running={false} />
     ) : undefined;
   return (
-    <div>
+    <div data-thinking-history={streamingAnswer || undefined}>
       <NativeThinking
         steps={items}
         running={running}
         label={label}
+        headerAction={headerAction}
         doneLabel={
           phase === "done" && steps.length
             ? t("ordinary.finishedThinking")

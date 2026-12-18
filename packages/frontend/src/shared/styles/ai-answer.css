@@ -64,34 +64,3 @@
 .ui-ansc__answer > [data-chat-node-id] + [data-chat-node-id] {
   margin-top: 8px;
 }
-
-/* 宿主 Markdown 是块级容器。正文末尾把同款光标放在行内，代码和表格沿用组件的块后光标。 */
-.ui-ansc__answer:has(> .ui-ansc__caret) {
-  &
-    > :nth-last-child(2)
-    .chat-markdown
-    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
-  &
-    > :nth-last-child(2)
-    .chat-markdown
-    > :is(ul, ol):last-child
-    > li:last-child::after {
-    content: "";
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    margin-left: 4px;
-    border-radius: 1.5px;
-    background: var(--ui-ansc-accent);
-    vertical-align: 0.1em;
-    animation: ui-ansc-pulse 1s ease-in-out infinite;
-  }
-  &:has(
-      > :nth-last-child(2)
-        .chat-markdown
-        > :is(p, h1, h2, h3, h4, h5, h6, ul, ol):last-child
-    )
-    > .ui-ansc__caret {
-    display: none;
-  }
-}

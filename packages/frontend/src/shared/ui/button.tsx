@@ -1,3 +1,4 @@
+import { Button as CleanButton } from "#affectui/button-clean";
 import { Slot, Slottable } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import { LoaderCircle } from "lucide-react";
@@ -6,7 +7,7 @@ import { Children, isValidElement, type ComponentPropsWithRef } from "react";
 import { cn } from "@/shared/lib/cn";
 
 export const buttonVariants = cva(
-  "duration-quick ease-ui inline-flex items-center justify-center rounded-control font-medium transition-[background-color,border-color,color,box-shadow,opacity] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-45",
+  "duration-quick ease-ui inline-flex items-center justify-center rounded-control font-medium transition-[background-color,border-color,color,box-shadow,opacity,scale] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-45",
   {
     variants: {
       variant: {
@@ -69,7 +70,7 @@ export const buttonVariants = cva(
           "size-control-sm rounded-sm p-0 [&_svg:not([data-companion-avatar])]:size-icon-sm",
         icon: "size-control-md rounded-sm p-0 [&_svg:not([data-companion-avatar]):not([data-decoration])]:size-icon-md",
         "module-rail":
-          "size-control-md rounded-sm p-0 [&_svg:not([data-companion-avatar])]:size-icon-lg",
+          "size-control-md rounded-md p-0 [&_svg:not([data-companion-avatar])]:size-icon-lg",
         dock: "size-dock-button rounded-full p-0 [&_svg:not([data-companion-avatar])]:size-icon-md",
         "icon-lg":
           "size-control-lg rounded-sm p-0 [&_svg:not([data-companion-avatar])]:size-icon-lg",
@@ -88,6 +89,21 @@ export const buttonVariants = cva(
       },
     },
     compoundVariants: [
+      {
+        size: [
+          "icon-sm",
+          "icon",
+          "module-rail",
+          "icon-lg",
+          "catalog-icon",
+          "catalog-icon-lg",
+        ],
+        class: "motion-safe:enabled:active:not-aria-disabled:scale-94",
+      },
+      {
+        size: ["sm", "md", "lg", "catalog", "catalog-form", "settings"],
+        class: "motion-safe:enabled:active:not-aria-disabled:scale-97",
+      },
       {
         variant: "success",
         attached: "end",
@@ -121,6 +137,16 @@ export function Button({
   variant,
   ...props
 }: ButtonProps) {
+  const clean =
+    !asChild &&
+    !attached &&
+    (!shape || shape === "default") &&
+    (!size || size === "sm" || size === "md" || size === "lg") &&
+    (!variant ||
+      variant === "primary" ||
+      variant === "secondary" ||
+      variant === "ghost" ||
+      variant === "danger-quiet");
   const Component = asChild ? Slot : "button";
   const content =
     asChild && isValidElement(children) && children.type !== Slottable ? (
@@ -128,39 +154,55 @@ export function Button({
     ) : (
       children
     );
-  const busyContent = loading
-    ? Children.toArray([
-        <LoaderCircle
-          key="spinner"
-          aria-hidden="true"
-          data-slot="button-spinner"
-          strokeWidth={1.5}
-          className="shrink-0 motion-safe:animate-spin"
-        />,
-        content,
-      ])
-    : children;
+  const spinner = loading ? (
+    <LoaderCircle
+      key="spinner"
+      aria-hidden="true"
+      data-slot="button-spinner"
+      strokeWidth={1.5}
+      className="shrink-0 motion-safe:animate-spin"
+    />
+  ) : null;
+  const action: ComponentPropsWithRef<"button"> = {
+    ...props,
+    "aria-busy": loading || props["aria-busy"] || undefined,
+    "aria-disabled": loading || props["aria-disabled"] || undefined,
+    onClickCapture(event) {
+      if (loading) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      onClickCapture?.(event);
+    },
+  };
+  if (clean) {
+    return (
+      <CleanButton
+        {...action}
+        loading={loading}
+        progress={spinner}
+        variant={
+          variant === "danger-quiet" ? "destructive" : (variant ?? "primary")
+        }
+        size={size ?? "md"}
+        className={cn(buttonVariants({ size, variant: null }), className)}
+      >
+        {children}
+      </CleanButton>
+    );
+  }
   return (
     <Component
-      {...props}
-      aria-busy={loading || props["aria-busy"] || undefined}
-      aria-disabled={loading || props["aria-disabled"] || undefined}
+      {...action}
       data-loading={loading || undefined}
       className={cn(
         buttonVariants({ attached, shape, size, variant }),
         loading && "cursor-wait opacity-42",
         className,
       )}
-      onClickCapture={(event) => {
-        if (loading) {
-          event.preventDefault();
-          event.stopPropagation();
-          return;
-        }
-        onClickCapture?.(event);
-      }}
     >
-      {busyContent}
+      {loading ? Children.toArray([spinner, content]) : children}
     </Component>
   );
 }

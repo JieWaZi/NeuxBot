@@ -15,9 +15,15 @@ describe("语义主题", () => {
       const hoverBackground =
         /background-color:\s*([^;]+);/.exec(hoverRule)?.[1] ?? "";
       const bubbleColor =
+        /--file-reference-bubble-color:\s*([^;]+);/.exec(indexStyles)?.[1] ??
+        "";
+      const userBubbleRule =
         indexStyles.match(
-          /:root\[data-theme="dark"\]\s+\[data-main-conversation\]\s+\[data-chat-message-bubble\]\s+\.file-reference\s*\{\s*--file-reference-color:([^;]+);/,
+          /\.bg-user-message-background \.file-reference\s*\{([^}]+)\}/,
         )?.[1] ?? "";
+      const userBubbleColor =
+        /--file-reference-bubble-color:\s*([^;]+);/.exec(userBubbleRule)?.[1] ??
+        "";
       for (const tone of [
         "neutral",
         "blue",
@@ -38,25 +44,14 @@ describe("语义主题", () => {
           )?.[1] ?? "";
         const color =
           /--file-reference-default-color:\s*([^;]+);/.exec(rule)?.[1] ?? "";
-        const userColor =
-          /--file-reference-user-color:\s*([^;]+);/.exec(rule)?.[1] ?? "";
         for (const [context, contentColor, surfaces] of [
           [
             "body",
             color,
             ["--surface-scene", "--surface-panel", "--surface-tertiary"],
           ],
-          ["user", userColor, ["--user-message-background"]],
-          [
-            "main",
-            bubbleColor,
-            [
-              "--main-conversation-message-background",
-              ...(theme === "dark"
-                ? ["--main-conversation-user-background"]
-                : []),
-            ],
-          ],
+          ["user", userBubbleColor, ["--user-message-background"]],
+          ["main", bubbleColor, ["--main-conversation-message-background"]],
         ] as const) {
           const referenceTokens = {
             ...tokens,
@@ -69,8 +64,8 @@ describe("语义主题", () => {
             referenceTokens,
           );
           const hover = resolveColor("--file-reference-hover", referenceTokens);
-          expect({ ...hover, a: 1 }).toEqual(foreground);
-          expect(hover.a).toBeCloseTo(0.1);
+          expect({ ...hover, a: foreground.a }).toEqual(foreground);
+          expect(hover.a).toBeCloseTo(foreground.a * 0.1);
           for (const surface of surfaces) {
             expect(
               contrast("--file-reference-color", surface, referenceTokens),
@@ -118,83 +113,85 @@ describe("语义主题", () => {
     },
   );
 
-  it("浅色窗口、工作台和资源库共用中性灰外框与纯白内容底色", () => {
-    const tokens = themeTokens("light");
-    const frame = { r: 237, g: 236, b: 237, a: 1 };
-    const sheet = { r: 255, g: 255, b: 255, a: 1 };
-    expect(
-      resolveColor("--main-conversation-message-background", tokens),
-    ).toEqual({ r: 237, g: 235, b: 233, a: 1 });
-    expect(resolveColor("--user-message-background", tokens)).toEqual({
-      r: 0,
-      g: 0,
-      b: 0,
-      a: 1,
-    });
-    expect(resolveColor("--user-message-content", tokens)).toEqual({
-      r: 255,
-      g: 255,
-      b: 255,
-      a: 1,
-    });
-    expect(indexStyles).toMatch(
-      /:root\[data-theme="dark"\]\s+\[data-main-conversation\]\s+\[data-chat-message-bubble\]\.bg-user-message-background\s*\{/,
-    );
-    for (const surface of ["--shell-surface-frame", "--surface-chrome"]) {
-      expect(resolveColor(surface, tokens), surface).toEqual(frame);
-    }
-    for (const surface of [
-      "--shell-surface-canvas",
-      "--surface-canvas",
-      "--surface-panel",
-      "--surface-scene",
-      "--surface-workbench",
-      "--resource-canvas",
-      "--message-card-background",
-    ]) {
-      expect(resolveColor(surface, tokens), surface).toEqual(sheet);
-    }
-    for (const [text, resource] of [
-      ["--content-primary", "--resource-content"],
-      ["--content-secondary", "--resource-secondary"],
-      ["--content-muted", "--resource-muted"],
-    ] as const) {
-      expect(resolveColor(resource, tokens)).toEqual(
-        resolveColor(text, tokens),
+  it.each([
+    ["light", "#f8f8f8", "#fcfcfc", "#ffffff"],
+    ["dark", "#0e0e10", "#111113", "#141416"],
+  ] as const)(
+    "%s 的图标栏、侧栏和正文使用 Agent Chat Rail 色阶",
+    (theme, rail, sidebar, panel) => {
+      const tokens = themeTokens(theme);
+      expect(tokens["--surface-module-rail"]).toBe(rail);
+      expect(tokens["--shell-surface-frame"]).toBe(sidebar);
+      expect(tokens["--shell-surface-canvas"]).toBe(panel);
+      expect(resolveColor("--surface-chrome", tokens)).toEqual(
+        resolveColor("--shell-surface-frame", tokens),
       );
       for (const surface of [
-        "--shell-surface-frame",
-        "--shell-surface-canvas",
-        "--surface-raised",
+        "--surface-canvas",
+        "--surface-panel",
+        "--surface-scene",
+        "--surface-workbench",
+        "--resource-canvas",
+        "--message-card-background",
       ]) {
+        expect(resolveColor(surface, tokens), surface).toEqual(
+          resolveColor("--shell-surface-canvas", tokens),
+        );
+      }
+      for (const [text, resource] of [
+        ["--content-primary", "--resource-content"],
+        ["--content-secondary", "--resource-secondary"],
+        ["--content-muted", "--resource-muted"],
+      ] as const) {
+        expect(resolveColor(resource, tokens)).toEqual(
+          resolveColor(text, tokens),
+        );
+        for (const surface of [
+          "--surface-module-rail",
+          "--shell-surface-frame",
+          "--shell-surface-canvas",
+          "--surface-raised",
+          "--selection-surface",
+        ]) {
+          expect(
+            contrast(text, surface, tokens),
+            text + " / " + surface,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    },
+  );
+
+  it.each(["light", "dark"] as const)(
+    "%s 的宿主与官方组件共用中性主操作和蓝色键盘焦点",
+    (theme) => {
+      const tokens = themeTokens(theme);
+      for (const [host, source] of [
+        ["--action-primary", "--aui-primary"],
+        ["--control-highlight-background", "--aui-primary"],
+        ["--content-primary", "--aui-ink"],
+        ["--focus-ring", "--aui-focus"],
+        ["--field-background", "--aui-surface"],
+      ] as const) {
+        expect(resolveColor(host, tokens)).toEqual(
+          resolveColor(source, tokens),
+        );
+      }
+      for (const state of ["success", "danger", "warning", "info"]) {
         expect(
-          contrast(text, surface, tokens),
-          text + " / " + surface,
+          contrast(
+            "--status-" + state + "-content",
+            "--status-" + state + "-surface",
+            tokens,
+          ),
         ).toBeGreaterThanOrEqual(4.5);
       }
-    }
-  });
-
-  it("使用 NeuxBot 主题绿统一亮暗主题与控件交互强调色", () => {
-    expect(themeStyles).toContain(
-      "--ref-bot-green-light: oklch(84.92% 0.127 150);",
-    );
-    expect(themeStyles).toContain("--ref-bot-green-dark: oklch(72% 0.13 150);");
-    expect(themeStyles).toMatch(
-      /\[data-theme="light"\][\s\S]*--accent-default: var\(--ref-bot-green-light\)/,
-    );
-    expect(themeStyles).toMatch(
-      /\[data-theme="dark"\][\s\S]*--accent-default: var\(--ref-bot-green-dark\)/,
-    );
-    expect(
-      themeStyles.match(
-        /^\s+--control-highlight-background: var\(--accent-default\);/gm,
-      ),
-    ).toHaveLength(2);
-    expect(indexStyles).toContain(
-      "--color-control-switch-track-checked: var(--control-switch-track-checked);",
-    );
-  });
+      expect(indexStyles).not.toMatch(/--aui-[a-z-]+\s*:/);
+      expect(indexStyles).toContain(
+        "--color-control-switch-track-checked: var(--control-switch-track-checked);",
+      );
+    },
+  );
 
   it("同时定义 Scene、内容、边框、状态和组件语义接口", () => {
     for (const token of [
@@ -205,9 +202,9 @@ describe("语义主题", () => {
       "--selection-surface",
       "--field-border-focus",
     ]) {
-      expect(
-        themeStyles.match(new RegExp(`^\\s+${token}:`, "gm")),
-      ).toHaveLength(2);
+      for (const mode of ["light", "dark"] as const) {
+        expect(resolveColor(token, themeTokens(mode)), token).toBeDefined();
+      }
     }
 
     expect(indexStyles).toContain(
@@ -235,11 +232,8 @@ describe("语义主题", () => {
         ["--field-placeholder", "--field-background"],
         ["--user-message-content", "--user-message-background"],
         ["--content-primary", "--main-conversation-message-background"],
-        ...(theme === "dark"
-          ? ([
-              ["--content-primary", "--main-conversation-user-background"],
-            ] as const)
-          : []),
+        ["--accent-foreground", "--accent-default"],
+        ["--control-highlight-content", "--control-highlight-background"],
         ["--link-default", "--surface-scene"],
         ["--destructive", "--surface-scene"],
         ["--success", "--surface-scene"],
@@ -258,8 +252,9 @@ describe("语义主题", () => {
       expect(
         contrast("--focus-ring", "--field-background", tokens),
       ).toBeGreaterThanOrEqual(3);
-      // 基础主题不写入 affectUI 专用变量，窗口只映射中性色。
-      expect(themeStyles).not.toMatch(/--aui-[a-z-]+\s*:/);
+      expect(
+        contrast("--focus-ring", "--surface-module-rail", tokens),
+      ).toBeGreaterThanOrEqual(3);
     },
   );
 });

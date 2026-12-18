@@ -1,3 +1,7 @@
+import {
+  Card as CleanCard,
+  CardContent as CleanCardContent,
+} from "#affectui/card-clean";
 import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import type { ComponentProps } from "react";
@@ -9,12 +13,12 @@ import { cn } from "@/shared/lib/cn";
 const cardVariants = cva("bg-card text-foreground min-w-0 rounded-xl", {
   variants: {
     variant: {
-      default: "flex flex-col gap-5 py-5",
-      section: "p-5",
-      settings: "bg-resource-surface p-4",
+      default: "flex flex-col gap-5 px-0 py-5 shadow-none",
+      section: "block p-5 shadow-none",
+      settings: "bg-resource-surface block p-4 shadow-none",
       floating: "bg-surface-scene shadow-md flex flex-col gap-5 py-5",
       resource:
-        "group/resource-card [--ring:var(--status-success-content)] duration-quick hover:bg-card-hover data-[state=selected]:bg-accent-surface flex flex-col overflow-hidden transition-colors motion-reduce:transition-none",
+        "group/resource-card duration-quick hover:bg-card-hover data-[state=selected]:bg-accent-surface flex flex-col overflow-hidden transition-colors motion-reduce:transition-none",
     },
   },
   defaultVariants: { variant: "default" },
@@ -27,7 +31,11 @@ export function Card({
   ...props
 }: ComponentProps<"div"> &
   VariantProps<typeof cardVariants> & { asChild?: boolean }) {
-  const Component = asChild ? Slot : "div";
+  const Component = asChild
+    ? Slot
+    : variant === "floating" || variant === "resource"
+      ? "div"
+      : CleanCard;
   return (
     <Component
       data-slot="card"
@@ -62,7 +70,7 @@ export function CardTitle({ className, ...props }: ComponentProps<"h2">) {
 
 export function CardContent({ className, ...props }: ComponentProps<"div">) {
   return (
-    <div
+    <CleanCardContent
       data-slot="card-content"
       className={cn("min-w-0 px-5", className)}
       {...props}
@@ -70,7 +78,7 @@ export function CardContent({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-/** 内容区响应整张资源卡的悬停，避免覆盖链接或独立操作导致明度不一致。 */
+/** 资源卡只由外层绘制悬停底色，内容区与底栏保持同一明度。 */
 export function CardBody({
   asChild = false,
   className,
@@ -80,10 +88,7 @@ export function CardBody({
   return (
     <Component
       data-slot="card-body"
-      className={cn(
-        "duration-quick group-hover/resource-card:bg-surface-subtle min-w-0 transition-colors motion-reduce:transition-none",
-        className,
-      )}
+      className={cn("min-w-0", className)}
       {...props}
     />
   );

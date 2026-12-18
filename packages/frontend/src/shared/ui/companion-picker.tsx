@@ -59,7 +59,7 @@ export function CompanionPicker({
     <Avatar
       name={name}
       src={avatar}
-      size={inline || portrait ? "hero" : "xl"}
+      size={inline ? "preview" : portrait ? "hero" : "xl"}
       preview
       interactive={false}
     />
@@ -230,7 +230,7 @@ export function CompanionPicker({
 
   if (inline)
     return (
-      <fieldset className="grid min-w-0 gap-3">
+      <fieldset className="grid min-w-0 gap-1">
         <legend className="sr-only">{label}</legend>
         <button
           type="button"

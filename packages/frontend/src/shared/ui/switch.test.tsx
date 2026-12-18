@@ -13,7 +13,9 @@ describe("Switch", () => {
 
     const control = screen.getByRole("switch", { name: "启用技能" });
     expect(control).toBeChecked();
-    expect(control).toHaveClass("bg-control-switch-track-checked");
+    expect(control.firstElementChild).toHaveClass(
+      "bg-control-switch-track-checked",
+    );
     await user.click(control);
     expect(onClick).toHaveBeenCalledTimes(1);
   });

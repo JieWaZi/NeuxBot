@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { Slot, Slottable } from "@radix-ui/react-slot";
 
 import { cn } from "@/shared/lib/cn";
+import { HoverListFill } from "./hover-list-fill";
 
 export function NavigationPanel({
   appearance = "default",
@@ -16,18 +17,21 @@ export function NavigationPanel({
   return (
     <nav
       className={cn(
-        "flex min-h-0 flex-col",
+        "flex h-full min-h-0 flex-col overflow-hidden",
         appearance === "settings"
-          ? "bg-surface-scene text-content-primary h-full gap-4"
+          ? "text-content-primary gap-4"
           : appearance === "catalog"
-            ? "bg-resource-canvas text-resource-content h-full gap-1 px-3 pt-4 pb-3"
-            : "bg-surface-chrome text-content-primary",
+            ? "text-resource-content gap-1 px-3 pt-4 pb-3"
+            : "text-content-primary",
         className,
       )}
       {...props}
     >
       {title && <h2 className="type-label mb-3 px-2 font-semibold">{title}</h2>}
-      {children}
+      <div className="hover-list scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {children}
+        <HoverListFill />
+      </div>
     </nav>
   );
 }
@@ -99,19 +103,20 @@ export function NavigationItem({
   return (
     <Component
       type={asChild ? undefined : "button"}
+      data-hover-row=""
       aria-current={active ? "page" : undefined}
       className={cn(
         "duration-quick ease-ui focus-visible:ring-ring grid w-full grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2 rounded-md text-left transition-[background-color,color] outline-none focus-visible:ring-2",
         density === "settings"
           ? "[&_svg]:size-icon-md min-h-control-hit-target px-3"
           : density === "catalog"
-            ? "catalog-focus [&>span:first-child>svg]:size-icon-md min-h-row-catalog px-2"
+            ? "[&>span:first-child>svg]:size-icon-md min-h-row-catalog px-2 focus-visible:ring-inset"
             : density === "navigation"
               ? "[&_svg]:size-icon-md min-h-row-navigation px-3"
               : "[&_svg]:size-icon-md min-h-row-default px-2",
         density === "catalog" || density === "settings"
           ? active
-            ? "bg-resource-hover text-resource-content"
+            ? "bg-selection-surface text-resource-content"
             : "text-resource-secondary hover:bg-resource-hover hover:text-resource-content"
           : active
             ? "bg-selection-surface text-content-primary"
@@ -126,11 +131,9 @@ export function NavigationItem({
         <span
           className={cn(
             "block truncate",
-            density === "settings"
+            density === "settings" || density === "catalog"
               ? "type-resource-body"
-              : density === "catalog"
-                ? "type-resource-body"
-                : "type-body font-medium",
+              : "type-body font-medium",
             (density === "catalog" || density === "settings") &&
               active &&
               "font-medium",

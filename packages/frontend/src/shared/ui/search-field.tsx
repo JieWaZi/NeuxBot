@@ -10,13 +10,16 @@ import {
 import { cn } from "@/shared/lib/cn";
 
 const searchFieldVariants = cva(
-  "border-field-border bg-field text-content-muted duration-quick ease-ui flex items-center rounded-md border transition-[background-color,border-color] hover:border-field-border-hover hover:bg-field-hover focus-within:border-field-border-active",
+  "text-content-muted duration-quick ease-ui flex items-center transition-[background-color,border-color]",
   {
     variants: {
       appearance: {
-        default: null,
+        default:
+          "border-field-border bg-field rounded-md border hover:border-field-border-hover hover:bg-field-hover focus-within:border-field-border-active",
+        picker:
+          "border-border-subtle h-control-md gap-2 border-b px-2 type-body [&_svg]:size-icon-md has-[input:focus-visible]:[&>svg]:text-ring",
         catalog:
-          "catalog-search h-control-catalog gap-2 rounded-sm border-resource-border border-[0.5px] bg-resource-hover px-2.25 text-resource-muted type-resource-body hover:border-resource-border hover:bg-resource-hover focus-within:border-resource-muted focus-within:bg-resource-surface [&_svg]:size-icon-md",
+          "catalog-search border h-control-catalog gap-2 rounded-sm border-resource-border border-[0.5px] bg-resource-hover px-2.25 text-resource-muted type-resource-body hover:border-resource-border hover:bg-resource-hover focus-within:border-resource-muted focus-within:bg-resource-surface [&_svg]:size-icon-md",
       },
       size: {
         sm: "h-control-search-sm gap-1.5 px-2 type-ui [&_svg]:size-icon-sm",
@@ -102,7 +105,8 @@ export function SearchField({
     <label
       className={cn(
         searchFieldVariants({
-          size: appearance === "catalog" ? null : size,
+          size:
+            appearance === "catalog" || appearance === "picker" ? null : size,
           appearance,
         }),
         searchFieldWidthVariants({ width }),

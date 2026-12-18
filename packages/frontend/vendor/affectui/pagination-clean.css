@@ -1,0 +1,189 @@
+/* Colors as variables – override them on .ui-pgnc (see Theming in the docs) */
+.ui-pgnc {
+  --ui-pgnc-ink: var(--aui-ink, rgba(0, 0, 0, 0.88));
+  --ui-pgnc-text: rgba(0, 0, 0, 0.61);
+  --ui-pgnc-muted: var(--aui-muted, rgba(0, 0, 0, 0.45));
+  --ui-pgnc-faint: var(--aui-placeholder, rgba(0, 0, 0, 0.27));
+  --ui-pgnc-wash: rgba(0, 0, 0, 0.04);
+  --ui-pgnc-active: var(--aui-subtle, rgba(0, 0, 0, 0.06));
+  --ui-pgnc-surface: var(--aui-surface, #ffffff);
+  --ui-pgnc-shadow:
+    0 0 0 0.5px var(--aui-border, rgba(0, 0, 0, 0.06)),
+    0 1px 1px -1px rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --ui-pgnc-shadow-hover:
+    0 0 0 0.5px var(--aui-border-strong, rgba(0, 0, 0, 0.1)),
+    0 2px 6px -1px rgba(0, 0, 0, 0.08), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --ui-pgnc-focus: var(--aui-focus, rgba(0, 96, 226, 0.7));
+  --ui-pgnc-radius: var(--aui-radius, 6px);
+  --ui-pgnc-h: 28px;
+
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-width: 0;
+  font-family: var(
+    --aui-font,
+    "Inter",
+    "InterVariable",
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif
+  );
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-pgnc-muted);
+  white-space: nowrap;
+  -webkit-font-smoothing: antialiased;
+}
+.ui-pgnc *,
+.ui-pgnc *::before,
+.ui-pgnc *::after {
+  box-sizing: border-box;
+}
+.ui-pgnc svg {
+  display: block;
+  flex: none;
+}
+
+.ui-pgnc[data-size-picker] {
+  flex-wrap: wrap;
+}
+.ui-pgnc:not([data-size-picker]) .ui-pgnc__info {
+  flex: none;
+}
+.ui-pgnc__info {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+.ui-pgnc__range {
+  color: var(--ui-pgnc-text);
+}
+.ui-pgnc__pages {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 0 auto;
+  padding: 0;
+  list-style: none;
+}
+.ui-pgnc__pages > li {
+  display: flex;
+}
+.ui-pgnc__num,
+.ui-pgnc__step {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  height: var(--ui-pgnc-h);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-pgnc-radius);
+  background: none;
+  font: inherit;
+  color: var(--ui-pgnc-text);
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ui-pgnc__num {
+  min-width: max(var(--ui-pgnc-h), calc(var(--ui-pgnc-digits, 1) * 1ch + 14px));
+  padding: 0 7px;
+}
+.ui-pgnc__step {
+  width: var(--ui-pgnc-h);
+  color: var(--ui-pgnc-muted);
+}
+.ui-pgnc__step > svg {
+  width: 14px;
+  height: 14px;
+}
+.ui-pgnc__step > svg:dir(rtl) {
+  transform: scaleX(-1);
+}
+.ui-pgnc__num:hover:not([aria-disabled]),
+.ui-pgnc__step:hover:not([aria-disabled]) {
+  background: var(--ui-pgnc-wash);
+  color: var(--ui-pgnc-ink);
+}
+/* The page you're on: a gray fill, like an active tab */
+.ui-pgnc__num[aria-current="page"],
+.ui-pgnc__num[aria-current="page"]:hover {
+  background: var(--ui-pgnc-active);
+  color: var(--ui-pgnc-ink);
+  font-weight: 500;
+  cursor: default;
+}
+.ui-pgnc__step[aria-disabled] {
+  opacity: 0.4;
+  cursor: default;
+}
+.ui-pgnc__num:focus-visible,
+.ui-pgnc__step:focus-visible {
+  outline: 2px solid var(--ui-pgnc-focus);
+  outline-offset: 2px;
+}
+.ui-pgnc__gap {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: var(--ui-pgnc-h);
+  color: var(--ui-pgnc-faint);
+  user-select: none;
+}
+
+/* While rows load: everything stays, nothing can be pressed */
+.ui-pgnc[data-disabled] .ui-pgnc__pages {
+  opacity: 0.5;
+}
+.ui-pgnc[data-disabled] button {
+  cursor: default;
+}
+.ui-pgnc[data-disabled] .ui-pgnc__num[aria-current="page"] {
+  background: var(--ui-pgnc-active);
+}
+
+/* Touch screens: every number and arrow a finger can hit */
+@media (pointer: coarse) {
+  .ui-pgnc {
+    --ui-pgnc-h: 36px;
+    font-size: 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-pgnc__num,
+  .ui-pgnc__step {
+    transition-duration: 1ms;
+  }
+}
+
+/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
+:where(.dark, [data-theme="dark"]) .ui-pgnc {
+  --ui-pgnc-ink: var(--aui-ink, rgba(255, 255, 255, 0.9));
+  --ui-pgnc-text: rgba(255, 255, 255, 0.62);
+  --ui-pgnc-muted: var(--aui-muted, rgba(255, 255, 255, 0.45));
+  --ui-pgnc-faint: var(--aui-placeholder, rgba(255, 255, 255, 0.28));
+  --ui-pgnc-wash: rgba(255, 255, 255, 0.06);
+  --ui-pgnc-active: var(--aui-subtle, rgba(255, 255, 255, 0.09));
+  --ui-pgnc-surface: var(--aui-surface, #1b1b1e);
+  --ui-pgnc-shadow:
+    0 0 0 0.5px var(--aui-border, rgba(255, 255, 255, 0.1)),
+    0 1px 2px rgba(0, 0, 0, 0.4);
+  --ui-pgnc-shadow-hover:
+    0 0 0 0.5px var(--aui-border-strong, rgba(255, 255, 255, 0.16)),
+    0 2px 6px rgba(0, 0, 0, 0.4);
+  --ui-pgnc-focus: var(--aui-focus, rgba(77, 141, 255, 0.8));
+  color-scheme: dark;
+}
