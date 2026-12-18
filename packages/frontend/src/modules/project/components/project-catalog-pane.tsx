@@ -6,6 +6,7 @@ import {
 import { Folder, FolderInput, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useSettingsPaneTransition } from "@/shared/hooks/use-settings-pane-transition";
 import {
   SettingsCard,
   SettingsGroup,
@@ -70,6 +71,7 @@ export function ProjectCatalogPane({
   const setSearch = searchControl?.onChange ?? setLocalSearch;
   const [creating, setCreating] = useState(false);
   const [detail, setDetail] = useState<string>();
+  useSettingsPaneTransition(creating || Boolean(detail));
   const active = sceneActive && !creating && !detail;
   const queryClient = useQueryClient();
   const updateSelection = useMutation({
@@ -230,7 +232,7 @@ export function ProjectCatalogPane({
                 key={String(shared)}
                 title={t(shared ? "catalog.shared" : "catalog.personal")}
               >
-                <SettingsCard>
+                <SettingsCard navigation={items.length > 1}>
                   {items.map((project) => {
                     const { id = "", name = "" } = project;
                     const added = selection

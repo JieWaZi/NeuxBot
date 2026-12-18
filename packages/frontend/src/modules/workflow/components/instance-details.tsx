@@ -223,23 +223,19 @@ export function InstanceDetails({
     active && !instance?.completedAt && chat?.id ? (
       <>
         {approval ? (
-          <div className="bg-surface-module rounded-lg">
-            <ChatApprovalCard
-              approval={approval}
-              current={approvals.indexOf(approval) + 1}
-              hotkeys={!request}
-              total={approvals.length}
-              submissionState={
-                resolveApproval.isPending ? "submitting" : "idle"
-              }
-              onResolve={(approvalId, optionId) =>
-                resolveApproval.mutate({
-                  path: { chatId: chat.id ?? "", approvalId },
-                  body: { optionId },
-                })
-              }
-            />
-          </div>
+          <ChatApprovalCard
+            approval={approval}
+            current={approvals.indexOf(approval) + 1}
+            hotkeys={!request}
+            total={approvals.length}
+            submissionState={resolveApproval.isPending ? "submitting" : "idle"}
+            onResolve={(approvalId, optionId) =>
+              resolveApproval.mutate({
+                path: { chatId: chat.id ?? "", approvalId },
+                body: { optionId },
+              })
+            }
+          />
         ) : null}
         {elicitation ? (
           <div className="bg-surface-module overflow-hidden rounded-lg">

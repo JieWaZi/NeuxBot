@@ -22,15 +22,9 @@ import {
   ResourceCatalogRow,
   ResourceCatalogStatus,
 } from "@/shared/ui/resource-catalog";
-import { ResourcePageSurface } from "@/shared/ui/resource-page";
+import { PageAction, ResourcePageSurface } from "@/shared/ui/resource-page";
 import { ResourcePartnerAvatar } from "@/shared/ui/resource-management-card";
 import { Switch } from "@/shared/ui/switch";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/shared/ui/tooltip";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
   getWakerConnectorOptions,
@@ -156,22 +150,15 @@ export function ConnectorDetailPage() {
           }
           actions={
             canEdit && (
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      size="catalog-icon"
-                      variant="catalog-ghost"
-                      disabled={!connector}
-                      aria-label={t("detail.edit")}
-                      onClick={() => setEditingIdentity(identity)}
-                    >
-                      <Pencil />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{t("detail.edit")}</TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
+              <PageAction
+                appearance="catalog"
+                intent="edit"
+                label={t("detail.edit")}
+                disabled={!connector}
+                onClick={() => setEditingIdentity(identity)}
+              >
+                <Pencil />
+              </PageAction>
             )
           }
         />

@@ -25,26 +25,24 @@ export function KnowledgeLibrarySettingsLoading({
             aria-label={t("loadingContent")}
             className="scrollbar-hidden flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-5"
           >
-            <Skeleton className="h-6 w-24 shrink-0 motion-reduce:animate-none" />
+            <Skeleton className="h-6 w-24 shrink-0" />
             {["identifier", "name", "purpose"].map((field) => (
               <div key={field} className="grid gap-2">
-                <Skeleton className="h-4 w-16 motion-reduce:animate-none" />
+                <Skeleton className="h-4 w-16" />
                 <Skeleton
                   className={
-                    field === "purpose"
-                      ? "h-24 w-full motion-reduce:animate-none"
-                      : "h-control-md w-full motion-reduce:animate-none"
+                    field === "purpose" ? "h-24 w-full" : "h-control-md w-full"
                   }
                 />
               </div>
             ))}
-            <Skeleton className="h-6 w-24 shrink-0 motion-reduce:animate-none" />
+            <Skeleton className="h-6 w-24 shrink-0" />
             <div className="flex gap-3">
-              <Skeleton className="h-24 flex-1 motion-reduce:animate-none" />
-              <Skeleton className="h-24 flex-1 motion-reduce:animate-none" />
+              <Skeleton className="h-24 flex-1" />
+              <Skeleton className="h-24 flex-1" />
             </div>
-            <Skeleton className="h-6 w-24 shrink-0 motion-reduce:animate-none" />
-            <Skeleton className="h-control-md w-40 shrink-0 motion-reduce:animate-none" />
+            <Skeleton className="h-6 w-24 shrink-0" />
+            <Skeleton className="h-control-md w-40 shrink-0" />
           </div>
         )}
         <DialogFooter>

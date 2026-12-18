@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/shared/ui/button";
 import { ResourcePageSurface, PageAction } from "@/shared/ui/resource-page";
 import { ResourceCatalogStatus } from "@/shared/ui/resource-catalog";
 import { Plus, Pencil } from "lucide-react";
@@ -67,6 +68,8 @@ export function PluginCatalogDetailPage() {
   const detail = installed.data?.resources?.find(
     (item) => item.plugin?.sourceKey === sourceKey,
   );
+  const hasInstallations = Boolean(detail?.installations?.length);
+  const needsAuthorization = pluginNeedsAuthorization(pkg, detail);
 
   return (
     <WakerDetailLayout
@@ -86,17 +89,13 @@ export function PluginCatalogDetailPage() {
             installed.data && (
               <ResourceCatalogStatus
                 pill
-                data-status={
-                  !detail?.installations?.length ? "unavailable" : undefined
-                }
-                tone={
-                  pluginNeedsAuthorization(pkg, detail) ? "warning" : "neutral"
-                }
+                data-status={hasInstallations ? undefined : "unavailable"}
+                tone={needsAuthorization ? "warning" : "neutral"}
               >
                 {t(
-                  pluginNeedsAuthorization(pkg, detail)
+                  needsAuthorization
                     ? "requiresAuthorization"
-                    : detail?.installations?.length
+                    : hasInstallations
                       ? "installed"
                       : "notInstalledStatus",
                 )}
@@ -118,24 +117,24 @@ export function PluginCatalogDetailPage() {
                       <Pencil />
                     </PageAction>
                   )}
-                <PageAction
-                  appearance="catalog"
-                  intent="primary"
+                <Button
+                  size="catalog"
+                  variant={
+                    hasInstallations && !needsAuthorization
+                      ? "catalog-outline"
+                      : "catalog-primary"
+                  }
                   disabled={installed.isPending || installed.isError}
                   onClick={() => setInstall(true)}
                 >
                   <Plus />
-                  {t(
-                    pluginNeedsAuthorization(pkg, detail)
-                      ? "authorize"
-                      : "installToPartners",
-                  )}
-                </PageAction>
+                  {t(needsAuthorization ? "authorize" : "installToPartners")}
+                </Button>
               </>
             )
           }
         />
-        <div className="mt-6 space-y-6">
+        <main className="mt-6 min-w-0 space-y-6">
           {entry && query.isError && (
             <QueryRefreshError
               error={query.error}
@@ -191,7 +190,7 @@ export function PluginCatalogDetailPage() {
               />
             </>
           )}
-        </div>
+        </main>
         {editing && detail && (
           <PluginSettingsDialog
             key={`${detail.plugin?.id}:${detail.resolvedVersionId}`}
@@ -212,7 +211,7 @@ export function PluginCatalogDetailPage() {
           <PluginInstallDialog
             catalog={entry}
             detail={detail}
-            authorizeOnly={pluginNeedsAuthorization(pkg, detail)}
+            authorizeOnly={needsAuthorization}
             onClose={() => setInstall(false)}
           />
         )}

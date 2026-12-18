@@ -75,7 +75,7 @@ export function StorageChatList({
       ) : null}
       {rows.length ? (
         <TooltipProvider>
-          <SettingsCard>
+          <SettingsCard navigation={rows.length > 1}>
             <ul ref={chatList}>
               {rows.map((row) => {
                 const id = row.id;
@@ -90,11 +90,10 @@ export function StorageChatList({
                 return (
                   <li
                     key={id}
-                    className="before:bg-border-subtle hover:bg-action-quiet-hover relative flex items-center before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:z-10 before:h-px first:before:hidden"
+                    className="before:bg-border-subtle relative flex items-center before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:z-10 before:h-px first:before:hidden"
                   >
                     <div className="min-w-0 flex-1">
                       <SettingsNavigationRow
-                        className="hover:bg-transparent"
                         showChevron={false}
                         title={<span className="block truncate">{title}</span>}
                         description={

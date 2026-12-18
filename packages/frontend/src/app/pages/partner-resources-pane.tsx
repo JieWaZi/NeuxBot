@@ -2,6 +2,7 @@ import { Plus } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useSettingsPaneTransition } from "@/shared/hooks/use-settings-pane-transition";
 import {
   ConnectorAddPane,
   InstalledConnectorSection,
@@ -41,6 +42,7 @@ export function PartnerResourcesPane({
 }) {
   const { t } = useTranslation("plugin");
   const [adding, setAdding] = useState<"skill" | "connector">();
+  useSettingsPaneTransition(Boolean(adding));
   const closeForm = () => setAdding(undefined);
   if (adding === "skill")
     return <SkillAddPane wakerId={wakerId} onBack={closeForm} />;

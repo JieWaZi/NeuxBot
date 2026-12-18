@@ -13,15 +13,15 @@ export function KnowledgeLoading() {
         {[0, 1, 2].map((id) => (
           <Card key={id} variant="resource">
             <div className="flex min-h-32 items-start gap-4 p-5">
-              <Skeleton className="size-icon-lg shrink-0 motion-reduce:animate-none" />
+              <Skeleton className="size-icon-lg shrink-0" />
               <div className="min-w-0 flex-1 space-y-3">
-                <Skeleton className="h-5 w-2/3 motion-reduce:animate-none" />
-                <Skeleton className="h-3 w-full motion-reduce:animate-none" />
-                <Skeleton className="h-3 w-4/5 motion-reduce:animate-none" />
+                <Skeleton className="h-5 w-2/3" />
+                <Skeleton className="h-3 w-full" />
+                <Skeleton className="h-3 w-4/5" />
               </div>
             </div>
             <CardFooter>
-              <Skeleton className="h-3 w-1/3 motion-reduce:animate-none" />
+              <Skeleton className="h-3 w-1/3" />
             </CardFooter>
           </Card>
         ))}
@@ -39,7 +39,7 @@ function LoadingRegion({ children }: { children: ReactNode }) {
       role="status"
       aria-busy="true"
       aria-label={t("loadingContent")}
-      className={active ? undefined : "[&_*]:animate-none"}
+      data-skeleton-motion={active ? undefined : "paused"}
     >
       {children}
     </div>
@@ -52,8 +52,8 @@ export function KnowledgeDocumentsLoading() {
       <div aria-hidden="true" className="space-y-3">
         {[0, 1, 2, 3, 4, 5].map((row) => (
           <div key={row} className="flex min-w-0 items-center gap-2 px-3 py-2">
-            <Skeleton className="size-icon-sm shrink-0 motion-reduce:animate-none" />
-            <Skeleton className="h-4 w-2/3 motion-reduce:animate-none" />
+            <Skeleton className="size-icon-sm shrink-0" />
+            <Skeleton className="h-4 w-2/3" />
           </div>
         ))}
       </div>
@@ -65,13 +65,13 @@ export function KnowledgeWikiDirectoryLoading() {
   return (
     <LoadingRegion>
       <div className="space-y-4" aria-hidden="true">
-        <Skeleton className="h-control-sm w-full motion-reduce:animate-none" />
-        <Skeleton className="h-4 w-16 motion-reduce:animate-none" />
+        <Skeleton className="h-control-sm w-full" />
+        <Skeleton className="h-4 w-16" />
         <div className="space-y-3">
           {[0, 1, 2, 3, 4, 5].map((row) => (
             <div key={row} className="flex items-center gap-2 px-3 py-1">
-              <Skeleton className="size-icon-sm shrink-0 motion-reduce:animate-none" />
-              <Skeleton className="h-4 w-2/3 motion-reduce:animate-none" />
+              <Skeleton className="size-icon-sm shrink-0" />
+              <Skeleton className="h-4 w-2/3" />
             </div>
           ))}
         </div>
@@ -85,19 +85,19 @@ export function KnowledgeWikiContentLoading() {
     <LoadingRegion>
       <div className="space-y-6" aria-hidden="true">
         <div className="space-y-3">
-          <Skeleton className="h-6 w-2/5 motion-reduce:animate-none" />
+          <Skeleton className="h-6 w-2/5" />
           <div className="flex gap-2">
-            <Skeleton className="h-5 w-12 rounded-full motion-reduce:animate-none" />
-            <Skeleton className="h-5 w-16 rounded-full motion-reduce:animate-none" />
-            <Skeleton className="h-4 w-36 motion-reduce:animate-none" />
+            <Skeleton className="h-5 w-12 rounded-full" />
+            <Skeleton className="h-5 w-16 rounded-full" />
+            <Skeleton className="h-4 w-36" />
           </div>
         </div>
         {[0, 1, 2].map((section) => (
           <div key={section} className="space-y-3">
-            <Skeleton className="h-5 w-1/4 motion-reduce:animate-none" />
-            <Skeleton className="h-4 w-full motion-reduce:animate-none" />
-            <Skeleton className="h-4 w-11/12 motion-reduce:animate-none" />
-            <Skeleton className="h-4 w-3/4 motion-reduce:animate-none" />
+            <Skeleton className="h-5 w-1/4" />
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-11/12" />
+            <Skeleton className="h-4 w-3/4" />
           </div>
         ))}
       </div>
@@ -126,11 +126,11 @@ export function KnowledgeGraphLoading() {
   return (
     <LoadingRegion>
       <div className="relative h-80 overflow-hidden" aria-hidden="true">
-        <Skeleton className="absolute top-1/4 left-1/4 size-8 rounded-full motion-reduce:animate-none" />
-        <Skeleton className="absolute top-1/2 left-1/2 size-10 rounded-full motion-reduce:animate-none" />
-        <Skeleton className="absolute top-1/3 left-3/4 size-6 rounded-full motion-reduce:animate-none" />
-        <Skeleton className="absolute top-1/2 left-1/4 h-px w-1/2 motion-reduce:animate-none" />
-        <Skeleton className="absolute top-3/4 left-1/3 size-6 rounded-full motion-reduce:animate-none" />
+        <Skeleton className="absolute top-1/4 left-1/4 size-8 rounded-full" />
+        <Skeleton className="absolute top-1/2 left-1/2 size-10 rounded-full" />
+        <Skeleton className="absolute top-1/3 left-3/4 size-6 rounded-full" />
+        <Skeleton className="absolute top-1/2 left-1/4 h-px w-1/2" />
+        <Skeleton className="absolute top-3/4 left-1/3 size-6 rounded-full" />
       </div>
     </LoadingRegion>
   );

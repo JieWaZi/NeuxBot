@@ -159,7 +159,9 @@ export function IMPage() {
               </TooltipProvider>
             }
           >
-            <SettingsCard>
+            <SettingsCard
+              navigation={!query.isPending && connections.length > 1}
+            >
               {query.isPending ? (
                 <div
                   role="status"
@@ -223,7 +225,7 @@ export function IMPage() {
           ) : null}
         </>
       ) : (
-        <div className="bg-resource-surface overflow-hidden rounded-lg">
+        <SettingsCard navigation>
           {supportedPlatforms.map((item) => (
             <SettingsNavigationRow
               key={item}
@@ -234,7 +236,7 @@ export function IMPage() {
               onClick={() => openPlatform(item)}
             />
           ))}
-        </div>
+        </SettingsCard>
       )}
       {selected && bindings.error ? (
         <div className="flex flex-wrap items-center justify-between gap-3">

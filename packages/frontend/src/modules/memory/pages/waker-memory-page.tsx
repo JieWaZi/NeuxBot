@@ -10,6 +10,7 @@ import {
   removeMemoryFromGroup,
   usePartnerMemoryEvents,
 } from "../api/memory-queries";
+import { useSettingsPaneTransition } from "@/shared/hooks/use-settings-pane-transition";
 import {
   deleteMemory as deletePartnerMemory,
   deleteTeamMemory,
@@ -175,6 +176,7 @@ export function WakerMemoryPanel({
     MemoryResource | null | undefined
   >(undefined);
   const [deleteTarget, setDeleteTarget] = useState<MemoryResource | null>(null);
+  useSettingsPaneTransition(embedded && formTarget !== undefined);
   const [focusTarget, setFocusTarget] = useState<{
     core: boolean;
     id: string;

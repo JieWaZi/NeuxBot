@@ -19,6 +19,7 @@ export function SkillCatalog({
   wakerId,
   paginationKey,
   category,
+  hasSearch = false,
   onCategoryChange,
   disabled,
   onEnabledChange,
@@ -28,6 +29,7 @@ export function SkillCatalog({
   wakerId: string;
   paginationKey: string;
   category: string | null;
+  hasSearch?: boolean;
   onCategoryChange?: (category: string | null) => void;
   disabled?: boolean;
   onEnabledChange: (skill: SkillSummary, enabled: boolean) => void;
@@ -91,7 +93,9 @@ export function SkillCatalog({
         {items.length ? (
           rows(items.slice(0, shown), category)
         ) : (
-          <EmptyState density="compact" title={t("emptyTitle")} />
+          <EmptyState
+            title={t(hasSearch ? "plugin:noResults" : "emptyTitle")}
+          />
         )}
         <ResourceInfiniteScroll
           hasMore={active && items.length > shown}

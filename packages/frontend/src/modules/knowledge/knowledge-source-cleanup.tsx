@@ -131,9 +131,7 @@ export function KnowledgePendingSourceCleanups({
             void pending.refetch();
           },
         }}
-        loading={
-          <Skeleton className="h-control-sm w-full motion-reduce:animate-none" />
-        }
+        loading={<Skeleton className="h-control-sm w-full" />}
       />
       {pending.data?.map((row) => (
         <div

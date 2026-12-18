@@ -27,7 +27,7 @@ export function SettingsContextSidebar({
   );
 
   return (
-    <aside className="bg-surface-scene flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden px-3 pt-4">
+    <aside className="flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden px-3 pt-4">
       <SearchField
         width="full"
         aria-label={t("search")}
@@ -39,7 +39,7 @@ export function SettingsContextSidebar({
       <NavigationPanel
         appearance="settings"
         aria-label={t("navigationLabel")}
-        className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto pt-3 pb-3"
+        className="flex-1 py-3"
       >
         <NavigationSection appearance="settings">
           {items.map(({ icon: Icon, key, labelKey }) => (
@@ -47,6 +47,7 @@ export function SettingsContextSidebar({
               key={key}
               active={activeSection === key}
               density="settings"
+              className="focus-visible:ring-inset"
               icon={<Icon strokeWidth={1.5} />}
               label={t(labelKey)}
               onClick={() => onSelect(key)}

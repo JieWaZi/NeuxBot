@@ -525,19 +525,17 @@ it("只读和编辑共用运行控件，伙伴名称前显示头像", async () =
     "type-label",
   );
   const target = card.getByRole("combobox", { name: "执行目标" });
-  const runtime = card.getByTestId("composer-runtime-control");
   const model = card.getByTestId("composer-model-control");
   expect(model).toHaveTextContent("low");
   await waitFor(() => expect(target).toHaveTextContent("日常助理"));
   expect(target.querySelector("[data-companion-avatar]")).toBeInTheDocument();
-  for (const control of [target, runtime, model, workflow])
+  for (const control of [target, model, workflow])
     expect(control).toBeDisabled();
 
   await user.click(screen.getByRole("button", { name: "编辑伙伴聊天" }));
-  expect(card.getByTestId("composer-runtime-control")).toBe(runtime);
   expect(card.getByTestId("composer-model-control")).toBe(model);
   expect(card.getByRole("combobox", { name: "执行目标" })).toBe(target);
-  for (const control of [target, runtime, model, workflow])
+  for (const control of [target, model, workflow])
     expect(control).toBeEnabled();
   await user.click(target);
   const option = await screen.findByRole("option", { name: "日常助理" });
@@ -580,15 +578,15 @@ it("待授权聊天在查看态显示未配置，编辑时填入默认运行配�
     await screen.findByRole("article", { name: "已配置聊天" }),
   );
   await waitFor(() =>
-    expect(
-      configured.getByTestId("composer-runtime-control"),
-    ).toHaveTextContent("测试智能体"),
+    expect(configured.getByTestId("composer-model-control")).toHaveAttribute(
+      "title",
+      expect.stringContaining("测试智能体"),
+    ),
   );
   const pending = within(screen.getByRole("article", { name: "待授权聊天" }));
-  const runtime = pending.getByTestId("composer-runtime-control");
   const model = pending.getByTestId("composer-model-control");
   const permission = pending.getByTestId("composer-permission-control");
-  for (const control of [runtime, model, permission]) {
+  for (const control of [model, permission]) {
     expect(control).toHaveTextContent("未配置");
     expect(control).toBeDisabled();
   }
@@ -601,7 +599,7 @@ it("待授权聊天在查看态显示未配置，编辑时填入默认运行配�
   ).not.toBeInTheDocument();
 
   await user.click(pending.getByRole("button", { name: "编辑待授权聊天" }));
-  expect(runtime).toHaveTextContent("测试智能体");
+  expect(model).toHaveAttribute("title", expect.stringContaining("测试智能体"));
   expect(permission).toHaveTextContent("默认权限");
   expect(pending.getByRole("radio", { name: "伙伴" })).toBeChecked();
   expect(pending.getByRole("button", { name: "授权" })).toBeDisabled();

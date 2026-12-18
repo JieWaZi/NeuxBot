@@ -1,10 +1,10 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/shared/api/errors";
 import { Button } from "@/shared/ui/button";
 import { DialogFooter } from "@/shared/ui/dialog";
 import { Textarea } from "@/shared/ui/textarea";
-import { SearchableMultiSelect } from "@/shared/ui/searchable-multi-select";
 import { hasKnowledgeCapability } from "@/shared/api/knowledge/knowledge-adapter-types";
 import { knowledgeAdapter } from "@/shared/api/knowledge";
 import { Choice, Field } from "./knowledge-controls";
@@ -148,7 +148,8 @@ export function KnowledgeRemoteOrganize(props: KnowledgeOrganizeDialogProps) {
             )}
             {!props.rebuild && (
               <Field label={t("organizeFiles")} hint={t("organizeFilesHelp")}>
-                <SearchableMultiSelect
+                <MultiSelect
+                  variant="search"
                   size="md"
                   options={available.map((source) => ({
                     value: source.id,

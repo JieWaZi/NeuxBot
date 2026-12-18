@@ -1,9 +1,9 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
 import { useId, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { Input } from "@/shared/ui/input";
 import { Slider } from "@/shared/ui/slider";
 import { Switch } from "@/shared/ui/switch";
-import { SearchableMultiSelect } from "@/shared/ui/searchable-multi-select";
 import {
   Collapsible,
   CollapsibleContent,
@@ -169,7 +169,8 @@ export function KnowledgeChunkingFields({
         t("chunkSeparators"),
         t("chunkSeparatorsHelp"),
         <fieldset disabled={disabled} className="min-w-0 border-0 p-0">
-          <SearchableMultiSelect
+          <MultiSelect
+            variant="search"
             size="md"
             triggerLabel={t("chunkSeparatorsSelected", {
               count: value.separators.length,
@@ -256,7 +257,8 @@ export function KnowledgeChunkingFields({
               disabled={disabled || value.strategy === "legacy"}
               className="min-w-0 border-0 p-0"
             >
-              <SearchableMultiSelect
+              <MultiSelect
+                variant="search"
                 size="md"
                 triggerLabel={
                   value.languages.length

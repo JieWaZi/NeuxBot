@@ -566,6 +566,11 @@ export function KnowledgePage() {
       )}
     </>
   );
+  const libraryTitle =
+    library?.name ||
+    params.get("title") ||
+    params.get("knowledge") ||
+    t("knowledge");
   return (
     <>
       {detail ? (
@@ -573,7 +578,7 @@ export function KnowledgePage() {
           ariaLabel={t("knowledge")}
           items={[
             { label: t("knowledge"), href: "/knowledge" },
-            { label: library?.name || t("knowledge") },
+            { label: libraryTitle },
           ]}
         />
       ) : null}
@@ -583,7 +588,7 @@ export function KnowledgePage() {
           contentClassName="flex min-h-0 flex-col gap-5"
         >
           <PageHeader
-            title={library?.name || params.get("knowledge") || t("knowledge")}
+            title={libraryTitle}
             layout="detail"
             className="items-center"
             actions={libraryActions}
@@ -592,64 +597,62 @@ export function KnowledgePage() {
           {documents}
         </ResourcePageSurface>
       ) : (
-        <>
-          <LibraryList
-            libraries={(libraries.data?.items ?? []).map(toLibrary)}
-            state={
-              libraries.error
-                ? "error"
-                : libraries.isPending
-                  ? "loading"
-                  : undefined
-            }
-            error={libraries.error}
-            onRetry={() => void libraries.refetch()}
-            search={librarySearch}
-            onSearchChange={(search) =>
-              changeQuery({ search, librariesOffset: "0" })
-            }
-            location={location}
-            onLocationChange={(value) =>
-              changeQuery({ location: value, librariesOffset: "0" })
-            }
-            total={libraries.data?.total}
-            open={(value) =>
-              navigate(
-                `/knowledge/${encodeURIComponent(value.id)}?${new URLSearchParams({ backend: value.ref.backend, connection: value.ref.connectionId, title: value.name })}`,
-              )
-            }
-            create={() => {
-              if (!editorControllers.get("create")?.getSnapshot().command)
-                editorControllers.set(
-                  "create",
-                  createKnowledgeEditorController(),
-                );
-              setCreateLoaded(true);
-              setModal({ kind: "create", scope: identity });
-            }}
-            canCreate
-            onAddRemote={() =>
-              setModal({ kind: "remote-add", scope: identity })
-            }
-            onDelete={async (value, requestId) => {
-              await deleteLibrary(value, requestId);
-              await client.invalidateQueries({
-                queryKey: knowledgeKeys.libraryLists,
-              });
-            }}
-          />
-          {(libraries.data?.total ?? 0) > 50 && (
-            <Pagination
-              labels={paginationLabels}
-              page={Math.floor(listOffset / 50) + 1}
-              pageSize={50}
-              totalItems={libraries.data?.total ?? 0}
-              onPageChange={(page) =>
-                changeQuery({ librariesOffset: String((page - 1) * 50) })
-              }
-            />
-          )}
-        </>
+        <LibraryList
+          libraries={(libraries.data?.items ?? []).map(toLibrary)}
+          state={
+            libraries.error
+              ? "error"
+              : libraries.isPending
+                ? "loading"
+                : undefined
+          }
+          error={libraries.error}
+          onRetry={() => void libraries.refetch()}
+          search={librarySearch}
+          onSearchChange={(search) =>
+            changeQuery({ search, librariesOffset: "0" })
+          }
+          location={location}
+          onLocationChange={(value) =>
+            changeQuery({ location: value, librariesOffset: "0" })
+          }
+          total={libraries.data?.total}
+          pagination={
+            (libraries.data?.total ?? 0) > 50 ? (
+              <Pagination
+                labels={paginationLabels}
+                page={Math.floor(listOffset / 50) + 1}
+                pageSize={50}
+                totalItems={libraries.data?.total ?? 0}
+                onPageChange={(page) =>
+                  changeQuery({ librariesOffset: String((page - 1) * 50) })
+                }
+              />
+            ) : null
+          }
+          open={(value) =>
+            navigate(
+              `/knowledge/${encodeURIComponent(value.id)}?${new URLSearchParams({ backend: value.ref.backend, connection: value.ref.connectionId, title: value.name })}`,
+            )
+          }
+          create={() => {
+            if (!editorControllers.get("create")?.getSnapshot().command)
+              editorControllers.set(
+                "create",
+                createKnowledgeEditorController(),
+              );
+            setCreateLoaded(true);
+            setModal({ kind: "create", scope: identity });
+          }}
+          canCreate
+          onAddRemote={() => setModal({ kind: "remote-add", scope: identity })}
+          onDelete={async (value, requestId) => {
+            await deleteLibrary(value, requestId);
+            await client.invalidateQueries({
+              queryKey: knowledgeKeys.libraryLists,
+            });
+          }}
+        />
       )}
       {currentModal?.kind === "remote-add" && (
         <Suspense fallback={null}>

@@ -41,6 +41,7 @@ import {
   SettingsPaneHeader,
 } from "@/shared/ui/settings-pane";
 import { ResourcePageFooter } from "@/shared/ui/resource-page";
+import { useScrollFadeRef } from "@/shared/hooks/use-scroll-fade";
 import { ResourceCategoryField } from "@/shared/ui/resource-category-field";
 import { Textarea } from "@/shared/ui/textarea";
 
@@ -218,6 +219,7 @@ export function ConnectorForm({
       }
     />
   );
+  const viewportRef = useScrollFadeRef();
   const Body = pane ? SettingsPaneBody : "div";
   const footerContent = (
     <>
@@ -247,6 +249,7 @@ export function ConnectorForm({
           type="submit"
           form={formId}
           size={pane ? "md" : "catalog-form"}
+          variant={pane ? "primary" : "catalog-primary"}
           loading={pending}
           disabled={pane && !dirty}
         >
@@ -278,13 +281,14 @@ export function ConnectorForm({
         renderHeader?.(transportControl)
       )}
       <Body
+        ref={appearance === "page" ? viewportRef : undefined}
         data-slot="connector-form-content"
         className={
           appearance === "dialog"
             ? "scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-6 py-2"
             : pane
               ? undefined
-              : "scrollbar-hidden min-h-0 min-w-0 flex-1 overflow-y-auto pb-2"
+              : "scrollbar-hidden scroll-pb-scene-bottom min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-8"
         }
       >
         <div className="grid min-w-0 gap-5">

@@ -1,3 +1,4 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
 import { nativeModelCatalogQueryKey } from "@/shared/api/runtime-queries";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -54,8 +55,6 @@ import {
 } from "@/shared/ui/tooltip";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/input";
-import { FieldCheckboxDropdown } from "@/shared/ui/field-checkbox-dropdown";
-import { SearchableMultiSelect } from "@/shared/ui/searchable-multi-select";
 import {
   Select,
   SelectContent,
@@ -460,7 +459,7 @@ function AccountForm({
         : undefined) ??
       [];
     return (
-      <FieldCheckboxDropdown
+      <MultiSelect
         ariaLabel={t("thinkingLevelsFor", { model: modelID })}
         options={[...new Set([...reasoningLevels, ...selected])]}
         value={selected}
@@ -766,7 +765,8 @@ function AccountForm({
                     {t("modelList")}
                   </p>
                   <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-3">
-                    <SearchableMultiSelect
+                    <MultiSelect
+                      variant="search"
                       options={modelOptions}
                       value={selectedModels}
                       onValueChange={setSelectedModels}

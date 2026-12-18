@@ -98,7 +98,7 @@ export function WakerDetailPage() {
             <div className="border-border-subtle mt-3 grid gap-8 border-t pt-3">
               <AutomaticTaskAttentionSection wakerId={wakerId} />
               <Skeleton className="h-64 rounded-xl" />
-              <div className="grid gap-5 @[60rem]/resource-page:grid-cols-[minmax(0,1.65fr)_minmax(20rem,1fr)]">
+              <div className="grid gap-8 @[52rem]/resource-catalog:grid-cols-[minmax(0,1.65fr)_minmax(20rem,1fr)]">
                 <Skeleton className="h-96 rounded-xl" />
                 <div className="grid gap-5">
                   <Skeleton className="h-64 rounded-xl" />

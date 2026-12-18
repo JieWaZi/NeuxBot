@@ -1,5 +1,4 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -15,6 +14,7 @@ import { Button } from "@/shared/ui/button";
 import { CompanionPicker } from "@/shared/ui/companion-picker";
 import { FieldLabel } from "@/shared/ui/field-label";
 import { Input } from "@/shared/ui/input";
+import { PageHeader } from "@/shared/ui/page-header";
 import { ResourcePageSurface } from "@/shared/ui/resource-page";
 import { Textarea } from "@/shared/ui/textarea";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
@@ -29,6 +29,7 @@ export function WakerCreatePage() {
   const create = useMutation(withLocalErrorMutation(createWakerMutation()));
   const startOnboarding = useMutation(wakerOnboardingMutation);
   const id = useId();
+  const titleId = `${id}-title`;
   const [avatar, setAvatar] = useState(() => randomCompanionAvatar());
   const [name, setName] = useState("");
   const [bio, setBio] = useState("");
@@ -60,10 +61,10 @@ export function WakerCreatePage() {
   const disabled = create.isPending || accepted;
 
   return (
-    <ResourcePageSurface contentClassName="flex flex-col pb-4">
+    <ResourcePageSurface contentClassName="pt-5">
       <form
-        aria-label={t("create")}
-        className="m-auto grid w-full max-w-[26.25rem] shrink-0 gap-3 py-4"
+        aria-labelledby={titleId}
+        className="mx-auto grid max-w-120 min-w-0 gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           if (submitting.current || accepted) return;
@@ -107,7 +108,11 @@ export function WakerCreatePage() {
             });
         }}
       >
-        <fieldset disabled={disabled} className="grid min-w-0 gap-3">
+        <PageHeader
+          title={<span id={titleId}>{t("create")}</span>}
+          layout="form"
+        />
+        <fieldset disabled={disabled} className="grid min-w-0 gap-2">
           <CompanionPicker
             label={t("form.avatar")}
             name={name || t("form.avatar")}
@@ -115,7 +120,7 @@ export function WakerCreatePage() {
             onChange={setAvatar}
             inline
           />
-          <div className="grid gap-2">
+          <div className="grid gap-1">
             <FieldLabel htmlFor={`${id}-name`} required>
               {t("form.name")}
             </FieldLabel>
@@ -128,7 +133,7 @@ export function WakerCreatePage() {
               onChange={(event) => setName(event.target.value)}
             />
           </div>
-          <div className="grid gap-2">
+          <div className="grid gap-1">
             <FieldLabel htmlFor={`${id}-bio`}>{t("form.bio")}</FieldLabel>
             <Textarea
               id={`${id}-bio`}
@@ -148,29 +153,21 @@ export function WakerCreatePage() {
           />
         </fieldset>
         {validationError || create.error ? (
-          <p role="alert" className="text-destructive type-body text-center">
+          <p role="alert" className="text-destructive type-body">
             {validationError ||
               localApiErrorMessage(create.error, t("form.createError"))}
           </p>
         ) : null}
-        <div className="mt-1 flex justify-center">
+        <div className="mt-1 flex justify-end">
           {accepted && create.data ? (
             <Button
               type="button"
-              className="min-w-32"
               onClick={() => create.data && openPartner(create.data)}
             >
               {t("form.openPartner")}
             </Button>
           ) : (
-            <Button
-              type="submit"
-              className="min-w-32"
-              disabled={create.isPending}
-            >
-              {create.isPending ? (
-                <LoaderCircle className="animate-spin" />
-              ) : null}
+            <Button type="submit" loading={create.isPending}>
               {t("form.create")}
             </Button>
           )}

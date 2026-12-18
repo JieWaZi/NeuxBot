@@ -60,7 +60,7 @@ it("关闭时不加载差异库，打开后保留弹窗操作并只在差异区�
   expect(screen.getByText("SKILL.md")).toBeVisible();
   expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
   expect(
-    screen.getByRole("status").querySelector(".animate-pulse"),
+    screen.getByRole("status").querySelector('[data-slot="skeleton"]'),
   ).not.toBeNull();
   expect(
     screen.getByRole("status").querySelector(".agent-grid-spinner"),

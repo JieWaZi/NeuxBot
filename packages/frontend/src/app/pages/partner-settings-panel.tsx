@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
+import { useSettingsPaneTransition } from "@/shared/hooks/use-settings-pane-transition";
 import { PartnerAutomaticTasks } from "@/modules/automatic-task";
 import { WakerMemoryPanel } from "@/modules/memory";
 import { ProjectCatalogPane, ProjectDetail } from "@/modules/project";
@@ -19,6 +20,7 @@ function Projects({ wakerId, title, onBack }: PaneProps) {
   const [params, setParams] = useSearchParams();
   const [picking, setPicking] = useState(false);
   const projectId = params.get("projectId");
+  useSettingsPaneTransition(picking || Boolean(projectId));
   const openProject = (id?: string) =>
     setParams((current) => {
       const next = new URLSearchParams(current);

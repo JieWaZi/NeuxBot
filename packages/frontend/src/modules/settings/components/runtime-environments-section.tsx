@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Power, RefreshCw } from "lucide-react";
+import { Power, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
@@ -57,8 +57,10 @@ import {
   PartnerReviewSettingsDetail,
 } from "./partner-review-settings";
 import {
+  SettingsCard,
   SettingsContentShell,
   SettingsGroup,
+  SettingsNavigationRow,
   SettingsRow,
 } from "./settings-section-layout";
 
@@ -81,10 +83,10 @@ function RuntimeSkeleton() {
           key={index}
           className="min-h-row-detail flex items-center gap-4 px-4 py-3"
         >
-          <Skeleton className="size-8 rounded-lg" />
-          <div className="flex-1 space-y-2">
-            <Skeleton className="h-4 w-32" />
-            <Skeleton className="h-3 w-48" />
+          <Skeleton className="size-8 shrink-0 rounded-lg" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <Skeleton className="h-4 w-full max-w-32" />
+            <Skeleton className="h-3 w-full max-w-48" />
           </div>
         </div>
       ))}
@@ -415,7 +417,9 @@ function RuntimeDetail({
                 >
                   <RefreshCw
                     className={
-                      selection.catalogRefreshing ? "animate-spin" : undefined
+                      selection.catalogRefreshing
+                        ? "motion-safe:animate-spin"
+                        : undefined
                     }
                   />
                 </Button>
@@ -639,33 +643,24 @@ function RuntimeEnvironmentsContent({
       .includes(search.trim().toLowerCase()),
   );
   const row = (runtime: RuntimeOption) => (
-    <button
+    <SettingsNavigationRow
       key={runtime.id}
-      type="button"
-      aria-label={t("agents.open", { name: runtimeDisplayName(runtime) })}
+      ariaLabel={t("agents.open", { name: runtimeDisplayName(runtime) })}
+      title={runtimeDisplayName(runtime)}
+      description={status(runtime)}
       onClick={() => onOpenRuntime(runtime.id ?? "")}
-      className="before:bg-border-subtle min-h-row-detail hover:bg-action-quiet-hover focus-visible:ring-ring relative flex w-full items-center gap-4 px-4 py-3 text-left outline-none before:absolute before:inset-x-4 before:top-0 before:h-px first:before:hidden focus-visible:ring-2 focus-visible:ring-inset"
-    >
-      <RuntimeCliIcon
-        runtimeId={runtime.baseRuntimeId || runtime.id}
-        size={24}
-      />
-      <span className="min-w-0 flex-1">
-        <span className="type-label text-content-primary block font-medium">
-          {runtimeDisplayName(runtime)}
-        </span>
-        <span className="type-body text-content-secondary block">
-          {status(runtime)}
-        </span>
-      </span>
-      {runtime.installed && runtime.auth === "missing" ? (
-        <StatusPill tone="attention">{t("needsLogin")}</StatusPill>
-      ) : null}
-      <ChevronRight
-        aria-hidden="true"
-        className="size-icon-md text-content-tertiary shrink-0"
-      />
-    </button>
+      visual={
+        <RuntimeCliIcon
+          runtimeId={runtime.baseRuntimeId || runtime.id}
+          size={24}
+        />
+      }
+      trailing={
+        runtime.installed && runtime.auth === "missing" ? (
+          <StatusPill tone="attention">{t("needsLogin")}</StatusPill>
+        ) : undefined
+      }
+    />
   );
   return (
     <>
@@ -722,7 +717,7 @@ function RuntimeEnvironmentsContent({
           )
         ) : (
           <>
-            <div className="bg-resource-surface overflow-hidden rounded-lg">
+            <SettingsCard>
               <SettingsRow
                 grouped
                 title={t("agents.defaultAgent")}
@@ -765,12 +760,12 @@ function RuntimeEnvironmentsContent({
                   </SelectContent>
                 </Select>
               </SettingsRow>
-            </div>
+            </SettingsCard>
             <PartnerReviewSettings />
             <SettingsGroup
               title={t("agents.installed")}
               trailing={
-                <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                <div className="flex max-w-full flex-auto flex-wrap items-center justify-end gap-2">
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -782,7 +777,9 @@ function RuntimeEnvironmentsContent({
                       >
                         <RefreshCw
                           className={
-                            refresh.isPending ? "animate-spin" : undefined
+                            refresh.isPending
+                              ? "motion-safe:animate-spin"
+                              : undefined
                           }
                         />
                       </Button>
@@ -803,21 +800,21 @@ function RuntimeEnvironmentsContent({
               {runtimesQuery.isPending ? (
                 <RuntimeSkeleton />
               ) : (
-                <div className="bg-resource-surface overflow-hidden rounded-lg">
+                <SettingsCard navigation>
                   {filtered.filter((runtime) => runtime.installed).map(row)}
                   {!filtered.some((runtime) => runtime.installed) ? (
                     <p className="type-body text-content-secondary px-4 py-5">
                       {t(search ? "agents.noMatches" : "agents.noneInstalled")}
                     </p>
                   ) : null}
-                </div>
+                </SettingsCard>
               )}
             </SettingsGroup>
             {filtered.some((runtime) => !runtime.installed) ? (
               <SettingsGroup title={t("agents.other")}>
-                <div className="bg-resource-surface overflow-hidden rounded-lg">
+                <SettingsCard navigation>
                   {filtered.filter((runtime) => !runtime.installed).map(row)}
-                </div>
+                </SettingsCard>
               </SettingsGroup>
             ) : null}
             {update.error || refresh.error ? (

@@ -38,10 +38,17 @@ const server = setupServer(
   http.get(`${origin}/api/v1/runtimes`, () =>
     HttpResponse.json({
       resources: [
-        { id: "codex", name: "Codex", enabled: true, isDefault: true },
+        {
+          id: "codex",
+          name: "Codex",
+          installed: true,
+          enabled: true,
+          isDefault: true,
+        },
         {
           id: "claude",
           name: "Claude",
+          installed: true,
           enabled: true,
           defaultAccountId: "personal",
         },
@@ -147,8 +154,9 @@ it.each([
   async (_, overrides, account, model) => {
     renderFields(overrides);
     await waitFor(() =>
-      expect(screen.getByTestId("composer-runtime-control")).toHaveTextContent(
-        account,
+      expect(screen.getByTestId("composer-model-control")).toHaveAttribute(
+        "title",
+        expect.stringContaining(account),
       ),
     );
     await waitFor(() =>
@@ -164,7 +172,7 @@ it("模型被覆盖后使用该模型的默认思考强度", async () => {
   await waitFor(() =>
     expect(screen.getByTestId("composer-model-control")).toHaveAttribute(
       "title",
-      "节点模型 · 低",
+      expect.stringContaining("节点模型 · 低"),
     ),
   );
 });

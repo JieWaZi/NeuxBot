@@ -68,13 +68,13 @@ export function PluginIcon({
     imageSize,
   );
   const loading = size === "list" && !hero ? "lazy" : "eager";
-  // 用户气泡和应用表面的明暗相反，单套品牌图沿用其原本适配的底色。
+  // 单套品牌图使用固定底色，双套图标随应用主题切换。
   const mentionSurface =
     darkIcon !== defaultIcon
       ? "bg-resource-raised"
       : lightIcon
-        ? "bg-resource-raised dark:bg-user-message-background"
-        : "bg-user-message-background dark:bg-resource-raised";
+        ? "bg-resource-logo-light"
+        : "bg-resource-logo-dark";
   return (
     <span
       aria-hidden="true"

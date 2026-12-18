@@ -3,6 +3,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { cn } from "@/shared/lib/cn";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import { PageHeader } from "@/shared/ui/page-header";
 
 export function SettingsContentShell({
@@ -118,7 +119,7 @@ export function SettingsGroup({
   return (
     <section className={cn("flex min-w-0 flex-col gap-2", className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-auto">
           <h3 className="text-content-secondary type-resource-body font-normal">
             {title}
           </h3>
@@ -157,7 +158,7 @@ export function SettingsNavigationRow({
 } & ({ onClick: () => void; to?: never } | { to: string; onClick?: never })) {
   const compact = density === "compact";
   const rowClassName = cn(
-    "before:bg-border-subtle hover:bg-action-quiet-hover focus-visible:ring-ring relative flex w-full min-w-0 items-center text-left outline-none before:absolute before:top-0 before:h-px first:before:hidden focus-visible:ring-2 focus-visible:ring-inset",
+    "before:bg-border-subtle hover:bg-action-quiet-hover focus-visible:ring-ring duration-quick ease-ui relative flex w-full min-w-0 items-center text-left transition-[background-color] outline-none before:absolute before:top-0 before:h-px first:before:hidden focus-visible:ring-2 focus-visible:ring-inset",
     compact
       ? "min-h-row-default gap-2.5 px-3 py-2 before:inset-x-3"
       : "min-h-row-detail gap-4 px-4 py-3 before:inset-x-4",
@@ -167,11 +168,11 @@ export function SettingsNavigationRow({
     <>
       {visual}
       <span className="min-w-0 flex-1">
-        <span className="type-label text-content-primary block font-medium">
+        <span className="type-label text-content-primary block font-medium wrap-anywhere">
           {title}
         </span>
         {description ? (
-          <span className="type-resource-body text-content-secondary block">
+          <span className="type-resource-body text-content-secondary block wrap-anywhere">
             {description}
           </span>
         ) : null}
@@ -189,7 +190,12 @@ export function SettingsNavigationRow({
     </>
   );
   return to !== undefined ? (
-    <Link to={to} aria-label={ariaLabel} className={rowClassName}>
+    <Link
+      to={to}
+      aria-label={ariaLabel}
+      className={rowClassName}
+      data-hover-row=""
+    >
       {content}
     </Link>
   ) : (
@@ -198,6 +204,7 @@ export function SettingsNavigationRow({
       aria-label={ariaLabel}
       onClick={onClick}
       className={rowClassName}
+      data-hover-row=""
     >
       {content}
     </button>
@@ -205,16 +212,25 @@ export function SettingsNavigationRow({
 }
 
 /** 设置分区唯一填充表面，子项各自拥有内缩分隔。 */
-export function SettingsCard({ className, ...props }: ComponentProps<"div">) {
+export function SettingsCard({
+  children,
+  className,
+  navigation = false,
+  ...props
+}: ComponentProps<"div"> & { navigation?: boolean }) {
   return (
     <div
       data-slot="settings-card"
       className={cn(
         "bg-resource-surface min-w-0 overflow-hidden rounded-lg",
+        navigation && "hover-list",
         className,
       )}
       {...props}
-    />
+    >
+      {children}
+      {navigation ? <HoverListFill /> : null}
+    </div>
   );
 }
 

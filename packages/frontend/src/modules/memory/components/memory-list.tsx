@@ -43,7 +43,7 @@ export function MemoryList({
 
   if (compact) {
     return (
-      <SettingsCard role="list">
+      <SettingsCard navigation={items.length > 1} role="list">
         {items.map((memory) => {
           const { title, description } = splitMemoryContent(memory.content);
           return (

@@ -1,19 +1,21 @@
+import { Select } from "@/shared/ui/select";
 import { KnowledgeLoading } from "./knowledge-loading";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
-import { BookOpen, Plus, Cloud } from "lucide-react";
-import { ResourceFilterSelect } from "@/shared/ui/resource-filter-select";
+import { BookOpen, Cloud } from "lucide-react";
 import {
   PageAction,
+  PageCreateAction,
   ResourceCardGrid,
   ResourcePageHeader,
+  ResourcePageLibraryLabel,
   ResourcePageSearchField,
   ResourcePageSurface,
   ResourcePageToolbar,
 } from "@/shared/ui/resource-page";
 import { useCopy } from "./use-copy";
 import { type Library } from "./knowledge-model";
-import { Empty } from "./knowledge-controls";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { KnowledgeLibraryCard } from "./knowledge-library-card";
 import { KnowledgeReadFeedback } from "./knowledge-read-feedback";
 
@@ -37,6 +39,7 @@ export function LibraryList({
   location = "all",
   onLocationChange,
   total,
+  pagination,
   onDelete,
   canDelete = () => true,
 }: {
@@ -53,6 +56,7 @@ export function LibraryList({
   location?: "all" | "local" | "remote";
   onLocationChange?: (location: "all" | "local" | "remote") => void;
   total?: number;
+  pagination?: ReactNode;
   create: () => void;
   canCreate?: boolean;
 }) {
@@ -60,15 +64,15 @@ export function LibraryList({
   const active = useRouteSceneActive();
   const [deleting, setDeleting] = useState<Library | null>(null);
   return (
-    <ResourcePageSurface contentClassName="pt-6">
+    <ResourcePageSurface>
       <ResourcePageHeader
         title={t("knowledge")}
-        description={t("intro")}
+        description={null}
         actions={
           <>
             {onAddRemote && (
               <PageAction
-                variant="plain"
+                variant="ghost"
                 hitArea="comfortable"
                 aria-label={t("addRemote")}
                 onClick={onAddRemote}
@@ -77,9 +81,7 @@ export function LibraryList({
               </PageAction>
             )}
             {canCreate && (
-              <PageAction intent="primary" label={t("create")} onClick={create}>
-                <Plus />
-              </PageAction>
+              <PageCreateAction label={t("create")} onClick={create} />
             )}
           </>
         }
@@ -87,7 +89,8 @@ export function LibraryList({
       <ResourcePageToolbar
         filters={
           <>
-            <ResourceFilterSelect
+            <Select
+              variant="filter"
               ariaLabel={t("storageLocation")}
               value={location}
               onValueChange={(value) => {
@@ -109,14 +112,10 @@ export function LibraryList({
           </>
         }
       >
-        <div className="flex items-center gap-3 whitespace-nowrap">
-          <b>{t("libraries")}</b>
-          <span className="type-caption text-muted-foreground">
-            {t("libraryCount", {
-              count: total ?? libraries.length,
-            })}
-          </span>
-        </div>
+        <ResourcePageLibraryLabel
+          installed={t("libraries")}
+          count={t("libraryCount", { count: total ?? libraries.length })}
+        />
       </ResourcePageToolbar>
       <KnowledgeReadFeedback
         hasData={Boolean(libraries.length)}
@@ -145,11 +144,15 @@ export function LibraryList({
           ))}
         </ResourceCardGrid>
       ) : state !== "error" ? (
-        <Empty
+        <EmptyState
+          className="mt-6"
           icon={BookOpen}
           title={t("emptyLibraries")}
           description={t("emptyLibrariesHelp")}
         />
+      ) : null}
+      {pagination ? (
+        <div className="mt-6 overflow-x-auto">{pagination}</div>
       ) : null}
       {deleting && onDelete ? (
         <Suspense fallback={null}>

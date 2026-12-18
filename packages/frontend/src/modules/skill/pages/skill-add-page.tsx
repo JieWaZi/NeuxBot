@@ -8,7 +8,6 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
-import { LoaderCircle } from "lucide-react";
 import { uploadFileBytesLimit } from "@neuxbot/platform-contracts/upload-byte-limits";
 import { WakerDetailLayout } from "@/modules/waker";
 import {
@@ -37,7 +36,7 @@ import { Button } from "@/shared/ui/button";
 import { Checkbox } from "@/shared/ui/checkbox";
 import { Input } from "@/shared/ui/input";
 import { Textarea } from "@/shared/ui/textarea";
-import { Card, CardContent } from "@/shared/ui/card";
+import { DetailSection } from "@/shared/ui/detail-section";
 import { FileDropZone } from "@/shared/ui/file-drop-zone";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { PageHeader } from "@/shared/ui/page-header";
@@ -524,142 +523,135 @@ function SkillImportForm({
         </section>
       )}
       {!registered && (
-        <section
-          className="grid min-w-0 gap-3"
+        <DetailSection
+          appearance="catalog"
+          title={t(packaging ? "import.pluginSkills" : "import.detectedTitle")}
           aria-label={t(
             packaging ? "import.pluginSkills" : "import.detectedTitle",
           )}
           aria-busy={scan.isPending}
+          actions={
+            token ? (
+              <>
+                <span className="text-resource-muted type-caption">
+                  {t("import.candidateCount", {
+                    count: displayedCandidates.length,
+                  })}
+                </span>
+                {!packaging && (
+                  <Button
+                    type="button"
+                    size="catalog-form"
+                    variant="catalog-ghost"
+                    disabled={pending || registered}
+                    onClick={changeSource}
+                  >
+                    {t("import.changeSource")}
+                  </Button>
+                )}
+              </>
+            ) : undefined
+          }
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="type-body font-medium">
-              {t(packaging ? "import.pluginSkills" : "import.detectedTitle")}
-            </h2>
-            {token && (
-              <span className="text-resource-muted type-caption">
-                {t("import.candidateCount", {
-                  count: displayedCandidates.length,
-                })}
-              </span>
-            )}
-            {token && !packaging && (
-              <Button
-                type="button"
-                size="catalog"
-                variant="ghost"
-                disabled={pending || registered}
-                onClick={changeSource}
-              >
-                {t("import.changeSource")}
-              </Button>
-            )}
-          </div>
-          <Card>
-            <CardContent>
-              {scan.isPending ? (
-                <div
-                  role="status"
-                  aria-busy="true"
-                  aria-label={t("import.scanning")}
-                  className="grid min-h-36 gap-3 py-3"
-                >
-                  {Array.from({ length: 3 }, (_, index) => (
-                    <div
-                      key={index}
-                      className="flex min-w-0 items-center gap-4"
-                      aria-hidden="true"
-                    >
-                      <Skeleton className="size-4 shrink-0" />
-                      <div className="grid min-w-0 flex-1 gap-2">
-                        <Skeleton className="h-4 w-1/3" />
-                        <Skeleton className="h-4 w-2/3" />
-                      </div>
+          {scan.isPending ? (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t("import.scanning")}
+            >
+              <ResourceCatalogRows aria-hidden="true">
+                {Array.from({ length: 3 }, (_, index) => (
+                  <ResourceCatalogRow key={index}>
+                    <Skeleton className="size-4 shrink-0" />
+                    <div className="grid min-w-0 flex-1 gap-2">
+                      <Skeleton className="h-4 w-1/3" />
+                      <Skeleton className="h-4 w-2/3" />
                     </div>
-                  ))}
-                </div>
-              ) : !token || candidates.length === 0 ? (
-                <div
-                  className="grid min-h-36 content-center gap-1 py-6 text-center"
-                  role="status"
-                  aria-live="polite"
-                >
-                  <p className="type-body font-medium">
-                    {t(
-                      scan.isError
-                        ? "import.scanFailed"
-                        : token
-                          ? "import.noCandidates"
-                          : "import.awaitingScan",
-                    )}
-                  </p>
-                  <p className="text-resource-muted type-caption">
-                    {t(
-                      token || scan.isError
-                        ? "import.noCandidatesDescription"
-                        : "import.awaitingScanHelp",
-                    )}
-                  </p>
-                </div>
-              ) : (
-                <ResourceCatalogRows>
-                  {displayedCandidates.map((candidate) => (
-                    <ResourceCatalogRow key={candidate.id}>
-                      {!packaging && (
-                        <Checkbox
-                          checked={candidate.selected}
-                          disabled={candidate.installed || pending}
-                          aria-label={t("import.selectCandidate", {
-                            name: candidate.name,
-                          })}
-                          onCheckedChange={(checked) =>
-                            updateCandidate(candidate.id, {
-                              selected: checked === true,
-                            })
-                          }
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <h3
-                          className="type-resource-body truncate font-medium"
-                          title={candidate.name}
+                  </ResourceCatalogRow>
+                ))}
+              </ResourceCatalogRows>
+            </div>
+          ) : !token || candidates.length === 0 ? (
+            <div
+              className="grid min-h-36 content-center gap-1 px-4 py-6 text-center"
+              role="status"
+              aria-live="polite"
+            >
+              <p className="type-body font-medium">
+                {t(
+                  scan.isError
+                    ? "import.scanFailed"
+                    : token
+                      ? "import.noCandidates"
+                      : "import.awaitingScan",
+                )}
+              </p>
+              <p className="text-resource-muted type-caption">
+                {t(
+                  token || scan.isError
+                    ? "import.noCandidatesDescription"
+                    : "import.awaitingScanHelp",
+                )}
+              </p>
+            </div>
+          ) : (
+            <ResourceCatalogRows>
+              {displayedCandidates.map((candidate) => (
+                <ResourceCatalogRow key={candidate.id}>
+                  {!packaging && (
+                    <Checkbox
+                      checked={candidate.selected}
+                      disabled={candidate.installed || pending}
+                      aria-label={t("import.selectCandidate", {
+                        name: candidate.name,
+                      })}
+                      onCheckedChange={(checked) =>
+                        updateCandidate(candidate.id, {
+                          selected: checked === true,
+                        })
+                      }
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <h3
+                      className="type-resource-body truncate font-medium"
+                      title={candidate.name}
+                    >
+                      {candidate.name}
+                    </h3>
+                    <p
+                      className="text-resource-muted type-resource-caption truncate"
+                      title={candidate.description}
+                    >
+                      {candidate.description}
+                    </p>
+                  </div>
+                  {!packaging &&
+                    candidate.installed &&
+                    (candidate.installedSkillId ? (
+                      <Button asChild size="catalog" variant="catalog-ghost">
+                        <Link
+                          to={`/resources/skills/${candidate.installedSkillId}`}
+                          state={{ resourceBack: back }}
                         >
-                          {candidate.name}
-                        </h3>
-                        <p
-                          className="text-resource-muted type-resource-caption truncate"
-                          title={candidate.description}
-                        >
-                          {candidate.description}
-                        </p>
-                      </div>
-                      {!packaging &&
-                        candidate.installed &&
-                        (candidate.installedSkillId ? (
-                          <Button asChild size="catalog" variant="ghost">
-                            <Link
-                              to={`/resources/skills/${candidate.installedSkillId}`}
-                              state={{ resourceBack: back }}
-                            >
-                              {t("import.viewInstalled")}
-                            </Link>
-                          </Button>
-                        ) : (
-                          <span className="text-resource-muted type-caption">
-                            {t("import.installed")}
-                          </span>
-                        ))}
-                    </ResourceCatalogRow>
-                  ))}
-                </ResourceCatalogRows>
-              )}
-            </CardContent>
-          </Card>
+                          {t("import.viewInstalled")}
+                        </Link>
+                      </Button>
+                    ) : (
+                      <span className="text-resource-muted type-caption">
+                        {t("import.installed")}
+                      </span>
+                    ))}
+                </ResourceCatalogRow>
+              ))}
+            </ResourceCatalogRows>
+          )}
           {packaging && pluginSelectionTooLarge && (
-            <p role="alert" className="text-destructive type-caption">
+            <p role="alert" className="text-destructive type-caption px-4 pb-3">
               {t("import.pluginSelectionTooLarge")}
             </p>
           )}
-        </section>
+        </DetailSection>
       )}
     </>
   );
@@ -733,8 +725,8 @@ function SkillImportForm({
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              variant={onBack ? "secondary" : "ghost"}
-              size={onBack ? "md" : "catalog"}
+              variant={onBack ? "secondary" : "catalog-ghost"}
+              size={onBack ? "md" : "catalog-form"}
               disabled={pending || (!onBack && registered)}
               onClick={
                 onBack ? cancel : packaging ? () => setPackaging(false) : reset
@@ -748,7 +740,7 @@ function SkillImportForm({
               <Button
                 type="button"
                 variant="catalog-outline"
-                size="catalog"
+                size="catalog-form"
                 disabled={pending}
                 onClick={() => setPackaging(true)}
               >
@@ -758,7 +750,9 @@ function SkillImportForm({
             <Button
               type="submit"
               form={formId}
-              size={onBack ? "md" : "catalog"}
+              size={onBack ? "md" : "catalog-form"}
+              variant={onBack ? "primary" : "catalog-primary"}
+              loading={pending}
               disabled={
                 pending ||
                 (!registered &&
@@ -769,7 +763,6 @@ function SkillImportForm({
                       : !sourceReady))
               }
             >
-              {pending && <LoaderCircle className="animate-spin" />}
               {packaging
                 ? createPlugin.isPending
                   ? t("import.pluginCreating")

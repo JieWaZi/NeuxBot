@@ -12,7 +12,10 @@ import {
   localApiErrorMessage,
 } from "@/shared/api/local-error-surface";
 import { ResourceCardGrid } from "@/shared/ui/resource-page";
-import { ResourceCatalogGroup } from "@/shared/ui/resource-catalog";
+import {
+  ResourceCatalogGroup,
+  ResourceCatalogToolbar,
+} from "@/shared/ui/resource-catalog";
 import { useResourcePages } from "@/shared/hooks/use-resource-pages";
 import { useResourceWindow } from "@/shared/hooks/use-resource-window";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
@@ -188,7 +191,7 @@ export function ConnectorResourceCollection({
   );
   return (
     <div className="grid min-w-0 gap-8">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">{filters}</div>
+      <ResourceCatalogToolbar>{filters}</ResourceCatalogToolbar>
       <div className="grid min-w-0 gap-3">
         {wakerId && query.data !== undefined && (
           <p className="type-resource-body text-resource-muted">
@@ -199,7 +202,7 @@ export function ConnectorResourceCollection({
         (query.isError && visible.length === 0) ||
         visible.length === 0 ? (
           <QueryState
-            loadingLayout="rows"
+            loadingLayout="catalog-rows"
             pending={query.isPending}
             error={query.error}
             emptyLabel={t(search ? "noResults" : "empty")}

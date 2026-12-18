@@ -58,7 +58,7 @@ function StorageWakerList({
         />
       ) : null}
       {rows.length ? (
-        <SettingsCard>
+        <SettingsCard navigation>
           {rows.map((row) => {
             const id = row.id ?? "";
             const largest = rows[0]?.bytes ?? 0;

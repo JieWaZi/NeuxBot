@@ -1,3 +1,4 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
 import { useQuery } from "@tanstack/react-query";
 import {
   useEffect,
@@ -10,23 +11,24 @@ import { useTranslation } from "react-i18next";
 import { listWakersOptions, getWakerOptions } from "../api/waker-queries";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { StaticAvatar } from "@/shared/ui/avatar";
-import { RadioGroup, RadioGroupItem } from "@/shared/ui/radio-group";
-import { Checkbox } from "@/shared/ui/checkbox";
-import { Input } from "@/shared/ui/input";
+import { RadioGroup, RadioGroupOption } from "@/shared/ui/radio-group";
 import { Button } from "@/shared/ui/button";
+import { Select } from "@/shared/ui/select";
 import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/shared/ui/popover";
+  PickerSearch,
+  PickerList,
+  PickerOption,
+  PickerCheckbox,
+  PickerEmpty,
+  PickerPanel,
+  PickerHighlight,
+} from "@/shared/ui/picker";
 import {
   FieldControlTrigger,
   type FieldControlTriggerProps,
 } from "@/shared/ui/field-control-trigger";
 import { QueryState, QueryRefreshError } from "@/shared/ui/query-state";
 import { ResourcePartnerAvatar } from "@/shared/ui/resource-management-card";
-import { SearchField } from "@/shared/ui/search-field";
 
 const actionChoiceLimit = 10;
 
@@ -64,7 +66,6 @@ export function PartnerPicker({
   const [open, setOpen] = useState(false);
   const selectionLabel = useId();
   const showSettingsControl = triggerProps?.appearance === "settings";
-  const confirmOnActivation = showSettingsControl && variant === "select";
   const needsData = actionTrigger
     ? open
     : variant === "list" ||
@@ -120,42 +121,33 @@ export function PartnerPicker({
     const showSearch =
       Boolean(search) || (library.data?.totalSize ?? 0) > actionChoiceLimit;
     return (
-      <Popover open={open} onOpenChange={changeOpen}>
-        <span className="relative inline-flex shrink-0">
-          <PopoverTrigger asChild>{actionTrigger}</PopoverTrigger>
-          <PopoverAnchor asChild>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 start-1/2 w-0"
-            />
-          </PopoverAnchor>
-        </span>
-        <PopoverContent
-          align="start"
-          width="compact"
-          variant="selection"
-          aria-label={t("picker.title")}
-          className="space-y-1 p-1.5"
-        >
-          {showSearch ? (
-            <SearchField
-              aria-label={t("search")}
-              placeholder={t("search")}
-              clearLabel={t("common:partnerNavigation.clearSidebarSearch")}
-              width="full"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          ) : null}
+      <Select
+        variant="panel"
+        open={open}
+        onOpenChange={changeOpen}
+        anchor="center"
+        trigger={actionTrigger}
+        align="start"
+        width="compact"
+        aria-label={t("picker.title")}
+      >
+        {showSearch ? (
+          <PickerSearch
+            aria-label={t("search")}
+            placeholder={t("search")}
+            clearLabel={t("common:partnerNavigation.clearSidebarSearch")}
+            width="full"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        ) : null}
+        <PickerList>
           {query.data ? (
             partners.length ? (
               partners.slice(0, actionChoiceLimit).map((partner) => (
-                <Button
+                <PickerOption
                   key={partner.id}
-                  type="button"
-                  variant="ghost"
-                  size="row"
-                  className="min-h-control-md gap-2 px-2"
+                  aria-label={partner.name}
                   disabled={disabled || installed.includes(partner.id ?? "")}
                   onClick={() => {
                     if (!partner.id) return;
@@ -168,15 +160,20 @@ export function PartnerPicker({
                     src={partner.avatar}
                     size="xs"
                   />
-                  <span className="min-w-0 truncate">{partner.name}</span>
-                </Button>
+                  <span className="min-w-0 truncate">
+                    <PickerHighlight
+                      text={partner.name ?? ""}
+                      query={search.trim()}
+                    />
+                  </span>
+                </PickerOption>
               ))
             ) : (
-              <p className="text-content-muted type-ui px-2 py-1.5">
+              <PickerEmpty>
                 {t(
                   search.trim() ? "collection.noResults" : "picker.noPartners",
                 )}
-              </p>
+              </PickerEmpty>
             )
           ) : (
             <QueryState
@@ -193,14 +190,15 @@ export function PartnerPicker({
               onRetry={() => void query.refetch()}
             />
           )}
-        </PopoverContent>
-      </Popover>
+        </PickerList>
+      </Select>
     );
   }
   const content = (
-    <div className="space-y-3">
+    <>
       {!onlyPartner && (
-        <Input
+        <PickerSearch
+          clearLabel={t("common:partnerNavigation.clearSidebarSearch")}
           aria-label={t("search")}
           value={search}
           placeholder={t("search")}
@@ -219,9 +217,7 @@ export function PartnerPicker({
           onRetry={() => void query.refetch()}
         />
       ) : partners.length === 0 ? (
-        <p className="text-muted-foreground type-body">
-          {t("picker.noPartners")}
-        </p>
+        <PickerEmpty>{t("picker.noPartners")}</PickerEmpty>
       ) : (
         <PartnerChoiceList
           mode={selectionMode}
@@ -235,65 +231,57 @@ export function PartnerPicker({
             const id = partner.id;
             if (!id) return null;
             const existing = installed.includes(id);
-            return (
-              <label
-                key={id}
-                className="hover:bg-surface-subtle min-h-control-md rounded-control flex cursor-pointer items-center gap-3 px-2 py-2"
-              >
-                {selectionMode === "single" ? (
-                  <RadioGroupItem
-                    value={id}
-                    aria-label={partner.name}
-                    disabled={existing || disabled}
-                    // Radix usually selects the radio that receives arrow-key focus.
-                    onFocus={
-                      confirmOnActivation
-                        ? (event) => event.preventDefault()
-                        : undefined
-                    }
-                    onKeyDown={
-                      confirmOnActivation
-                        ? (event) => {
-                            if (event.key !== "Enter") return;
-                            event.preventDefault();
-                            event.currentTarget.click();
-                          }
-                        : undefined
-                    }
-                    onClick={
-                      confirmOnActivation && selected.includes(id)
-                        ? () => setOpen(false)
-                        : undefined
-                    }
-                  />
-                ) : (
-                  <Checkbox
-                    aria-label={partner.name}
-                    checked={existing || selected.includes(id)}
-                    disabled={existing || disabled}
-                    onCheckedChange={(checked) =>
-                      onChange(
-                        checked
-                          ? [...selected, id]
-                          : selected.filter((value) => value !== id),
-                      )
-                    }
-                  />
-                )}
+            const content = (
+              <span className="flex min-w-0 flex-1 items-center gap-2">
                 <ResourcePartnerAvatar
                   name={partner.name ?? ""}
                   avatar={partner.avatar}
                   size="xs"
                 />
-                <span className="type-body min-w-0 flex-1 truncate">
-                  {partner.name}
+                <span className="min-w-0 flex-1 truncate">
+                  <PickerHighlight
+                    text={partner.name ?? ""}
+                    query={search.trim()}
+                  />
                 </span>
                 {existing && (
                   <span className="type-caption text-muted-foreground">
                     {t("picker.installed")}
                   </span>
                 )}
-              </label>
+              </span>
+            );
+            return selectionMode === "single" ? (
+              <RadioGroupOption
+                data-hover-row=""
+                key={id}
+                value={id}
+                aria-label={partner.name}
+                disabled={existing || disabled}
+                onClick={
+                  variant === "select" && selected.includes(id)
+                    ? () => setOpen(false)
+                    : undefined
+                }
+              >
+                {content}
+              </RadioGroupOption>
+            ) : (
+              <PickerCheckbox
+                key={id}
+                aria-label={partner.name}
+                checked={existing || selected.includes(id)}
+                disabled={existing || disabled}
+                onCheckedChange={(checked) =>
+                  onChange(
+                    checked
+                      ? [...selected, id]
+                      : selected.filter((value) => value !== id),
+                  )
+                }
+              >
+                {content}
+              </PickerCheckbox>
             );
           })}
         </PartnerChoiceList>
@@ -326,15 +314,19 @@ export function PartnerPicker({
           </Button>
         </div>
       )}
-    </div>
+    </>
   );
-  if (variant === "list") return content;
+  if (variant === "list") return <PickerPanel>{content}</PickerPanel>;
+  const PartnerSelect = selectionMode === "single" ? Select : MultiSelect;
   const names = partners
     .filter((partner) => selected.includes(partner.id ?? ""))
     .map((partner) => partner.name);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+    <PartnerSelect
+      variant="panel"
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
         <FieldControlTrigger
           {...triggerProps}
           disabled={disabled}
@@ -354,17 +346,18 @@ export function PartnerPicker({
                   ))}
           </span>
         </FieldControlTrigger>
-      </PopoverTrigger>
-      <PopoverContent
-        align={showSettingsControl ? "end" : "start"}
-        width={showSettingsControl ? "compact" : "trigger"}
-        variant={showSettingsControl ? "selection" : "default"}
-        aria-label={label ?? t("picker.title")}
-        className={showSettingsControl ? undefined : "max-h-80"}
-      >
-        {content}
-      </PopoverContent>
-    </Popover>
+      }
+      align={showSettingsControl ? "end" : "start"}
+      width={showSettingsControl ? "compact" : "trigger"}
+      aria-label={label ?? t("picker.title")}
+      className={
+        showSettingsControl
+          ? undefined
+          : "max-h-[min(20rem,var(--radix-popover-content-available-height))]"
+      }
+    >
+      {content}
+    </PartnerSelect>
   );
 }
 
@@ -379,11 +372,15 @@ function PartnerChoiceList({
   onChange: (id: string) => void;
   children: ReactNode;
 }) {
-  return mode === "single" ? (
-    <RadioGroup value={selected} onValueChange={onChange} className="space-y-1">
-      {children}
-    </RadioGroup>
-  ) : (
-    <div className="space-y-1">{children}</div>
+  return (
+    <PickerList>
+      {mode === "single" ? (
+        <RadioGroup value={selected} onValueChange={onChange} className="gap-0">
+          {children}
+        </RadioGroup>
+      ) : (
+        children
+      )}
+    </PickerList>
   );
 }

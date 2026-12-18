@@ -1,3 +1,4 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { GetLibraryExecutionDefaultsResponse } from "@/shared/api/generated/types.gen";
@@ -9,7 +10,6 @@ import { KnowledgeModelConfigurationFields } from "./knowledge-model-configurati
 import { Button } from "@/shared/ui/button";
 import { DialogFooter } from "@/shared/ui/dialog";
 import { Textarea } from "@/shared/ui/textarea";
-import { SearchableMultiSelect } from "@/shared/ui/searchable-multi-select";
 import { Field } from "./knowledge-controls";
 import { organizableSourcesOptions } from "./knowledge-queries";
 import type { Source } from "./knowledge-model";
@@ -167,7 +167,8 @@ function LoadedOrganizeDialog({
         )}
         {!rebuild && !maintenance && (
           <Field label={t("organizeFiles")} hint={t("organizeFilesHelp")}>
-            <SearchableMultiSelect
+            <MultiSelect
+              variant="search"
               size="md"
               options={draft.sources.map((source) => ({
                 value: source.id,

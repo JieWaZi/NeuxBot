@@ -266,9 +266,9 @@ describe("SettingsScene", () => {
     expect(runtimeNavItem.querySelector("span.type-resource-body")).toHaveClass(
       "font-medium",
     );
-    expect(runtimeNavItem).toHaveClass("bg-resource-hover");
+    expect(runtimeNavItem).toHaveClass("bg-selection-surface");
     expect(screen.getByRole("button", { name: "通用" })).not.toHaveClass(
-      "bg-resource-hover",
+      "bg-selection-surface",
     );
     expect(
       await screen.findByRole("heading", { name: "执行环境内容" }),

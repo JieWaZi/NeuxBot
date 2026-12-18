@@ -204,7 +204,7 @@ it("聊天内的工作流审批读取时显示骨架，响应后展示审批操�
     const loading = screen.getByRole("status", { name: "正在读取工作流…" });
     expect(loading).toHaveAttribute("aria-busy", "true");
     expect(loading.querySelector(".agent-grid-spinner")).toBeNull();
-    expect(loading.querySelector(".animate-pulse")).toBeInTheDocument();
+    expect(loading.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
   } finally {
     release();
   }

@@ -19,6 +19,13 @@ import {
   withLocalErrorMutation,
 } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
+import {
+  PickerChoice,
+  PickerList,
+  PickerPanel,
+  PickerSearch,
+  PickerHighlight,
+} from "@/shared/ui/picker";
 import { Checkbox } from "@/shared/ui/checkbox";
 import { Card } from "@/shared/ui/card";
 import { Textarea } from "@/shared/ui/textarea";
@@ -226,7 +233,7 @@ function HumanRequestContent({
   const simpleChoices = choices.length <= 20 && options.allowCustom !== true;
   const prompt = <ReadOnlyMarkdown source={human.prompt ?? ""} />;
   const fields = (
-    <div className="grid gap-3">
+    <PickerPanel className="grid gap-3">
       {!inChat && (
         <h3 className="type-label font-medium">{t("waitingHuman")}</h3>
       )}
@@ -268,7 +275,9 @@ function HumanRequestContent({
           <label htmlFor={`search-${controlId}`} className="type-body">
             {t("choiceSearch")}
           </label>
-          <Input
+          <PickerSearch
+            role="textbox"
+            clearLabel={t("common:clearSearch")}
             id={`search-${controlId}`}
             placeholder={t("choiceSearch")}
             value={search}
@@ -353,27 +362,29 @@ function HumanRequestContent({
         ) : choices.length ? (
           multi ? (
             <div className="grid gap-2">
-              {pageChoices.map((choice) => (
-                <label
-                  key={choice.value}
-                  className="type-body flex items-center gap-2"
-                >
-                  <Checkbox
-                    checked={
-                      Array.isArray(answer) && answer.includes(choice.value)
-                    }
-                    onCheckedChange={(checked) => {
-                      const values = Array.isArray(answer) ? answer : [];
-                      setAnswer(
-                        checked === true
-                          ? [...values, choice.value]
-                          : values.filter((value) => value !== choice.value),
-                      );
-                    }}
-                  />
-                  {choice.label}
-                </label>
-              ))}
+              <PickerList role="group" aria-label={human.prompt}>
+                {pageChoices.map((choice) => (
+                  <PickerChoice key={choice.value}>
+                    <Checkbox
+                      aria-label={choice.label}
+                      checked={
+                        Array.isArray(answer) && answer.includes(choice.value)
+                      }
+                      onCheckedChange={(checked) => {
+                        const values = Array.isArray(answer) ? answer : [];
+                        setAnswer(
+                          checked === true
+                            ? [...values, choice.value]
+                            : values.filter((value) => value !== choice.value),
+                        );
+                      }}
+                    />
+                    <span className="min-w-0 wrap-anywhere">
+                      <PickerHighlight text={choice.label} query={search} />
+                    </span>
+                  </PickerChoice>
+                ))}
+              </PickerList>
               {options.allowCustom === true ? (
                 <div className="grid gap-2">
                   <label htmlFor={`custom-${controlId}`} className="type-body">
@@ -526,7 +537,7 @@ function HumanRequestContent({
           {localApiErrorMessage(submission.error, t("answerError"))}
         </p>
       ) : null}
-    </div>
+    </PickerPanel>
   );
   return inChat ? (
     <QuestionCard id={human.id ?? ""} busy={submitting}>

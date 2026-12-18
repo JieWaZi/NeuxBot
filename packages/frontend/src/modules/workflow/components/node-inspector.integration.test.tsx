@@ -73,12 +73,14 @@ beforeEach(() => {
             id: "codex",
             name: "Codex",
             enabled: true,
+            installed: true,
             isDefault: true,
             defaultModel: "model-a",
           },
           {
             id: "claude",
             name: "Claude",
+            installed: true,
             enabled: true,
             defaultModel: "model-a",
           },
@@ -286,21 +288,18 @@ it("伙伴、CLI、账号、模型、思考强度和权限可编辑并与标题�
   await waitFor(() => expect(partner).toBeEnabled());
   await user.click(partner);
   await user.click(screen.getByRole("option", { name: "复核伙伴" }));
-  const runtime = screen.getByTestId("composer-runtime-control");
-  await waitFor(() => expect(runtime).toBeEnabled());
-  await user.click(runtime);
-  await user.click(screen.getByRole("menuitemradio", { name: /Claude/ }));
-  await user.click(screen.getByRole("menuitemradio", { name: "工作账号" }));
   const model = screen.getByTestId("composer-model-control");
   await waitFor(() => expect(model).toBeEnabled());
   await user.click(model);
+  await user.click(screen.getByRole("button", { name: /Claude/ }));
+  await user.click(await screen.findByRole("combobox", { name: "账号" }));
+  await user.click(screen.getByRole("option", { name: "工作账号" }));
   await user.click(await screen.findByRole("radio", { name: "模型 B" }));
-  const strength = screen.getByRole("slider");
-  strength.focus();
-  await user.keyboard("{End}");
+  await user.click(await screen.findByRole("combobox", { name: "选择强度" }));
+  await user.click(screen.getByRole("option", { name: "高" }));
   await user.keyboard("{Escape}");
   await user.click(screen.getByTestId("composer-permission-control"));
-  await user.click(screen.getByRole("menuitemradio", { name: /完全访问/ }));
+  await user.click(screen.getByRole("option", { name: /完全访问/ }));
   const label = screen.getByRole("textbox", { name: "节点标题" });
   await user.clear(label);
   await user.type(label, "复核销售材料");
@@ -350,7 +349,7 @@ it("切换到团队后只保存团队目标，清除伙伴执行配置", async (
   await user.click(screen.getByRole("option", { name: "团队" }));
   expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
   expect(
-    screen.queryByTestId("composer-runtime-control"),
+    screen.queryByTestId("composer-model-control"),
   ).not.toBeInTheDocument();
   const team = screen.getByRole("combobox", { name: "指派团队" });
   await waitFor(() => expect(team).toBeEnabled());
@@ -444,7 +443,7 @@ it("历史版本不提供伙伴与执行配置编辑或保存入口", async () =
     screen.queryByRole("combobox", { name: "指派伙伴" }),
   ).not.toBeInTheDocument();
   expect(
-    screen.queryByTestId("composer-runtime-control"),
+    screen.queryByTestId("composer-model-control"),
   ).not.toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "保存" }),
@@ -471,12 +470,15 @@ it("仅修改权限保留流程的 CLI、账号和模型继承", async () => {
     />,
   );
   await waitFor(() =>
-    expect(screen.getByTestId("composer-runtime-control")).toHaveTextContent(
-      "Claude",
+    expect(screen.getByTestId("composer-model-control")).toHaveAttribute(
+      "title",
+      expect.stringContaining("Claude"),
     ),
   );
-  expect(screen.getByTestId("composer-runtime-control")).toHaveTextContent(
-    "工作账号",
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-model-control")).toHaveTextContent(
+      "工作账号",
+    ),
   );
   await waitFor(() =>
     expect(screen.getByTestId("composer-model-control")).toHaveTextContent(
@@ -486,7 +488,7 @@ it("仅修改权限保留流程的 CLI、账号和模型继承", async () => {
   const permissions = screen.getByTestId("composer-permission-control");
   await waitFor(() => expect(permissions).toBeEnabled());
   await user.click(permissions);
-  await user.click(screen.getByRole("menuitemradio", { name: /完全访问/ }));
+  await user.click(screen.getByRole("option", { name: /完全访问/ }));
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(requests).toHaveLength(1));
   expect(requests[0]).toHaveProperty("edit.fields", {

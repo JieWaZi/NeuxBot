@@ -68,7 +68,7 @@ it("技能元数据就绪后，正文、文件与版本记录分别保留加载�
     fireEvent.click(screen.getByRole("radio", { name }));
     expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
     expect(
-      screen.getByRole("status").querySelector(".animate-pulse"),
+      screen.getByRole("status").querySelector('[data-slot="skeleton"]'),
     ).not.toBeNull();
   }
 });
@@ -420,7 +420,7 @@ it.each([
   const status = screen.getByRole("status");
   expect(status).toHaveAccessibleName();
   expect(status).toHaveAttribute("aria-busy", "true");
-  expect(status.querySelector(".animate-pulse")).not.toBeNull();
+  expect(status.querySelector('[data-slot="skeleton"]')).not.toBeNull();
   expect(view.container.querySelector(".agent-grid-spinner")).toBeNull();
   if (path.includes("/skills/")) {
     expect(screen.getByRole("radiogroup")).toBeVisible();

@@ -1,3 +1,4 @@
+import { MultiSelect } from "@/shared/ui/multi-select";
 import {
   useInfiniteQuery,
   useMutation,
@@ -33,7 +34,6 @@ import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { FieldLabel } from "@/shared/ui/field-label";
 import { Input } from "@/shared/ui/input";
 import { QueryState } from "@/shared/ui/query-state";
-import { SearchableMultiSelect } from "@/shared/ui/searchable-multi-select";
 import { Skeleton } from "@/shared/ui/skeleton";
 import {
   apiKeyFormSchema,
@@ -92,7 +92,8 @@ function ResourcePicker({
   ];
   return (
     <div className="grid min-w-0 gap-2">
-      <SearchableMultiSelect
+      <MultiSelect
+        variant="search"
         size="md"
         options={options}
         value={value}
@@ -415,7 +416,8 @@ export function APIKeyDialog({
                       {t(kind === "knowledge" ? "knowledgeHelp" : "taskHelp")}
                     </p>
                     <div className="grid min-w-0 grid-cols-1 items-start gap-3 @md/grants:grid-cols-2">
-                      <SearchableMultiSelect
+                      <MultiSelect
+                        variant="search"
                         size="md"
                         options={capabilities.map((capability) => ({
                           value: capability,

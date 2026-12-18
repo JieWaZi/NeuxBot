@@ -90,7 +90,7 @@ export function ConnectorDetails({
                     <PopoverTrigger asChild>
                       <Button
                         type="button"
-                        size="catalog-icon"
+                        size="icon"
                         variant="catalog-ghost"
                         aria-label={t("detail.testDetails")}
                       >

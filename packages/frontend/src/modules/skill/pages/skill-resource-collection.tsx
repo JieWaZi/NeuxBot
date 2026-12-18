@@ -12,6 +12,7 @@ import {
 } from "@/shared/api/local-error-surface";
 import { listLibrarySkills } from "@/shared/api/generated/sdk.gen";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
+import { ResourceCatalogToolbar } from "@/shared/ui/resource-catalog";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
 import { useResourceWindow } from "@/shared/hooks/use-resource-window";
 import {
@@ -187,7 +188,7 @@ export function SkillResourceCollection({
   );
   return (
     <div className="grid min-w-0 gap-8">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">{filters}</div>
+      <ResourceCatalogToolbar>{filters}</ResourceCatalogToolbar>
       <div className="grid min-w-0 gap-3">
         {wakerId && query.data !== undefined && (
           <p className="type-resource-body text-resource-muted">
@@ -196,7 +197,7 @@ export function SkillResourceCollection({
         )}
         {skills.length === 0 ? (
           <QueryState
-            loadingLayout="rows"
+            loadingLayout="catalog-rows"
             pending={query.isPending}
             error={query.error}
             emptyLabel={t(search ? "noResults" : "empty")}
@@ -208,6 +209,7 @@ export function SkillResourceCollection({
             wakerId={wakerId}
             paginationKey={JSON.stringify([wakerId, search, category])}
             category={category}
+            hasSearch={Boolean(search)}
             onCategoryChange={onCategoryChange}
             disabled={toggle.isPending}
             onEnabledChange={(skill, enabled) => setEnabled(skill.id, enabled)}

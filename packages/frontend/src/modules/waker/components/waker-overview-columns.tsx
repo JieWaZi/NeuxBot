@@ -18,7 +18,7 @@ export function WakerOverviewColumns({
   return (
     <div
       className={cn(
-        "grid items-start gap-8 @[60rem]/resource-page:grid-cols-[minmax(0,1.65fr)_minmax(20rem,1fr)] @[60rem]/resource-page:items-stretch",
+        "grid items-start gap-8 @[52rem]/resource-catalog:grid-cols-[minmax(0,1.65fr)_minmax(20rem,1fr)] @[52rem]/resource-catalog:items-stretch",
         className,
       )}
     >

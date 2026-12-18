@@ -15,7 +15,10 @@ import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { ResourceCardGrid } from "@/shared/ui/resource-page";
-import { ResourceCatalogGroup } from "@/shared/ui/resource-catalog";
+import {
+  ResourceCatalogGroup,
+  ResourceCatalogToolbar,
+} from "@/shared/ui/resource-catalog";
 import { listWakerPlugins } from "@/shared/api/generated/sdk.gen";
 import {
   useResourcePages,
@@ -238,15 +241,19 @@ export function PluginResourceCollection({
   ));
   return (
     <div className="grid min-w-0 gap-8">
-      <div className="flex min-w-0 items-center gap-2">
-        {searchField}
+      <ResourceCatalogToolbar>
+        {searchField && (
+          <div className="basis-field-search-min min-w-0 grow">
+            {searchField}
+          </div>
+        )}
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 type="button"
                 variant="catalog-ghost"
-                size="catalog-icon"
+                size="icon"
                 aria-label={t(
                   refresh.isPending ? "checkingUpdates" : "checkUpdates",
                 )}
@@ -265,11 +272,11 @@ export function PluginResourceCollection({
             <TooltipContent>{t("checkUpdates")}</TooltipContent>
           </Tooltip>
         </TooltipProvider>
-      </div>
-      <div className="grid min-w-0 gap-6">
+      </ResourceCatalogToolbar>
+      <div className="grid min-w-0 gap-8">
         {query.isPending || itemCount === 0 ? (
           <QueryState
-            loadingLayout="rows"
+            loadingLayout="catalog-rows"
             pending={
               query.isPending ||
               Boolean(category && (isFetching || seekingCategory))

@@ -1,5 +1,7 @@
 import { Suspense, useSyncExternalStore, type ReactNode } from "react";
 import { createPanelLoader } from "@/shared/hooks/create-panel-loader";
+import { useScrollFadeRef } from "@/shared/hooks/use-scroll-fade";
+import { cn } from "@/shared/lib/cn";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -24,6 +26,11 @@ import { isLanguageMode } from "@/shared/i18n/language";
 import { Switch } from "@/shared/ui/switch";
 import { SceneBreadcrumbs } from "@/shared/ui/scene-breadcrumbs";
 import { NativeOverlayPresence } from "@/shared/ui/native-overlay";
+import {
+  pageColumnClassName,
+  pageGutterClassName,
+  pageVerticalClassName,
+} from "@/shared/ui/page-layout";
 import { Skeleton } from "@/shared/ui/skeleton";
 import {
   Select,
@@ -214,6 +221,7 @@ export function SettingsScene({
   integrationBreadcrumbs?: ReactNode;
 }) {
   const { t } = useTranslation(["appSettings", "storage"]);
+  const scrollFadeRef = useScrollFadeRef();
   const storagePartnerId = section === "storage" ? storageOwnerId : undefined;
   const detailId = section === "storage" ? storagePartnerId : runtimeId;
   const runtime = useRuntimePanel(section === "agents");
@@ -259,9 +267,16 @@ export function SettingsScene({
           <div
             data-slot="settings-page-viewport"
             key={`${section}:${detailId ?? ""}:${partnerReviewDetail}`}
-            className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto"
+            ref={scrollFadeRef}
+            className={cn(
+              "scrollbar-hidden min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain",
+              pageGutterClassName,
+            )}
           >
-            <div className="max-w-settings-content mx-auto w-full px-4 py-6 @[42.5rem]/settings-scene:px-8">
+            <div
+              data-slot="settings-page-content"
+              className={cn(pageColumnClassName, pageVerticalClassName)}
+            >
               <Suspense fallback={loading}>
                 {section === "storage" ? (
                   storage ? (

@@ -320,7 +320,7 @@ it("阶段完整 Composer 的模型、思考、权限与附件选择实际进入
   await user.click(await screen.findByRole("option", { name: "高" }));
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "执行权限：默认权限" }));
-  await user.click(screen.getByRole("menuitemradio", { name: /完全访问/ }));
+  await user.click(screen.getByRole("option", { name: /完全访问/ }));
   await user.click(screen.getByRole("button", { name: "添加附件" }));
   await screen.findByText("requirements.txt");
   expect(selectFiles).toHaveBeenCalled();

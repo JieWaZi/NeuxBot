@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { expect, it, vi, beforeAll, afterAll } from "vitest";
@@ -68,7 +68,7 @@ it("集成总览同时展示三块，服务二级、面包屑及浏览器后退�
     screen.getByRole("navigation", { name: "设置 Scene" }),
   ).toHaveTextContent("集成");
   expect(await screen.findByText("IM 平台内容")).toBeVisible();
-  expect(serviceObservers()).toBe(1);
+  await waitFor(() => expect(serviceObservers()).toBe(1));
   for (const title of ["IM", "API", "MCP"])
     expect(screen.getByRole("heading", { name: title })).toBeVisible();
   expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
@@ -85,11 +85,11 @@ it("集成总览同时展示三块，服务二级、面包屑及浏览器后退�
     { name: "编辑连接配置" },
     { timeout: 10000 },
   );
-  expect(serviceObservers()).toBe(1);
+  await waitFor(() => expect(serviceObservers()).toBe(1));
   expect(screen.getAllByText("已停用")).toHaveLength(1);
   expect(
     screen.getByRole("navigation", { name: "设置 Scene" }),
-  ).toHaveTextContent("集成API 服务");
+  ).toHaveTextContent("集成/API 服务");
   await user.click(screen.getByRole("link", { name: "集成" }));
   expect(screen.getByRole("status", { name: "地址" })).not.toHaveTextContent(
     "detail=",
@@ -98,7 +98,7 @@ it("集成总览同时展示三块，服务二级、面包屑及浏览器后退�
   await user.click(screen.getByRole("button", { name: "MCP 服务" }));
   expect(
     screen.getByRole("navigation", { name: "设置 Scene" }),
-  ).toHaveTextContent("集成MCP 服务");
+  ).toHaveTextContent("集成/MCP 服务");
   await user.click(screen.getByRole("link", { name: "集成" }));
   expect(await screen.findByRole("button", { name: "API 服务" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "浏览器后退" }));
@@ -106,7 +106,7 @@ it("集成总览同时展示三块，服务二级、面包屑及浏览器后退�
     await screen.findByRole("heading", { name: "MCP 服务" }),
   ).toBeVisible();
   await screen.findByRole("switch", undefined, { timeout: 10000 });
-  expect(serviceObservers()).toBe(1);
+  await waitFor(() => expect(serviceObservers()).toBe(1));
   expect(
     screen.queryByRole("button", { name: "返回集成" }),
   ).toBeInTheDocument();
@@ -164,7 +164,7 @@ it.each([
   );
   expect(
     await screen.findByRole("navigation", { name: "设置 Scene" }),
-  ).toHaveTextContent(`集成${name}`);
+  ).toHaveTextContent(`集成/${name}`);
   expect(screen.getByRole("link", { name: "集成" })).toHaveAttribute(
     "href",
     "/settings/integrations",

@@ -21,11 +21,15 @@ import type {
 } from "@/shared/api/generated/types.gen";
 import { Avatar } from "@/shared/ui/avatar";
 import { Button } from "@/shared/ui/button";
-import { Checkbox } from "@/shared/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/input";
 import { FieldLabel } from "@/shared/ui/field-label";
-import { SearchField } from "@/shared/ui/search-field";
+import {
+  PickerPanel,
+  PickerSearch,
+  PickerList,
+  PickerCheckbox,
+} from "@/shared/ui/picker";
 import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { useExecutionSelection } from "@/shared/hooks/use-execution-selection";
@@ -342,7 +346,7 @@ export function TeamFormDialog({
             <div
               className={`grid min-h-0 flex-1 gap-4 md:grid-cols-2 ${membersOnly ? "" : "mt-5"}`}
             >
-              <section className="border-border bg-surface flex min-h-0 flex-col rounded-lg border">
+              <PickerPanel className="border-border bg-surface gap-0 rounded-lg border">
                 <div className="border-border border-b p-3">
                   <div className="type-label mb-2 flex justify-between">
                     <span>{t("form.selectMembers")}</span>
@@ -357,7 +361,8 @@ export function TeamFormDialog({
                     onCommit={setSearch}
                   >
                     {(input) => (
-                      <SearchField
+                      <PickerSearch
+                        clearLabel={t("common:clearSearch")}
                         placeholder={t("form.searchMembers")}
                         aria-label={t("form.searchMembers")}
                         {...input}
@@ -365,7 +370,7 @@ export function TeamFormDialog({
                     )}
                   </RouteSearchDraft>
                 </div>
-                <div className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto p-2">
+                <PickerList className="scrollbar-hidden max-h-none flex-1 p-2">
                   {wakersQuery.isPending ? (
                     <p
                       role="status"
@@ -402,19 +407,17 @@ export function TeamFormDialog({
                         (member) => member.wakerId === id,
                       );
                       return (
-                        <label
+                        <PickerCheckbox
                           key={id}
-                          className="hover:bg-muted flex cursor-pointer items-center gap-3 rounded-sm px-2 py-2"
+                          className="gap-3 py-2"
+                          checked={checked}
+                          disabled={
+                            !checked &&
+                            (totalMembers >= teamMemberLimits.max ||
+                              !defaultRuntime)
+                          }
+                          onCheckedChange={() => toggleMember(id)}
                         >
-                          <Checkbox
-                            checked={checked}
-                            disabled={
-                              !checked &&
-                              (totalMembers >= teamMemberLimits.max ||
-                                !defaultRuntime)
-                            }
-                            onCheckedChange={() => toggleMember(id)}
-                          />
                           <Avatar
                             interactive={false}
                             name={waker.name ?? t("member")}
@@ -429,7 +432,7 @@ export function TeamFormDialog({
                               {waker.roleName || t("member")}
                             </span>
                           </span>
-                        </label>
+                        </PickerCheckbox>
                       );
                     })
                   )}
@@ -447,8 +450,8 @@ export function TeamFormDialog({
                         : t("form.loadMoreMembers")}
                     </Button>
                   ) : null}
-                </div>
-              </section>
+                </PickerList>
+              </PickerPanel>
 
               <section className="border-border bg-surface flex min-h-0 flex-col rounded-lg border">
                 <div className="border-border border-b p-3">

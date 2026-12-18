@@ -69,7 +69,7 @@ export function WorkflowCard({
                     <Button
                       type="button"
                       size="icon"
-                      variant="ghost"
+                      variant="catalog-ghost"
                       aria-label={moreActions}
                     >
                       <MoreHorizontal aria-hidden="true" strokeWidth={1.5} />

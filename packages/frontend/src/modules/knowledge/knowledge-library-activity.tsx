@@ -1,3 +1,4 @@
+import { Select, SelectMenuItem } from "@/shared/ui/select";
 import { useState } from "react";
 import { localizedDateTimeFormat } from "@/shared/i18n/format";
 import {
@@ -18,13 +19,6 @@ import {
   TableHead,
   TableCell,
 } from "@/shared/ui/table";
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-} from "@/shared/ui/dropdown-menu";
 import { IconAction, SectionTitle } from "./knowledge-controls";
 import { jobsOptions, knowledgeKeys } from "./knowledge-queries";
 import { KnowledgeCurrentActivity } from "./knowledge-current-activity";
@@ -126,8 +120,11 @@ export function KnowledgeLibraryActivity({ library }: { library: Library }) {
     options: ReadonlyArray<readonly [string, string]>,
     change: (value: string) => void,
   ) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    <Select
+      variant="menu"
+      value={value}
+      onValueChange={change}
+      trigger={
         <Button type="button" size="icon-sm" variant="ghost" aria-label={label}>
           <ListFilter
             className={
@@ -135,18 +132,15 @@ export function KnowledgeLibraryActivity({ library }: { library: Library }) {
             }
           />
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent>
-        <DropdownMenuRadioGroup value={value} onValueChange={change}>
-          <DropdownMenuRadioItem value="">{t("all")}</DropdownMenuRadioItem>
-          {options.map(([id, name]) => (
-            <DropdownMenuRadioItem key={id} value={id}>
-              {name}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      }
+    >
+      <SelectMenuItem value="">{t("all")}</SelectMenuItem>
+      {options.map(([id, name]) => (
+        <SelectMenuItem key={id} value={id}>
+          {name}
+        </SelectMenuItem>
+      ))}
+    </Select>
   );
   return (
     <section className="grid min-w-0 content-start gap-4">

@@ -1,48 +1,26 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { Workflow } from "lucide-react";
-import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ResourceCardGrid } from "@/shared/ui/resource-page";
 import { ResourceLoadingState } from "@/shared/ui/resource-loading-state";
+import { QueryState } from "@/shared/ui/query-state";
 import { WorkflowCard } from "../components/workflow-card";
 import { WorkflowQueryError } from "../components/query-feedback";
-import {
-  listWorkflowsInfiniteOptions,
-  listResourceCategoriesOptions,
-} from "@/shared/api/generated/@tanstack/react-query.gen";
+import { listWorkflowsInfiniteOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { ResourceCatalogGroup } from "@/shared/ui/resource-catalog";
-import { ResourceFilterSelect } from "@/shared/ui/resource-filter-select";
-import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 
 export function WorkflowResourceCollection({
   search,
-  filters,
+  category,
 }: {
   search: string;
-  filters: ReactNode;
+  category: string | null;
 }) {
   const { t } = useTranslation("workflow");
   const active = useRouteSceneActive();
-  const [params, setParams] = useSearchParams();
-  const category = params.get("workflowCategory");
-  const categoryOptions = useQuery({
-    ...listResourceCategoriesOptions(
-      withLocalErrorSurface({ query: { type: "workflow" } }),
-    ),
-    enabled: active,
-  });
-  const categories = [
-    ...new Set([
-      ...(categoryOptions.data ?? []).flatMap((item) =>
-        item.name ? [item.name] : [],
-      ),
-      ...(category ? [category] : []),
-    ]),
-  ].sort((a, b) => a.localeCompare(b));
   const filtersQuery = {
     search,
     limit: 24,
@@ -70,6 +48,7 @@ export function WorkflowResourceCollection({
         : undefined,
   });
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const filtered = Boolean(search.trim()) || category !== null;
   const groups = new Map<string, typeof items>();
   for (const item of items) {
     for (const name of new Set(
@@ -93,46 +72,6 @@ export function WorkflowResourceCollection({
   );
   return (
     <div className="grid min-w-0 gap-8">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <ResourceFilterSelect
-          size="catalog"
-          ariaLabel={t("common:resourceCategory.label")}
-          value={JSON.stringify(category)}
-          options={[
-            { value: "null", label: t("skill:category.allCategories") },
-            {
-              value: JSON.stringify(""),
-              label: t("skill:category.uncategorized"),
-            },
-            ...categories.map((name) => ({
-              value: JSON.stringify(name),
-              label: name,
-            })),
-          ]}
-          onValueChange={(value) =>
-            setParams((previous) => {
-              const next = new URLSearchParams(previous);
-              if (value === "null") next.delete("workflowCategory");
-              else {
-                const name =
-                  value === JSON.stringify("")
-                    ? ""
-                    : categories.find((name) => JSON.stringify(name) === value);
-                if (name !== undefined) next.set("workflowCategory", name);
-              }
-              return next;
-            })
-          }
-        />
-        {filters}
-      </div>
-      {categoryOptions.isError ? (
-        <WorkflowQueryError
-          error={categoryOptions.error}
-          retrying={categoryOptions.isFetching}
-          onRetry={() => void categoryOptions.refetch()}
-        />
-      ) : null}
       {query.isError && !query.isFetchNextPageError ? (
         <WorkflowQueryError
           error={query.error}
@@ -141,13 +80,20 @@ export function WorkflowResourceCollection({
         />
       ) : null}
       {query.isPending ? (
-        <ResourceLoadingState layout="rows" label={t("loading")} />
+        <ResourceLoadingState layout="catalog-rows" label={t("loading")} />
       ) : !query.data ? null : !items.length ? (
-        <EmptyState
-          title={search ? t("plugin:noResults") : t("empty")}
-          description={search ? undefined : t("emptyHelp")}
-          icon={Workflow}
-        />
+        filtered ? (
+          <QueryState
+            emptyLabel={t("plugin:noResults")}
+            onRetry={() => void query.refetch()}
+          />
+        ) : (
+          <EmptyState
+            title={t("empty")}
+            description={t("emptyHelp")}
+            icon={Workflow}
+          />
+        )
       ) : category !== null ? (
         rows(items, category)
       ) : (

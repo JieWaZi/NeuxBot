@@ -162,67 +162,58 @@ export function PluginDetailPage() {
           actions={
             resource &&
             !unsupported && (
-              <div className="grid max-w-full justify-items-end gap-2">
-                <div className="flex max-w-full flex-wrap items-center gap-2">
-                  {relation && (
-                    <Switch
-                      hitArea="comfortable"
-                      checked={relation.enabled ?? false}
-                      disabled={toggle.isPending}
-                      aria-label={t(relation.enabled ? "disable" : "enable")}
-                      onClick={() =>
-                        toggle.mutate({
-                          path: { wakerId, pluginId },
-                          body: { enabled: !relation.enabled },
-                        })
-                      }
-                    />
-                  )}
-                  {!wakerId &&
-                    !pluginHasAuthorization(pkg) &&
-                    !pluginHasConfiguration(pkg) && (
-                      <PageAction
-                        appearance="catalog"
-                        intent="edit"
-                        label={t("edit")}
-                        onClick={() => setEditing(true)}
-                      >
-                        <Pencil />
-                      </PageAction>
-                    )}
-                  {!wakerId && (
-                    <PageAction
-                      appearance="catalog"
-                      intent={
-                        detail?.update?.available ? "secondary" : "primary"
-                      }
-                      onClick={() => setInstall(true)}
-                    >
-                      <Plus />
-                      {t("installToPartners")}
-                    </PageAction>
-                  )}
-                  {detail?.update?.available && (
-                    <PageAction
-                      appearance="catalog"
-                      intent="primary"
-                      onClick={() => setUpdating(true)}
-                    >
-                      <RefreshCw />
-                      {t("updateAvailable")}
-                    </PageAction>
-                  )}
-                </div>
-                {toggle.error && (
-                  <p role="alert" className="type-body text-destructive">
-                    {localApiErrorMessage(toggle.error, t("failed"))}
-                  </p>
+              <>
+                {relation && (
+                  <Switch
+                    hitArea="comfortable"
+                    checked={relation.enabled ?? false}
+                    disabled={toggle.isPending}
+                    aria-label={t(relation.enabled ? "disable" : "enable")}
+                    onClick={() =>
+                      toggle.mutate({
+                        path: { wakerId, pluginId },
+                        body: { enabled: !relation.enabled },
+                      })
+                    }
+                  />
                 )}
-              </div>
+                {!wakerId &&
+                  !pluginHasAuthorization(pkg) &&
+                  !pluginHasConfiguration(pkg) && (
+                    <PageAction
+                      appearance="catalog"
+                      intent="edit"
+                      label={t("edit")}
+                      onClick={() => setEditing(true)}
+                    >
+                      <Pencil />
+                    </PageAction>
+                  )}
+                {!wakerId && (
+                  <Button
+                    size="catalog"
+                    variant="catalog-outline"
+                    onClick={() => setInstall(true)}
+                  >
+                    <Plus />
+                    {t("installToPartners")}
+                  </Button>
+                )}
+                {detail?.update?.available && (
+                  <PageAction
+                    appearance="catalog"
+                    intent="primary"
+                    onClick={() => setUpdating(true)}
+                  >
+                    <RefreshCw />
+                    {t("updateAvailable")}
+                  </PageAction>
+                )}
+              </>
             )
           }
         />
-        <div className="mt-6 space-y-6">
+        <main className="mt-6 min-w-0 space-y-6">
           {!detail ? (
             <QueryState
               loadingLayout="catalog-detail"
@@ -232,6 +223,11 @@ export function PluginDetailPage() {
             />
           ) : (
             <div className="space-y-6">
+              {toggle.error && (
+                <p role="alert" className="type-body text-destructive">
+                  {localApiErrorMessage(toggle.error, t("failed"))}
+                </p>
+              )}
               {query.isError && (
                 <QueryRefreshError
                   error={query.error}
@@ -300,7 +296,7 @@ export function PluginDetailPage() {
               )}
             </div>
           )}
-        </div>
+        </main>
         {editing && detail && !unsupported && (
           <PluginSettingsDialog
             key={`${pluginId}:${version?.id}`}

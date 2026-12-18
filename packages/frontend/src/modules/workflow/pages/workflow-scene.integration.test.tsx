@@ -204,6 +204,9 @@ beforeEach(() => {
   saved = false;
   server.use(
     ...chatWorkspaceHandlers(origin),
+    http.get(`${origin}/api/v1/projects`, () =>
+      HttpResponse.json({ resources: [], totalSize: 0 }),
+    ),
     http.get(`${origin}/api/v1/runtime-environments`, () =>
       HttpResponse.json({ resources: [] }),
     ),
@@ -492,6 +495,9 @@ it("工作流冷加载保留输入框，消息区显示骨架，画布独立加�
     releaseMessages = resolve;
   });
   server.use(
+    http.get(`${origin}/api/v1/projects`, () =>
+      HttpResponse.json({ resources: [], totalSize: 0 }),
+    ),
     http.get(`${origin}/api/v1/workflows/flow`, async () => {
       await definitionReady;
       return HttpResponse.json({
@@ -526,10 +532,12 @@ it("工作流冷加载保留输入框，消息区显示骨架，画布独立加�
   });
   const canvasLoading = screen.getByRole("status", { name: "正在读取工作流…" });
   await waitFor(() =>
-    expect(messagesLoading.querySelector(".animate-pulse")).toBeVisible(),
+    expect(
+      messagesLoading.querySelector('[data-slot="skeleton"]'),
+    ).toBeVisible(),
   );
   expect(
-    canvasLoading.querySelector(".agent-grid-spinner"),
+    canvasLoading.querySelector('[data-slot="skeleton"]'),
   ).toBeInTheDocument();
   await act(async () => releaseDefinition());
   await waitFor(() => expect(messagesRequested).toHaveBeenCalled());
@@ -631,9 +639,11 @@ it("阶段完整输入保留独立草稿，关闭后主聊天草稿与输入实�
   const title = await screen.findByRole("button", { name: "准备输入" });
   await user.click(title);
   const dialog = await screen.findByRole("dialog", { name: "调整阶段" });
-  expect(
-    within(dialog).getByRole("textbox", { name: /输入消息/ }),
-  ).toHaveFocus();
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("textbox", { name: /输入消息/ }),
+    ).toHaveFocus(),
+  );
   expect(
     within(dialog).getByRole("button", { name: "发送消息" }),
   ).toBeDisabled();
@@ -778,6 +788,7 @@ it("节点标题与模型一起保存后刷新版本，重新打开仍展示已�
             id: "codex",
             name: "Codex",
             enabled: true,
+            installed: true,
             state: "ready",
             models: [
               { id: "model-a", name: "模型 A" },
@@ -865,7 +876,9 @@ it("节点标题与模型一起保存后刷新版本，重新打开仍展示已�
   const editor = await screen.findByLabelText("生成议程", {
     selector: '[role="dialog"]',
   });
-  const title = within(editor).getByRole("textbox", { name: "节点标题" });
+  const title = await within(editor).findByRole("textbox", {
+    name: "节点标题",
+  });
   expect(
     within(editor).queryByRole("heading", { name: "连接器" }),
   ).not.toBeInTheDocument();
@@ -2508,11 +2521,7 @@ it("工作流主容器与工具 Tab 独立，历史切换保留各自输入并�
     screen.queryByRole("button", { name: "关闭“工作流”" }),
   ).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "添加工作台标签" }));
-  expect(
-    screen.queryByRole("menuitem", { name: "终端" }),
-  ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("menuitem", { name: "浏览器" }));
-  await screen.findByRole("tab", { name: "新标签页" });
+  await screen.findByRole("tab", { name: "新标签页", selected: true });
   expect(
     screen.queryByRole("button", { name: "终端" }),
   ).not.toBeInTheDocument();

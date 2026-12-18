@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router-dom";
 
+import { useSettingsPaneTransition } from "@/shared/hooks/use-settings-pane-transition";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { wakerProfileOptimizationHref } from "@/shared/lib/chat-navigation";
@@ -77,6 +78,7 @@ export function WakerProfileSection({
   );
 
   const editorOpen = editing && !pending && query.data?.editable;
+  useSettingsPaneTransition(Boolean(onBack && editorOpen));
   const focusEditButton = () => {
     if (canNavigate.current) editButton.current?.focus({ preventScroll: true });
   };

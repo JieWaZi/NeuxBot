@@ -128,7 +128,7 @@ it("选择默认模型后携带原请求标识重试，进入新伙伴的主会�
     screen.getByRole("textbox", { name: "简介" }),
     "整理协作记录",
   );
-  expect(screen.getByTestId("hero")).toBeInTheDocument();
+  expect(screen.getByTestId("preview")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "粒子" }));
   await user.click(
     within(screen.getByRole("group", { name: "头像样式" })).getByRole(

@@ -402,7 +402,7 @@ it("技能分类页使用面包屑与分类内搜索，滚动追加且不重复�
   expect(screen.getAllByRole("article")).toHaveLength(24);
   const search = screen.getByRole("searchbox", { name: "在编程中搜索" });
   expect(screen.getByRole("navigation", { name: "技能" })).toHaveTextContent(
-    "技能编程",
+    "技能/编程",
   );
   expect(
     screen.queryByRole("button", { name: "加载更多" }),
