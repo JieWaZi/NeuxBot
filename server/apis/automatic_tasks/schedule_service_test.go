@@ -371,7 +371,7 @@ func TestTeamAttentionIncludesAllActiveMemberChats(t *testing.T) {
 	}
 	h.boundary.states[leadChatID] = chat.InitialExecutionState{Chat: models.Chat{ID: leadChatID, WakerID: h.wakerID, ActiveExecutionID: executionID}, InitialExecution: &models.Execution{ID: executionID, Status: constants.ExecutionStatusRunning}}
 	h.boundary.states[memberChatID] = chat.InitialExecutionState{Chat: models.Chat{ID: memberChatID, WakerID: "member", ActiveExecutionID: "member-execution", WaitingApproval: true, WaitingElicitation: true}, InitialExecution: &models.Execution{ID: "member-execution", Status: constants.ExecutionStatusRunning}}
-	attention, err := h.api.GetAttention(ctx, h.wakerID)
+	attention, err := h.api.GetAttention(ctx, h.wakerID, false)
 	if err != nil {
 		t.Fatal(err)
 	}

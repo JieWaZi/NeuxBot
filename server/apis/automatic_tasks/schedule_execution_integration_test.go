@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,8 +17,10 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agentapi "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent/agentfixture"
+	"github.com/JieWaZi/NeuxBot/server/internal/agent/capability"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/conversation"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
+	"github.com/JieWaZi/NeuxBot/server/internal/skills/builtin"
 
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
@@ -151,6 +154,15 @@ func TestAutomaticEntriesExecuteAndDeleteThroughRealCore(t *testing.T) {
 	})
 	runtimeThreads := agentapi.NewThreadLifecycle(providers, store)
 	t.Cleanup(func() { _ = runtimeThreads.Close(context.Background()); _ = providers.Close(context.Background()) })
+	// 历史团队线程的协作工具也走本地能力注册表，原生进程仍由测试替身接收。
+	registry := capability.New(builtin.Guide)
+	t.Cleanup(registry.Close)
+	host := httptest.NewServer(registry)
+	t.Cleanup(host.Close)
+	binary := filepath.Join(t.TempDir(), "botcli")
+	if err := os.WriteFile(binary, []byte("fixture CLI"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	var teams channelservice.Service
 	var service *schedule.Service
 	core, err := execution.New(execution.Config{AcquireTeamChatInput: func(ctx context.Context, chat models.Chat, userInput bool) (context.Context, func(), error) {
@@ -158,7 +170,7 @@ func TestAutomaticEntriesExecuteAndDeleteThroughRealCore(t *testing.T) {
 			return ctx, func() {}, nil
 		}
 		return teams.AcquireChatInput(ctx, chat.ID, userInput)
-	}, Threads: runtimeThreads, ResolveAccount: agentfixture.ResolveAccount, RuntimeSummaries: sdk.Runtimes(), Journal: chats, DormantChats: chats, Wakers: wakers, Profiles: profiles, Projects: projects, RuntimeEnvironments: integrationEnvironment{}, StorageDirectory: dataDirectory, SkillDataDirectory: dataDirectory})
+	}, Agent: registry, AgentEndpoint: host.URL + constants.AgentCLIPath, AgentBinary: binary, Threads: runtimeThreads, ResolveAccount: agentfixture.ResolveAccount, RuntimeSummaries: sdk.Runtimes(), Journal: chats, DormantChats: chats, Wakers: wakers, Profiles: profiles, Projects: projects, RuntimeEnvironments: integrationEnvironment{}, StorageDirectory: dataDirectory, SkillDataDirectory: dataDirectory})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,11 +495,55 @@ func TestAutomaticEntriesExecuteAndDeleteThroughRealCore(t *testing.T) {
 		if err := channels.Update(ctx, team, members); err != nil {
 			t.Fatal(err)
 		}
-		run, err := automaticAPI.TriggerManual(ctx, wakerID, saved.TaskID, "team-first")
-		if err != nil || run.ThreadID == "" || run.ChatID == "" || run.WakerID != memberID {
-			t.Fatalf("团队首发: %+v %v", run, err)
+		current, err := automaticAPI.TriggerManual(ctx, wakerID, saved.TaskID, "team-first")
+		if err != nil || current.ThreadID != "" || current.ChatID == "" || current.WakerID != memberID {
+			t.Fatalf("团队首发: %+v %v", current, err)
 		}
 		receive("核对团队配置")
+		initial, err := chats.ReadInitialExecution(ctx, current.ChatID)
+		if err != nil || initial.Chat.TeamID != teamID || initial.InitialExecution == nil ||
+			initial.InitialExecution.PermissionLevel != constants.PermissionLevelAuto || initial.InitialExecution.AutomaticRunID != current.ID {
+			t.Fatalf("团队 Chat 未使用负责人本轮配置: %+v %v", initial, err)
+		}
+		if err := automaticAPI.Delete(ctx, wakerID, saved.TaskID); !util.HasStatusCode(err, status_error.AutomaticTaskBusy) {
+			t.Fatalf("活跃团队删除保护: %v", err)
+		}
+		complete(saved.TaskID, current.ID)
+
+		// 现行自动任务只创建负责人 Chat。用真实团队入口建立历史线程，单独验证旧运行的恢复和续聊。
+		legacyRun := func(key string) models.AutomaticRun {
+			t.Helper()
+			// 从正常任务查询回收已结束的运行槽，不能在测试里强行释放仍有工作的运行。
+			view, err := service.Get(ctx, wakerID, saved.TaskID)
+			if err != nil || view.ActiveRunID != "" {
+				t.Fatalf("前一次团队运行未结算: %s %v", view.ActiveRunID, err)
+			}
+			task := view.AutomaticTask
+			createdAt := now.Add(1)
+			run := models.AutomaticRun{ID: util.New(), TaskID: task.ID, WakerID: memberID, ExecutionID: util.New(),
+				OccurrenceKey: key, Source: constants.AutomaticRunSourceManual, Configuration: task.AutomaticTaskConfiguration,
+				ConfigurationRevision: task.ConfigurationVersion, Admission: constants.AutomaticRunAdmissionPending, CreatedAt: createdAt, UpdatedAt: createdAt}
+			if ok, err := automaticAPI.config.Tasks.ClaimRun(ctx, task.ID, task.Revision, run.ID, nil); err != nil || !ok {
+				t.Fatalf("历史团队运行占位: %v %v", ok, err)
+			}
+			if err := automaticAPI.config.Tasks.CreateRun(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			_, err = teams.SubmitMessage(ctx, channelservice.SubmitMessageInput{Create: &channelservice.CreateThreadInput{
+				AutomaticRunID: run.ID, ExecutionID: run.ExecutionID, ClientRequestID: run.ID, ChannelID: teamID,
+				MemberConfigs: []channelservice.MemberExecutionConfigInput{{WakerID: memberID, RuntimeID: "codex", AccountID: "system", Model: "model", PermissionLevel: constants.PermissionLevelAuto}},
+				Input:         execution.WorkInput{Actor: "user", Content: teamConfig.Instruction},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			receive(teamConfig.Instruction)
+			if err := service.ReconcileRun(ctx, &run); err != nil || run.ThreadID == "" || run.ChatID == "" || run.WakerID != memberID {
+				t.Fatalf("历史团队首发对账: %+v %v", run, err)
+			}
+			return run
+		}
+		run := legacyRun("legacy-first")
 		inherited, err := threads.GetMember(ctx, run.ThreadID, wakerID)
 		if err != nil || inherited.PermissionLevel != constants.PermissionLevelFullAccess || inherited.Model != "model" {
 			t.Fatalf("继承成员配置: %+v %v", inherited, err)
@@ -516,7 +572,7 @@ func TestAutomaticEntriesExecuteAndDeleteThroughRealCore(t *testing.T) {
 			t.Fatal(err)
 		}
 		replay, err := automaticAPI.TriggerManual(ctx, wakerID, saved.TaskID, "team-first")
-		if err != nil || replay.ThreadID != run.ThreadID || replay.ExecutionID != run.ExecutionID {
+		if err != nil || replay.ChatID != current.ChatID || replay.ExecutionID != current.ExecutionID || replay.Configuration.PermissionLevel != constants.PermissionLevelAuto {
 			t.Fatalf("团队幂等重放: %+v %v", replay, err)
 		}
 		if err := automaticAPI.Delete(ctx, wakerID, saved.TaskID); util.ErrorCode(err, status_error.AutomaticTaskServiceInvalid.Key()) != status_error.AutomaticTaskBusy.Key() {
@@ -604,48 +660,28 @@ func TestAutomaticEntriesExecuteAndDeleteThroughRealCore(t *testing.T) {
 		if err := automaticAPI.Delete(ctx, wakerID, saved.TaskID); util.ErrorCode(err, status_error.AutomaticTaskServiceInvalid.Key()) != status_error.AutomaticTaskBusy.Key() {
 			t.Fatalf("手动续聊删除保护: %v", err)
 		}
-		runtime.finish <- struct{}{}
-		deadline = time.Now().Add(5 * time.Second)
-		for {
-			state, err := chats.ReadInitialExecution(ctx, run.ChatID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if state.Chat.ActiveExecutionID == "" {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("手动续聊未结束")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		memberRun, err := automaticAPI.TriggerManual(ctx, wakerID, saved.TaskID, "team-member-continuation")
-		if err != nil {
-			t.Fatal(err)
-		}
-		receive("核对团队配置")
-		runtime.finish <- struct{}{}
-		deadline = time.Now().Add(5 * time.Second)
-		for {
-			state, err := chats.ReadInitialExecution(ctx, memberRun.ChatID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if state.Chat.ActiveExecutionID == "" {
-				// 日志终态先于SQLite查询投影收尾；成员续聊前需确认原团队已整体空闲。
-				active, err := threads.CountActiveWork(ctx, memberRun.ThreadID)
+		// 负责人 Chat 写入终态后，团队还要消费本轮输入。后续操作以整个线程完成交接为准。
+		finishThread := func(threadID string) {
+			t.Helper()
+			runtime.finish <- struct{}{}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				active, err := threads.CountActiveWork(ctx, threadID)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if active == 0 {
-					break
+					return
 				}
+				if time.Now().After(deadline) {
+					t.Fatalf("团队线程 %s 尚有 %d 项工作未结束", threadID, active)
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("第二次团队首轮未结束")
-			}
-			time.Sleep(10 * time.Millisecond)
 		}
+		finishThread(run.ThreadID)
+		memberRun := legacyRun("team-member-continuation")
+		finishThread(memberRun.ThreadID)
 		member, err := threads.GetMember(ctx, memberRun.ThreadID, wakerID)
 		if err != nil {
 			t.Fatal(err)
@@ -659,36 +695,15 @@ func TestAutomaticEntriesExecuteAndDeleteThroughRealCore(t *testing.T) {
 		if err != nil || memberContinued.ActiveRun != nil || memberContinued.LastRun.State != constants.AutomaticRunStateCompleted {
 			t.Fatalf("成员续聊改写自动运行: %+v %v", memberContinued, err)
 		}
-		runtime.finish <- struct{}{}
-		deadline = time.Now().Add(5 * time.Second)
-		for {
-			state, err := chats.ReadInitialExecution(ctx, member.ChatID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if state.Chat.ActiveExecutionID == "" {
-				// 日志终态先于 SQLite 索引收尾可见；删除要求团队聚合也已空闲。
-				active, err := threads.CountActiveWork(ctx, memberRun.ThreadID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if active == 0 {
-					break
-				}
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("成员续聊未结束")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		finishThread(memberRun.ThreadID)
 		// 删除创建时负责人不能级联移除团队任务。
 		if err := automaticAPI.config.Tasks.DeleteByWaker(ctx, wakerID); err != nil {
 			t.Fatal(err)
 		}
 
-		views, total, counts, err := service.List(ctx, controllers.AutomaticTaskFilter{ExecutorKind: "team"})
-		if err != nil || total != 1 || counts.Total != 1 || len(views) != 1 || views[0].ExecutorName != team.Name {
-			t.Fatalf("全局团队筛选: %+v %d %+v %v", views, total, counts, err)
+		views, total, err := service.List(ctx, controllers.AutomaticTaskFilter{ExecutorKind: "team", ChannelID: team.ID})
+		if err != nil || total != 1 || len(views) != 1 || views[0].ExecutorName != team.Name {
+			t.Fatalf("团队任务筛选: %+v %d %v", views, total, err)
 		}
 		chatIDs, err := threads.ListChatIDs(ctx, run.ThreadID)
 		if err != nil || len(chatIDs) != 2 {

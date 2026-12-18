@@ -10,11 +10,12 @@ import (
 	"github.com/shrewx/ginx"
 )
 
-// GlobalRouter 提供所有伙伴和团队共用的任务列表与详情入口。
+// GlobalRouter 提供所有伙伴和团队共用的任务日历与详情入口。
 var GlobalRouter = ginx.NewRouter(ginx.Group("/automatic-tasks"))
 
 func init() {
-	GlobalRouter.Register(&ListGlobalAutomaticTasks{})
+	GlobalRouter.Register(&ListTeamAutomaticTasks{})
+	GlobalRouter.Register(&GetAutomaticTaskCalendar{})
 	GlobalRouter.Register(&GetGlobalAutomaticTask{})
 	GlobalRouter.Register(&CreateWorkflowAutomaticTask{})
 	GlobalRouter.Register(&UpdateWorkflowAutomaticTask{})
@@ -84,41 +85,31 @@ func (o *PreviewGlobalAutomaticSchedule) Output(*gin.Context) (interface{}, erro
 	return previewSchedule(o.Body)
 }
 
-// ListGlobalAutomaticTasks 返回全局任务列表，执行者类型由显式筛选决定。
-type ListGlobalAutomaticTasks struct {
-	// MethodGet 声明该操作只读取任务投影。
+// ListTeamAutomaticTasks 仅供团队设置读取当前团队的任务。
+type ListTeamAutomaticTasks struct {
+	// 请求方法
 	ginx.MethodGet
-	// Query 是任务名称或指令的搜索词。
-	Query string `in:"query" name:"query"`
-	// ExecutorKind 是伙伴、团队或工作流类型筛选，空值表示全部。
-	ExecutorKind string `in:"query" name:"executorKind" validate:"omitempty,oneof=waker team workflow"`
 	// 团队标识
-	ChannelID string `in:"query" name:"channelId" validate:"max=32"`
-	// Trigger 是定时或 API 筛选，空值表示全部。
-	Trigger constants.AutomaticTaskTrigger `in:"query" name:"trigger" validate:"omitempty,oneof=schedule api event"`
-	// Enabled 是可选启停状态筛选。
-	Enabled *bool `in:"query" name:"enabled"`
-	// PageNum 是从一开始的页码。
+	ChannelID string `in:"path" name:"channelId" validate:"required,max=32"`
+	// 搜索词
+	Query string `in:"query" name:"query"`
+	// 页码
 	PageNum int `in:"query" name:"pageNum"`
-	// PageSize 是单页返回数量。
+	// 单页数量
 	PageSize int `in:"query" name:"pageSize"`
 }
 
-// Path 返回全局集合路径。
-func (*ListGlobalAutomaticTasks) Path() string { return "" }
+// Path 返回团队任务设置路径。
+func (*ListTeamAutomaticTasks) Path() string { return "/team/:channelId" }
 
-// Validate 校验分页范围并填入默认值。
-func (o *ListGlobalAutomaticTasks) Validate(*gin.Context) error {
+// Validate 补充分页默认值并校验范围。
+func (o *ListTeamAutomaticTasks) Validate(*gin.Context) error {
 	return pagination(&o.PageNum, &o.PageSize)
 }
 
-// Output 返回服务端全局分页结果与全部任务统计。
-func (o *ListGlobalAutomaticTasks) Output(ctx *gin.Context) (interface{}, error) {
-	resources, total, counts, err := global.ScheduleService.List(ctx, controllers.AutomaticTaskFilter{Query: o.Query, ExecutorKind: o.ExecutorKind, ChannelID: o.ChannelID, Trigger: o.Trigger, Enabled: o.Enabled, Limit: o.PageSize, Offset: (o.PageNum - 1) * o.PageSize})
-	if err != nil {
-		return nil, ginx.WithStack(err)
-	}
-	return ListAutomaticTasksResponse{Resources: resources, TotalSize: total, Counts: counts, PageNum: o.PageNum, PageSize: o.PageSize}, nil
+// Output 只读取指定团队的任务。
+func (o *ListTeamAutomaticTasks) Output(ctx *gin.Context) (interface{}, error) {
+	return taskPage(ctx, controllers.AutomaticTaskFilter{ChannelID: o.ChannelID, ExecutorKind: "team", Query: o.Query}, o.PageNum, o.PageSize)
 }
 
 // GetGlobalAutomaticTask 从全局入口按任务身份读取详情。

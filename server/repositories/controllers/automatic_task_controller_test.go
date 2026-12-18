@@ -83,9 +83,9 @@ func TestAutomaticTaskRepositoryCRUDAndScopes(t *testing.T) {
 	if err != nil || count != 0 {
 		t.Fatalf("literal search count = %d, %v", count, err)
 	}
-	counts, err := repository.Counts(ctx, AutomaticTaskFilter{WakerID: wakerID})
-	if err != nil || counts.Total != 1 || counts.Enabled != 0 || counts.Scheduled != 1 || counts.API != 0 {
-		t.Fatalf("summary = %+v, %v", counts, err)
+	count, err = repository.Count(ctx, AutomaticTaskFilter{WakerID: wakerID})
+	if err != nil || count != 1 {
+		t.Fatalf("summary = %+v, %v", count, err)
 	}
 	team := automaticTaskFixture(wakerID)
 	team.ChannelID = util.New()
@@ -97,9 +97,9 @@ func TestAutomaticTaskRepositoryCRUDAndScopes(t *testing.T) {
 	if err != nil || count != 1 || len(listed) != 1 || listed[0].ID != task.ID {
 		t.Fatalf("direct partner tasks = %+v, %d, %v", listed, count, err)
 	}
-	counts, err = repository.Counts(ctx, partnerScope)
-	if err != nil || counts.Total != 1 || counts.Enabled != 0 {
-		t.Fatalf("direct partner summary = %+v, %v", counts, err)
+	count, err = repository.Count(ctx, partnerScope)
+	if err != nil || count != 1 {
+		t.Fatalf("direct partner summary = %+v, %v", count, err)
 	}
 	encoded, err := json.Marshal(updated)
 	if err != nil || strings.Contains(string(encoded), "only-a-digest") || strings.Contains(string(encoded), "tokenHash") {

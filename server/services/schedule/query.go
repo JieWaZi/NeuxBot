@@ -35,34 +35,26 @@ type TaskView struct {
 	ConfigurationError string `json:"configurationError,omitempty"`
 }
 
-// List 返回全局或指定伙伴的任务分页与未受筛选影响的概览统计。
-func (s *Service) List(ctx context.Context, filter controllers.AutomaticTaskFilter) ([]TaskView, int64, controllers.AutomaticTaskCounts, error) {
+// List 返回伙伴或团队设置中的任务分页。
+func (s *Service) List(ctx context.Context, filter controllers.AutomaticTaskFilter) ([]TaskView, int64, error) {
 	if filter.WakerID != "" {
 		if _, err := s.config.Wakers.Get(ctx, filter.WakerID); err != nil {
-			return nil, 0, controllers.AutomaticTaskCounts{}, err
+			return nil, 0, err
 		}
 	}
 	tasks, total, err := s.config.Tasks.List(ctx, filter)
 	if err != nil {
-		return nil, 0, controllers.AutomaticTaskCounts{}, err
-	}
-	scope := controllers.AutomaticTaskFilter{WakerID: filter.WakerID, ChannelID: filter.ChannelID}
-	if scope.WakerID != "" || scope.ChannelID != "" {
-		scope.ExecutorKind = filter.ExecutorKind
-	}
-	counts, err := s.config.Tasks.Counts(ctx, scope)
-	if err != nil {
-		return nil, 0, counts, err
+		return nil, 0, err
 	}
 	views := make([]TaskView, 0, len(tasks))
 	for _, task := range tasks {
 		view, err := s.taskView(ctx, task)
 		if err != nil {
-			return nil, 0, counts, err
+			return nil, 0, err
 		}
 		views = append(views, view)
 	}
-	return views, total, counts, nil
+	return views, total, nil
 }
 
 // Get 返回任务配置与当前运行概览；指定伙伴时同时校验归属。

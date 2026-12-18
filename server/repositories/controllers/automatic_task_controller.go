@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
@@ -37,20 +38,6 @@ type AutomaticTaskFilter struct {
 	Offset int
 }
 
-// AutomaticTaskCounts 是当前查询范围全部任务按触发和启停分类的数量。
-type AutomaticTaskCounts struct {
-	// Total 是伙伴拥有的全部任务数。
-	Total int64 `json:"total"`
-	// Enabled 是当前已启用的任务数。
-	Enabled int64 `json:"enabled"`
-	// Scheduled 是采用定时触发的任务数。
-	Scheduled int64 `json:"scheduled"`
-	// API 是采用本机 API 触发的任务数。
-	API int64 `json:"api"`
-	// Event 是采用来源观察触发的任务数。
-	Event int64 `json:"event"`
-}
-
 // AutomaticTaskController 定义自动配置、唯一机会和运行槽的持久化操作。
 type AutomaticTaskController interface {
 	// FindWorkflowTriggerReceipt 查找整份触发配置的幂等保存收据，不保存密钥明文。
@@ -63,8 +50,8 @@ type AutomaticTaskController interface {
 	Get(context.Context, string) (models.AutomaticTask, error)
 	// List 按可选伙伴、执行者类型、名称、触发和启停条件分页枚举任务。
 	List(context.Context, AutomaticTaskFilter) ([]models.AutomaticTask, int64, error)
-	// Counts 获取全部任务或指定伙伴的统计。
-	Counts(context.Context, AutomaticTaskFilter) (AutomaticTaskCounts, error)
+	// Count 返回指定范围的任务总数。
+	Count(context.Context, AutomaticTaskFilter) (int64, error)
 	// UpdateConfiguration 按乐观版本替换允许编辑的完整任务配置。
 	UpdateConfiguration(context.Context, models.AutomaticTask, int64) error
 	// Due 枚举指定时间前待处理的启用定时任务。
@@ -89,6 +76,14 @@ type AutomaticTaskController interface {
 	FindRun(context.Context, string, string) (models.AutomaticRun, bool, error)
 	// FindEventRun 查询已关联该事件观察的唯一自动运行。
 	FindEventRun(context.Context, string) (models.AutomaticRun, bool, error)
+	// CalendarTasks 只读取展示名称与计算未来排期所需的字段。
+	CalendarTasks(context.Context, AutomaticTaskFilter, int) ([]models.AutomaticTask, error)
+	// CalendarRuns 按左闭右开时间范围读取实际触发的任务和时间。
+	CalendarRuns(context.Context, []string, int64, int64, int) ([]AutomaticRunTime, error)
+	// OverviewRuns 按任务顺序读取占槽运行，空槽回退到最近一次运行。
+	OverviewRuns(context.Context, string) ([]models.AutomaticRun, error)
+	// ActiveWakerRuns 按伙伴批量读取当前仍占用任务槽的运行。
+	ActiveWakerRuns(context.Context, string) ([]models.AutomaticRun, error)
 	// ListRuns 枚举任务的运行记录并返回完整数量。
 	ListRuns(context.Context, string, int, int) ([]models.AutomaticRun, int64, error)
 	// PendingReports 按稳定身份枚举尚待确认结果的报告约定。
@@ -198,16 +193,13 @@ func (c *automaticTaskController) List(ctx context.Context, filter AutomaticTask
 	return tasks, count, nil
 }
 
-// Counts 获取全部任务或指定伙伴的统计。
-func (c *automaticTaskController) Counts(ctx context.Context, filter AutomaticTaskFilter) (AutomaticTaskCounts, error) {
-	var counts AutomaticTaskCounts
-	err := automaticTaskQuery(controllerDB(ctx, c.db), filter).
-		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN enabled THEN 1 ELSE 0 END), 0) AS enabled, COALESCE(SUM(CASE WHEN trigger = ? THEN 1 ELSE 0 END), 0) AS scheduled, COALESCE(SUM(CASE WHEN trigger = ? THEN 1 ELSE 0 END), 0) AS api, COALESCE(SUM(CASE WHEN trigger = ? THEN 1 ELSE 0 END), 0) AS event", constants.AutomaticTaskTriggerSchedule, constants.AutomaticTaskTriggerAPI, constants.AutomaticTaskTriggerEvent).
-		Find(&counts).Error
-	if err != nil {
-		return counts, databaseError("summarize_automatic_tasks", "waker_id="+filter.WakerID, err)
+// Count 为伙伴工作记录统计任务总数。
+func (c *automaticTaskController) Count(ctx context.Context, filter AutomaticTaskFilter) (int64, error) {
+	var total int64
+	if err := automaticTaskQuery(controllerDB(ctx, c.db), filter).Count(&total).Error; err != nil {
+		return 0, databaseError("count_automatic_tasks", "waker_id="+filter.WakerID, err)
 	}
-	return counts, nil
+	return total, nil
 }
 
 // UpdateConfiguration 按乐观版本替换允许编辑的完整任务配置。
@@ -426,6 +418,49 @@ func (c *automaticTaskController) FindEventRun(ctx context.Context, observationI
 		return run, false, databaseError("find_automatic_event_run", "observation_id="+observationID, result.Error)
 	}
 	return run, result.RowsAffected == 1, nil
+}
+
+// OverviewRuns 按任务顺序选取运行，空槽利用 idx_automatic_run_latest 只取一个标识。
+func (c *automaticTaskController) OverviewRuns(ctx context.Context, wakerID string) ([]models.AutomaticRun, error) {
+	db := controllerDB(ctx, c.db)
+	var ids []string
+	err := automaticTaskQuery(db, AutomaticTaskFilter{WakerID: wakerID}).
+		Select("COALESCE(NULLIF(active_run_id, ''), (SELECT id FROM automatic_runs WHERE task_id = automatic_tasks.id ORDER BY created_at DESC, id DESC LIMIT 1), '')").
+		Order("created_at DESC, id ASC").Find(&ids).Error
+	if err != nil {
+		return nil, databaseError("overview_run_ids", wakerID, err)
+	}
+	ids = slices.DeleteFunc(ids, func(id string) bool { return id == "" })
+	var result []models.AutomaticRun
+	for batch := range slices.Chunk(ids, 500) {
+		var rows []models.AutomaticRun
+		if err := db.Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			return nil, databaseError("overview_runs", wakerID, err)
+		}
+		byID := make(map[string]*models.AutomaticRun, len(rows))
+		for i := range rows {
+			byID[rows[i].ID] = &rows[i]
+		}
+		for _, id := range batch {
+			if byID[id] == nil {
+				return nil, status_error.AutomaticRunNotFound
+			}
+			result = append(result, *byID[id])
+		}
+	}
+	return result, nil
+}
+
+// ActiveWakerRuns 从伙伴的任务槽按主键定位运行，避免读取无关历史。
+func (c *automaticTaskController) ActiveWakerRuns(ctx context.Context, wakerID string) ([]models.AutomaticRun, error) {
+	db := controllerDB(ctx, c.db)
+	active := automaticTaskQuery(db, AutomaticTaskFilter{WakerID: wakerID}).
+		Select("active_run_id").Where("active_run_id <> ''")
+	var runs []models.AutomaticRun
+	if err := db.Where("id IN (?)", active).Order("created_at DESC, id ASC").Find(&runs).Error; err != nil {
+		return nil, databaseError("active_waker_runs", wakerID, err)
+	}
+	return runs, nil
 }
 
 // ListRuns 枚举任务的运行记录并返回完整数量。

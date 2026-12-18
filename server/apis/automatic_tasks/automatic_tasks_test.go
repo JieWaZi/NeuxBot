@@ -110,8 +110,8 @@ func TestManagementBindingsCRUDAndTaskReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := result.(ListAutomaticTasksResponse)
-	if len(list.Resources) != 1 || list.TotalSize != 1 || list.Counts.Total != 1 || list.Counts.Enabled != 0 {
-		t.Fatalf("false filter or counts: %+v", list)
+	if len(list.Resources) != 1 || list.TotalSize != 1 || list.Resources[0].Enabled {
+		t.Fatalf("false filter: %+v", list)
 	}
 	task = list.Resources[0]
 	if _, err := bindAndOutput(t, &GetAutomaticTask{}, "another-waker", created.TaskID, "", nil); !errors.Is(err, status_error.AutomaticTaskNotFound) {
@@ -131,20 +131,39 @@ func TestManagementBindingsCRUDAndTaskReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherTask := result.(AutomaticTaskReference)
-	result, err = bindAndOutput(t, &ListGlobalAutomaticTasks{}, "", "", "?pageNum=1&pageSize=20", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	globalList := result.(ListAutomaticTasksResponse)
-	if globalList.TotalSize != 2 || globalList.Counts.Total != 2 || len(globalList.Resources) != 2 {
-		t.Fatalf("全局列表遗漏执行者: %+v", globalList)
-	}
 	result, err = bindAndOutput(t, &GetGlobalAutomaticTask{}, "", otherTask.TaskID, "", nil)
 	if err != nil || result.(schedule.TaskView).ExecutorName != "另一伙伴" {
 		t.Fatalf("全局详情: %+v %v", result, err)
 	}
-	if _, err := bindAndOutput(t, &ListGlobalAutomaticTasks{}, "", "", "?executorKind=invalid", nil); err == nil {
-		t.Fatal("无效执行者类型未拒绝")
+	teamTask := task.AutomaticTask
+	teamTask.ID, teamTask.ChannelID = util.New(), util.New()
+	teamTask.TargetKind = constants.AutomaticTaskTargetKindTeam
+	if err := dependencies.Tasks.Create(context.Background(), teamTask); err != nil {
+		t.Fatal(err)
+	}
+	for _, channelID := range []string{teamTask.ChannelID, util.New()} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Params = gin.Params{{Key: "channelId", Value: channelID}}
+		ctx.Request = httptest.NewRequest("GET", "/automatic-tasks/team/"+channelID, nil)
+		op := &ListTeamAutomaticTasks{}
+		if err := ginx.ParameterBinding(ctx, op, ginx.GetOperatorTypeInfo(reflect.TypeOf(op))); err != nil {
+			t.Fatal(err)
+		}
+		if err := op.Validate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		output, err := op.Output(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := output.(ListAutomaticTasksResponse)
+		if channelID == teamTask.ChannelID {
+			if page.TotalSize != 1 || len(page.Resources) != 1 || page.Resources[0].ID != teamTask.ID {
+				t.Fatalf("团队任务范围不符: %+v", page)
+			}
+		} else if page.TotalSize != 0 || len(page.Resources) != 0 {
+			t.Fatalf("读到了其他团队的任务: %+v", page)
+		}
 	}
 	if _, err := bindAndOutput(t, &DeleteAutomaticTask{}, wakerID, created.TaskID, "", nil); err != nil {
 		t.Fatal(err)

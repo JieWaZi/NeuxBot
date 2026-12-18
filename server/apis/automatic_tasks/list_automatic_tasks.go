@@ -15,8 +15,6 @@ type ListAutomaticTasksResponse struct {
 	Resources []schedule.TaskView `json:"resources"`
 	// 总数量
 	TotalSize int64 `json:"totalSize"`
-	// 概览统计
-	Counts controllers.AutomaticTaskCounts `json:"counts"`
 	// 页码
 	PageNum int `json:"pageNum"`
 	// 每页数量
@@ -53,13 +51,20 @@ func (o *ListAutomaticTasks) Validate(*gin.Context) error {
 
 // Output 完成校验后的任务管理请求。
 func (o *ListAutomaticTasks) Output(ctx *gin.Context) (interface{}, error) {
-	filter := controllers.AutomaticTaskFilter{WakerID: o.WakerID, Query: o.Query, Trigger: o.Trigger, Enabled: o.Enabled, Limit: o.PageSize, Offset: (o.PageNum - 1) * o.PageSize}
+	filter := controllers.AutomaticTaskFilter{WakerID: o.WakerID, Query: o.Query, Trigger: o.Trigger, Enabled: o.Enabled}
 	if o.DirectExecutor {
 		filter.ExecutorKind = "waker"
 	}
-	resources, total, counts, err := global.ScheduleService.List(ctx, filter)
+	return taskPage(ctx, filter, o.PageNum, o.PageSize)
+}
+
+// taskPage 为伙伴与团队设置读取同一分页结构。
+func taskPage(ctx *gin.Context, filter controllers.AutomaticTaskFilter, pageNum, pageSize int) (ListAutomaticTasksResponse, error) {
+	filter.Limit = pageSize
+	filter.Offset = (pageNum - 1) * pageSize
+	resources, total, err := global.ScheduleService.List(ctx, filter)
 	if err != nil {
-		return nil, ginx.WithStack(err)
+		return ListAutomaticTasksResponse{}, ginx.WithStack(err)
 	}
-	return ListAutomaticTasksResponse{Resources: resources, TotalSize: total, Counts: counts, PageNum: o.PageNum, PageSize: o.PageSize}, nil
+	return ListAutomaticTasksResponse{Resources: resources, TotalSize: total, PageNum: pageNum, PageSize: pageSize}, nil
 }

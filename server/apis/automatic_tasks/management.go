@@ -8,7 +8,6 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
-	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	"github.com/JieWaZi/NeuxBot/server/services/chat"
 	"github.com/JieWaZi/NeuxBot/server/services/schedule"
@@ -146,32 +145,21 @@ func (s *taskAPI) Runs(ctx context.Context, wakerID, id string, limit, offset in
 }
 
 // GetAttention 无分页上限地列出一位伙伴当前需要跟踪的自动运行。
-func (s *taskAPI) GetAttention(ctx context.Context, wakerID string) (Attention, error) {
+func (s *taskAPI) GetAttention(ctx context.Context, wakerID string, mainConversation bool) (Attention, error) {
 	if _, err := s.config.Wakers.Get(ctx, wakerID); err != nil {
 		return Attention{}, err
 	}
-	tasks, _, err := s.config.Tasks.List(ctx, controllers.AutomaticTaskFilter{WakerID: wakerID})
+	runs, err := s.attentionRuns(ctx, wakerID, mainConversation)
 	if err != nil {
 		return Attention{}, err
 	}
 	result := Attention{Runs: []schedule.RunView{}, ActiveChats: []models.Chat{}}
 	seenChats := map[string]bool{}
 	states := map[string]chat.InitialExecutionState{}
-	for _, task := range tasks {
-		var run models.AutomaticRun
-		if task.ActiveRunID != "" {
-			run, err = s.config.Tasks.GetRun(ctx, task.ActiveRunID)
-		} else {
-			var runs []models.AutomaticRun
-			runs, _, err = s.config.Tasks.ListRuns(ctx, task.ID, 1, 0)
-			if len(runs) > 0 {
-				run = runs[0]
-			}
-		}
-		if err != nil {
-			return Attention{}, err
-		}
-		if run.ID == "" {
+	for _, run := range runs {
+		// 以本次运行冻结的回报位置为准，避免无关的团队和工作流读取。
+		if mainConversation && (run.WakerID != wakerID || run.Configuration.ChannelID != "" ||
+			run.Configuration.WorkflowID != "" || run.Configuration.ReportDestination != constants.AutomaticReportDestinationMainConversation) {
 			continue
 		}
 		if err := s.service.ReconcileRun(ctx, &run); err != nil {
@@ -209,6 +197,21 @@ func (s *taskAPI) GetAttention(ctx context.Context, wakerID string) (Attention, 
 		}
 	}
 	return result, nil
+}
+
+// attentionRuns 伙伴概览保留最近失败，主会话只关注正在执行的任务。
+func (s *taskAPI) attentionRuns(ctx context.Context, wakerID string, mainConversation bool) ([]models.AutomaticRun, error) {
+	if mainConversation {
+		return s.config.Tasks.ActiveWakerRuns(ctx, wakerID)
+	}
+	// 运行标识和详情使用同一读快照，日志读取与接纳对账留在事务外。
+	var runs []models.AutomaticRun
+	err := s.config.Transactions.Transaction(ctx, func(tx context.Context) error {
+		var err error
+		runs, err = s.config.Tasks.OverviewRuns(tx, wakerID)
+		return err
+	})
+	return runs, err
 }
 
 // 待处理自动运行
