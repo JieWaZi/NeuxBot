@@ -18,8 +18,9 @@ import {
   readWorkspaceResource,
 } from "@/shared/platform";
 import { Button } from "@/shared/ui/button";
-import { Spinner } from "@/shared/ui/spinner";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { PdfPreview as NativePdfPreview } from "../pdf-preview";
+import { WorkspacePreviewLoading } from "../workspace-preview-loading";
 import { useTranslation } from "react-i18next";
 
 type PdfPreviewProps = {
@@ -131,7 +132,7 @@ export function PdfJsPreview(props: PdfPreviewProps) {
       className="bg-surface flex h-full min-h-0 flex-col"
       data-workbench-pdfjs
     >
-      <div className="border-border-subtle bg-surface flex shrink-0 items-center gap-1 border-b px-2 py-1">
+      <div className="border-border-subtle bg-surface flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto overscroll-x-contain border-b px-2 py-1 whitespace-nowrap [&>*]:shrink-0">
         <Button
           size="sm"
           variant={native ? "ghost" : "secondary"}
@@ -212,11 +213,7 @@ export function PdfJsPreview(props: PdfPreviewProps) {
                 </Button>
               </div>
             ) : null}
-            {!ready && !error ? (
-              <div className="grid h-full place-items-center" role="status">
-                <Spinner />
-              </div>
-            ) : null}
+            {!ready && !error ? <WorkspacePreviewLoading /> : null}
             {ready ? (
               <section
                 className="flex min-h-full min-w-full flex-col items-center gap-3 p-3"
@@ -355,6 +352,9 @@ function PdfPage({
     };
   }, [attempt, document, page, requested, size, visible, zoom]);
 
+  const initialPageLoading =
+    page === 1 && requested && visible && !size && !failure;
+
   return (
     <div ref={host} className="w-full" data-pdf-page={page}>
       {failure ? (
@@ -374,9 +374,18 @@ function PdfPage({
       ) : null}
       {!size && !failure ? (
         <div
-          className="bg-muted mx-auto aspect-[3/4] w-full max-w-3xl"
-          role="status"
-        />
+          className="bg-muted relative mx-auto aspect-[3/4] w-full max-w-3xl"
+          role={initialPageLoading ? "status" : undefined}
+          aria-busy={initialPageLoading || undefined}
+          aria-label={
+            initialPageLoading ? t("workspace.previewLoading") : undefined
+          }
+          aria-hidden={!initialPageLoading || undefined}
+        >
+          {requested && visible ? (
+            <Skeleton className="absolute inset-0 rounded-none" />
+          ) : null}
+        </div>
       ) : null}
       <div
         className="border-border-subtle relative mx-auto border bg-[var(--document-page-surface)]"

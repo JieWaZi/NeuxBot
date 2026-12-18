@@ -304,37 +304,37 @@ describe("右侧工作台顶栏", () => {
     }
   });
 
-  it("禁用侧聊时工作台菜单和空白浏览器页都没有侧聊入口", async () => {
+  it("禁用侧聊时，恢复和新建的空白页都隐藏侧聊入口", async () => {
     const user = userEvent.setup();
     mount({ allowSideChat: false });
 
     expect(await screen.findByRole("heading", { name: "工具" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "侧聊" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "添加工作台标签" }));
-    expect(
-      within(await screen.findByRole("menu")).queryByRole("menuitem", {
-        name: "侧聊",
-      }),
-    ).toBeNull();
+    expect(screen.getByRole("heading", { name: "工具" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "侧聊" })).toBeNull();
   });
 
-  it("加号打开已有工具菜单，按确认顺序显示且不直接创建浏览器", async () => {
+  it("每次点击加号直接新建空白标签并聚焦地址框，保留已有标签和输入", async () => {
     const user = userEvent.setup();
     mount();
-    await user.click(screen.getByRole("button", { name: "添加工作台标签" }));
-    expect(state().tabs).toHaveLength(2);
-    const menu = screen.getByRole("menu");
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent),
-    ).toEqual(["浏览器", "终端", "文件", "差异", "侧聊", "看板"]);
-    await user.click(within(menu).getByRole("menuitem", { name: "浏览器" }));
-    expect(screen.getByRole("tab", { name: "新标签页" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    const add = screen.getByRole("button", { name: "添加工作台标签" });
+    const address = () => screen.getByRole("textbox", { name: "浏览器地址" });
+    expect(address()).not.toHaveFocus();
+    await user.click(add);
+    expect(screen.queryByRole("menu")).toBeNull();
+    const first = screen.getByRole("tab", { name: "新标签页", selected: true });
     expect(state().tabs).toHaveLength(3);
+    expect(address()).toHaveFocus();
+    await user.keyboard("example.com");
+    await user.click(add);
+    expect(state().tabs).toHaveLength(4);
+    expect(first).toHaveAttribute("aria-selected", "false");
+    expect(address()).toHaveFocus();
+    expect(address()).toHaveValue("");
+    await user.click(first);
+    expect(address()).toHaveValue("example.com");
+    expect(first).toHaveFocus();
   });
 
   it("从 Diff 打开文件时释放读取与观察，返回时恢复审查进度", async () => {
@@ -407,8 +407,7 @@ describe("右侧工作台顶栏", () => {
           />
         </TooltipProvider>,
       );
-      await user.click(screen.getByRole("button", { name: "添加工作台标签" }));
-      await user.click(screen.getByRole("menuitem", { name: "差异" }));
+      await user.click(screen.getByRole("button", { name: "差异" }));
       await act(async () => vi.dynamicImportSettled());
       await user.click(
         await screen.findByRole("button", { name: "Diff 来源" }),
@@ -480,7 +479,7 @@ describe("右侧工作台顶栏", () => {
     expect(workbenchDocumentBuffers.get(draftKey)?.text).toBe("unsaved");
   });
 
-  it("新增入口跟随页签处于同一滚动区，可从末tab经键盘打开菜单", async () => {
+  it("加号跟随页签处于同一滚动区，可从末页签经键盘新建标签页", async () => {
     const user = userEvent.setup();
     mount();
     const track = screen.getByRole("region", { name: "工作台标签" });
@@ -500,11 +499,12 @@ describe("右侧工作台顶栏", () => {
     expect(add).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(
-      screen.getByRole("menuitem", { name: "浏览器" }),
-    ).toBeInTheDocument();
+      within(track).getByRole("tab", { name: "新标签页", selected: true }),
+    ).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "浏览器地址" })).toHaveFocus();
   });
 
-  it("缺少原能力条件时不展示对应工具", async () => {
+  it("没有可用工具时加号仍直接打开带地址框的新标签页", async () => {
     const user = userEvent.setup();
     mount({
       parentChatId: undefined,
@@ -514,12 +514,11 @@ describe("右侧工作台顶栏", () => {
       taskBoard: undefined,
     });
     await user.click(screen.getByRole("button", { name: "添加工作台标签" }));
-    expect(
-      screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["浏览器"]);
+    expect(screen.queryByRole("heading", { name: "工具" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "浏览器地址" })).toHaveFocus();
   });
 
-  it("在未聚焦pane的加号打开终端时，使用该pane与原工作目录", async () => {
+  it("点击未聚焦分屏的加号，在该分屏新建标签，工具沿用原工作目录", async () => {
     const user = userEvent.setup();
     const persisted = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
     persisted.state.layout = {
@@ -547,7 +546,18 @@ describe("右侧工作台顶栏", () => {
     })[1];
     if (!otherPaneAdd) throw new Error("Missing second pane header");
     await user.click(otherPaneAdd);
-    await user.click(screen.getByRole("menuitem", { name: "终端" }));
+    expect(state().focusedPaneId).toBe("pane:other");
+    expect(state().layout.first.activeTabId).toBe("one");
+    const newTab = screen.getByRole("tab", {
+      name: "新标签页",
+      selected: true,
+    });
+    const panel = screen
+      .getAllByRole("tabpanel")
+      .find((item) => item.id === newTab.getAttribute("aria-controls"));
+    if (!panel) throw new Error("Missing new tab panel");
+    expect(within(panel).getByRole("textbox")).toHaveFocus();
+    await user.click(within(panel).getByRole("button", { name: "终端" }));
     const terminal = state().tabs.find(
       (tab: { kind: string }) => tab.kind === "terminal",
     );
@@ -860,8 +870,8 @@ describe("右侧工作台顶栏", () => {
       });
     try {
       mount();
-      await user.click(screen.getByRole("button", { name: "添加工作台标签" }));
-      await user.click(screen.getByRole("menuitem", { name: "文件" }));
+      await user.click(screen.getByRole("tab", { name: "Second" }));
+      await user.click(screen.getByRole("button", { name: "文件" }));
       await user.click(await screen.findByRole("button", { name: "note.md" }));
       await waitFor(() =>
         expect(state().tabs.map(({ id }: { id: string }) => id)).toEqual([

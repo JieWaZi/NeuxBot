@@ -12,9 +12,9 @@ import { useTranslation } from "react-i18next";
 
 import { forkChatMutation } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { Button } from "@/shared/ui/button";
+import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 import { chatMessagesInfiniteOptions } from "../api/chat-queries";
 import { messageForkTargets } from "../components/chat-fork";
-import { Spinner } from "@/shared/ui/spinner";
 import type { WorkbenchTab } from "./workbench-model";
 
 const EmbeddedChat = lazy(async () => ({
@@ -125,9 +125,10 @@ function IdleSideChatWorkbenchView({
     return (
       <Suspense
         fallback={
-          <div className="grid h-full place-items-center">
-            <Spinner className="size-icon-lg" />
-          </div>
+          <ContentLoadingState
+            label={t("loadingMessages")}
+            className="h-full min-h-0 overflow-hidden"
+          />
         }
       >
         <EmbeddedChat
@@ -142,12 +143,14 @@ function IdleSideChatWorkbenchView({
 
   if (targets.isPending || fork.isPending) {
     return (
-      <div
-        className="text-muted-foreground type-body flex h-full flex-col items-center justify-center gap-3 px-4"
-        role="status"
-      >
-        <Spinner className="size-icon-lg" />
-        {t("workbench.sideChatCreating")}
+      <div className="flex h-full min-h-0 flex-col overflow-hidden">
+        <p className="text-muted-foreground type-body px-4 pt-3" aria-hidden>
+          {t("workbench.sideChatCreating")}
+        </p>
+        <ContentLoadingState
+          label={t("workbench.sideChatCreating")}
+          className="min-h-0 flex-1"
+        />
       </div>
     );
   }

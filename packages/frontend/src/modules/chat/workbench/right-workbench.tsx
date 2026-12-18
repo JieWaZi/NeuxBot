@@ -1,4 +1,15 @@
 import {
+  BubbleChatIcon,
+  CommandLineIcon,
+  FileDiffIcon,
+  Files01Icon,
+  KanbanIcon,
+} from "#affectui/app-shell-icons";
+import type {
+  WorkspaceSource,
+  WorkspaceTool,
+} from "#affectui/app-shell-workspace";
+import {
   Activity,
   lazy,
   Suspense,
@@ -11,29 +22,22 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  Columns3,
-  FileDiff,
-  Files,
-  Globe,
   Maximize2,
-  MessagesSquare,
   Minimize2,
   PanelRight,
   Plus,
-  TerminalSquare,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ChatBrowserView } from "../components/chat-browser-view";
+import {
+  prefersReducedMotion,
+  subscribeReducedMotion,
+} from "@/shared/hooks/use-reduced-motion-preference";
+import { readLayoutMotionTokens } from "@/shared/lib/ui-motion-tokens";
 import { closeTerminal } from "@/shared/platform";
 import { Button } from "@/shared/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/shared/ui/dropdown-menu";
 import { useSceneChromeAccessoryTarget } from "@/shared/ui/scene-chrome-portal";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { ContentLoadingState } from "@/shared/ui/content-loading-state";
@@ -51,6 +55,7 @@ import {
 import type { ChatCodeReference } from "../runtime/chat-queue-store";
 import { useWorkbench } from "./workbench-store";
 import {
+  isNewBrowserTab,
   workbenchPaneById,
   workbenchPaneWithTab,
   type WorkbenchTab,
@@ -96,6 +101,8 @@ export type WorkbenchContentTab = {
 };
 
 type RightWorkbenchProps = {
+  /** 单个路由详情由宿主关闭，无文件、终端或新建页签入口。 */
+  contentOnly?: boolean;
   parentBusy: boolean;
   chatHistory?: ReactNode;
   contentTab?: WorkbenchContentTab;
@@ -128,6 +135,7 @@ type RightWorkbenchProps = {
 };
 
 export function RightWorkbench({
+  contentOnly = false,
   chatHistory,
   contentTab,
   additionalContentTab,
@@ -166,6 +174,30 @@ export function RightWorkbench({
     [dispatch],
   );
   const panelSide = side ?? snapshot.side;
+  // 退出时仅保留当前作用域里的页签、历史和文件画面。原生浏览器、终端等即时停止展示。
+  const [presentedScope, setPresentedScope] = useState<string>();
+  const leaving =
+    !visible &&
+    animateLayout &&
+    presentedScope === scopeKey &&
+    !document.hidden &&
+    !prefersReducedMotion();
+  if (visible && presentedScope !== scopeKey) setPresentedScope(scopeKey);
+  if (!visible && !leaving && presentedScope !== undefined)
+    setPresentedScope(undefined);
+  useLayoutEffect(() => {
+    if (!leaving) return;
+    const finish = () => setPresentedScope(undefined);
+    const duration = readLayoutMotionTokens("--duration-standard").duration;
+    const timeout = window.setTimeout(finish, duration * 1000);
+    const unsubscribe = subscribeReducedMotion(finish);
+    document.addEventListener("visibilitychange", finish);
+    return () => {
+      window.clearTimeout(timeout);
+      unsubscribe();
+      document.removeEventListener("visibilitychange", finish);
+    };
+  }, [leaving]);
   useLayoutEffect(() => {
     if (visible) onVisibleMount?.();
   }, [onVisibleMount, visible]);
@@ -291,7 +323,12 @@ export function RightWorkbench({
   };
   const openScopedFile = async (
     origin: WorkbenchTab,
-    file: { name: string; path: string; sourceChatId?: string },
+    file: {
+      name: string;
+      path: string;
+      sourceChatId?: string;
+      fileSource?: "project" | "chat";
+    },
     rootPath?: string,
     replaceBrowser = false,
   ) => {
@@ -344,7 +381,7 @@ export function RightWorkbench({
         rootPath: result.file.rootPath,
         canonicalPath: result.file.canonicalPath,
         fileChatId: chatId,
-        fileSource: rootPath ? "project" : "chat",
+        fileSource: file.fileSource ?? (rootPath ? "project" : "chat"),
         title: file.name || result.file.name,
         replaceFilesTabId,
         paneId: pane?.id,
@@ -378,7 +415,21 @@ export function RightWorkbench({
       if (pending()) toast.error(t("fileReference.unavailable"));
     }
   };
-  const openBrowser = (paneId: string) =>
+  // 只在用户按下加号时聚焦地址框，恢复工作台或切换已有标签时保留原焦点。
+  const pendingNewTabPane = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const paneId = pendingNewTabPane.current;
+    pendingNewTabPane.current = null;
+    if (!visible || paneId !== snapshot.focusedPaneId) return;
+    const tabId = workbenchPaneById(snapshot.layout, paneId)?.activeTabId;
+    if (tabId)
+      document
+        .getElementById(`workbench-panel-${tabId}`)
+        ?.querySelector<HTMLInputElement>("[data-chat-browser-view] input")
+        ?.focus({ preventScroll: true });
+  }, [snapshot, visible]);
+  const openNewTab = (paneId: string) => {
+    pendingNewTabPane.current = paneId;
     dispatch({
       type: "open-browser",
       title: t("workbench.newTab"),
@@ -386,6 +437,7 @@ export function RightWorkbench({
       rootPath: workspaceDirectory,
       paneId,
     });
+  };
   const openTerminal =
     parentChatId && terminalWorkingDirectory
       ? () =>
@@ -413,20 +465,118 @@ export function RightWorkbench({
   const focusTab = (tab: WorkbenchTab) => {
     dispatch({ type: "focus", tabId: tab.id });
   };
+  const toolsFor = (paneId: string): WorkspaceTool[] => {
+    const files = fileWorkspaceProps && {
+      id: "files",
+      label: t("workspace.files"),
+      icon: Files01Icon,
+      onOpen: () => openPage("files"),
+    };
+    const changes = changesProps && {
+      id: "changes",
+      label: t("workspace.diffTab"),
+      icon: FileDiffIcon,
+      onOpen: () => openPage("changes"),
+    };
+    const terminal = openTerminal && {
+      id: "terminal",
+      label: t("terminal"),
+      icon: CommandLineIcon,
+      onOpen: openTerminal,
+    };
+    const sideChat = openSideChat && {
+      id: "sidechat",
+      label: t("workbench.sideChat"),
+      icon: BubbleChatIcon,
+      onOpen: openSideChat,
+    };
+    const board = taskBoard
+      ? {
+          id: "board",
+          label: t("team:taskBoard.boardTitle"),
+          icon: KanbanIcon,
+          onOpen: () => openTaskBoard(paneId),
+        }
+      : undefined;
+    return [changes, files, terminal, sideChat, board].filter(
+      (tool) => tool !== undefined,
+    );
+  };
+  const recentSources = (origin: WorkbenchTab): WorkspaceSource[] =>
+    snapshot.recent.map((item) => {
+      if (item.kind === "browser" && item.url) {
+        const url = new URL(item.url);
+        const title =
+          item.title &&
+          item.title !== t("workbench.newTab") &&
+          item.title !== t("browser") &&
+          item.title !== url.host &&
+          !/^https?:/i.test(item.title)
+            ? item.title
+            : url.host + (url.pathname === "/" ? "" : url.pathname);
+        return {
+          id: url.href,
+          title,
+          source: title === url.host ? t("browser") : url.host,
+          mark: url.hostname.replace(/^www\./i, ""),
+          onOpen: () =>
+            dispatch({
+              type: "open-browser",
+              title,
+              url: url.href,
+              rootPath: origin.rootPath ?? workspaceDirectory,
+            }),
+        };
+      }
+      const path = item.path ?? "";
+      const name = fileName(path);
+      return {
+        id: item.contentId,
+        title: item.title || name,
+        source: path === name ? fileName(item.rootPath ?? "") : path,
+        onOpen: () => {
+          const existing = getSnapshot().tabs.find(
+            (tab) =>
+              tab.kind === "file" &&
+              tab.contentId === item.contentId &&
+              tab.fileMode !== "diff",
+          );
+          if (existing) {
+            focusTab(existing);
+            return;
+          }
+          void openScopedFile(
+            origin,
+            {
+              name,
+              path,
+              sourceChatId: item.fileChatId,
+              fileSource: item.fileSource,
+            },
+            item.rootPath,
+          );
+        },
+      };
+    });
   const renderPaneTabs = (pane: WorkbenchPane) => (
     <WorkbenchPaneTabStrip
       active={visible && snapshot.focusedPaneId === pane.id}
       scopeKey={scopeKey}
       pane={pane}
-      tabs={snapshot.tabs}
+      tabs={
+        contentOnly
+          ? snapshot.tabs.map((tab) => ({ ...tab, closeable: true }))
+          : snapshot.tabs
+      }
       contentTab={contentTab}
       additionalContentTab={additionalContentTab}
       draggedTabId={draggedTabId}
-      onClose={(tab) => closeTabs([tab])}
+      onClose={(tab) => (contentOnly ? onDismiss() : closeTabs([tab]))}
       onCloseOthers={(tab) => {
         void closeTabs(getSnapshot().tabs.filter((item) => item.id !== tab.id));
       }}
       onCloseAll={() => {
+        if (contentOnly) return onDismiss();
         void closeTabs(getSnapshot().tabs);
       }}
       onDragStateChange={setDraggingTab}
@@ -453,59 +603,19 @@ export function RightWorkbench({
         })
       }
       trailing={
-        <DropdownMenu
-          onOpenChange={(open) => {
-            if (open) dispatch({ type: "focus-pane", paneId: pane.id });
-          }}
-        >
-          <DropdownMenuTrigger asChild>
-            <Button
-              aria-label={t("workbench.addTab")}
-              title={t("workbench.addTab")}
-              size="icon"
-              variant="ghost"
-              className="shrink-0"
-            >
-              <Plus />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => openBrowser(pane.id)}>
-              <Globe />
-              {t("browser")}
-            </DropdownMenuItem>
-            {openTerminal ? (
-              <DropdownMenuItem onSelect={openTerminal}>
-                <TerminalSquare />
-                {t("terminal")}
-              </DropdownMenuItem>
-            ) : null}
-            {fileWorkspaceProps ? (
-              <DropdownMenuItem onSelect={() => openPage("files")}>
-                <Files />
-                {t("workspace.files")}
-              </DropdownMenuItem>
-            ) : null}
-            {changesProps ? (
-              <DropdownMenuItem onSelect={() => openPage("changes")}>
-                <FileDiff />
-                {t("workspace.diffTab")}
-              </DropdownMenuItem>
-            ) : null}
-            {openSideChat ? (
-              <DropdownMenuItem onSelect={openSideChat}>
-                <MessagesSquare />
-                {t("workbench.sideChat")}
-              </DropdownMenuItem>
-            ) : null}
-            {taskBoard ? (
-              <DropdownMenuItem onSelect={() => openTaskBoard(pane.id)}>
-                <Columns3 />
-                {t("team:taskBoard.boardTitle")}
-              </DropdownMenuItem>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        contentOnly ? null : (
+          <Button
+            type="button"
+            aria-label={t("workbench.addTab")}
+            title={t("workbench.addTab")}
+            size="icon"
+            variant="ghost"
+            className="shrink-0"
+            onClick={() => openNewTab(pane.id)}
+          >
+            <Plus />
+          </Button>
+        )
       }
     />
   );
@@ -514,9 +624,11 @@ export function RightWorkbench({
     <header
       className={cn(
         "bg-surface-chrome relative flex h-(--shell-titlebar-height) shrink-0 items-center overflow-hidden",
-        chromeAccessoryTarget && visible && "min-w-0 flex-1",
+        chromeAccessoryTarget && (visible || leaving) && "min-w-0 flex-1",
       )}
       data-workbench-chrome
+      aria-hidden={!visible || undefined}
+      inert={!visible}
       data-workbench-layout-motion={animateLayout || undefined}
       onKeyDown={onHeaderKeyDown}
     >
@@ -529,7 +641,11 @@ export function RightWorkbench({
             left: `${left}%`,
             width: `${width}%`,
             ...(index === chromePanes.length - 1
-              ? { paddingRight: "calc(2 * var(--spacing-control-md) + 12px)" }
+              ? {
+                  paddingRight: contentOnly
+                    ? "calc(var(--spacing-control-md) + 12px)"
+                    : "calc(2 * var(--spacing-control-md) + 12px)",
+                }
               : {}),
           }}
         >
@@ -546,29 +662,31 @@ export function RightWorkbench({
         className="absolute inset-y-0 right-2 z-20 flex items-center gap-1"
         data-desktop-no-drag-region
       >
-        <Button
-          aria-label={
-            snapshot.fullscreen
-              ? t("workbench.exitFullView")
-              : t("workbench.fullView")
-          }
-          aria-pressed={snapshot.fullscreen}
-          size="icon"
-          title={
-            snapshot.fullscreen
-              ? t("workbench.exitFullView")
-              : t("workbench.fullView")
-          }
-          variant="ghost"
-          onClick={() =>
-            dispatch({
-              type: "set-fullscreen",
-              fullscreen: !snapshot.fullscreen,
-            })
-          }
-        >
-          {snapshot.fullscreen ? <Minimize2 /> : <Maximize2 />}
-        </Button>
+        {!contentOnly && (
+          <Button
+            aria-label={
+              snapshot.fullscreen
+                ? t("workbench.exitFullView")
+                : t("workbench.fullView")
+            }
+            aria-pressed={snapshot.fullscreen}
+            size="icon"
+            title={
+              snapshot.fullscreen
+                ? t("workbench.exitFullView")
+                : t("workbench.fullView")
+            }
+            variant="ghost"
+            onClick={() =>
+              dispatch({
+                type: "set-fullscreen",
+                fullscreen: !snapshot.fullscreen,
+              })
+            }
+          >
+            {snapshot.fullscreen ? <Minimize2 /> : <Maximize2 />}
+          </Button>
+        )}
         <Button
           aria-label={closeLabel}
           onClick={onDismiss}
@@ -585,7 +703,8 @@ export function RightWorkbench({
 
   const renderTab = (tab: WorkbenchTab, active: boolean) => {
     const tabVisible = active && visible;
-    if (tab.kind === "chat-history") return tabVisible ? chatHistory : null;
+    const showContent = active && (visible || leaving);
+    if (tab.kind === "chat-history") return showContent ? chatHistory : null;
     if (tab.kind === "content") {
       if (tab.contentReference?.type === workflowRunContentType)
         return (
@@ -615,7 +734,7 @@ export function RightWorkbench({
     }
     if (tab.kind === "files") {
       const fileSource = tab.fileSource ?? fileWorkspaceProps?.fileSource;
-      return fileWorkspaceProps && tabVisible ? (
+      return fileWorkspaceProps && showContent ? (
         <Suspense
           fallback={
             <ContentLoadingState
@@ -627,6 +746,7 @@ export function RightWorkbench({
           <WorkbenchFileWorkspace
             key={fileSource}
             {...fileWorkspaceProps}
+            active={tabVisible}
             fileSource={fileSource ?? "project"}
             onSelectFile={(file, root) =>
               void openScopedFile(tab, file, root, fileSource === "project")
@@ -651,19 +771,22 @@ export function RightWorkbench({
           }
         />
       ) : null;
-    if (tab.kind === "browser")
+    if (tab.kind === "browser") {
+      const startPane =
+        tabVisible && isNewBrowserTab(tab.url)
+          ? workbenchPaneWithTab(snapshot.layout, tab.id)
+          : undefined;
       return (
         <ChatBrowserView
           active={tabVisible}
           chatId={parentChatId}
-          onOpenTerminal={openTerminal}
-          onOpenSideChat={openSideChat}
-          onOpenTool={(kind) => {
-            if (kind === "files" || kind === "changes") openPage(kind);
-            else
-              openTaskBoard(workbenchPaneWithTab(snapshot.layout, tab.id)?.id);
-          }}
-          showBoardTool={Boolean(taskBoard)}
+          tools={startPane ? toolsFor(startPane.id) : undefined}
+          sources={startPane ? recentSources(tab) : undefined}
+          onFocusStart={
+            startPane && startPane.id !== snapshot.focusedPaneId
+              ? () => dispatch({ type: "focus-pane", paneId: startPane.id })
+              : undefined
+          }
           onURLChange={(url) =>
             dispatch({ type: "update-browser-url", tabId: tab.id, url })
           }
@@ -674,6 +797,7 @@ export function RightWorkbench({
           workspaceRoot={tab.rootPath}
         />
       );
+    }
     if (tab.kind === "task-board") {
       return (
         <WorkbenchToolPresence active={tabVisible}>
@@ -711,7 +835,7 @@ export function RightWorkbench({
         </WorkbenchToolPresence>
       );
     if (tab.kind === "file" && tab.path && tab.rootPath) {
-      if (!tabVisible) return null;
+      if (!showContent) return null;
       const { path, rootPath } = tab;
       const chatId = tab.fileChatId ?? fileScopeChatId;
       const canonicalPath =
@@ -765,6 +889,7 @@ export function RightWorkbench({
           {isProjectFile ? (
             <WorkbenchFileWorkspace
               {...fileWorkspaceProps}
+              active={tabVisible}
               file={{
                 path,
                 canonicalPath,
@@ -818,7 +943,7 @@ export function RightWorkbench({
       )}
       data-right-workbench
     >
-      {chromeAccessoryTarget && visible
+      {chromeAccessoryTarget && (visible || leaving)
         ? createPortal(tabHeader, chromeAccessoryTarget)
         : tabHeader}
       <WorkbenchPaneCanvas

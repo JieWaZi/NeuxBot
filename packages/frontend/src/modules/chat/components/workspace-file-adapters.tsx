@@ -11,9 +11,9 @@ import { ContentVisibility } from "@/shared/lib/content-visibility";
 import type { WorkspaceFileView } from "@/shared/workspace/workspace-tab";
 import { bindWorkspaceImageSource } from "@/shared/workspace/workspace-image-source";
 import { WorkspaceHTMLPreview } from "./workspace-html-preview";
-import { Spinner } from "@/shared/ui/spinner";
 import { WorkspaceMarkdownPreview } from "../workbench/editor/workspace-markdown-preview";
 import type { WorkspaceFilePreviewContent } from "../workbench/scoped-file-loader";
+import { WorkspacePreviewLoading } from "../workbench/workspace-preview-loading";
 
 const PdfPreview = lazy(() =>
   import("../workbench/pdfjs/pdfjs-preview").then((module) => ({
@@ -94,7 +94,7 @@ const fileViewAdapters: readonly FileViewAdapter[] = [
     views: ["preview"],
     defaultView: "preview",
     renderPreview: ({ file, rootPath, path, refreshToken, scopeChatId }) => (
-      <Suspense fallback={<Spinner />}>
+      <Suspense fallback={<WorkspacePreviewLoading />}>
         <PdfPreview
           key={`${rootPath}/${path}:${file.version ?? refreshToken}`}
           chatId={scopeChatId}
@@ -110,7 +110,7 @@ const fileViewAdapters: readonly FileViewAdapter[] = [
     views: ["preview"],
     defaultView: "preview",
     renderPreview: ({ file, rootPath, path, refreshToken, scopeChatId }) => (
-      <Suspense fallback={<Spinner />}>
+      <Suspense fallback={<WorkspacePreviewLoading layout="text" />}>
         <DocxPreview
           key={`${rootPath}/${path}:${file.version ?? refreshToken}`}
           chatId={scopeChatId}
@@ -126,7 +126,7 @@ const fileViewAdapters: readonly FileViewAdapter[] = [
     views: ["preview"],
     defaultView: "preview",
     renderPreview: ({ file, rootPath, path, refreshToken, scopeChatId }) => (
-      <Suspense fallback={<Spinner />}>
+      <Suspense fallback={<WorkspacePreviewLoading />}>
         <PptxPreview
           key={`${rootPath}/${path}:${file.version ?? refreshToken}`}
           chatId={scopeChatId}
@@ -142,7 +142,7 @@ const fileViewAdapters: readonly FileViewAdapter[] = [
     views: ["preview"],
     defaultView: "preview",
     renderPreview: ({ file, rootPath, path, refreshToken, scopeChatId }) => (
-      <Suspense fallback={<Spinner />}>
+      <Suspense fallback={<WorkspacePreviewLoading layout="rows" />}>
         <ExcelPreview
           key={`${rootPath}/${path}:${file.version ?? refreshToken}`}
           chatId={scopeChatId}

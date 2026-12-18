@@ -6,7 +6,7 @@ import {
   readWorkspaceResource,
 } from "@/shared/platform";
 import { Button } from "@/shared/ui/button";
-import { Spinner } from "@/shared/ui/spinner";
+import { WorkspacePreviewLoading } from "./workspace-preview-loading";
 
 type PdfPreviewProps = {
   chatId?: string;
@@ -97,11 +97,7 @@ export function PdfPreview({ chatId, rootPath, path, title }: PdfPreviewProps) {
 
   return (
     <div className="relative h-full min-h-0 w-full" data-workbench-pdf>
-      {load.status === "loading" ? (
-        <div className="grid h-full place-items-center" role="status">
-          <Spinner />
-        </div>
-      ) : null}
+      {load.status === "loading" ? <WorkspacePreviewLoading /> : null}
       {load.status === "error" ? (
         <div
           className="text-muted-foreground type-body flex h-full flex-col items-center justify-center gap-3 px-4 text-center"

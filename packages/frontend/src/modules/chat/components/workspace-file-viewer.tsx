@@ -70,7 +70,7 @@ import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { NativeOverlayPresence } from "@/shared/ui/native-overlay";
 import { cn } from "@/shared/lib/cn";
 import { ContentVisibility } from "@/shared/lib/content-visibility";
-import { Spinner } from "@/shared/ui/spinner";
+import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 import {
   Tooltip,
   TooltipContent,
@@ -598,10 +598,10 @@ function WorkspaceFileViewerContent({
   }
   if (loading) {
     return (
-      <WorkspaceViewerState loadingLabel={t("workspace.fileLoading")}>
-        <Spinner />
-        <span>{t("workspace.fileLoading")}</span>
-      </WorkspaceViewerState>
+      <ContentLoadingState
+        label={t("workspace.fileLoading")}
+        className="h-full min-h-44"
+      />
     );
   }
   if (loadError || (mode === "preview" ? !file : !diff)) {
@@ -983,7 +983,11 @@ function WorkspaceFileViewerContent({
                   markdownDraftPreview && "pointer-events-none invisible",
                 )}
               >
-                <Suspense fallback={<Spinner />}>
+                <Suspense
+                  fallback={
+                    <ContentLoadingState label={t("workspace.fileLoading")} />
+                  }
+                >
                   <CodeMirrorEditor
                     key={draftKey ?? fileKey}
                     initialValue={draft}
@@ -1157,20 +1161,9 @@ function WorkspaceViewerAction({
   );
 }
 
-function WorkspaceViewerState({
-  children,
-  loadingLabel,
-}: {
-  children: ReactNode;
-  loadingLabel?: string;
-}) {
+function WorkspaceViewerState({ children }: { children: ReactNode }) {
   return (
-    <div
-      aria-busy={loadingLabel ? "true" : undefined}
-      aria-label={loadingLabel}
-      className="text-muted-foreground type-body flex h-full min-h-44 flex-col items-center justify-center gap-3 px-8 text-center"
-      role={loadingLabel ? "status" : undefined}
-    >
+    <div className="text-muted-foreground type-body flex h-full min-h-44 flex-col items-center justify-center gap-3 px-8 text-center">
       {children}
     </div>
   );

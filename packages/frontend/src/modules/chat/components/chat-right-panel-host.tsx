@@ -1,5 +1,7 @@
 import {
   Suspense,
+  useLayoutEffect,
+  useRef,
   useState,
   type KeyboardEventHandler,
   type ReactNode,
@@ -47,6 +49,25 @@ export function ChatRightPanelHost({
 }: ChatRightPanelHostProps) {
   const { t } = useTranslation("chat");
   const [opened, setOpened] = useState(false);
+  const region = useRef<HTMLDivElement>(null);
+  const floating = Boolean(overlay && activePanel && !hidden && !fullscreen);
+  useLayoutEffect(() => {
+    const panel = region.current;
+    if (!floating || !panel) return;
+    const previous = document.activeElement;
+    if (!panel.contains(previous)) panel.focus({ preventScroll: true });
+    return () => {
+      if (
+        previous instanceof HTMLElement &&
+        previous.isConnected &&
+        !panel.contains(previous) &&
+        (panel.contains(document.activeElement) ||
+          document.activeElement === document.body)
+      ) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [floating]);
   if (activePanel === "workspace" && !hidden && !opened) setOpened(true);
 
   return (
@@ -74,11 +95,17 @@ export function ChatRightPanelHost({
       inert={!activePanel || hidden}
       onKeyDown={onKeyDown}
       data-chat-right-panel-host
+      data-panel-collapsed={!activePanel || undefined}
+      data-panel-mode={
+        fullscreen || hidden ? undefined : overlay ? "overlay" : "docked"
+      }
+      data-resizing={resizing || undefined}
       data-testid="chat-right-panel-host"
     >
       {onDismiss && overlay !== false && !fullscreen ? (
         <button
           type="button"
+          tabIndex={-1}
           aria-label={t("closeRightPanel")}
           className={cn(
             "bg-overlay absolute inset-y-0 w-screen backdrop-blur-sm",
@@ -99,6 +126,9 @@ export function ChatRightPanelHost({
                 : "bg-[var(--window-solid-surface-panel,var(--surface-panel))]"),
             activePanel !== "workspace" && "pointer-events-none invisible",
           )}
+          ref={region}
+          tabIndex={floating ? -1 : undefined}
+          data-workbench-region
           role="region"
           aria-label={t("workbench.title")}
           aria-hidden={activePanel !== "workspace"}

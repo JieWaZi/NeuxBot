@@ -55,8 +55,10 @@ import {
 } from "@/shared/ui/dropdown-menu";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { SearchField } from "@/shared/ui/search-field";
-import { Spinner } from "@/shared/ui/spinner";
+import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
+import { Collapsible, CollapsibleContent } from "@/shared/ui/collapsible";
 import { FileTreeRow } from "@/shared/ui/file-tree-row";
 import { toast } from "@/shared/ui/sonner";
 import {
@@ -402,8 +404,9 @@ export function WorkbenchFileWorkspace({
       </div>
       <div
         ref={treeViewport}
-        className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2"
+        className="hover-list scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2"
       >
+        <HoverListFill />
         {isProject ? (
           browseWorking ? (
             workingRoots.length === 1 ? (
@@ -435,12 +438,11 @@ export function WorkbenchFileWorkspace({
             directoryTree(rootPath, scopePath)
           )
         ) : chatFilesLoading ? (
-          <div
-            role="status"
-            className="flex min-h-44 items-center justify-center"
-          >
-            <Spinner aria-label={t("workspace.chatFilesLoading")} />
-          </div>
+          <ContentLoadingState
+            label={t("workspace.chatFilesLoading")}
+            layout="rows"
+            className="min-h-44"
+          />
         ) : chatFilesError ? (
           <EmptyState
             density="compact"
@@ -614,9 +616,10 @@ function WorkingDirectoryRoot({
       ? override.open
       : Boolean(folderReveal || containsFile);
   return (
-    <div>
+    <Collapsible open={expanded || searching}>
       <div className="flex min-w-0">
         <FileTreeRow
+          data-hover-row=""
           density="compact"
           directory
           expanded={expanded || searching}
@@ -632,8 +635,8 @@ function WorkingDirectoryRoot({
           </span>
         </FileTreeRow>
       </div>
-      {expanded || searching ? <div className="pl-4">{children}</div> : null}
-    </div>
+      <CollapsibleContent className="pl-4">{children}</CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -653,7 +656,10 @@ function ChatFileRow({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<ChatFileDeleteError>();
   return (
-    <div className="group hover:bg-muted flex min-w-0 items-center rounded-sm">
+    <div
+      data-hover-row=""
+      className="group hover:bg-muted flex min-w-0 items-center rounded-sm"
+    >
       <button
         type="button"
         role="treeitem"

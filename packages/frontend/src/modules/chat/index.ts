@@ -26,6 +26,7 @@ export const WorkspaceFileViewer = lazy(() =>
     default: module.WorkspaceFileViewer,
   })),
 );
+export { RouteWorkbench } from "./components/route-workbench";
 export { WorkspaceDetailSplit } from "./components/workspace-detail-split";
 
 export { FloatingChat } from "./components/floating-chat";
@@ -39,6 +40,7 @@ export {
   ChatHistoryContentContext,
   ChatHistoryPanelSurface,
   ChatHistoryNavigationRow,
+  chatHistoryStatusColor,
 } from "./components/chat-history-navigation";
 export { ChatGroupHeader } from "./components/chat-group-header";
 

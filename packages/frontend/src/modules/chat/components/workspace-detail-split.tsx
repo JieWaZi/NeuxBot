@@ -60,7 +60,10 @@ export function WorkspaceDetailSplit({
     const container = containerRef.current;
     if (!container || sidebarOnly || !sidebarOpen) return;
     const measure = () =>
-      setContainerWidth(container.getBoundingClientRect().width);
+      setContainerWidth(
+        container.getBoundingClientRect().width /
+          (container.currentCSSZoom || 1),
+      );
     measure();
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", measure);
@@ -74,12 +77,14 @@ export function WorkspaceDetailSplit({
   }, [sidebarOnly, sidebarOpen]);
 
   const resize = (clientX: number) => {
+    const zoom = containerRef.current?.currentCSSZoom || 1;
     const previous = lastPointerX.current;
     if (previous === undefined) return;
     lastPointerX.current = clientX;
     setSidebarWidth((current) =>
       clampWidth(
-        (current ?? width) + (previous - clientX) * (side === "left" ? -1 : 1),
+        (current ?? width) +
+          ((previous - clientX) / zoom) * (side === "left" ? -1 : 1),
         containerWidth,
       ),
     );

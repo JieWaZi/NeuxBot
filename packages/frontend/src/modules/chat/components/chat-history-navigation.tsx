@@ -1,15 +1,15 @@
 import {
   ConversationAttentionMark,
+  ConversationUnreadDot,
   conversationAttentionMark,
   type ConversationMark,
 } from "@/shared/ui/conversation-attention";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import {
-  Check,
   CircleAlert,
   CircleMinus,
   Clock3,
   Hourglass,
-  LoaderCircle,
   MessageCircleQuestionMark,
   MessagesSquare,
   MoreHorizontal,
@@ -33,7 +33,10 @@ import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { cn } from "@/shared/lib/cn";
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { buttonVariants } from "@/shared/ui/button";
-import { ConversationTimestamp } from "@/shared/ui/conversation-timestamp";
+import {
+  ConversationTimestamp,
+  RelativeConversationTimestamp,
+} from "@/shared/ui/conversation-timestamp";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
 import {
   DropdownMenu,
@@ -52,9 +55,10 @@ const chatHistoryMenuIcon = <MoreHorizontal aria-hidden="true" />;
 export function ChatHistoryPanelSurface({ children }: { children: ReactNode }) {
   return (
     <div
-      className="scrollbar-hidden flex h-full min-h-0 flex-col overflow-y-auto overscroll-contain p-2"
+      className="hover-list scrollbar-hidden flex h-full min-h-0 flex-col overflow-y-auto overscroll-contain p-2"
       data-chat-history-list
     >
+      <HoverListFill />
       {children}
     </div>
   );
@@ -63,7 +67,6 @@ export function ChatHistoryPanelSurface({ children }: { children: ReactNode }) {
 const historyStatusIcons = new Map(
   Object.entries({
     active: Clock3,
-    running: LoaderCircle,
     pending: Clock3,
     queued: Clock3,
     waiting: Clock3,
@@ -72,7 +75,6 @@ const historyStatusIcons = new Map(
     waiting_input: MessageCircleQuestionMark,
     failed: CircleAlert,
     blocked: CircleAlert,
-    completed: Check,
     stopped: CircleMinus,
     cancelled: CircleMinus,
   }).map(([status, icon]) => [
@@ -85,6 +87,40 @@ const historyStatusIcons = new Map(
   ]),
 );
 
+function historyStatusIcon(status: string) {
+  if (status !== "running" && status !== "completed")
+    return historyStatusIcons.get(status);
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 14 14"
+      className="size-icon-sm"
+      fill="currentColor"
+    >
+      <circle cx="7" cy="7" r="3.5" />
+      {status === "running" && (
+        <path
+          d="M7 1.5A5.5 5.5 0 0 1 12.5 7"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          opacity="0.55"
+        />
+      )}
+    </svg>
+  );
+}
+
+export function chatHistoryStatusColor(status: string) {
+  if (status === "running") return "text-status-info-content";
+  if (status === "completed") return "text-status-success-content";
+  if (status.startsWith("waiting")) return "text-status-warning-content";
+  if (status === "failed" || status === "blocked")
+    return "text-status-danger-content";
+  return "text-content-muted";
+}
+
 function ChatHistoryRowStatus({
   status,
   mark,
@@ -94,26 +130,33 @@ function ChatHistoryRowStatus({
   mark?: ConversationMark;
   t: TFunction<"common">;
 }) {
-  if (mark?.kind === "action") return <ConversationAttentionMark mark={mark} />;
-  const icon = historyStatusIcons.get(status);
+  const request = mark?.kind === "action" ? mark.request : undefined;
+  if (
+    mark?.kind === "action" &&
+    request !== "input" &&
+    request !== "approval"
+  ) {
+    return <ConversationAttentionMark mark={mark} />;
+  }
+  const state = request ? `waiting_${request}` : status;
+  const icon = historyStatusIcon(state);
   if (!icon) return null;
-  const label = t(`partnerNavigation.sidebarWorkStates.${status}`, {
-    defaultValue: status,
-  });
+  const label = request
+    ? t(`partnerNavigation.request.${request}`)
+    : t(`partnerNavigation.sidebarWorkStates.${state}`, {
+        defaultValue: state,
+      });
   return (
     <span
       role="img"
       aria-label={label}
       title={label}
-      data-history-status={status}
+      data-conversation-attention={request ? "action" : undefined}
+      data-history-status={request ? undefined : state}
       className={cn(
-        "text-content-muted size-icon-sm grid shrink-0 place-items-center",
-        status === "running" &&
-          "text-accent-secondary motion-safe:animate-spin",
-        (status === "failed" || status === "blocked") &&
-          "text-status-danger-content",
-        (status === "waiting_approval" || status === "waiting_input") &&
-          "text-status-warning-content",
+        "size-icon-sm duration-quick grid shrink-0 place-items-center motion-safe:transition-colors",
+        chatHistoryStatusColor(state),
+        state === "running" && "motion-safe:animate-spin",
       )}
     >
       {icon}
@@ -177,6 +220,7 @@ export function ChatHistoryNavigationRow({
   extraMenu,
   protection,
   variant = "default",
+  ledgerVisible = false,
 }: {
   active: boolean;
   title: string;
@@ -198,7 +242,8 @@ export function ChatHistoryNavigationRow({
   metadata?: ReactNode;
   protection?: ProtectionChoice;
   extraMenu?: (open: boolean) => ReactNode;
-  variant?: "default" | "task";
+  variant?: "default" | "task" | "ledger";
+  ledgerVisible?: boolean;
 }) {
   const { t } = useTranslation("common");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -211,19 +256,44 @@ export function ChatHistoryNavigationRow({
     ? runtimeDisplayName({ id: runtime })
     : undefined;
   const modelLabel = model || runtimeLabel;
+  const ledger = variant === "ledger";
+  const task = variant === "task";
+  const mark = conversationAttentionMark({
+    requestKinds,
+    unread: unreadCount,
+  });
+  const unread = mark?.kind === "unread" ? mark : undefined;
+  const unreadLabel =
+    task && unread ? t("partnerNavigation.unread") : undefined;
+  const trailingUnread = task ? undefined : unread;
+  const statusLabel = ledger
+    ? t(`partnerNavigation.sidebarWorkStates.${status}`, {
+        defaultValue: status,
+      })
+    : undefined;
   const accessibleDescription = [
+    statusLabel,
+    unreadLabel,
     description,
     avatar && model ? runtimeLabel : undefined,
     modelLabel,
   ]
     .filter(Boolean)
     .join(" · ");
-  const mark = conversationAttentionMark({
-    requestKinds,
-    unread: unreadCount,
-  });
   const contents = (
     <>
+      {task && (
+        <span className="size-icon-md -mr-1 grid shrink-0 place-items-center">
+          {unreadLabel && status === "idle" ? (
+            <ConversationUnreadDot
+              label={unreadLabel}
+              className="bg-status-info-content"
+            />
+          ) : (
+            <ChatHistoryRowStatus status={status} mark={mark} t={t} />
+          )}
+        </span>
+      )}
       {avatar ? (
         <span
           aria-hidden="true"
@@ -245,20 +315,22 @@ export function ChatHistoryNavigationRow({
             </span>
           ) : null}
         </span>
-      ) : modelLabel || variant === "task" ? (
+      ) : ledger ? (
+        <ChatHistoryRowStatus status={status} t={t} />
+      ) : modelLabel || task ? (
         <span
           aria-hidden="true"
           className={cn(
             "grid shrink-0 place-items-center",
-            variant === "task" ? "size-icon-md" : "size-icon-sm",
+            task ? "size-icon-md" : "size-icon-sm",
           )}
           title={modelLabel}
         >
           {modelLabel ? (
             <RuntimeCliIcon
               runtimeId={runtime}
-              size={variant === "task" ? 16 : 14}
-              className={variant === "task" ? "size-icon-md" : "size-icon-sm"}
+              size={task ? 16 : 14}
+              className={task ? "size-icon-md" : "size-icon-sm"}
             />
           ) : (
             <MessagesSquare
@@ -269,17 +341,30 @@ export function ChatHistoryNavigationRow({
         </span>
       ) : null}
       <span
-        id={timestamp ? titleId : undefined}
-        className={cn("min-w-0 flex-1 truncate", active && "font-medium")}
+        id={ledger || timestamp ? titleId : undefined}
+        className={cn(
+          "min-w-0 flex-1",
+          ledger
+            ? "type-ui overflow-hidden [mask-image:linear-gradient(to_right,black_calc(100%_-_0.375rem),transparent)] pr-1.5 font-medium whitespace-nowrap"
+            : "truncate",
+          active && "font-medium",
+        )}
       >
         {title}
       </span>
-      <ChatHistoryRowStatus status={status} mark={mark} t={t} />
-      {metadata || mark?.kind === "unread" ? (
+      {ledger && timestamp ? (
+        <RelativeConversationTimestamp
+          id={timeId}
+          value={timestamp}
+          visible={ledgerVisible}
+        />
+      ) : null}
+      {variant === "default" && (
+        <ChatHistoryRowStatus status={status} mark={mark} t={t} />
+      )}
+      {metadata || trailingUnread ? (
         <span className="flex shrink-0 items-center gap-1.5">
-          <ConversationAttentionMark
-            mark={mark?.kind === "unread" ? mark : undefined}
-          />
+          <ConversationAttentionMark mark={trailingUnread} />
           {metadata}
         </span>
       ) : null}
@@ -290,13 +375,16 @@ export function ChatHistoryNavigationRow({
       ) : null}
     </>
   );
+  const details = ledger
+    ? [description, modelLabel].filter(Boolean).join(" · ")
+    : description;
   const props = {
     onClick: onOpen,
     onFocus: onPrefetch,
     onMouseEnter: onPrefetch,
-    title: description ? `${title}\n${description}` : title,
+    title: details ? `${title}\n${details}` : title,
     "aria-current": active ? ("page" as const) : undefined,
-    "aria-labelledby": timestamp ? titleId : undefined,
+    "aria-labelledby": ledger || timestamp ? titleId : undefined,
     "aria-describedby": timestamp
       ? accessibleDescription
         ? `${descriptionId} ${timeId}`
@@ -306,16 +394,28 @@ export function ChatHistoryNavigationRow({
       !timestamp && accessibleDescription ? accessibleDescription : undefined,
     className: cn(
       "focus-visible:ring-ring type-label flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset",
-      variant === "task" ? "min-h-control-md" : "min-h-row-compact",
+      ledger
+        ? "h-control-sm gap-1.5 px-1 py-0"
+        : task
+          ? "min-h-control-md pl-0.5"
+          : "min-h-row-compact",
     ),
   };
   return (
     <div
+      data-hover-row={
+        !ledger && (resolvedHref || href || onOpen) ? "" : undefined
+      }
       className={cn(
         "group/chat grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md pr-0.5",
-        active
-          ? "bg-action-quiet-pressed text-foreground"
-          : (resolvedHref || href || onOpen) && "hover:bg-action-quiet-hover",
+        ledger
+          ? active
+            ? "text-link"
+            : (resolvedHref || href || onOpen) &&
+              "text-content-secondary hover:text-link focus-within:text-link"
+          : active
+            ? "bg-action-quiet-pressed text-foreground"
+            : (resolvedHref || href || onOpen) && "hover:bg-action-quiet-hover",
         "duration-quick transition-colors motion-reduce:transition-none",
       )}
       onContextMenu={
@@ -347,9 +447,9 @@ export function ChatHistoryNavigationRow({
           {contents}
         </div>
       )}
-      {timestamp || onAction ? (
+      {(!ledger && timestamp) || onAction ? (
         <div className="grid items-center justify-items-end">
-          {timestamp ? (
+          {!ledger && timestamp ? (
             <span
               className={cn(
                 "col-start-1 row-start-1 px-1.5",

@@ -12,6 +12,7 @@ import { z } from "zod";
 import {
   emptyWorkbenchState,
   projectWorkbench,
+  recentWorkbenchTabs,
   reduceWorkbench,
   type WorkbenchCommand,
   type WorkbenchState,
@@ -160,6 +161,7 @@ export function restoreWorkbenchState(
     ),
   });
   // 旧补丁页使用普通关闭规则修复分屏和选中项。
+  restored.recent = recentWorkbenchTabs(restored.tabs.toReversed());
   return state.tabs
     .filter((tab) => tab.kind === "git-diff")
     .reduce(

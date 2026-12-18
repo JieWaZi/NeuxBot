@@ -1,3 +1,4 @@
+import { Select, SelectMenuItem } from "@/shared/ui/select";
 import { useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { WorkspaceFileOpenTarget } from "@neuxbot/platform-contracts/workspace-file-editors";
@@ -19,13 +20,6 @@ import {
 } from "@/shared/platform";
 import { useTheme } from "@/shared/theme";
 import { Button } from "@/shared/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/shared/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
 import { toast } from "@/shared/ui/sonner";
 type OpenTargetDetails = { name: string; logo?: string; darkLogo?: string };
@@ -179,47 +173,40 @@ export function WorkspaceFileOpenActions({
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
-      <DropdownMenu
+      <Select
+        variant="menu"
         onOpenChange={(opened) => {
           if (opened) void refetch();
         }}
-      >
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
-              <Button
-                aria-label={chooseLabel}
-                attached="end"
-                className="border-button-outline -ml-px border"
-                size="icon-sm"
-                variant="ghost"
-              >
-                <ChevronDown aria-hidden="true" strokeWidth={1.5} />
-              </Button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent>{chooseLabel}</TooltipContent>
-        </Tooltip>
-        <DropdownMenuContent align="end">
-          <DropdownMenuRadioGroup
-            value={primary}
-            onValueChange={(value) => {
-              const target = targets?.find((option) => option === value);
-              if (target) rememberTarget(target);
-            }}
+        align="end"
+        value={primary}
+        onValueChange={(value) => {
+          const target = targets?.find((option) => option === value);
+          if (target) rememberTarget(target);
+        }}
+        trigger={
+          <Button
+            aria-label={chooseLabel}
+            attached="end"
+            className="border-button-outline -ml-px border"
+            size="icon-sm"
+            variant="ghost"
           >
-            {targets?.map((target) => {
-              const details = targetDetails(target);
-              return (
-                <DropdownMenuRadioItem key={target} value={target}>
-                  <FileOpenTargetIcon details={details} dark={dark} />
-                  {details.name}
-                </DropdownMenuRadioItem>
-              );
-            })}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+            <ChevronDown aria-hidden="true" strokeWidth={1.5} />
+          </Button>
+        }
+        tooltip={chooseLabel}
+      >
+        {targets?.map((target) => {
+          const details = targetDetails(target);
+          return (
+            <SelectMenuItem key={target} value={target}>
+              <FileOpenTargetIcon details={details} dark={dark} />
+              {details.name}
+            </SelectMenuItem>
+          );
+        })}
+      </Select>
     </div>
   );
 }

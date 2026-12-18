@@ -5,8 +5,8 @@ import {
   localFileURL,
 } from "@/shared/workspace/file-reference";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
-import { Spinner } from "@/shared/ui/spinner";
 import { createBasicHtmlDocument } from "../workbench/html/basic-document";
+import { WorkspacePreviewLoading } from "../workbench/workspace-preview-loading";
 import { useBrowserSurface } from "./use-browser-surface";
 
 /** HTML 预览：默认互动模式加载磁盘文件；可切换为无脚本的静态隔离文档。 */
@@ -79,7 +79,6 @@ function InteractiveHTMLPreview({
   refreshToken: number;
   chatId?: string;
 }) {
-  const { t } = useTranslation("chat");
   const sceneActive = useRouteSceneActive();
   const [url, setURL] = useState(() =>
     localFileURL(isAbsoluteFilePath(path) ? path : `${rootPath}/${path}`),
@@ -105,13 +104,7 @@ function InteractiveHTMLPreview({
         </p>
       ) : null}
       {!error && !browserReady ? (
-        <div
-          role="status"
-          aria-label={t("workspace.previewLoading")}
-          className="absolute inset-0 grid place-items-center"
-        >
-          <Spinner />
-        </div>
+        <WorkspacePreviewLoading className="pointer-events-none absolute inset-0" />
       ) : null}
       <div ref={hostRef} className="min-h-0 flex-1" />
     </div>

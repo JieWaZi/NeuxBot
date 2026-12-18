@@ -73,6 +73,8 @@ export type WorkbenchTab = {
 
 export type WorkbenchState = {
   tabs: WorkbenchTab[];
+  /** 仅随当前工作台保留的文件和网页访问顺序，关闭页签不持有其挂载实例。 */
+  recent: WorkbenchTab[];
   layout: WorkbenchNode;
   focusedPaneId: string;
   fullscreen: boolean;
@@ -159,6 +161,7 @@ export type WorkbenchCommand =
 export function emptyWorkbenchState(): WorkbenchState {
   return {
     tabs: [],
+    recent: [],
     layout: { kind: "pane", id: "pane:root", tabIds: [] },
     focusedPaneId: "pane:root",
     fullscreen: false,
@@ -286,6 +289,10 @@ function closeWorkbenchTab(
   });
 }
 
+export function isNewBrowserTab(url?: string) {
+  return !url || url === "about:blank";
+}
+
 function activeWorkbenchTab(state: WorkbenchState): WorkbenchTab | undefined {
   const activeTabId = workbenchPaneById(
     state.layout,
@@ -298,6 +305,71 @@ export function reduceWorkbench(
   state: WorkbenchState,
   command: WorkbenchCommand,
   mint: () => string = () => crypto.randomUUID(),
+): WorkbenchState {
+  const next = applyWorkbenchCommand(state, command, mint);
+  if (next === state) return state;
+  // 后台网页更新标题时只更新原记录，不能抢到当前访问的文件之前。
+  if (command.type === "update-browser-title") {
+    const updated = next.tabs.find((item) => item.id === command.tabId);
+    if (!updated || !updated.url) return next;
+    return {
+      ...next,
+      recent: next.recent.map((item) =>
+        item.id === updated.id && item.url === updated.url ? updated : item,
+      ),
+    };
+  }
+  if (
+    next.tabs === state.tabs &&
+    next.layout === state.layout &&
+    next.focusedPaneId === state.focusedPaneId
+  )
+    return next;
+  const tab = activeWorkbenchTab(next);
+  if (!tab || tab === activeWorkbenchTab(state)) return next;
+  const recent = recentWorkbenchTabs([tab, ...next.recent]);
+  return { ...next, recent };
+}
+
+/** 同一网址或同一文件只保留最近一次访问。空白页、凭据网址和差异快照不作为入口。 */
+export function recentWorkbenchTabs(tabs: readonly WorkbenchTab[]) {
+  const seen = new Set<string>();
+  const recent: WorkbenchTab[] = [];
+  for (const tab of tabs) {
+    let key: string;
+    if (tab.kind === "browser" && tab.url) {
+      const url = URL.parse(tab.url);
+      if (
+        !url ||
+        !["http:", "https:"].includes(url.protocol) ||
+        url.username ||
+        url.password
+      )
+        continue;
+      key = url.href;
+    } else if (
+      tab.kind === "file" &&
+      tab.rootPath &&
+      tab.path &&
+      tab.fileMode !== "diff" &&
+      !tab.executionDiff
+    ) {
+      key = tab.contentId;
+    } else {
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    recent.push(tab);
+    if (recent.length === 5) break;
+  }
+  return recent;
+}
+
+function applyWorkbenchCommand(
+  state: WorkbenchState,
+  command: WorkbenchCommand,
+  mint: () => string,
 ): WorkbenchState {
   const open = (
     kind: WorkbenchTab["kind"],
@@ -419,7 +491,7 @@ export function reduceWorkbench(
         );
         // 打开已有网址只切换标签，保留网页的导航与阅读状态。
         if (existing)
-          return reduceWorkbench(
+          return applyWorkbenchCommand(
             state,
             { type: "focus", tabId: existing.id },
             mint,
@@ -429,9 +501,10 @@ export function reduceWorkbench(
       if (
         !command.newTab &&
         active?.kind === "browser" &&
-        (!command.url || !active.url)
+        (!command.url || isNewBrowserTab(active.url))
       ) {
         return open("browser", active.contentId, active.title, {
+          title: command.url ? command.title : active.title,
           url: command.url ?? active.url,
           rootPath: command.rootPath ?? active.rootPath,
         });
@@ -534,8 +607,15 @@ export function reduceWorkbench(
       return {
         ...state,
         tabs: state.tabs.map((tab) =>
-          tab.id === command.tabId && tab.kind === "browser"
-            ? { ...tab, url: command.url }
+          tab.id === command.tabId &&
+          tab.kind === "browser" &&
+          tab.url !== command.url
+            ? {
+                ...tab,
+                url: command.url,
+                // 新网页的标题到达前用域名，避免最近记录沿用前一页标题。
+                title: URL.parse(command.url)?.host || tab.title,
+              }
             : tab,
         ),
       };
@@ -618,57 +698,59 @@ export function reduceWorkbench(
     }
     case "close":
       return closeWorkbenchTab(state, command.tabId);
-    case "rename-file":
+    case "rename-file": {
+      const rename = (tab: WorkbenchTab) => {
+        const canonical =
+          tab.canonicalPath ?? workspacePathAtRoot(tab.rootPath, tab.path);
+        const oldCanonical =
+          command.oldCanonicalPath ??
+          workspacePathAtRoot(command.rootPath, command.oldPath);
+        const newCanonical =
+          command.newCanonicalPath ??
+          workspacePathAtRoot(command.rootPath, command.newPath);
+        if (
+          tab.kind !== "file" ||
+          tab.fileMode === "diff" ||
+          !canonical ||
+          !oldCanonical ||
+          !newCanonical ||
+          !matchesWorkspacePath(canonical, oldCanonical, command.directory)
+        )
+          return tab;
+        const nextCanonicalPath = `${newCanonical}${canonical.slice(oldCanonical.length)}`;
+        const rootPrefix = `${command.rootPath.replaceAll("\\", "/").replace(/\/+$/, "")}/`;
+        return {
+          ...tab,
+          rootPath: command.rootPath,
+          path: nextCanonicalPath.slice(rootPrefix.length),
+          title: command.directory ? tab.title : command.title,
+          canonicalPath: nextCanonicalPath,
+          contentId: absoluteFileAddress(nextCanonicalPath),
+          navigationRevision: tab.navigationRevision + 1,
+        };
+      };
       return {
         ...state,
-        tabs: state.tabs.map((tab) => {
-          const canonical =
-            tab.canonicalPath ?? workspacePathAtRoot(tab.rootPath, tab.path);
-          const oldCanonical =
-            command.oldCanonicalPath ??
-            workspacePathAtRoot(command.rootPath, command.oldPath);
-          const newCanonical =
-            command.newCanonicalPath ??
-            workspacePathAtRoot(command.rootPath, command.newPath);
-          if (
-            tab.kind !== "file" ||
-            tab.fileMode === "diff" ||
-            !canonical ||
-            !oldCanonical ||
-            !newCanonical ||
-            !matchesWorkspacePath(canonical, oldCanonical, command.directory)
-          )
-            return tab;
-          const nextCanonicalPath = `${newCanonical}${canonical.slice(oldCanonical.length)}`;
-          const rootPrefix = `${command.rootPath.replaceAll("\\", "/").replace(/\/+$/, "")}/`;
-          return {
-            ...tab,
-            rootPath: command.rootPath,
-            path: nextCanonicalPath.slice(rootPrefix.length),
-            title: command.directory ? tab.title : command.title,
-            canonicalPath: nextCanonicalPath,
-            contentId: absoluteFileAddress(nextCanonicalPath),
-            navigationRevision: tab.navigationRevision + 1,
-          };
-        }),
+        tabs: state.tabs.map(rename),
+        recent: recentWorkbenchTabs(state.recent.map(rename)),
       };
+    }
     case "delete-file": {
-      const affected = state.tabs.filter(
-        (tab) =>
-          tab.kind === "file" &&
-          tab.fileMode !== "diff" &&
-          matchesWorkspacePath(
-            tab.canonicalPath ?? workspacePathAtRoot(tab.rootPath, tab.path),
-            command.canonicalPath ??
-              workspacePathAtRoot(command.rootPath, command.path),
-            command.directory,
-          ),
-      );
-      return affected.reduce(
-        (current, tab) =>
-          reduceWorkbench(current, { type: "close", tabId: tab.id }),
-        state,
-      );
+      const matches = (tab: WorkbenchTab) =>
+        tab.kind === "file" &&
+        tab.fileMode !== "diff" &&
+        matchesWorkspacePath(
+          tab.canonicalPath ?? workspacePathAtRoot(tab.rootPath, tab.path),
+          command.canonicalPath ??
+            workspacePathAtRoot(command.rootPath, command.path),
+          command.directory,
+        );
+      return state.tabs
+        .filter(matches)
+        .reduce<WorkbenchState>(
+          (current, tab) => closeWorkbenchTab(current, tab.id),
+          { ...state, recent: state.recent.filter((tab) => !matches(tab)) },
+        );
     }
     case "set-fullscreen":
       return { ...state, fullscreen: command.fullscreen };

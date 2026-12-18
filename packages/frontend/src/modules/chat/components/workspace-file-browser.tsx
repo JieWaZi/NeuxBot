@@ -41,6 +41,7 @@ import {
 import { useWorkspaceQueryEvents } from "@/shared/api/workspace-events";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
+import { Collapsible, CollapsibleContent } from "@/shared/ui/collapsible";
 import { FileTreeRow } from "@/shared/ui/file-tree-row";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import {
@@ -51,7 +52,8 @@ import {
 } from "@/shared/ui/dropdown-menu";
 import { Input } from "@/shared/ui/input";
 import { toast } from "@/shared/ui/sonner";
-import { Spinner } from "@/shared/ui/spinner";
+import { ContentLoadingState } from "@/shared/ui/content-loading-state";
+import { Skeleton } from "@/shared/ui/skeleton";
 
 type WorkspaceFileBrowserProps = {
   active?: boolean;
@@ -427,9 +429,10 @@ function WorkspaceDirectoryRow({
     enabled: active && expanded,
   });
   return (
-    <div role="treeitem" aria-expanded={expanded}>
+    <Collapsible open={expanded} role="treeitem" aria-expanded={expanded}>
       {confirmation.dialog}
       <div
+        data-hover-row=""
         className={cn(
           "group hover:bg-muted flex items-center rounded-sm",
           dropActive && "outline-accent-default outline-2",
@@ -531,51 +534,53 @@ function WorkspaceDirectoryRow({
           </>
         ) : null}
       </div>
-      {expanded ? (
-        <div role="group">
-          {childrenQuery.isPending ? (
-            <div
-              className="text-muted-foreground type-caption min-h-row-compact flex items-center gap-2"
-              style={{ paddingLeft: `${40 + depth * 16}px` }}
+      <CollapsibleContent role="group">
+        {childrenQuery.isPending ? (
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label={t("workspace.filesLoading")}
+            className="min-h-row-compact flex items-center gap-2"
+            style={{ paddingLeft: `${40 + depth * 16}px` }}
+          >
+            <Skeleton className="size-icon-md shrink-0" />
+            <Skeleton className="h-3 w-2/5" />
+          </div>
+        ) : childrenQuery.isError ? (
+          <div
+            className="text-destructive type-caption min-h-row-compact flex items-center gap-2 pr-2"
+            style={{ paddingLeft: `${40 + depth * 16}px` }}
+          >
+            <span className="min-w-0 flex-1 truncate">
+              {t("workspace.directoryLoadError", { name: entry.name })}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void childrenQuery.refetch()}
             >
-              <Spinner />
-            </div>
-          ) : childrenQuery.isError ? (
-            <div
-              className="text-destructive type-caption min-h-row-compact flex items-center gap-2 pr-2"
-              style={{ paddingLeft: `${40 + depth * 16}px` }}
-            >
-              <span className="min-w-0 flex-1 truncate">
-                {t("workspace.directoryLoadError", { name: entry.name })}
-              </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => void childrenQuery.refetch()}
-              >
-                {t("workspace.retry")}
-              </Button>
-            </div>
-          ) : childrenQuery.data?.length ? (
-            childrenQuery.data.map((child) => (
-              <WorkspaceTreeEntry
-                active={active}
-                activePath={activePath}
-                depth={depth + 1}
-                entry={child}
-                folderReveal={folderReveal}
-                key={child.relativePath}
-                onOpenFile={onOpenFile}
-                onPathDeleted={onPathDeleted}
-                onPathRenamed={onPathRenamed}
-                isPathDirty={isPathDirty}
-                rootPath={rootPath}
-                scopeChatId={scopeChatId}
-              />
-            ))
-          ) : null}
-        </div>
-      ) : null}
+              {t("workspace.retry")}
+            </Button>
+          </div>
+        ) : childrenQuery.data?.length ? (
+          childrenQuery.data.map((child) => (
+            <WorkspaceTreeEntry
+              active={active}
+              activePath={activePath}
+              depth={depth + 1}
+              entry={child}
+              folderReveal={folderReveal}
+              key={child.relativePath}
+              onOpenFile={onOpenFile}
+              onPathDeleted={onPathDeleted}
+              onPathRenamed={onPathRenamed}
+              isPathDirty={isPathDirty}
+              rootPath={rootPath}
+              scopeChatId={scopeChatId}
+            />
+          ))
+        ) : null}
+      </CollapsibleContent>
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent
           size="sm"
@@ -612,7 +617,7 @@ function WorkspaceDirectoryRow({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </Collapsible>
   );
 }
 
@@ -752,7 +757,10 @@ function WorkspaceFileButton({
     }
   };
   return (
-    <div className="group hover:bg-muted flex min-w-0 items-center rounded-sm">
+    <div
+      data-hover-row=""
+      className="group hover:bg-muted flex min-w-0 items-center rounded-sm"
+    >
       {confirmation.dialog}
       <FileTreeRow
         density="compact"
@@ -867,15 +875,11 @@ function WorkspaceFileButton({
 function WorkspaceBrowserLoading() {
   const { t } = useTranslation("chat");
   return (
-    <div
-      aria-busy="true"
-      aria-label={t("workspace.filesLoading")}
-      className="text-muted-foreground type-caption flex min-h-44 items-center justify-center gap-2"
-      role="status"
-    >
-      <Spinner />
-      {t("workspace.filesLoading")}
-    </div>
+    <ContentLoadingState
+      label={t("workspace.filesLoading")}
+      layout="rows"
+      className="min-h-44"
+    />
   );
 }
 

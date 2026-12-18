@@ -9,8 +9,8 @@ import {
   statWorkspaceResource,
 } from "@/shared/platform";
 import { Button } from "@/shared/ui/button";
-import { Spinner } from "@/shared/ui/spinner";
 import { workspaceSingleFileBytesLimit } from "@neuxbot/platform-contracts/workspace-byte-limits";
+import { WorkspacePreviewLoading } from "../workspace-preview-loading";
 import { excelFormat } from "./format";
 import type { ExcelPreview as PreviewData } from "./model";
 import { parseExcel } from "./parse";
@@ -129,11 +129,7 @@ export function ExcelPreview({
           </Button>
         </div>
       ) : null}
-      {!ready && !error ? (
-        <div className="grid h-full place-items-center" role="status">
-          <Spinner />
-        </div>
-      ) : null}
+      {!ready && !error ? <WorkspacePreviewLoading layout="rows" /> : null}
       {ready ? (
         <>
           {unsupported && unsupported.length > 0 ? (

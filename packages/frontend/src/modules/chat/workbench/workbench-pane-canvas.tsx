@@ -137,6 +137,28 @@ export function WorkbenchPaneTabStrip({
   useLayoutEffect(() => {
     focusContext.current = { active, paneId: pane.id, scopeKey };
   }, [active, pane.id, scopeKey]);
+  useLayoutEffect(() => {
+    if (!active || !pane.activeTabId) return;
+    const button = buttons.current.get(pane.activeTabId);
+    const track = trackRef.current;
+    if (!button || !track) return;
+    const reveal = () => {
+      const tab =
+        button.closest<HTMLElement>("[data-scene-tab-item]") ?? button;
+      const bounds = tab.getBoundingClientRect();
+      const viewport = track.getBoundingClientRect();
+      const delta =
+        bounds.left < viewport.left
+          ? bounds.left - viewport.left
+          : Math.max(0, bounds.right - viewport.right);
+      if (delta) track.scrollLeft += delta / (track.currentCSSZoom || 1);
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, [active, pane.activeTabId, trackRef]);
   const ordered = pane.tabIds.flatMap((id) => {
     const tab = tabs.find((item) => item.id === id);
     return tab ? [tab] : [];
@@ -452,7 +474,7 @@ function PaneDivider({
         aria-valuemax={92}
         aria-valuenow={Math.round(split.ratio * 100)}
         className={cn(
-          "peer/divider absolute z-30 touch-none bg-transparent",
+          "peer/divider focus-visible:after:bg-ring hover:after:bg-border-strong after:duration-quick focus-visible:after:ring-ring absolute z-30 touch-none bg-transparent outline-none after:transition-colors focus-visible:after:ring-1",
           vertical
             ? "after:bg-shell-separator w-2 -translate-x-1/2 cursor-col-resize after:absolute after:inset-y-0 after:left-1/2 after:w-px"
             : "after:bg-shell-separator h-2 -translate-y-1/2 cursor-row-resize after:absolute after:inset-x-0 after:top-1/2 after:h-px",

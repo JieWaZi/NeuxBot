@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Minus, Plus } from "lucide-react";
 
 import { Button } from "@/shared/ui/button";
-import { Spinner } from "@/shared/ui/spinner";
+import { WorkspacePreviewLoading } from "../workspace-preview-loading";
 import { readOfficeBytes } from "./read-office-bytes";
 import { officePreviewErrorKey } from "./office-preview-error";
 
@@ -81,12 +81,10 @@ export function DocxPreview({
           style={{ zoom: zoom / 100 }}
         />
         {load.status === "loading" ? (
-          <div
-            className="absolute inset-0 grid place-items-center"
-            role="status"
-          >
-            <Spinner />
-          </div>
+          <WorkspacePreviewLoading
+            className="pointer-events-none absolute inset-0"
+            layout="text"
+          />
         ) : null}
         {load.status === "error" ? (
           <div

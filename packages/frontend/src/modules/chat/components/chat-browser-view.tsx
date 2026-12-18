@@ -1,16 +1,10 @@
 import {
-  ArrowLeft,
-  ArrowRight,
-  Columns3,
-  ExternalLink,
-  FileDiff,
-  Files,
-  MessagesSquare,
-  RotateCw,
-  TerminalSquare,
-  X,
-} from "lucide-react";
-import { useState, type FormEvent } from "react";
+  WorkspacePanel,
+  type WorkspaceSource,
+  type WorkspaceTool,
+} from "#affectui/app-shell-workspace";
+import { ArrowLeft, ArrowRight, ExternalLink, RotateCw, X } from "lucide-react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -19,27 +13,30 @@ import {
   openExternalURL,
 } from "@/shared/platform";
 import { useEmbeddedBrowserSurface } from "./use-embedded-browser-surface";
+import { isNewBrowserTab } from "../workbench/workbench-model";
 import { browserErrorMessage } from "./use-browser-surface";
 import { cn } from "@/shared/lib/cn";
+import { installationPlatform } from "@/shared/lib/cli-installation";
+import { ContentLoadingState } from "@/shared/ui/content-loading-state";
 import { Button } from "@/shared/ui/button";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import { Input } from "@/shared/ui/input";
+
 type ChatBrowserViewProps = {
   active: boolean;
   chatId?: string;
   onClose?: () => void;
-  onOpenTerminal?: () => void;
-  onOpenSideChat?: () => void;
-  onOpenTool?: (kind: "files" | "changes" | "board") => void;
+  onFocusStart?: () => void;
+  tools?: WorkspaceTool[];
+  sources?: WorkspaceSource[];
   onTitleChange?: (title: string) => void;
   onURLChange: (url: string) => void;
   url: string;
   workspaceRoot?: string;
-  showBoardTool?: boolean;
 };
 
 function browserAddressValue(url: string) {
-  if (url === "about:blank") return "";
-  return url;
+  return isNewBrowserTab(url) ? "" : url;
 }
 
 /**
@@ -49,17 +46,16 @@ export function ChatBrowserView({
   active,
   chatId,
   onClose,
-  onOpenTerminal,
-  onOpenSideChat,
-  onOpenTool,
+  onFocusStart,
+  tools = [],
+  sources = [],
   onTitleChange,
   onURLChange,
   url,
   workspaceRoot = "",
-  showBoardTool = false,
 }: ChatBrowserViewProps) {
   const { t } = useTranslation("chat");
-  const isNewTab = !url || url === "about:blank";
+  const isNewTab = isNewBrowserTab(url);
   const [navigation, setNavigation] = useState({
     canGoBack: false,
     canGoForward: false,
@@ -84,6 +80,7 @@ export function ChatBrowserView({
     address: browserAddressValue(url),
     sourceRoot: workspaceRoot,
     sourceURL: url,
+    invalid: false,
   });
   if (
     addressState.sourceURL !== url ||
@@ -93,6 +90,7 @@ export function ChatBrowserView({
       address: browserAddressValue(url),
       sourceRoot: workspaceRoot,
       sourceURL: url,
+      invalid: false,
     });
   }
   const address = addressState.address;
@@ -101,30 +99,106 @@ export function ChatBrowserView({
     event.preventDefault();
     const normalized = normalizeBrowserURL(address);
     if (!normalized) {
-      setError(t("browserInvalidURL"));
+      setAddressState({ ...addressState, invalid: true });
       return;
     }
     setError("");
     onURLChange(normalized);
   };
+  const addressProps = {
+    "aria-label": t("browserAddress"),
+    autoComplete: "off",
+    inputMode: "url" as const,
+    onChange: (event: ChangeEvent<HTMLInputElement>) =>
+      setAddressState({
+        address: event.target.value,
+        sourceRoot: workspaceRoot,
+        sourceURL: url,
+        invalid: false,
+      }),
+    placeholder: t("browserAddressPlaceholder"),
+    spellCheck: false,
+    value: address,
+  };
+  const validationError = addressState.invalid ? t("browserInvalidURL") : "";
+  const closeButton = onClose ? (
+    <Button
+      aria-label={t("workspace.closeContent")}
+      size="icon-sm"
+      title={t("workspace.closeContent")}
+      type="button"
+      variant="ghost"
+      onClick={onClose}
+    >
+      <X />
+    </Button>
+  ) : null;
+  if (isNewTab) {
+    const option = installationPlatform() === "macos" ? "⌥" : "Alt+";
+    const startTools = tools.map((tool, index) => ({
+      ...tool,
+      shortcut: { label: option + (index + 1), keys: `Alt+${index + 1}` },
+    }));
+    return (
+      <section
+        aria-label={t("browser")}
+        onFocusCapture={onFocusStart}
+        onKeyDown={(event) => {
+          // 仅在新标签页内响应，避免影响主会话、编辑器和其他分屏。
+          if (
+            !active ||
+            !event.altKey ||
+            event.shiftKey ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.defaultPrevented ||
+            event.nativeEvent.isComposing ||
+            event.repeat
+          )
+            return;
+          const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
+          const tool = digit && startTools[Number(digit) - 1];
+          if (!tool) return;
+          event.preventDefault();
+          event.stopPropagation();
+          tool.onOpen();
+        }}
+        className={cn(
+          "bg-surface absolute inset-0 overflow-y-auto overscroll-contain",
+          !active && "hidden",
+        )}
+        data-chat-browser-view
+      >
+        <WorkspacePanel
+          address={addressProps}
+          onSubmit={submitAddress}
+          error={validationError}
+          close={closeButton}
+          listFill={<HoverListFill />}
+          toolsLabel={t("workbench.tools")}
+          tools={startTools}
+          sourcesLabel={t("workbench.recent")}
+          sources={sources}
+        />
+      </section>
+    );
+  }
   const externalURL = normalizeBrowserURL(address);
+  const message =
+    validationError ||
+    error ||
+    (!isDesktopRuntime() && t("browserDesktopOnly"));
 
   return (
     <section
       aria-label={t("browser")}
       className={cn(
-        "absolute inset-0 min-h-0 flex-col",
-        isNewTab ? "bg-surface-chrome" : "bg-surface",
+        "bg-surface absolute inset-0 min-h-0 flex-col",
         active ? "flex" : "hidden",
       )}
       data-chat-browser-view
     >
-      <div
-        className={cn(
-          "flex h-(--shell-titlebar-height) shrink-0 items-center gap-2 px-2",
-          isNewTab ? "bg-surface-chrome" : "bg-surface-canvas",
-        )}
-      >
+      <div className="bg-surface-canvas flex h-(--shell-titlebar-height) shrink-0 items-center gap-2 px-2">
         <div className="border-border-subtle bg-surface-panel flex shrink-0 items-center gap-0.5 rounded-full border px-0.5">
           <Button
             aria-label={t("browserBack")}
@@ -162,21 +236,12 @@ export function ChatBrowserView({
         </div>
         <form className="min-w-0 flex-1" onSubmit={submitAddress}>
           <Input
-            aria-label={t("browserAddress")}
+            {...addressProps}
+            aria-invalid={addressState.invalid}
             appearance="quiet"
             className="px-4 text-center focus:text-left"
-            onChange={(event) =>
-              setAddressState({
-                address: event.target.value,
-                sourceRoot: workspaceRoot,
-                sourceURL: url,
-              })
-            }
-            placeholder={t("browserAddressPlaceholder")}
             size="sm"
             shape="pill"
-            spellCheck={false}
-            value={address}
           />
         </form>
         <Button
@@ -201,104 +266,25 @@ export function ChatBrowserView({
         >
           <ExternalLink />
         </Button>
-        {onClose ? (
-          <Button
-            aria-label={t("workspace.closeContent")}
-            size="icon-sm"
-            title={t("workspace.closeContent")}
-            type="button"
-            variant="ghost"
-            onClick={onClose}
-          >
-            <X />
-          </Button>
-        ) : null}
+        {closeButton}
       </div>
-      {error ? (
+      {message ? (
         <p
           className="border-border bg-muted text-muted-foreground type-caption shrink-0 border-b px-3 py-2"
           role="alert"
         >
-          {error}
+          {message}
         </p>
       ) : null}
-      <div
-        className={cn(
-          "relative min-h-0 flex-1",
-          isNewTab ? "bg-surface-chrome" : "bg-surface",
-        )}
-      >
-        {isNewTab ? (
-          <div className="mx-auto w-full max-w-3xl px-5 py-8">
-            <h2 className="text-content-primary type-label mb-5 font-medium">
-              {t("workbench.tools")}
-            </h2>
-            <div className="grid gap-4 sm:grid-cols-2">
-              {(
-                [
-                  ["changes", FileDiff, t("workspace.diffTab")],
-                  ...(onOpenTerminal
-                    ? ([["terminal", TerminalSquare, t("terminal")]] as const)
-                    : []),
-                  ...(onOpenSideChat
-                    ? ([
-                        ["sidechat", MessagesSquare, t("workbench.sideChat")],
-                      ] as const)
-                    : []),
-                  ["files", Files, t("workspace.files")],
-                  ...(showBoardTool
-                    ? ([
-                        ["board", Columns3, t("team:taskBoard.boardTitle")],
-                      ] as const)
-                    : []),
-                ] as const
-              ).map(([kind, Icon, label]) => {
-                const open =
-                  kind === "terminal"
-                    ? onOpenTerminal
-                    : kind === "sidechat"
-                      ? onOpenSideChat
-                      : onOpenTool && (() => onOpenTool(kind));
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    className={cn(
-                      "bg-surface-panel text-foreground type-body min-h-row-rich rounded-lg p-5",
-                      "flex h-auto w-full items-center gap-3 text-left transition-colors",
-                      "hover:bg-muted active:bg-muted",
-                      "focus-visible:ring-ring outline-none focus-visible:ring-2 focus-visible:ring-inset",
-                      "disabled:pointer-events-none disabled:opacity-45",
-                      "[&_svg]:size-icon-md",
-                    )}
-                    disabled={!open}
-                    onClick={open}
-                  >
-                    <Icon strokeWidth={1.5} />
-                    <span className="font-medium">{label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+      <div className="bg-surface relative min-h-0 flex-1">
+        {isDesktopRuntime() && !browserReady && !message ? (
+          <ContentLoadingState
+            label={t("browser")}
+            layout="preview"
+            className="bg-surface absolute inset-0"
+          />
         ) : null}
-        {isDesktopRuntime() && !browserReady && !error && !isNewTab ? (
-          <div
-            aria-busy="true"
-            aria-label={t("browser")}
-            className="bg-surface absolute inset-0 grid place-items-center"
-            role="status"
-          >
-            <span className="bg-muted h-5 w-28 animate-pulse rounded-md" />
-          </div>
-        ) : null}
-        <div
-          className={cn(
-            "h-full min-h-0",
-            isNewTab && "pointer-events-none invisible absolute inset-0",
-          )}
-          ref={hostRef}
-        />
+        <div className="h-full min-h-0" ref={hostRef} />
       </div>
     </section>
   );

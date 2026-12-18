@@ -1,4 +1,6 @@
 import { useEffect, useState, type RefObject } from "react";
+import { prefersReducedMotion } from "@/shared/hooks/use-reduced-motion-preference";
+import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import { useTranslation } from "react-i18next";
 
 type Heading = { element: HTMLElement; depth: number; label: string };
@@ -48,7 +50,8 @@ export function WorkspaceMarkdownOutline({
   }, [scrollContainer]);
 
   return (
-    <aside className="border-border w-56 shrink-0 overflow-y-auto border-r p-3">
+    <aside className="hover-list border-border w-56 max-w-[40%] shrink-0 overflow-y-auto overscroll-contain border-r p-3">
+      <HoverListFill />
       <p className="text-muted-foreground type-caption mb-2 font-medium">
         {t("workspace.outline")}
       </p>
@@ -56,6 +59,7 @@ export function WorkspaceMarkdownOutline({
         {headings.map((heading, index) => (
           <button
             key={`${index}:${heading.label}`}
+            data-hover-row=""
             type="button"
             className="hover:bg-muted type-ui min-h-row-compact truncate rounded-sm px-2 text-left"
             style={{ paddingLeft: `${8 + (heading.depth - 1) * 12}px` }}
@@ -67,9 +71,13 @@ export function WorkspaceMarkdownOutline({
                 ?.setAttribute("open", "");
               const top =
                 container.scrollTop +
-                heading.element.getBoundingClientRect().top -
-                container.getBoundingClientRect().top;
-              container.scrollTo({ top, behavior: "smooth" });
+                (heading.element.getBoundingClientRect().top -
+                  container.getBoundingClientRect().top) /
+                  (container.currentCSSZoom || 1);
+              container.scrollTo({
+                top,
+                behavior: prefersReducedMotion() ? "instant" : "smooth",
+              });
             }}
           >
             {heading.label}

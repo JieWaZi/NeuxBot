@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { PptxViewer as PptxViewerInstance } from "@aiden0z/pptx-renderer";
 
 import { Button } from "@/shared/ui/button";
-import { Spinner } from "@/shared/ui/spinner";
+import { WorkspacePreviewLoading } from "../workspace-preview-loading";
 import { readOfficeBytes } from "./read-office-bytes";
 import { officePreviewErrorKey } from "./office-preview-error";
 
@@ -166,12 +166,7 @@ export function PptxPreview({
       <div className="bg-surface-tertiary relative min-h-0 flex-1 overflow-hidden">
         <div ref={hostRef} className="h-full w-full" />
         {load.status === "loading" ? (
-          <div
-            className="absolute inset-0 grid place-items-center"
-            role="status"
-          >
-            <Spinner />
-          </div>
+          <WorkspacePreviewLoading className="pointer-events-none absolute inset-0" />
         ) : null}
         {load.status === "error" ? (
           <div
