@@ -1,6 +1,6 @@
 "use client";
 
-// Run Controls Clean action slots for the host composer. See THIRD_PARTY_NOTICES.md.
+// affectUI Run Controls Clean action slots for the host composer.
 import type { ReactNode } from "react";
 const svg = (children: ReactNode, size = 16) => (
   <svg

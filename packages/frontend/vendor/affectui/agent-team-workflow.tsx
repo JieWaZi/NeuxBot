@@ -1,7 +1,6 @@
 "use client";
 
 // affectUI Agent Team prompt, composed with the canvas from AI Chat / Workflow Builder.
-// See THIRD_PARTY_NOTICES.md.
 import {
   useCallback,
   useId,

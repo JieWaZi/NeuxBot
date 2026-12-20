@@ -1,4 +1,4 @@
-// affectUI App Shell Flat / WorkspacePanel，来源与授权见 THIRD_PARTY_NOTICES.md。
+// affectUI App Shell Flat / WorkspacePanel。
 // 宿主提供地址提交、可用工具与最近记录，外层页签和分屏继续由工作台管理。
 import type {
   ComponentProps,

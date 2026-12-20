@@ -3,7 +3,6 @@
 // affectUI AI Chat / Workflow Builder — sample canvas excerpt.
 // The host supplies translated copy. The chat, logs, controls and live run
 // are intentionally outside this non-interactive illustration.
-// See THIRD_PARTY_NOTICES.md.
 import { Check, Clock3, Code, LoaderCircle } from "lucide-react";
 import {
   useCallback,

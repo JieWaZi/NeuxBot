@@ -1,6 +1,6 @@
 "use client";
 
-// affectUI Chat Composer Clean. See THIRD_PARTY_NOTICES.md.
+// affectUI Chat Composer Clean.
 // The host owns the rich editor, file picker, runtime selection, and run actions.
 // Keep menus on the original section so editor clipping never cuts them off.
 import {
