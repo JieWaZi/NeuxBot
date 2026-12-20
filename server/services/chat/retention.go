@@ -163,7 +163,7 @@ func (m *service) DeleteChatIfExpired(ctx context.Context, candidate controllers
 
 func (m *service) checkRetention(ctx context.Context, candidate controllers.ChatRetentionCandidate, cutoff int64, state chatState) error {
 	chat := state.chat
-	if chat.LatestSequence != candidate.Sequence || chat.LastActivityAt != candidate.LastActivityAt || chat.LastActivityAt <= 0 || chat.LastActivityAt >= cutoff || chat.RetentionProtected || chat.WakerID == "" || state.threadWorkspaceID != "" || chat.ActiveExecutionID != "" || chat.WaitingApproval || chat.WaitingElicitation || m.ReadingIncompleteReason([]string{chat.ID}) != "" {
+	if chat.LatestSequence != candidate.Sequence || chat.LastActivityAt != candidate.LastActivityAt || chat.LastActivityAt <= 0 || chat.LastActivityAt >= cutoff || chat.RetentionProtected || (chat.WakerID == "" && chat.ChatMode != constants.ChatModeCLI) || state.threadWorkspaceID != "" || chat.ActiveExecutionID != "" || chat.WaitingApproval || chat.WaitingElicitation || m.ReadingIncompleteReason([]string{chat.ID}) != "" {
 		return status_error.ChatLogVersionConflict
 	}
 	for _, execution := range state.executions {

@@ -62,6 +62,9 @@ func (c *chatController) chatAttentionChanges(ctx context.Context, id string, fi
 	}
 	current := old
 	if protected, ok := fields["retention_protected"].(bool); ok && protected != old.RetentionProtected {
+		if old.WakerID == "" {
+			return changed, nil
+		}
 		return func() {
 			publishCommittedChange(ctx, c.db, "work-board", eventsResource("chat", id), eventsResource("waker", old.WakerID))
 		}, nil

@@ -66,13 +66,26 @@ func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 	if s.Body.NativeSteer {
 		return steerMessage(request, chatID, input, options, s.Body.StartWork)
 	}
-	var identity requestidempotency.Identity
-	if input.SubmissionID != "" && global.WorkTicketService != nil {
+	if input.SubmissionID != "" {
 		unlock, err := lockOrdinarySubmission(request, chatID, input.SubmissionID)
 		if err != nil {
 			return nil, err
 		}
 		defer unlock()
+	}
+	target := execution.ChatTarget{ChatID: chatID}
+	checkTickets := global.WorkTicketService != nil && (input.SubmissionID != "" || input.ReplyToMessageID != "")
+	if checkTickets {
+		var err error
+		target, err = global.ExecutionService.ResolveWorkbenchTarget(request, chatID)
+		if err != nil {
+			return nil, ginx.WithStack(err)
+		}
+		checkTickets = !target.IsCLI()
+	}
+	var identity requestidempotency.Identity
+	if input.SubmissionID != "" && checkTickets {
+		var err error
 		identity, err = requestidempotency.NewSubmission(input.SubmissionID, []any{input, options, s.Body.StartWork})
 		if err != nil {
 			return nil, ginx.WithStack(err)
@@ -86,7 +99,7 @@ func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 		}
 	}
 	var reference models.WorkTicketMessageView
-	if input.ReplyToMessageID != "" && global.WorkTicketService != nil {
+	if input.ReplyToMessageID != "" && checkTickets {
 		origin := workticket.Address{Kind: constants.WorkTicketOriginChat, ID: chatID}
 		ticket, found, err := global.WorkTicketService.ForMessage(request, origin, input.ReplyToMessageID)
 		if err != nil {
@@ -114,7 +127,7 @@ func (s *SendMessage) Output(ctx *gin.Context) (interface{}, error) {
 		}
 	}
 	intent := execution.WorkIntent{
-		Chat:             execution.ChatTarget{ChatID: chatID},
+		Chat:             target,
 		Input:            input,
 		Ticket:           execution.WorkTicketInput{Start: s.Body.StartWork, Reference: reference, MainConversation: global.MainConversationService},
 		Options:          options,

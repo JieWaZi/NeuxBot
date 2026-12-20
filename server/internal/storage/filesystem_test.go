@@ -180,14 +180,16 @@ func TestMeasureClassifiesIdenticalRoots(t *testing.T) {
 	writeMeasuredFile(t, root, "NativeConversation/0a.jsonl", 7)
 	writeMeasuredFile(t, root, "Agents/waker-a/.cursor/notes", 8)
 	writeMeasuredFile(t, root, "unrecognized/file", 9)
+	writeMeasuredFile(t, root, "Conversations/chat-b/workspace/note.txt", 10)
 
 	got, err := Measure(t.Context(), Roots{Data: root, Managed: root}, Limits{})
-	if err != nil || !got.Complete || got.Bytes != 45 || got.Files != 9 {
+	if err != nil || !got.Complete || got.Bytes != 55 || got.Files != 10 {
 		t.Fatalf("measurement=%+v, error=%v", got, err)
 	}
 	want := map[int64]string{
 		1: "knowledge", 2: "cache", 3: "cache", 4: "cache", 5: "app_data",
 		6: "conversations", 7: "shared_native", 8: "work_files", 9: "other",
+		10: "conversations",
 	}
 	for _, file := range got.Entries {
 		if string(file.Category) != want[file.Bytes] {
@@ -198,6 +200,9 @@ func TestMeasureClassifiesIdenticalRoots(t *testing.T) {
 		}
 		if file.Bytes == 8 && file.WakerID != "waker-a" {
 			t.Errorf("partner work file lost identity: %+v", file)
+		}
+		if file.Bytes == 10 && (file.ChatID != "chat-b" || file.WakerID != "") {
+			t.Errorf("native chat workspace lost identity: %+v", file)
 		}
 	}
 }

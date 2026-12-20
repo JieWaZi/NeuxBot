@@ -110,10 +110,12 @@ func (d *ListStorageEntities) Output(ctx *gin.Context) (interface{}, error) {
 	ids := make([]string, 0, len(page.Items))
 	for _, row := range page.Items {
 		id := row.WakerID
-		if id == "" {
+		if d.Kind == "wakers" {
 			id = row.ID
 		}
-		ids = append(ids, id)
+		if id != "" {
+			ids = append(ids, id)
+		}
 	}
 	profiles, err := wakerProfiles(request, ids)
 	if err != nil {
@@ -121,10 +123,10 @@ func (d *ListStorageEntities) Output(ctx *gin.Context) (interface{}, error) {
 	}
 	for i := range page.Items {
 		row := &page.Items[i]
-		if row.WakerID == "" {
+		if d.Kind == "wakers" {
 			row.Title = profiles[row.ID].Name
 			row.Avatar = profiles[row.ID].Avatar
-		} else {
+		} else if row.WakerID != "" {
 			row.WakerName = profiles[row.WakerID].Name
 		}
 	}
@@ -167,6 +169,9 @@ func wakerNames(ctx context.Context, ids []string) (map[string]string, error) {
 }
 
 func wakerProfiles(ctx context.Context, ids []string) (map[string]models.Waker, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	rows, err := global.WakerControllerManager.ListByIDs(ctx, ids)
 	if err != nil {
 		return nil, err

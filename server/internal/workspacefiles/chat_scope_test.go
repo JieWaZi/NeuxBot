@@ -4,11 +4,113 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/workspace"
 )
+
+func TestCLIChatManagedWorkspaceScope(t *testing.T) {
+	base := t.TempDir()
+	private := filepath.Join(base, "Conversations", "native")
+	cwd := filepath.Join(private, constants.CLIWorkspaceDirectoryName)
+	if err := workspace.EnsureCLIWorkspace(cwd, "native"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(cwd, "output.txt"), filepath.Join(private, "log"), filepath.Join(base, "Conversations", "foreign")} {
+		if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Dir(private), filepath.Join(cwd, "other")); err != nil {
+		t.Fatal(err)
+	}
+	m := New()
+	scope, err := m.OpenChat("subject", "native", cwd, private, []string{base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := m.List("subject", scope.ID, "", "")
+	if err != nil || len(entries) != 1 || entries[0].Name != "output.txt" {
+		t.Fatalf("workspace listing = %+v, %v", entries, err)
+	}
+	if _, _, err := m.Read("subject", scope.ID, "", "output.txt"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{constants.ChatContextOwnerFileName, "other/native/log", "other/foreign"} {
+		if _, _, err := m.Read("subject", scope.ID, "", path); err != status_error.WorkspacePathInvalid {
+			t.Fatalf("private path %s: %v", path, err)
+		}
+	}
+	alias := strings.ToUpper(constants.ChatContextOwnerFileName)
+	if _, err := os.Lstat(filepath.Join(cwd, alias)); err == nil {
+		if _, _, err := m.Read("subject", scope.ID, "", alias); err != status_error.WorkspacePathInvalid {
+			t.Fatalf("owner alias readable: %v", err)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Rename(cwd, cwd+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), cwd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.OpenChat("subject", "native", cwd, private, nil); err != status_error.WorkspacePathInvalid {
+		t.Fatalf("replaced workspace = %v", err)
+	}
+}
+
+func TestCLIChatRealWorkingDirectoryScope(t *testing.T) {
+	root, err := canonicalDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := filepath.Join(root, "Conversations", "native")
+	project, extra := filepath.Join(root, "project"), filepath.Join(root, "other")
+	for _, path := range []string{private, project, extra} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 同名文件属于用户项目，只有受管空间才隐藏此文件。
+	if err := os.WriteFile(filepath.Join(project, constants.ChatContextOwnerFileName), []byte("project"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := New()
+	roots := []string{project, extra}
+	scope, err := m.OpenProjectChat("subject", "native", project, private, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := m.List("subject", scope.ID, project, "")
+	if err != nil || len(entries) != 1 || entries[0].Name != constants.ChatContextOwnerFileName {
+		t.Fatalf("real project listing = %+v, %v", entries, err)
+	}
+	if _, err := m.List("subject", scope.ID, extra, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{extra, project} {
+		if err := os.Rename(path, path+"-old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), path); err != nil {
+			t.Fatal(err)
+		}
+		scope, err := m.OpenProjectChat("subject", "native", project, private, roots)
+		if path == project {
+			if err != status_error.WorkspacePathInvalid {
+				t.Fatalf("redirected cwd = %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		} else if _, err := m.List("subject", scope.ID, extra, ""); err != status_error.WorkspacePathInvalid {
+			t.Fatalf("redirected extra root = %v", err)
+		}
+	}
+}
 
 func TestChatScopesSeparatePrivateFilesWithSharedAgentDirectory(t *testing.T) {
 	base := t.TempDir()

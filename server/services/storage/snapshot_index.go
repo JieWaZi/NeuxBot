@@ -93,7 +93,7 @@ func (s *Snapshot) indexEntities(ctx context.Context, inherited filesystem.Inher
 	}
 	visible := map[string]models.Chat{}
 	for _, chat := range s.ChatMetadata {
-		if !chat.HiddenFromWakerHistory && chat.WakerID != "" {
+		if !chat.HiddenFromWakerHistory && (chat.WakerID != "" || chat.ChatMode == constants.ChatModeCLI) {
 			visible[chat.ID] = chat
 		}
 	}
@@ -119,7 +119,9 @@ func (s *Snapshot) indexEntities(ctx context.Context, inherited filesystem.Inher
 		}
 		indexed := &IndexedFile{UserFile: file, WakerID: waker, ChatTitle: chat.Title, searchName: strings.ToLower(file.RelativePath)}
 		s.index.files[file.ID] = indexed
-		addBucketFile(s.index.partnerFiles, waker, indexed)
+		if waker != "" {
+			addBucketFile(s.index.partnerFiles, waker, indexed)
+		}
 		if chat.ID != "" {
 			addBucketFile(s.index.chatFiles, chat.ID, indexed)
 		}
@@ -141,6 +143,9 @@ func (s *Snapshot) indexEntities(ctx context.Context, inherited filesystem.Inher
 			count = len(bucket.latest)
 		}
 		s.index.chats = append(s.index.chats, RankedEntity{ID: chat.ID, Title: chat.Title, WakerID: chat.WakerID, Bytes: usage.Bytes, ChatBytes: usage.Bytes, FileCount: count})
+		if chat.WakerID == "" {
+			continue
+		}
 		partner := partners[chat.WakerID]
 		partner.ID = chat.WakerID
 		partner.Bytes += usage.Bytes
@@ -174,7 +179,9 @@ func (s *Snapshot) indexEntities(ctx context.Context, inherited filesystem.Inher
 	slices.SortFunc(s.index.chats, compareRank)
 	slices.SortFunc(s.index.partners, compareRank)
 	for _, chat := range s.index.chats {
-		s.index.partnerChats[chat.WakerID] = append(s.index.partnerChats[chat.WakerID], chat)
+		if chat.WakerID != "" {
+			s.index.partnerChats[chat.WakerID] = append(s.index.partnerChats[chat.WakerID], chat)
+		}
 	}
 	return nil
 }
@@ -258,7 +265,7 @@ func (s Snapshot) UserFilesPage(ctx context.Context, kind, id, search string, la
 // FindUserFile 确认请求范围包含这条已核验路径。
 func (s Snapshot) FindUserFile(kind, owner, id string) (*IndexedFile, bool) {
 	entry := s.index.files[id]
-	if entry == nil {
+	if entry == nil || owner == "" {
 		return nil, false
 	}
 	if kind == "chats" {

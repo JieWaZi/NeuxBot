@@ -173,7 +173,7 @@ func (m *Manager) List(subject, id, root, relative string) ([]Entry, error) {
 		return nil, err
 	}
 	space := ""
-	if scope.chatID != "" {
+	if scope.chatID != "" && !scope.realCWD {
 		if root == "" {
 			space = scope.Root
 		} else if actual, err := canonicalDirectory(root); err == nil && actual == scope.Root {

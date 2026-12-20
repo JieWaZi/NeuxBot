@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	eventlog "github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/logx"
@@ -252,18 +253,16 @@ func (p *queryIndexStore) readChatList(
 	ctx context.Context,
 	input ListChatsInput,
 ) (ChatList, error) {
-	list, ownerID := p.chatController.ListByWakerBefore, input.WakerID
-	if input.TeamID != "" {
-		list, ownerID = p.chatController.ListByTeamBefore, input.TeamID
+	var resources []models.Chat
+	var err error
+	switch {
+	case input.ChatMode == constants.ChatModeCLI:
+		resources, err = p.chatController.ListCLIBefore(ctx, input.BeforeUpdatedAt, input.BeforeID, input.Limit+1, input.Query)
+	case input.TeamID != "":
+		resources, err = p.chatController.ListByTeamBefore(ctx, input.TeamID, input.BeforeUpdatedAt, input.BeforeID, input.Limit+1, input.Query)
+	default:
+		resources, err = p.chatController.ListByWakerBefore(ctx, input.WakerID, input.BeforeUpdatedAt, input.BeforeID, input.Limit+1, input.Query)
 	}
-	resources, err := list(
-		ctx,
-		ownerID,
-		input.BeforeUpdatedAt,
-		input.BeforeID,
-		input.Limit+1,
-		input.Query,
-	)
 	if err != nil {
 		return ChatList{}, err
 	}
@@ -276,6 +275,15 @@ func (p *queryIndexStore) readChatList(
 		last := result.Resources[len(result.Resources)-1]
 		result.NextBeforeUpdatedAt = last.UpdatedAt
 		result.NextBeforeID = last.ID
+	}
+	if input.ChatMode == constants.ChatModeCLI && p.reading != nil && len(result.Resources) > 0 {
+		states, err := p.reading.Readings(ctx, constants.LocalReaderID, result.Resources)
+		if err != nil {
+			return ChatList{}, err
+		}
+		for i := range result.Resources {
+			result.Resources[i].UnreadMessageCount = states[result.Resources[i].ID].UnreadMessageCount
+		}
 	}
 	return result, nil
 }

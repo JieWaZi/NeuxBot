@@ -94,7 +94,7 @@ func managedFileEntry(root *scanRoot, parts []string) FileEntry {
 		entry := FileEntry{Category: constants.StorageCategoryOther, ChatID: parts[1]}
 		if len(parts) >= 4 {
 			switch parts[2] {
-			case "log", constants.ExecutionWorkspaceAttachmentsDirectory, "file-results":
+			case "log", constants.ExecutionWorkspaceAttachmentsDirectory, "file-results", constants.CLIWorkspaceDirectoryName:
 				entry.Category = constants.StorageCategoryConversations
 				entry.Folder = filepath.Join(root.path, parts[0], parts[1], parts[2])
 			}

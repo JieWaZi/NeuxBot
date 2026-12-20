@@ -24,6 +24,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/apis/role_presets"
 	"github.com/JieWaZi/NeuxBot/server/apis/run_viewing"
 	"github.com/JieWaZi/NeuxBot/server/apis/runtime_options"
+	"github.com/JieWaZi/NeuxBot/server/apis/search"
 	"github.com/JieWaZi/NeuxBot/server/apis/skills"
 	storageapi "github.com/JieWaZi/NeuxBot/server/apis/storage"
 	"github.com/JieWaZi/NeuxBot/server/apis/system"
@@ -49,6 +50,7 @@ var desktopRouter = ginx.NewRouter(ginx.Group("/api/v1"))
 func init() {
 	desktopRouter.Register(&middleware.LocalTokenAuth{})
 	desktopRouter.Register(system.Router)
+	desktopRouter.Register(&search.SearchWorkspace{})
 	desktopRouter.Register(terminals.Router)
 	desktopRouter.Register(uploads.Router)
 	desktopRouter.Register(eventapi.Router)

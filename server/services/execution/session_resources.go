@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	agentapi "github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -77,12 +78,13 @@ type sessionResources struct {
 	plugins frozenPluginResources
 }
 
-// sessionResourcesForTurn 对协调回合跳过伙伴资源，普通发送和分叉走相同的适配器筛选。
-func (m *service) sessionResourcesForTurn(ctx context.Context, wakerID string, request pendingMessage, runtimeEnvironment models.RuntimeEnvironment) (sessionResources, error) {
+// sessionResourcesForTurn 对原生会话与协调回合跳过伙伴资源，普通发送和分叉走相同的适配器筛选。
+func (m *service) sessionResourcesForTurn(ctx context.Context, chat models.Chat, request pendingMessage, runtimeEnvironment models.RuntimeEnvironment) (sessionResources, error) {
 	var resources sessionResources
-	if request.mainConversationCoordinator() {
+	if chat.ChatMode == constants.ChatModeCLI || request.mainConversationCoordinator() {
 		return resources, nil
 	}
+	wakerID := chat.WakerID
 	resources.skills, resources.skillCatalogUnavailable = m.enabledChatSkills(ctx, wakerID)
 	var err error
 	if m.connectorController != nil {
@@ -111,6 +113,15 @@ func (m *service) sessionResourcesForTurn(ctx context.Context, wakerID string, r
 
 // agentTurnInputs 把本轮业务输入与已启用的原生资源合在一起，宿主授权在此之后追加。
 func (m *service) agentTurnInputs(state messageChat, request pendingMessage, files *preparedMessageFiles, resources sessionResources) agentTurn {
+	if state.chat.ChatMode == constants.ChatModeCLI {
+		turn := agentTurn{workspace: nativeWorkspace(state, request, files)}
+		if len(files.projectEntries) > 0 {
+			// 只提供经过核验的绝对路径映射，不使用伙伴工作区的相对目录指令。
+			encoded, _ := json.Marshal(files.projectEntries)
+			turn.contextInstructions = []agentapi.Instruction{{Name: "Project entries", Content: string(encoded)}}
+		}
+		return turn
+	}
 	instructions, facts := nativeInstructionInputs(request, files)
 	return agentTurn{
 		workspace: nativeWorkspace(state, request, files), skills: m.nativeSkills(resources.skills), connectors: resources.declarations,

@@ -48,7 +48,7 @@ type NativeForkInput struct {
 	ChatID string
 	// BranchChatID 是已冻结的可见分支标识，供构造分支自己的目录声明。
 	BranchChatID string
-	// Workspace 是该伙伴固定的真实 Runtime 工作目录。
+	// Workspace 是分支会话实际使用的执行目录。
 	Workspace string
 }
 
@@ -100,24 +100,30 @@ func (m *service) ForkChat(ctx context.Context, input ForkInput, fork NativeFork
 		}
 		return "", status_error.ChatForkUnavailable
 	}
-	var wakerID string
+	var wakerID, mode string
 	if observedExists {
 		var prepared forkPayload
-		if json.Unmarshal(observed.Payload, &prepared) != nil {
+		if json.Unmarshal(observed.Payload, &prepared) != nil || !prepared.Created.ValidOwner() {
 			return "", status_error.ChatLogCorrupted
 		}
 		wakerID = prepared.Created.WakerID
+		mode = prepared.Created.ChatMode
 	} else {
 		_, state, readErr := m.loadChatState(input.ChatID)
 		if readErr != nil {
 			return "", readErr
 		}
 		wakerID = state.chat.WakerID
+		mode = state.chat.ChatMode
 	}
-	if wakerID == "" {
+	var release func()
+	if mode == constants.ChatModeCLI {
+		release, err = chatstorage.AcquireChatAdmission(m.storage.Root(), input.ChatID)
+	} else if wakerID == "" {
 		return "", status_error.ChatLogCorrupted
+	} else {
+		release, err = chatstorage.AcquireAdmission(m.storage.Root(), wakerID, input.ChatID)
 	}
-	release, err := chatstorage.AcquireAdmission(m.storage.Root(), wakerID, input.ChatID)
 	if err != nil {
 		return "", err
 	}
@@ -148,7 +154,7 @@ func (m *service) ForkChat(ctx context.Context, input ForkInput, fork NativeFork
 	if json.Unmarshal(operation.Payload, &payload) != nil {
 		return "", status_error.ChatLogCorrupted
 	}
-	if payload.Created.WakerID != wakerID {
+	if !payload.Created.ValidOwner() || payload.Created.WakerID != wakerID || payload.Created.ChatMode != mode {
 		return "", status_error.ChatLogCorrupted
 	}
 	if !operation.NativeStarted {
@@ -302,12 +308,21 @@ func (m *service) prepareFork(ctx context.Context, input ForkInput) (chatstorage
 		}
 	}
 	chatID := util.New()
-	target, err := m.storage.AgentWorkspace(state.chat.WakerID)
+	var target string
+	switch {
+	case state.chat.ChatMode != constants.ChatModeCLI:
+		target, err = m.storage.AgentWorkspace(state.chat.WakerID)
+	case len(state.chat.AdditionalWorkingDirectories) > 0:
+		target = state.chat.AdditionalWorkingDirectories[0]
+	default:
+		target, err = m.storage.CLIWorkspace(chatID)
+	}
 	if err != nil {
 		return chatstorage.ForkOperation{}, err
 	}
 	payload := forkPayload{
 		Created: eventlog.ChatCreatedData{
+			ChatMode:                     state.chat.ChatMode,
 			WakerID:                      state.chat.WakerID,
 			TeamID:                       state.chat.TeamID,
 			ProjectID:                    state.chat.ProjectID,
@@ -379,7 +394,19 @@ func (m *service) prepareFork(ctx context.Context, input ForkInput) (chatstorage
 
 // prepareForkWorkspace 在持久意图存在后复制文件；失败重试沿用相同目标身份。
 func (m *service) prepareForkWorkspace(chatID string, payload forkPayload) error {
-	if err := workspace.EnsureAgentWorkspace(payload.Created.WorkspaceDirectory, payload.Created.WakerID); err != nil {
+	if payload.Created.ChatMode == constants.ChatModeCLI {
+		if len(payload.Created.AdditionalWorkingDirectories) == 0 {
+			root, err := m.storage.CLIWorkspace(chatID)
+			if err != nil || root != payload.Created.WorkspaceDirectory {
+				return status_error.ChatDirectoryOwnershipInvalid
+			}
+			if err := workspace.EnsureCLIWorkspace(root, chatID); err != nil {
+				return err
+			}
+		} else if payload.Created.WorkspaceDirectory != payload.Created.AdditionalWorkingDirectories[0] {
+			return status_error.ChatDirectoryOwnershipInvalid
+		}
+	} else if err := workspace.EnsureAgentWorkspace(payload.Created.WorkspaceDirectory, payload.Created.WakerID); err != nil {
 		return err
 	}
 	source, err := m.storage.ChatRoot(payload.Created.ForkSourceChatID)
@@ -449,11 +476,16 @@ func (m *service) publishFork(ctx context.Context, directory string, operation c
 			}
 			copied[reference.RecordID] = true
 		}
+		if payload.Binding == nil {
+			return status_error.ChatLogCorrupted
+		}
 		facts := []eventlog.AppendInput{{Type: constants.ChatEventTypeCreated, Data: marshalData(payload.Created)}}
 		for _, message := range payload.Messages {
 			if message.ID == payload.LastExecutionID {
 				boundary := payload.Boundary
 				boundary.Session.SessionID = operation.SessionID
+				// 分支可能拥有独立 cwd，再次从继承回合分叉时应核对子会话的历史身份。
+				boundary.HistoryIdentity = payload.Binding.HistoryIdentity()
 				message.ForkBoundary = &boundary
 				message.ForkConfiguration = payload.Created.ForkConfiguration
 			}
@@ -461,9 +493,6 @@ func (m *service) publishFork(ctx context.Context, directory string, operation c
 		}
 		if err := writeForkFacts(ctx, staged, operation.ChatID, facts); err != nil {
 			return err
-		}
-		if payload.Binding == nil {
-			return status_error.ChatLogCorrupted
 		}
 		version, err := staged.ReadVersion(ctx, operation.ChatID)
 		if err != nil {

@@ -6597,6 +6597,19 @@
             }
           },
           {
+            "name": "chatMode",
+            "in": "query",
+            "description": "会话模式",
+            "schema": {
+              "type": "string",
+              "description": "会话模式",
+              "x-go-field-name": "ChatMode",
+              "x-tag-in": "query",
+              "x-tag-name": "chatMode",
+              "x-tag-validate": "omitempty,oneof=cli"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "description": "分页上限",
@@ -6765,6 +6778,19 @@
         "operationId": "CancelFirstChatExecution",
         "parameters": [
           {
+            "name": "chatMode",
+            "in": "query",
+            "description": "会话模式",
+            "schema": {
+              "type": "string",
+              "description": "会话模式",
+              "x-go-field-name": "ChatMode",
+              "x-tag-in": "query",
+              "x-tag-name": "chatMode",
+              "x-tag-validate": "omitempty,oneof=cli"
+            }
+          },
+          {
             "name": "clientRequestId",
             "in": "query",
             "description": "首次发送标识",
@@ -6782,14 +6808,13 @@
             "name": "wakerId",
             "in": "query",
             "description": "伙伴标识",
-            "required": true,
             "schema": {
               "type": "string",
               "description": "伙伴标识",
               "x-go-field-name": "WakerID",
               "x-tag-in": "query",
               "x-tag-name": "wakerId",
-              "x-tag-validate": "required,max=32"
+              "x-tag-validate": "max=32"
             }
           }
         ],
@@ -46081,6 +46106,95 @@
         }
       }
     },
+    "/api/v1/search": {
+      "get": {
+        "tags": [
+          "github.com/JieWaZi/NeuxBot/server/apis/search"
+        ],
+        "summary": "SearchWorkspace 搜索工作区",
+        "operationId": "SearchWorkspace",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "页码",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "description": "页码",
+              "x-go-field-name": "Page",
+              "x-tag-in": "query",
+              "x-tag-name": "page",
+              "x-tag-validate": "min=0,max=1000000"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "description": "关键词",
+            "schema": {
+              "type": "string",
+              "description": "关键词",
+              "x-go-field-name": "Query",
+              "x-tag-in": "query",
+              "x-tag-name": "query",
+              "x-tag-validate": "max=120"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisSearchWorkspaceResults"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": ">\n* `[DatabaseOperationCancelled][40800001001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseOperationCancelled][40800001001]"
+            ]
+          },
+          "500": {
+            "description": ">\n* `[DatabaseError][50000000002]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseError][50000000002]"
+            ]
+          },
+          "503": {
+            "description": ">\n* `[DatabaseBusy][50300001001]`\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter"
+                }
+              }
+            },
+            "x-status-errors": [
+              "[DatabaseBusy][50300001001]"
+            ]
+          }
+        }
+      }
+    },
     "/api/v1/skills": {
       "get": {
         "tags": [
@@ -75850,6 +75964,13 @@
           {
             "type": "object",
             "properties": {
+              "chatMode": {
+                "type": "string",
+                "description": "会话模式",
+                "x-go-field-name": "ChatMode",
+                "x-tag-json": "chatMode,omitempty",
+                "x-tag-validate": "omitempty,oneof=cli"
+              },
               "clientRequestId": {
                 "type": "string",
                 "description": "客户端首次发送标识",
@@ -75885,7 +76006,8 @@
                 "type": "string",
                 "description": "伙伴标识",
                 "x-go-field-name": "WakerID",
-                "x-tag-validate": "required,max=32"
+                "x-tag-json": "wakerId,omitempty",
+                "x-tag-validate": "max=32"
               },
               "workingDirectory": {
                 "type": "string",
@@ -75895,8 +76017,7 @@
               }
             },
             "required": [
-              "clientRequestId",
-              "wakerId"
+              "clientRequestId"
             ],
             "description": "创建对话请求",
             "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisChatsCreateChatRequest",
@@ -84539,6 +84660,100 @@
         "description": "默认执行设置请求",
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisRuntimeOptionsUpdateRuntimeEnvironmentRequest",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/runtime_options.UpdateRuntimeEnvironmentRequest"
+      },
+      "GithubComJieWaZiNeuxBotServerApisSearchWorkspaceResults": {
+        "type": "object",
+        "properties": {
+          "chats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "任务会话",
+            "x-go-field-name": "Chats",
+            "x-tag-json": "chats,omitempty"
+          },
+          "connectors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "连接器",
+            "x-go-field-name": "Connectors",
+            "x-tag-json": "connectors,omitempty"
+          },
+          "conversations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "团队会话",
+            "x-go-field-name": "Conversations",
+            "x-tag-json": "conversations,omitempty"
+          },
+          "hasMore": {
+            "type": "boolean",
+            "description": "还有结果",
+            "x-go-field-name": "HasMore"
+          },
+          "partners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "伙伴",
+            "x-go-field-name": "Partners",
+            "x-tag-json": "partners,omitempty"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "技能",
+            "x-go-field-name": "Skills",
+            "x-tag-json": "skills,omitempty"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "自动任务",
+            "x-go-field-name": "Tasks",
+            "x-tag-json": "tasks,omitempty"
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "团队",
+            "x-go-field-name": "Teams",
+            "x-tag-json": "teams,omitempty"
+          },
+          "work": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "工单",
+            "x-go-field-name": "Work",
+            "x-tag-json": "work,omitempty"
+          },
+          "workflows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry"
+            },
+            "description": "工作流",
+            "x-go-field-name": "Workflows",
+            "x-tag-json": "workflows,omitempty"
+          }
+        },
+        "description": "WorkspaceResults 工作区搜索结果",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerApisSearchWorkspaceResults",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/apis/search.WorkspaceResults"
       },
       "GithubComJieWaZiNeuxBotServerApisSkillsCreateSkillVersionRequest": {
         "type": "object",
@@ -96145,6 +96360,61 @@
         "x-go-struct-name": "GithubComJieWaZiNeuxBotServerInternalWorkspacefilesScope",
         "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/internal/workspacefiles.Scope"
       },
+      "GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry": {
+        "type": "object",
+        "properties": {
+          "conversationId": {
+            "type": "string",
+            "description": "会话标识",
+            "x-go-field-name": "ConversationID",
+            "x-tag-json": "conversationId,omitempty"
+          },
+          "id": {
+            "type": "string",
+            "description": "资源标识",
+            "x-go-field-name": "ID"
+          },
+          "lastRuntimeId": {
+            "type": "string",
+            "description": "智能体标识",
+            "x-go-field-name": "LastRuntimeID",
+            "x-tag-json": "lastRuntimeId,omitempty"
+          },
+          "roleName": {
+            "type": "string",
+            "description": "角色名称",
+            "x-go-field-name": "RoleName",
+            "x-tag-json": "roleName,omitempty"
+          },
+          "teamId": {
+            "type": "string",
+            "description": "团队标识",
+            "x-go-field-name": "TeamID",
+            "x-tag-json": "teamId,omitempty"
+          },
+          "title": {
+            "type": "string",
+            "description": "展示名称",
+            "x-go-field-name": "Title"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "活动时间",
+            "x-go-field-name": "UpdatedAt",
+            "x-tag-json": "updatedAt,omitempty"
+          },
+          "wakerId": {
+            "type": "string",
+            "description": "伙伴标识",
+            "x-go-field-name": "WakerID",
+            "x-tag-json": "wakerId,omitempty"
+          }
+        },
+        "description": "SearchEntry 是全局搜索的只读导航摘要。",
+        "x-go-struct-name": "GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry",
+        "x-go-vendor-type": "github.com/JieWaZi/NeuxBot/server/repositories/controllers.SearchEntry"
+      },
       "GithubComJieWaZiNeuxBotServerRepositoriesControllersWorkflowChatRequest": {
         "type": "object",
         "properties": {
@@ -97595,6 +97865,12 @@
             "description": "AdditionalWorkingDirectories 是首次发送时冻结并授权的真实目录，首项是用户终端起始目录。",
             "x-go-field-name": "AdditionalWorkingDirectories"
           },
+          "chatMode": {
+            "type": "string",
+            "description": "会话模式",
+            "x-go-field-name": "ChatMode",
+            "x-tag-json": "chatMode,omitempty"
+          },
           "createdAt": {
             "type": "integer",
             "format": "int64",
@@ -97759,6 +98035,13 @@
             "description": "Title 是任务列表和标题栏使用的当前标题投影。",
             "x-go-field-name": "Title"
           },
+          "unreadMessageCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "未读消息数",
+            "x-go-field-name": "UnreadMessageCount",
+            "x-tag-json": "unreadMessageCount,omitempty"
+          },
           "updatedAt": {
             "type": "integer",
             "format": "int64",
@@ -97777,12 +98060,12 @@
           },
           "wakerId": {
             "type": "string",
-            "description": "WakerID 是对话永久绑定的伙伴标识。",
+            "description": "伙伴标识",
             "x-go-field-name": "WakerID"
           },
           "workspaceDirectory": {
             "type": "string",
-            "description": "WorkspaceDirectory 是该 Chat 的受管 Runtime cwd，保存独立指令、技能与附件。",
+            "description": "执行目录",
             "x-go-field-name": "WorkspaceDirectory"
           }
         },
@@ -100419,6 +100702,12 @@
             "x-go-field-name": "RunID",
             "x-tag-json": "runId,omitempty"
           },
+          "runtimeId": {
+            "type": "string",
+            "description": "智能体标识",
+            "x-go-field-name": "RuntimeID",
+            "x-tag-json": "runtimeId,omitempty"
+          },
           "source": {
             "type": "string",
             "description": "Source 是该工作当前来源。",
@@ -100556,6 +100845,12 @@
             "format": "int64",
             "description": "ReviewCount 是此工作等待团队人工验收的任务数。",
             "x-go-field-name": "ReviewCount"
+          },
+          "runtimeId": {
+            "type": "string",
+            "description": "智能体标识",
+            "x-go-field-name": "RuntimeID",
+            "x-tag-json": "runtimeId,omitempty"
           },
           "source": {
             "type": "string",

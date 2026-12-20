@@ -20,8 +20,10 @@ import (
 type CreateChatRequest struct {
 	// 客户端首次发送标识
 	ClientRequestID string `json:"clientRequestId" validate:"required,max=64"`
+	// 会话模式
+	ChatMode string `json:"chatMode,omitempty" validate:"omitempty,oneof=cli"`
 	// 伙伴标识
-	WakerID string `json:"wakerId" validate:"required,max=32"`
+	WakerID string `json:"wakerId,omitempty" validate:"max=32"`
 	// 团队标识
 	TeamID string `json:"teamId,omitempty" validate:"max=32"`
 	// 项目标识
@@ -47,8 +49,17 @@ type CreateChat struct {
 // Path 返回创建对话接口路径。
 func (c *CreateChat) Path() string { return "" }
 
-// Validate 禁止同时选择项目与目录；均为空时使用该会话的受管临时目录。
+// Validate 校验会话归属和工作范围，原生会话不能指定伙伴能力。
 func (c *CreateChat) Validate(*gin.Context) error {
+	body := &c.Body
+	if body.ChatMode == constants.ChatModeCLI {
+		if body.WakerID != "" || body.TeamID != "" || body.OptimizeProfile || body.StartWork ||
+			body.WorkflowID != "" || len(body.SkillIDs)+len(body.PluginIDs)+len(body.ConnectorIDs) != 0 {
+			return ginx.WithStack(status_error.BadRequest)
+		}
+	} else if body.ChatMode != "" || strings.TrimSpace(body.WakerID) == "" {
+		return ginx.WithStack(status_error.BadRequest)
+	}
 	hasProject := strings.TrimSpace(c.Body.ProjectID) != ""
 	hasDirectory := strings.TrimSpace(c.Body.WorkingDirectory) != ""
 	if hasProject && hasDirectory || c.Body.TeamID != "" && c.Body.OptimizeProfile {
@@ -90,6 +101,7 @@ func (c *CreateChat) Output(ctx *gin.Context) (interface{}, error) {
 	intent := execution.WorkIntent{
 		ClientRequestID: strings.TrimSpace(c.Body.ClientRequestID),
 		Chat: execution.ChatTarget{Create: &execution.CreateChatSpec{
+			ChatMode:            c.Body.ChatMode,
 			ProfileOptimization: c.Body.OptimizeProfile,
 			WakerID:             wakerID,
 			TeamID:              teamID,

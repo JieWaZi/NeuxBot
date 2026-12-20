@@ -978,11 +978,12 @@ func TestNativeProductDurationStartsBeforePreparation(t *testing.T) {
 }
 
 func TestNativeProductSteeringUsesExactExecutionAndReplays(t *testing.T) {
-	t.Run("ordinary", func(t *testing.T) { testNativeProductSteering(t, false) })
-	t.Run("team", func(t *testing.T) { testNativeProductSteering(t, true) })
+	for _, mode := range []string{"ordinary", "team", constants.ChatModeCLI} {
+		t.Run(mode, func(t *testing.T) { testNativeProductSteering(t, mode) })
+	}
 }
 
-func testNativeProductSteering(t *testing.T, team bool) {
+func testNativeProductSteering(t *testing.T, mode string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -993,7 +994,10 @@ func testNativeProductSteering(t *testing.T, team bool) {
 		PermissionLevel: constants.PermissionLevelAuto, SessionPolicy: constants.RuntimeSessionPolicyContinue, EntryPoint: WorkbenchEntryPoint}
 	start := WorkIntent{ClientRequestID: "native-steer-first", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker"}},
 		Input: WorkInput{Actor: "user", Content: "hold-for-stream"}, Options: options}
-	if team {
+	switch mode {
+	case constants.ChatModeCLI:
+		start.Chat.Create = &CreateChatSpec{ChatMode: constants.ChatModeCLI}
+	case "team":
 		const chatID = "11111111111111111111111111111111"
 		_, err := core.PrepareChatGroup(ctx, PrepareChatGroupIntent{ThreadID: "team-steering-thread", ProvisioningID: "team-steering-provision",
 			Scope: CreateChatSpec{WakerID: "native-waker"}, Title: "Team steering",
@@ -1050,6 +1054,22 @@ func testNativeProductSteering(t *testing.T, team bool) {
 				message.ExecutionID == first.Execution.ID && message.Content == "fixture steered input"
 		}) {
 		t.Fatalf("steering did not store both inputs and one reply: %+v %v", history.Resources, err)
+	}
+	if mode == constants.ChatModeCLI {
+		for _, message := range history.Resources {
+			if message.SubmissionID != "second" {
+				continue
+			}
+			_, consumed, err := store.ReadHostInputConsumption(ctx, agent.HostInputRef{ChatID: first.Chat.ID, HostInvocationID: message.ID})
+			if err != nil || consumed == nil {
+				t.Fatalf("missing CLI steering receipt: %+v %v", consumed, err)
+			}
+			result, err := store.ReadNativeResultMetadata(ctx, consumed.Result)
+			if err != nil || result.Attribution == nil || result.Attribution.Source != constants.UsageSourceCLI ||
+				result.Attribution.ChatID != first.Chat.ID || result.Attribution.WakerID != "" {
+				t.Fatalf("invalid CLI steering attribution: %+v %v", result.Attribution, err)
+			}
+		}
 	}
 	replayed, err := steerer.SteerChat(ctx, input)
 	if err != nil || !replayed.Replayed || replayed.Execution.ID != first.Execution.ID {
@@ -1353,8 +1373,20 @@ func TestNativeProductCapturesExplicitOldArtifactAtItsOriginalPath(t *testing.T)
 }
 
 func TestNativeProductClaudeAndCursorContinueAndRecover(t *testing.T) {
-	for _, provider := range []string{"claude", "cursor"} {
-		t.Run(provider, func(t *testing.T) {
+	for _, scenario := range []struct {
+		// provider 对应原生协议测试子进程。
+		provider string
+		// cli 表示直接使用真实目录并独立记录原生会话用量。
+		cli bool
+	}{
+		{provider: "claude"}, {provider: "cursor"},
+		{provider: "claude", cli: true}, {provider: "cursor", cli: true},
+	} {
+		provider, name := scenario.provider, scenario.provider
+		if scenario.cli {
+			name += "/cli"
+		}
+		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			permission := constants.PermissionLevelAuto
@@ -1367,6 +1399,16 @@ func TestNativeProductClaudeAndCursorContinueAndRecover(t *testing.T) {
 			defer func() { closeRuntime() }()
 			fastOff := false
 			options := WorkOptions{RuntimeID: provider, Model: "fixture-model", Reasoning: "high", PermissionLevel: permission, SessionPolicy: constants.RuntimeSessionPolicyContinue}
+			create := ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker"}}
+			source := "chat"
+			if scenario.cli {
+				cwd, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				create = ChatTarget{Create: &CreateChatSpec{ChatMode: constants.ChatModeCLI, WorkingDirectory: cwd}}
+				source, options.EntryPoint = constants.UsageSourceCLI, WorkbenchEntryPoint
+			}
 			start := func(target ChatTarget, text string) AcceptedExecution {
 				t.Helper()
 				intent := WorkIntent{Chat: target, Input: WorkInput{Actor: "user", Content: text}, Options: options}
@@ -1391,8 +1433,12 @@ func TestNativeProductClaudeAndCursorContinueAndRecover(t *testing.T) {
 					t.Fatalf("durable consumption: %+v %+v %v", input, consumed, err)
 				}
 				result, err := store.ReadNativeResultMetadata(ctx, consumed.Result)
-				if err != nil || result.Attribution == nil || result.Attribution.Source != "chat" ||
-					result.Attribution.WakerID != "native-waker" || result.Attribution.ChatID != work.Chat.ID || result.Attribution.AccountID != agent.SystemAccountID {
+				if scenario.cli && (work.Chat.ChatMode != constants.ChatModeCLI || work.Chat.WorkspaceDirectory != create.Create.WorkingDirectory ||
+					!slices.Equal(work.Chat.AdditionalWorkingDirectories, []string{create.Create.WorkingDirectory})) {
+					t.Fatalf("CLI lost its working directory: %+v", work.Chat)
+				}
+				if err != nil || result.Attribution == nil || result.Attribution.Source != source ||
+					result.Attribution.WakerID != create.Create.WakerID || result.Attribution.ChatID != work.Chat.ID || result.Attribution.AccountID != agent.SystemAccountID {
 					t.Fatalf("native terminal attribution: %+v %v", result, err)
 				}
 				nativeStatus := acpmeta.NativeTurnCompleted
@@ -1411,7 +1457,6 @@ func TestNativeProductClaudeAndCursorContinueAndRecover(t *testing.T) {
 				}
 				return consumed.Result
 			}
-			create := ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker"}}
 			readOnly := options
 			readOnly.WorkspaceReadOnly = true
 			_, err := core.Start(ctx, WorkIntent{ClientRequestID: "native-reject-read-only", Chat: create,
@@ -1459,7 +1504,7 @@ func TestNativeProductClaudeAndCursorContinueAndRecover(t *testing.T) {
 			}
 			metrics, err := usageservice.NewService(store, fixture.usage).Summary(ctx, usageservice.Filter{
 				From: time.Now().Add(-time.Minute).UnixMilli(), To: time.Now().Add(time.Minute).UnixMilli(),
-				Timezone: "UTC", ChatID: first.Chat.ID, Source: "chat", AccountID: agent.SystemAccountID,
+				Timezone: "UTC", ChatID: first.Chat.ID, Source: source, AccountID: agent.SystemAccountID,
 			}, "")
 			if err != nil || metrics.Metrics.Invocations != 3 {
 				t.Fatalf("reopened usage should count each native call once: %+v %v", metrics, err)
@@ -1478,6 +1523,15 @@ func TestNativeProductClaudeAndCursorContinueAndRecover(t *testing.T) {
 				t.Fatalf("restarted Core did not recover the original native session: %+v leases=%d", result, fixture.accounts.Load())
 			}
 			assertNativeProviderTrace(t, provider, fixture.trace, firstResult.Session.SessionID)
+			if scenario.cli {
+				wire, err := os.ReadFile(fixture.trace)
+				if err != nil || strings.Contains(string(wire), "Fixture instructions.") || strings.Contains(string(wire), "bot_capabilities") {
+					t.Fatalf("CLI inherited partner resources: %v %s", err, wire)
+				}
+				if entries, err := os.ReadDir(create.Create.WorkingDirectory); err != nil || len(entries) != 0 {
+					t.Fatalf("host wrote files into the selected directory: %v %v", entries, err)
+				}
+			}
 			if provider == "claude" {
 				// The native model setter downgrades Auto when the target model lacks it.
 				// This must be detected before admitting another prompt.

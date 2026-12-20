@@ -12,6 +12,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/plugins"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
 	"github.com/JieWaZi/NeuxBot/server/internal/workinput"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
@@ -101,6 +102,10 @@ type WorkIntent struct {
 type ChatTarget struct {
 	// ChatID 是已有 Chat 的稳定标识。
 	ChatID string
+	// originChatID 把已读取的创建事实限制在原会话内。
+	originChatID string
+	// origin 是工作台为工单分流读取的固定归属，同一次接纳直接复用。
+	origin *eventlog.ChatCreatedData
 	// mainWakerID 由已解析的主会话来源提供。只带 ChatID 的调用方仍走原始入口隔离检查。
 	mainWakerID string
 	// Create 是新建 Chat 时冻结伙伴和工作范围的规格。
@@ -109,17 +114,33 @@ type ChatTarget struct {
 	MainConversationSource *CreateChatSpec `json:"-"`
 }
 
-// CreateChatSpec 保存新 Chat 需要永久冻结的伙伴和工作范围。
+// ResolveWorkbenchTarget 只读取日志首条创建事实，不提前加载会话状态或伙伴配置。
+func (m *service) ResolveWorkbenchTarget(ctx context.Context, chatID string) (ChatTarget, error) {
+	origin, err := m.journal.LoadExecutionOrigin(ctx, chatID)
+	if err != nil {
+		return ChatTarget{}, err
+	}
+	return ChatTarget{ChatID: chatID, originChatID: chatID, origin: origin}, nil
+}
+
+// IsCLI 判断当前续聊是否已核验为独立的原生会话。
+func (target ChatTarget) IsCLI() bool {
+	return target.origin != nil && target.ChatID == target.originChatID && target.origin.ChatMode == constants.ChatModeCLI
+}
+
+// CreateChatSpec 保存新 Chat 需要永久冻结的会话模式、归属和工作范围。
 type CreateChatSpec struct {
+	// ChatMode 标明原生会话，普通工作记录为空。
+	ChatMode string `json:",omitempty"`
 	// ProfileOptimization 表示 Chat 用于持续修订伙伴档案。
 	ProfileOptimization bool
 	// HiddenFromWakerHistory 表示 Chat 由上层工作入口拥有，仅从该入口展示历史。
 	HiddenFromWakerHistory bool
-	// WakerID 是新 Chat 永久绑定的伙伴标识。
+	// WakerID 是普通 Chat 永久绑定的伙伴，原生会话留空。
 	WakerID string
 	// TeamID 把 Chat 归属到团队，实际原生执行仍由伙伴持有。
 	TeamID string `json:"-"`
-	// ProjectID 是用户选择的伙伴项目标识，临时文件夹 Chat 为空。
+	// ProjectID 是用户选择的工作区项目标识，临时文件夹 Chat 为空。
 	ProjectID string
 	// ProjectScope 是主会话交办在选定工作 Chat 前冻结的项目范围。
 	ProjectScope *MainProjectScope `json:"-"`
@@ -129,6 +150,14 @@ type CreateChatSpec struct {
 	ExecutionWorkspaceDirectory string `json:"-"`
 	// AdditionalWorkingDirectories 是宿主业务入口追加的受管目录，外部输入不能扩大工作范围。
 	AdditionalWorkingDirectories []string `json:"-"`
+}
+
+// FirstSendChatID 让首发和接纳前取消按同一模式和请求身份定位 Chat。
+func FirstSendChatID(identity requestidempotency.Identity, chatMode, wakerID string) string {
+	if chatMode == constants.ChatModeCLI {
+		return identity.ResourceID("cli-chat", "")
+	}
+	return identity.ResourceID("chat", wakerID)
 }
 
 // PrepareChatGroupIntent 描述团队首发前需要成组建立的一人一个成员 Chat。
@@ -264,6 +293,13 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 	if err != nil {
 		return AcceptedExecution{}, err
 	}
+	if chat.ChatMode == constants.ChatModeCLI {
+		if err := request.validateCLIInput(); err != nil {
+			return AcceptedExecution{}, err
+		}
+	} else if chat.ChatMode != "" {
+		return AcceptedExecution{}, status_error.BadRequest
+	}
 	inputContext := ctx
 	releaseTeam := func() {}
 	if rawTarget && m.acquireTeamChatInput != nil && chat.ID != "" {
@@ -280,7 +316,7 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 		releaseTeam = sync.OnceFunc(release)
 	}
 	defer releaseTeam()
-	releaseOperation, operationErr := chatstorage.AcquireAdmission(m.storage.Root(), chat.WakerID, chat.ID)
+	releaseOperation, operationErr := m.acquireAdmission(chat)
 	if operationErr != nil {
 		return AcceptedExecution{}, operationErr
 	}
@@ -295,6 +331,35 @@ func (m *service) Start(ctx context.Context, intent WorkIntent) (AcceptedExecuti
 		return replay, err
 	}
 	return m.startMessage(inputContext, request, intent.ClaimAttachments, releaseTeam)
+}
+
+// acquireAdmission 仅在工作确实由伙伴拥有时登记共享的伙伴删除锁。
+func (m *service) acquireAdmission(chat models.Chat) (func(), error) {
+	if chat.ChatMode == constants.ChatModeCLI {
+		return chatstorage.AcquireChatAdmission(m.storage.Root(), chat.ID)
+	}
+	return chatstorage.AcquireAdmission(m.storage.Root(), chat.WakerID, chat.ID)
+}
+
+// validateCLIInput 让首发与续聊共享同一边界，只有直接工作台输入可进入原生会话。
+func (request pendingMessage) validateCLIInput() error {
+	if create := request.create; create != nil && (create.wakerID != "" || create.teamID != "" ||
+		create.hiddenFromWakerHistory || create.profileOptimization || create.executionWorkspaceDirectory != "" ||
+		len(create.additionalWorkingDirectories) != 0) {
+		return status_error.BadRequest
+	}
+	input, ticket := request.message, request.ticket
+	if request.entryPoint != WorkbenchEntryPoint || input.Actor != string(constants.MessageRoleUser) ||
+		request.admission != constants.ExecutionAdmissionCommitOnRuntimeAccept ||
+		request.teamReplyThreadID != "" || request.imReplyLinkID != "" || request.automaticRunID != "" ||
+		request.parentExecutionID != "" || request.workflowCreationSessionID != "" || input.Workflow != nil ||
+		ticket.Start || ticket.Reference.Ticket.ID != "" || ticket.ResumeTicket.ID != "" ||
+		ticket.DelegationID != "" || ticket.ResumeDelegation || ticket.PublicReplyID != "" ||
+		len(input.SkillIDs)+len(input.ConnectorIDs)+len(input.PluginIDs)+len(request.messagePlugins) > 0 ||
+		len(request.toolCapabilities)+len(request.contextInstructions)+len(request.supplementalInstructions) > 0 {
+		return status_error.BadRequest
+	}
+	return nil
 }
 
 // prepareSubmission 在接纳锁内用原始输入查重。已提交的回执不依赖临时附件、工作区或当前默认配置。
@@ -443,6 +508,7 @@ func (intent WorkIntent) pendingMessage(requestedAt int64) pendingMessage {
 	}
 	if intent.Chat.Create != nil {
 		request.create = &pendingChat{
+			chatMode:                     intent.Chat.Create.ChatMode,
 			profileOptimization:          intent.Chat.Create.ProfileOptimization,
 			hiddenFromWakerHistory:       intent.Chat.Create.HiddenFromWakerHistory,
 			executionWorkspaceDirectory:  intent.Chat.Create.ExecutionWorkspaceDirectory,

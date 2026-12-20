@@ -21,6 +21,56 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func TestCLIChatContinuesWithoutPartnerOrTicketLookup(t *testing.T) {
+	configureNativeMainConversationAt(t, t.TempDir(), "", false)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	request, _ := gin.CreateTestContext(httptest.NewRecorder())
+	request.Request = httptest.NewRequest("POST", "/", nil).WithContext(ctx)
+	create := chats.CreateChat{Body: chats.CreateChatRequest{
+		ChatMode: constants.ChatModeCLI, ClientRequestID: "native-first",
+		MessageRequest: chats.MessageRequest{Text: "first", RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.PermissionLevelAuto},
+	}}
+	if err := create.Validate(request); err != nil {
+		t.Fatal(err)
+	}
+	result, err := create.Output(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := result.(execution.AcceptedExecution)
+	wait := func(work execution.AcceptedExecution) {
+		t.Helper()
+		for global.ExecutionService.IsExecutionActive(work.Chat.ID, work.Execution.ID) {
+			select {
+			case <-ctx.Done():
+				t.Fatal("CLI turn did not finish")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	wait(first)
+	// 原生续聊和重投都不需要工单存储，保留非空服务以覆盖实际分流入口。
+	tickets := global.WorkTicketService
+	global.WorkTicketService = &workticket.Service{}
+	defer func() { global.WorkTicketService = tickets }()
+	op := chats.SendMessage{ChatID: first.Chat.ID, Body: chats.SendMessageRequest{
+		SubmissionID: "native-follow-up", ReplyToMessageID: first.Execution.UserMessageID,
+		MessageRequest: chats.MessageRequest{Text: "follow up", RuntimeID: constants.RuntimeIDCodex, PermissionLevel: constants.PermissionLevelAuto},
+	}}
+	for _, replay := range []bool{false, true} {
+		result, err = op.Output(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := result.(execution.AcceptedExecution)
+		if next.Chat.ChatMode != constants.ChatModeCLI || next.Chat.WakerID != "" || next.Chat.ID != first.Chat.ID || next.Replayed != replay {
+			t.Fatalf("unexpected native continuation: %+v", next)
+		}
+		wait(next)
+	}
+}
+
 func TestOrdinaryChatContinuesTransferredTicketFromOriginalAndReportQuotes(t *testing.T) {
 	configureNativeMainConversationAt(t, t.TempDir(), "", true)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

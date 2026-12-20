@@ -24,6 +24,8 @@ type WorkBoardExecutor struct {
 
 // WorkBoardEntry 是既有工作容器的窄查询结果，不注册数据库表。
 type WorkBoardEntry struct {
+	// 智能体标识
+	RuntimeID string `json:"runtimeId,omitempty"`
 	// OwnerKind 是原工作容器种类。
 	OwnerKind constants.WorkOwnerKind `json:"ownerKind"`
 	// OwnerID 是原容器标识。
@@ -72,6 +74,8 @@ type WorkBoardEntry struct {
 
 // WorkBoardAttention 定位有效用户请求，看板当前页另带可直接处理的审批。
 type WorkBoardAttention struct {
+	// 智能体标识
+	RuntimeID string `json:"runtimeId,omitempty"`
 	// ID 在请求所在作用域内稳定，用于事项去重与排序。
 	ID string `json:"id"`
 	// RequestID 是原请求或原验收任务身份。

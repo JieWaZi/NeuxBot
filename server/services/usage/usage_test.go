@@ -323,7 +323,7 @@ func TestUsageFiltersDSTPaginationAndMeasuredZero(t *testing.T) {
 	}
 }
 
-func TestUsageWakerGroupsMergeDeletedPartnersBeforePagination(t *testing.T) {
+func TestUsageWakerGroupsSeparateCLIAndMergeDeletedPartnersBeforePagination(t *testing.T) {
 	ctx := t.Context()
 	store, err := conversation.NewStore(t.TempDir())
 	if err != nil {
@@ -351,8 +351,15 @@ func TestUsageWakerGroupsMergeDeletedPartnersBeforePagination(t *testing.T) {
 		return models.UsageRecord{NativeID: []byte(id), RecordedAt: at, WakerID: waker,
 			Input: &zero, CacheRead: &zero, CacheWrite: &zero, Output: output, Complete: true}
 	}
+	cli := func(id, provider string, output *int64) models.UsageRecord {
+		row := complete(id, "", output)
+		row.Source, row.Provider, row.ChatID = constants.UsageSourceCLI, provider, id
+		return row
+	}
 	rows := []models.UsageRecord{
 		complete("unknown", "", &five),
+		cli("cli-a", "codex", &five),
+		cli("cli-b", "claude", &seven),
 		complete("live-a", "active-a", &five),
 		complete("live-b", "active-b", &five),
 		complete("deleted-complete", "former-a", &seven),
@@ -365,20 +372,32 @@ func TestUsageWakerGroupsMergeDeletedPartnersBeforePagination(t *testing.T) {
 	service := NewService(store, projection)
 	filter := Filter{From: at - 1, To: at + 1, Timezone: "UTC"}
 	summary, err := service.Summary(ctx, filter, "")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || summary.Metrics.Invocations != 8 ||
+		summary.Metrics.KnownTotalWithCacheRead == nil || *summary.Metrics.KnownTotalWithCacheRead != 45 {
+		t.Fatalf("unexpected total across partners, CLI and unknown usage: %+v %v", summary, err)
 	}
 	first, err := service.Groups(ctx, filter, summary.Snapshot, "waker", "", 1)
-	if err != nil || !first.HasMore || first.TotalGroups != 4 || len(first.Groups) != 1 ||
+	if err != nil || !first.HasMore || first.TotalGroups != 5 || len(first.Groups) != 1 ||
 		first.Groups[0].Key != "" || first.Groups[0].Metrics.Invocations != 1 {
 		t.Fatalf("unexpected unknown partner page: %+v %v", first, err)
 	}
-	next, err := service.Groups(ctx, filter, summary.Snapshot, "waker", first.NextCursor, 3)
-	if err != nil || next.HasMore || next.TotalGroups != 4 || len(next.Groups) != 3 ||
-		next.Groups[0].Key != "active-a" || next.Groups[1].Key != "active-b" || next.Groups[2].Key != constants.UsageDeletedWakerGroupKey {
+	next, err := service.Groups(ctx, filter, summary.Snapshot, "waker", first.NextCursor, 4)
+	if err != nil || next.HasMore || next.TotalGroups != 5 || len(next.Groups) != 4 ||
+		next.Groups[0].Key != "active-a" || next.Groups[1].Key != "active-b" ||
+		next.Groups[2].Key != constants.UsageCLIGroupKey || next.Groups[3].Key != constants.UsageDeletedWakerGroupKey {
 		t.Fatalf("unexpected partner page: %+v %v", next, err)
 	}
-	metrics := next.Groups[2].Metrics
+	if metrics := next.Groups[2].Metrics; metrics.Invocations != 2 ||
+		metrics.TotalWithCacheRead == nil || *metrics.TotalWithCacheRead != 12 {
+		t.Fatalf("unexpected native session group: %+v", metrics)
+	}
+	cliFilter := filter
+	cliFilter.Source = constants.UsageSourceCLI
+	if scoped, err := service.Summary(ctx, cliFilter, ""); err != nil ||
+		scoped.Metrics.Invocations != 2 || scoped.Metrics.TotalWithCacheRead == nil || *scoped.Metrics.TotalWithCacheRead != 12 {
+		t.Fatalf("unexpected native session filter: %+v %v", scoped, err)
+	}
+	metrics := next.Groups[3].Metrics
 	if metrics.Invocations != 3 || metrics.MissingUsageInvocations != 1 || metrics.IncompleteUsageInvocations != 1 ||
 		metrics.TotalWithCacheRead != nil || metrics.KnownTotalWithCacheRead == nil || *metrics.KnownTotalWithCacheRead != 18 {
 		t.Fatalf("unexpected deleted partner usage: %+v", metrics)
@@ -389,9 +408,10 @@ func TestUsageWakerGroupsMergeDeletedPartnersBeforePagination(t *testing.T) {
 	if _, err := service.Groups(ctx, filter, summary.Snapshot, "waker", first.NextCursor, 3); !errors.Is(err, status_error.Conflict) {
 		t.Fatalf("expected a fresh page after partner deletion, got %v", err)
 	}
-	updated, err := service.Groups(ctx, filter, summary.Snapshot, "waker", "", 3)
-	if err != nil || updated.HasMore || updated.TotalGroups != 3 || len(updated.Groups) != 3 ||
-		updated.Groups[2].Key != constants.UsageDeletedWakerGroupKey || updated.Groups[2].Metrics.Invocations != 4 {
+	updated, err := service.Groups(ctx, filter, summary.Snapshot, "waker", "", 4)
+	if err != nil || updated.HasMore || updated.TotalGroups != 4 || len(updated.Groups) != 4 ||
+		updated.Groups[2].Key != constants.UsageCLIGroupKey || updated.Groups[2].Metrics.Invocations != 2 ||
+		updated.Groups[3].Key != constants.UsageDeletedWakerGroupKey || updated.Groups[3].Metrics.Invocations != 4 {
 		t.Fatalf("unexpected usage after partner deletion: %+v %v", updated, err)
 	}
 }

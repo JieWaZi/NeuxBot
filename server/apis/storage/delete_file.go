@@ -2,6 +2,7 @@ package storage
 
 import (
 	workspaceapi "github.com/JieWaZi/NeuxBot/server/apis/workspace"
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
@@ -50,13 +51,19 @@ func (d *DeleteStorageFile) Output(ctx *gin.Context) (interface{}, error) {
 		return nil, ginx.WithStack(status_error.WorkspaceResourceConflict)
 	}
 	managed := snapshot.Measurement.Roots.Managed
-	release, err := chatstorage.AcquireOperation(managed, "waker:"+file.WakerID, entry.ChatID)
+	partnerKey := ""
+	if file.WakerID != "" {
+		partnerKey = "waker:" + file.WakerID
+	}
+	release, err := chatstorage.AcquireOperation(managed, partnerKey, entry.ChatID)
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
 	defer release()
-	if _, err := global.WakerControllerManager.Get(ctx, file.WakerID); err != nil {
-		return nil, ginx.WithStack(err)
+	if file.WakerID != "" {
+		if _, err := global.WakerControllerManager.Get(ctx, file.WakerID); err != nil {
+			return nil, ginx.WithStack(err)
+		}
 	}
 	if entry.ChatID != "" {
 		summary, err := global.ChatService.GetChatSummary(ctx, entry.ChatID)
@@ -64,7 +71,8 @@ func (d *DeleteStorageFile) Output(ctx *gin.Context) (interface{}, error) {
 			return nil, ginx.WithStack(err)
 		}
 		current := summary.Chat
-		if current.WakerID != file.WakerID || current.HiddenFromWakerHistory {
+		if current.WakerID != file.WakerID || current.HiddenFromWakerHistory ||
+			(current.WakerID == "" && current.ChatMode != constants.ChatModeCLI) {
 			return nil, ginx.WithStack(status_error.WorkspacePathInvalid)
 		}
 		if current.ActiveExecutionID != "" {

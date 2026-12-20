@@ -99,13 +99,15 @@ type runtimeSelection struct {
 
 // pendingChat 保存新 Chat 尚未提交的身份和工作范围。
 type pendingChat struct {
+	// chatMode 是首次接纳后固定的会话模式。
+	chatMode string
 	// profileOptimization 表示该 Chat 的永久用途是修订伙伴档案。
 	profileOptimization bool
 	// hiddenFromWakerHistory 表示该 Chat 的历史由上层产品入口负责展示。
 	hiddenFromWakerHistory bool
-	// wakerID 是新 Chat 永久绑定的伙伴标识。
+	// wakerID 是普通 Chat 永久绑定的伙伴，原生会话留空。
 	wakerID string
-	// teamID 是新普通 Chat 的团队归属，仅个人 Chat 留空。
+	// teamID 是新普通 Chat 的团队归属，个人与原生会话留空。
 	teamID string
 	// projectID 是选择的项目标识，临时文件夹 Chat 为空。
 	projectID string
@@ -330,7 +332,7 @@ func (m *service) startMessage(
 			return AcceptedExecution{}, err
 		}
 		request.clientRequestID, request.clientRequestHash = identity.ID, identity.Hash
-		request.createChatID = identity.ResourceID("chat", request.create.wakerID)
+		request.createChatID = FirstSendChatID(identity, request.create.chatMode, request.create.wakerID)
 		release, err := chatstorage.AcquireReferences(m.storage.Root(), request.createChatID)
 		if err != nil {
 			return AcceptedExecution{}, err
@@ -395,6 +397,16 @@ func (m *service) startMessage(
 	runtimeEnvironment, err := m.messageEnvironment(ctx, request)
 	if err != nil {
 		return AcceptedExecution{}, err
+	}
+	// 创建私有 cwd 早于附件准备。仍持有首发资格时一并回滚，避免重试误删成功会话的文件。
+	if request.create != nil {
+		defer func() {
+			if files == nil || !files.committed {
+				if err := m.storage.RemoveEmptyChatAggregate(chatID); err != nil {
+					logx.Errorf("rollback empty chat aggregate failed: chat_id=%s error=%v", chatID, err)
+				}
+			}
+		}()
 	}
 	state, err := m.prepareMessageChat(ctx, executionContext, request, chatID, executionID)
 	request.origin, request.createdSource = nil, nil
@@ -544,7 +556,13 @@ func (m *service) prepareMessageChat(ctx, executionContext context.Context, requ
 	if err := m.executions.registerExecutionWorktree(ctx, state.chat.ID, executionID, roots); err != nil {
 		return messageChat{}, err
 	}
-	if state.isNew {
+	if state.chat.ChatMode == constants.ChatModeCLI {
+		if len(state.chat.AdditionalWorkingDirectories) == 0 && state.isNew {
+			if err := workspace.EnsureCLIWorkspace(state.workspaceDirectory, state.chat.ID); err != nil {
+				return messageChat{}, err
+			}
+		}
+	} else if state.isNew {
 		if err := ensureInitialExecutionWorkspace(state.workspaceDirectory, state.chat.ID, state.chat.WakerID, request.create.executionWorkspaceDirectory != ""); err != nil {
 			return messageChat{}, status_error.ChatDirectoryOwnershipInvalid
 		}
@@ -583,7 +601,7 @@ func (m *service) prepareMessageChat(ctx, executionContext context.Context, requ
 
 // bindMessageWorkflow 只有用户发起的工作回合可消费工作流。协调、自动与 IM 回合不隐式领取创作权限。
 func (m *service) bindMessageWorkflow(ctx context.Context, state *messageChat, request *pendingMessage, executionID string) error {
-	if request.mainConversationCoordinator() || request.message.Actor != string(constants.ChannelMessageActorUser) || request.imReplyLinkID != "" {
+	if state.chat.ChatMode == constants.ChatModeCLI || request.mainConversationCoordinator() || request.message.Actor != string(constants.ChannelMessageActorUser) || request.imReplyLinkID != "" {
 		if request.message.Workflow != nil {
 			return status_error.WorkflowCapabilityUnsupported
 		}
@@ -654,6 +672,9 @@ func createRequestContent(request pendingMessage) []interface{} {
 		request.supplementalInstructions,
 		request.contextInstructions,
 		request.allowedAgentDomains,
+	}
+	if request.create.chatMode != "" {
+		content = append(content, map[string]string{"chatMode": request.create.chatMode})
 	}
 	if request.create.profileOptimization {
 		content = append(content, map[string]bool{"profileOptimization": true})
@@ -817,12 +838,14 @@ type messageChat struct {
 	chat models.Chat
 	// lastExecutionID 是最近助手执行或继承消息的原续接游标。
 	lastExecutionID string
-	// workspaceDirectory 是伙伴固定 cwd 或宿主领域提供的隔离成员 cwd。
+	// workspaceDirectory 是本次执行的真实 cwd，原生会话可直接使用项目默认目录。
 	workspaceDirectory string
 	// additionalDirectories 是本轮仍可用的授权目录子集，不改写 Chat 保存的授权上限。
 	additionalDirectories []string
 	// projectLinks 只保存真实项目来源及展示标签，不对应磁盘链接。
 	projectLinks []workspace.ProjectLink
+	// unavailableLinks 保存原生会话本轮需要撤销的旧项目入口。
+	unavailableLinks []workspace.ProjectLink
 	// creationScope 供首次工单沿用已解析的有序目录和指令权限。
 	creationScope *MainProjectScope
 	// projectSources 是本轮有效项目来源及其已接纳的指令策略。
@@ -853,14 +876,10 @@ type preparedMessageFiles struct {
 	executionWorkspaceDirectory string
 	// chatID 是执行工作区归属校验使用的对话标识。
 	chatID string
-	// newConversation 表示未提交的 Chat，可在回滚后移除空私有目录。
-	newConversation bool
 	// projectEntries 是本轮原生工具使用的 Chat 独有项目入口，真实来源保持独立。
 	projectEntries []workspace.ProjectEntry
 	// rollbackProjectEntries 仅撤销本次准备新建的 Chat 独有入口。
 	rollbackProjectEntries func() error
-	// storage 用于在新 Chat 提交失败后清理空聚合目录。
-	storage *chatstorage.Layout
 	// attachments 保存附件运行路径和可回滚文件操作。
 	attachments workspace.PreparedAttachments
 	// attachmentReferences 是可以写入权威消息事件的安全引用。
@@ -890,7 +909,7 @@ func (f *preparedMessageFiles) commit() {
 	f.committed = true
 }
 
-// rollback 在权威提交前失败时撤销附件，并按需删除新 Chat 执行工作区。
+// rollback 在权威提交前失败时撤销本次领取的附件和项目入口。
 func (f *preparedMessageFiles) rollback() {
 	if f == nil || f.committed {
 		return
@@ -905,14 +924,6 @@ func (f *preparedMessageFiles) rollback() {
 	if f.rollbackProjectEntries != nil {
 		if err := f.rollbackProjectEntries(); err != nil {
 			logx.Errorf("rollback chat project entries failed: chat_id=%s error=%v", f.chatID, err)
-		}
-	}
-	if !f.newConversation {
-		return
-	}
-	if f.storage != nil {
-		if err := f.storage.RemoveEmptyChatAggregate(f.chatID); err != nil {
-			logx.Errorf("rollback empty chat aggregate failed: chat_id=%s error=%v", f.chatID, err)
 		}
 	}
 }
@@ -943,7 +954,15 @@ func (m *service) existingMessageChat(ctx context.Context, chatID string, origin
 	if state.workspaceDirectory == "" {
 		return messageChat{}, status_error.ChatDirectoryOwnershipInvalid
 	}
-	if m.wakerController != nil {
+	if chat.ChatMode != origin.ChatMode {
+		return messageChat{}, status_error.ChatLogCorrupted
+	}
+	if chat.ChatMode == constants.ChatModeCLI && (!origin.ValidOwner() || chat.WakerID != "" || chat.TeamID != "" ||
+		chat.HiddenFromWakerHistory || chat.WorkspaceDirectory != origin.WorkspaceDirectory ||
+		!slices.Equal(chat.AdditionalWorkingDirectories, origin.AdditionalWorkingDirectories)) {
+		return messageChat{}, status_error.ChatLogCorrupted
+	}
+	if m.wakerController != nil && chat.ChatMode != constants.ChatModeCLI {
 		partner, err := m.wakerController.Get(ctx, chat.WakerID)
 		if err != nil {
 			return messageChat{}, err
@@ -956,43 +975,54 @@ func (m *service) existingMessageChat(ctx context.Context, chatID string, origin
 // newMessageChat 从首发规格确定工作目录、伙伴和初始记录。
 func (m *service) newMessageChat(ctx context.Context, request pendingMessage, executionID string) (messageChat, error) {
 	input := request.create
-	if input.wakerID == "" || (input.projectID != "" && input.workingDirectory != "") {
+	chatID := request.createChatID
+	if chatID == "" || (input.projectID != "" && input.workingDirectory != "") {
 		return messageChat{}, status_error.BadRequest
 	}
-	waker, err := m.wakerController.Get(ctx, input.wakerID)
-	if err != nil {
-		return messageChat{}, err
-	}
 	isOnboarding := request.message.Actor == constants.WakerOnboardingActor
-	pendingOnboarding := waker.OnboardingStatus == constants.WakerOnboardingStatusPending && waker.OnboardingChatID == request.createChatID
-	if isOnboarding != pendingOnboarding || (isOnboarding && input.hiddenFromWakerHistory && request.entryPoint != MainConversationEntryPoint) {
-		return messageChat{}, status_error.AgentContextUnauthorized
+	var partner *models.Waker
+	if input.chatMode != constants.ChatModeCLI {
+		if input.wakerID == "" {
+			return messageChat{}, status_error.BadRequest
+		}
+		waker, err := m.wakerController.Get(ctx, input.wakerID)
+		if err != nil {
+			return messageChat{}, err
+		}
+		pendingOnboarding := waker.OnboardingStatus == constants.WakerOnboardingStatusPending && waker.OnboardingChatID == request.createChatID
+		if isOnboarding != pendingOnboarding || (isOnboarding && input.hiddenFromWakerHistory && request.entryPoint != MainConversationEntryPoint) {
+			return messageChat{}, status_error.AgentContextUnauthorized
+		}
+		partner = &waker
 	}
 	resolvedWorkspace, err := m.resolveNewChatWorkspace(ctx, *input)
 	if err != nil {
 		return messageChat{}, err
 	}
-	chatID := request.createChatID
-	if chatID == "" {
-		return messageChat{}, status_error.BadRequest
+	// 授权根首项已经按项目默认目录排序。原生会话只在未选真实目录时创建私有空间。
+	workspaceDirectory := input.executionWorkspaceDirectory
+	switch {
+	case input.chatMode == constants.ChatModeCLI && len(resolvedWorkspace.additionalDirectories) > 0:
+		workspaceDirectory = resolvedWorkspace.additionalDirectories[0]
+	case input.chatMode == constants.ChatModeCLI:
+		workspaceDirectory, err = m.storage.CLIWorkspace(chatID)
+	case workspaceDirectory == "":
+		workspaceDirectory, err = m.storage.AgentWorkspace(input.wakerID)
 	}
-	workspaceDirectory, err := m.storage.AgentWorkspace(input.wakerID)
 	if err != nil {
 		return messageChat{}, err
 	}
-	if input.executionWorkspaceDirectory != "" {
-		workspaceDirectory = input.executionWorkspaceDirectory
-	}
-	if input.projectID == "" && input.workingDirectory == "" && len(resolvedWorkspace.additionalDirectories) == 0 {
+	if input.chatMode != constants.ChatModeCLI && input.projectID == "" && input.workingDirectory == "" && len(resolvedWorkspace.additionalDirectories) == 0 {
 		resolvedWorkspace.additionalDirectories = []string{workspaceDirectory}
 	}
 
 	now := nowMillis()
 	title := defaultTitle(request.message.Text)
-	if isOnboarding {
-		title = waker.Name
+	if isOnboarding && partner != nil {
+		title = partner.Name
 	}
 	chat := models.Chat{
+		ChatMode:                     input.chatMode,
 		HiddenFromWakerHistory:       input.hiddenFromWakerHistory,
 		ID:                           chatID,
 		WakerID:                      input.wakerID,
@@ -1012,7 +1042,7 @@ func (m *service) newMessageChat(ctx context.Context, request pendingMessage, ex
 		UpdatedAt:                    now,
 	}
 	return messageChat{
-		partner:               &waker,
+		partner:               partner,
 		isNew:                 true,
 		profileOptimization:   input.profileOptimization,
 		chat:                  chat,
@@ -1178,6 +1208,9 @@ func availableMessageWorkspace(state messageChat, references []CodeReferenceInpu
 			sources = append(sources, source)
 			continue
 		}
+		if state.chat.ChatMode == constants.ChatModeCLI {
+			state.unavailableLinks = append(state.unavailableLinks, workspace.ProjectLink{EntryName: source.EntryName, SourcePath: source.SourcePath})
+		}
 		for _, reference := range references {
 			if !filepath.IsAbs(reference.Path) && pathWithinRoot(source.EntryName, reference.Path) {
 				return messageChat{}, status_error.ProjectSourceUnavailable
@@ -1224,6 +1257,20 @@ func ensureMessageExecutionWorkspace(state messageChat) error {
 // prepareNativeInstructions 按宿主规则、伙伴档案、启用指令的项目根文件组装稳定前缀。
 // 本轮记忆、选中资源和委派结果由 prepareTurnInput 单独交付。
 func (m *service) prepareNativeInstructions(ctx context.Context, state messageChat, runtimeID string) ([]agent.Instruction, error) {
+	// 原生会话由 CLI 在真实 cwd 自行发现配置。只有会话自己的目录允许写入归属标记。
+	if state.chat.ChatMode == constants.ChatModeCLI {
+		if roots := state.chat.AdditionalWorkingDirectories; len(roots) > 0 {
+			if !sameFilesystemPath(roots[0], state.workspaceDirectory) {
+				return nil, status_error.ChatDirectoryOwnershipInvalid
+			}
+			return nil, nil
+		}
+		root, err := m.storage.CLIWorkspace(state.chat.ID)
+		if err != nil || !sameFilesystemPath(root, state.workspaceDirectory) {
+			return nil, status_error.ChatDirectoryOwnershipInvalid
+		}
+		return nil, workspace.EnsureCLIWorkspace(root, state.chat.ID)
+	}
 	instructionFile, err := m.runtimeInstructionFile(runtimeID)
 	if err != nil {
 		return nil, status_error.RuntimeUnavailable
@@ -1278,7 +1325,12 @@ func messageProjectLinks(state messageChat, detection agent.DetectionResult) (pr
 		}
 	}
 	if supported, known := agent.AdditionalDirectorySupport(detection); known && !supported {
-		projectionRoots = append([]workspace.ProjectLink(nil), projectLinks...)
+		projectionRoots = slices.Clone(projectLinks)
+		if state.chat.ChatMode == constants.ChatModeCLI {
+			projectionRoots = slices.DeleteFunc(projectionRoots, func(link workspace.ProjectLink) bool {
+				return sameFilesystemPath(link.SourcePath, state.workspaceDirectory)
+			})
+		}
 		usedNames := make(map[string]bool, len(projectionRoots))
 		for _, source := range projectionRoots {
 			usedNames[source.EntryName] = true
@@ -1326,19 +1378,45 @@ func (m *service) prepareMessageFiles(
 	files := &preparedMessageFiles{
 		executionWorkspaceDirectory: workspaceDirectory,
 		chatID:                      state.chat.ID,
-		newConversation:             state.isNew,
-		storage:                     m.storage,
 		attachments: workspace.PreparedAttachments{
 			Rollback: func() error { return nil },
 		},
 		instructions: instructions,
 	}
 	projectLinks, projectionRoots := messageProjectLinks(state, detection)
+	// 旧入口可能仍在原生历史中，即使本轮不再需要兼容链接也要撤销。
+	if len(state.unavailableLinks) != 0 {
+		root, err := m.storage.CLIWorkspace(state.chat.ID)
+		if err != nil {
+			return nil, err
+		}
+		if err := workspace.RevokeCLIProjectEntries(root, state.chat.ID, state.unavailableLinks); err != nil {
+			return nil, err
+		}
+	}
 	if len(projectionRoots) != 0 {
-		files.projectEntries, files.rollbackProjectEntries, err = workspace.PrepareProjectEntries(workspaceDirectory, state.chat.ID, projectionRoots)
+		// 缺少原生附加目录能力时，兼容链接归会话私有空间所有，绝不在真实项目内创建入口。
+		root := workspaceDirectory
+		if state.chat.ChatMode == constants.ChatModeCLI {
+			root, err = m.storage.CLIWorkspace(state.chat.ID)
+			if err != nil {
+				files.rollback()
+				return nil, err
+			}
+			if err := workspace.EnsureCLIWorkspace(root, state.chat.ID); err != nil {
+				files.rollback()
+				return nil, err
+			}
+		}
+		files.projectEntries, files.rollbackProjectEntries, err = workspace.PrepareProjectEntries(root, state.chat.ID, projectionRoots)
 		if err != nil {
 			files.rollback()
 			return nil, err
+		}
+		if state.chat.ChatMode == constants.ChatModeCLI {
+			for i, entry := range files.projectEntries {
+				files.projectEntries[i].Path = filepath.Join(root, entry.Path)
+			}
 		}
 	}
 	referenceRoots := append([]workspace.ProjectLink(nil), projectLinks...)
@@ -1489,6 +1567,7 @@ func startedMessageEvents(
 		inputs = append(inputs, eventlog.AppendInput{
 			Type: constants.ChatEventTypeCreated,
 			Data: marshalData(eventlog.ChatCreatedData{
+				ChatMode:           state.chat.ChatMode,
 				WakerID:            state.chat.WakerID,
 				TeamID:             state.chat.TeamID,
 				ClientRequestID:    request.clientRequestID,
@@ -1707,7 +1786,7 @@ func nativeWorkspace(state messageChat, request pendingMessage, files *preparedM
 	if !request.runtime.WorkspaceReadOnly && len(state.additionalDirectories) > 0 {
 		directories = slices.Clone(state.additionalDirectories)
 	}
-	return agent.Workspace{Path: files.executionWorkspaceDirectory, Managed: true, AdditionalWritableDirectories: directories, ProjectDirectories: runtimeProjectDirectories(state.additionalDirectories, state.projectSources)}
+	return agent.Workspace{Path: files.executionWorkspaceDirectory, Managed: state.chat.ChatMode != constants.ChatModeCLI, AdditionalWritableDirectories: directories, ProjectDirectories: runtimeProjectDirectories(state.additionalDirectories, state.projectSources)}
 }
 
 func selectedSkillNames(request pendingMessage, enabledSkills []models.SkillWithState) []string {

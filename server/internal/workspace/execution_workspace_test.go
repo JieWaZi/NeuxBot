@@ -6,7 +6,55 @@ import (
 	"testing"
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 )
+
+// TestRevokeCLIProjectEntries 验证失效入口按冻结身份撤销，不移除有效入口或后来替换的文件。
+func TestRevokeCLIProjectEntries(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const chatID = "native"
+	root := filepath.Join(base, chatID, constants.CLIWorkspaceDirectoryName)
+	if err := EnsureCLIWorkspace(root, chatID); err != nil {
+		t.Fatal(err)
+	}
+	links := []ProjectLink{{EntryName: "lost", SourcePath: filepath.Join(base, "source")}, {EntryName: "active", SourcePath: filepath.Join(base, "other")}}
+	for _, link := range links {
+		if err := os.Mkdir(link.SourcePath, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _, err := PrepareProjectEntries(root, chatID, links)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(links[0].SourcePath); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := RevokeCLIProjectEntries(root, chatID, links[:1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(root, entries[1].Path)); err != nil || target != links[1].SourcePath {
+		t.Fatalf("valid link changed: %q %v", target, err)
+	}
+	replacement := filepath.Join(root, entries[0].Path)
+	if _, err := os.Lstat(replacement); !os.IsNotExist(err) {
+		t.Fatalf("offline link retained: %v", err)
+	}
+	if err := os.WriteFile(replacement, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RevokeCLIProjectEntries(root, chatID, links[:1]); err != status_error.ChatDirectoryOwnershipInvalid {
+		t.Fatalf("replacement accepted: %v", err)
+	}
+	if data, err := os.ReadFile(replacement); err != nil || string(data) != "keep" {
+		t.Fatalf("replacement changed: %v", err)
+	}
+}
 
 func TestAgentWorkspaceKeepsProjectOriginalAndRejectsChatDeletion(t *testing.T) {
 	project := t.TempDir()

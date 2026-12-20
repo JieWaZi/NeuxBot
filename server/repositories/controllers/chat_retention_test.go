@@ -77,6 +77,29 @@ func TestRetentionCandidatesStableCursorAndIndexedOwners(t *testing.T) {
 	}
 }
 
+func TestRetentionIncludesExplicitCLIChatsWithoutPartners(t *testing.T) {
+	db := newTestDB(t)
+	ctx := t.Context()
+	control := NewChatController(db)
+	rows := []models.Chat{
+		{ID: "direct", ChatMode: constants.ChatModeCLI, LatestSequence: 2, LastActivityAt: 10},
+		{ID: "unassigned", LatestSequence: 2, LastActivityAt: 10},
+		{ID: "old-direct", ChatMode: constants.ChatModeCLI, LatestSequence: 2},
+		{ID: "old-unassigned", LatestSequence: 2},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := control.ListRetentionCandidates(ctx, 11, 0, "", 20)
+	if err != nil || len(candidates) != 1 || candidates[0].ChatID != "direct" {
+		t.Fatalf("retention candidates: %+v, %v", candidates, err)
+	}
+	old, err := control.ListRetentionBackfill(ctx, "", 20)
+	if err != nil || len(old) != 1 || old[0].ChatID != "old-direct" {
+		t.Fatalf("backfill candidates: %+v, %v", old, err)
+	}
+}
+
 func TestRetentionIncludesOnlyIdleTaskSources(t *testing.T) {
 	db := newTestDB(t)
 	ctx := t.Context()

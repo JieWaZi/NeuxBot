@@ -89,6 +89,8 @@ func workBoardActivityResources(ctx context.Context, database *gorm.DB, resource
 	switch resource.Kind {
 	case "chat":
 		var chat struct {
+			// ChatMode 用于将原生会话变化只发给对应的历史列表。
+			ChatMode string
 			// ID 是原会话。
 			ID string
 			// WakerID 是原会话所属伙伴。
@@ -100,7 +102,7 @@ func workBoardActivityResources(ctx context.Context, database *gorm.DB, resource
 			// VisibleExternal 表示自动任务或 IM 已绑定伙伴可见会话。
 			VisibleExternal bool
 		}
-		projection := `id,waker_id,` + boardChatTeamID + ` AS team_id,hidden_from_waker_history,
+		projection := `id,chat_mode,waker_id,` + boardChatTeamID + ` AS team_id,hidden_from_waker_history,
    CASE WHEN hidden_from_waker_history AND NOT EXISTS(SELECT 1 FROM workflow_effects WHERE chat_id=chat.id)
     AND (EXISTS(SELECT 1 FROM automatic_runs WHERE chat_id=chat.id AND thread_id='' AND admission='accepted')
      OR EXISTS(SELECT 1 FROM im_conversation_links WHERE chat_id=chat.id AND thread_id='')) THEN 1 ELSE 0 END AS visible_external`
@@ -119,6 +121,8 @@ func workBoardActivityResources(ctx context.Context, database *gorm.DB, resource
 					entityResources = append(entityResources, eventsResource("channel", chat.TeamID))
 				} else if chat.WakerID != "" {
 					entityResources = append(entityResources, eventsResource("waker", chat.WakerID))
+				} else if chat.ChatMode == constants.ChatModeCLI {
+					entityResources = append(entityResources, resource)
 				}
 			}
 			runs = runs.Where("chat_id=?", resource.ID)

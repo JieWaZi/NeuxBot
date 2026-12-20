@@ -208,6 +208,9 @@ func executionTeamID(chat models.Chat, input pendingMessage) string {
 
 // nativeUsageSource classifies the host entry point from admission evidence.
 func nativeUsageSource(input pendingMessage, state messageChat) string {
+	if state.chat.ChatMode == constants.ChatModeCLI {
+		return constants.UsageSourceCLI
+	}
 	switch input.message.Actor {
 	case "workflow":
 		return "workflow"
@@ -325,7 +328,7 @@ func (m *service) prepareNativeThread(ctx context.Context, state messageChat, re
 	}
 	slices.Sort(selection.ConnectorIDs)
 	// 默认会话不占用或改写与 Worker 共享的技能发现目录。
-	if !request.mainConversationCoordinator() {
+	if state.chat.ChatMode != constants.ChatModeCLI && !request.mainConversationCoordinator() {
 		pluginSkills, err := m.selectNativePluginSkills(ctx, resources.plugins, tools.skills...)
 		if err != nil {
 			return agent.ThreadRequest{}, err
@@ -348,6 +351,11 @@ func (m *service) prepareNativeThread(ctx context.Context, state messageChat, re
 	}
 	key := sessionResourceKey(resources.plugins.key, string(metadata), resources.connectors)
 	thread := nativeThreadRequest(state.chat.ID, tools.workspace, tools.instructions, request, environment, selection, key)
+	if state.chat.ChatMode == constants.ChatModeCLI {
+		// 由用户的原生配置决定 Codex 功能开关，跳过伙伴工具与记忆的绑定。
+		thread.Connection.Launch.CodexConfig = nil
+		return thread, nil
+	}
 	thread.CoreMemoryOwner = grant.teamMemoryOwner
 	thread.RequiresMemoryScope = grant.teamMemoryOwner != ""
 	if executionTeamID(state.chat, request) == "" && state.threadWorkspaceID == "" &&
@@ -373,7 +381,7 @@ func (m *service) startNativeExecution(
 	executionID := execution.ID
 
 	// 1. 确认该 Chat 能声明哪些资源，再计算当前回合实际可以调用的工具。
-	resources, err := m.sessionResourcesForTurn(ctx, state.chat.WakerID, request, environment)
+	resources, err := m.sessionResourcesForTurn(ctx, state.chat, request, environment)
 	if err != nil {
 		return AcceptedExecution{}, err
 	}

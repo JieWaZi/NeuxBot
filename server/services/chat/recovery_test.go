@@ -22,6 +22,80 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestCLIChatRecoveryListReadingAndDeletion(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	project := t.TempDir()
+	keep := filepath.Join(project, "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const chatID = "11112222333344445555666677778888"
+	const otherID = "22223333444455556666777788889999"
+	const partnerID = "33334444555566667777888899990000"
+	journal := newTestConversationJournal(t, root)
+	for id, data := range map[string]eventlog.ChatCreatedData{
+		chatID:    {ChatMode: constants.ChatModeCLI, Title: "Native project", ProjectID: "project", WorkspaceDirectory: project, AdditionalWorkingDirectories: []string{project}},
+		otherID:   {ChatMode: constants.ChatModeCLI, Title: "Native folder", WorkspaceDirectory: project, AdditionalWorkingDirectories: []string{project}},
+		partnerID: {WakerID: "partner", Title: "Native project", WorkspaceDirectory: t.TempDir()},
+	} {
+		if _, err := journal.Create(id, []eventlog.AppendInput{{Type: constants.ChatEventTypeCreated, Data: marshalData(data)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, manager := newRecoveryTestService(t, root)
+	reading := controllers.NewChatReadingController(db)
+	manager.queryIndexes.reading = reading
+	if err := manager.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	origin, err := manager.LoadExecutionOrigin(ctx, chatID)
+	if err != nil || origin.ChatMode != constants.ChatModeCLI || origin.WakerID != "" || origin.WorkspaceDirectory != project {
+		t.Fatalf("recovered native origin = %+v, %v", origin, err)
+	}
+	input := ListChatsInput{ChatMode: constants.ChatModeCLI, Limit: 1}
+	first, err := manager.ListChats(ctx, input)
+	if err != nil || len(first.Resources) != 1 || !first.HasMore || first.Resources[0].WakerID != "" {
+		t.Fatalf("first page = %+v, %v", first, err)
+	}
+	input.BeforeID, input.BeforeUpdatedAt = first.NextBeforeID, first.NextBeforeUpdatedAt
+	next, err := manager.ListChats(ctx, input)
+	if err != nil || len(next.Resources) != 1 || next.HasMore || next.Resources[0].ID == first.Resources[0].ID {
+		t.Fatalf("next page = %+v, %v", next, err)
+	}
+	if _, err := manager.logStore.Append(chatID, []eventlog.AppendInput{
+		{Type: constants.ChatEventTypeExecutionCreated, ExecutionID: "execution", Data: marshalData(eventlog.ExecutionCreatedData{RuntimeID: "codex"})},
+		{Type: constants.ChatEventTypeExecutionFailed, ExecutionID: "execution", Data: marshalData(eventlog.ExecutionFinishedData{Status: constants.ExecutionStatusFailed, ErrorCode: "ChatLogError"})},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.LoadExecutionChat(ctx, chatID); err != nil {
+		t.Fatal(err)
+	}
+	search := ListChatsInput{ChatMode: constants.ChatModeCLI, Query: "PROJECT", Limit: 10}
+	page, err := manager.ListChats(ctx, search)
+	if err != nil || len(page.Resources) != 1 || page.Resources[0].ID != chatID || page.Resources[0].UnreadMessageCount != 1 || page.Resources[0].LastRuntimeID != "codex" {
+		t.Fatalf("unread search = %+v, %v", page, err)
+	}
+	if err := reading.MarkRead(ctx, constants.LocalReaderID, chatID, "execution", 0, constants.ReadingIntentExplicit); err != nil {
+		t.Fatal(err)
+	}
+	page, err = manager.ListChats(ctx, search)
+	if err != nil || len(page.Resources) != 1 || page.Resources[0].UnreadMessageCount != 0 {
+		t.Fatalf("read search = %+v, %v", page, err)
+	}
+	if err := manager.DeleteChat(ctx, chatID); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(keep); err != nil || string(content) != "keep" {
+		t.Fatalf("deleted real project content: %q, %v", content, err)
+	}
+	page, err = manager.ListChats(ctx, search)
+	if err != nil || len(page.Resources) != 0 {
+		t.Fatalf("deleted native chat still visible = %+v, %v", page, err)
+	}
+}
+
 func TestStartSettlesInterruptedWatchdogStopWithoutInventingConfirmation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

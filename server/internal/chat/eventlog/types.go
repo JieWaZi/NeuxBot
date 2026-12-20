@@ -93,13 +93,15 @@ type ManagedResourceChangeData struct {
 
 // ChatCreatedData 保存 Chat 建立时锁定的业务事实。
 type ChatCreatedData struct {
+	// ChatMode 是创建时确定的会话模式，空值沿用伙伴归属。
+	ChatMode string `json:"chatMode,omitempty"`
 	// ForkConfiguration 保存分叉点冻结的执行设置，继承历史本身不产生执行。
 	ForkConfiguration *ExecutionCreatedData `json:"forkConfiguration,omitempty"`
 	// ForkSourceChatID 是分叉来源会话，删除来源不影响本会话。
 	ForkSourceChatID string `json:"forkSourceChatId,omitempty"`
 	// ForkSourceExecutionID 是来源中被选择的结束回合。
 	ForkSourceExecutionID string `json:"forkSourceExecutionId,omitempty"`
-	// WakerID 是 Chat 永久绑定的伙伴标识。
+	// WakerID 是 Chat 永久绑定的伙伴标识，原生会话留空。
 	WakerID string `json:"wakerId"`
 	// TeamID 是拥有这个普通 Chat 的团队；个人 Chat 留空。
 	TeamID string `json:"teamId,omitempty"`
@@ -111,7 +113,7 @@ type ChatCreatedData struct {
 	ProjectID string `json:"projectId,omitempty"`
 	// ProjectName 是 Chat 首次发送时冻结的项目或文件夹展示名称。
 	ProjectName string `json:"projectName"`
-	// WorkspaceDirectory 是应用数据目录中该 Chat 的对话执行工作区根目录。
+	// WorkspaceDirectory 是 Chat 的实际执行目录，原生会话可使用项目默认目录。
 	WorkspaceDirectory string `json:"workspaceDirectory"`
 	// AdditionalWorkingDirectories 是首次发送时冻结并授权的真实目录，首项是用户终端起始目录。
 	AdditionalWorkingDirectories []string `json:"additionalWorkingDirectories,omitempty"`
@@ -125,6 +127,15 @@ type ChatCreatedData struct {
 	ProfileOptimization bool `json:"profileOptimization,omitempty"`
 	// ThreadWorkspaceID 非空时表示该 Chat 绑定 thread 级共享执行工作区。
 	ThreadWorkspaceID string `json:"threadWorkspaceId,omitempty"`
+}
+
+// ValidOwner 只允许显式原生会话省略伙伴，防止缺失归属的日志被当作原生会话执行。
+func (d ChatCreatedData) ValidOwner() bool {
+	if d.ChatMode == constants.ChatModeCLI {
+		return d.WakerID == "" && d.TeamID == "" && d.ThreadWorkspaceID == "" &&
+			!d.HiddenFromWakerHistory && !d.ProfileOptimization
+	}
+	return d.ChatMode == "" && d.WakerID != ""
 }
 
 // ProjectSourceSnapshot 保存一个 Chat 工作区项目入口。

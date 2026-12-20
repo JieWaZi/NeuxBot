@@ -4,10 +4,12 @@ import (
 	"context"
 	"strings"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
+	"github.com/JieWaZi/NeuxBot/server/services/execution"
 	"github.com/gin-gonic/gin"
 	"github.com/shrewx/ginx"
 )
@@ -55,8 +57,10 @@ func (c *CancelChatExecution) Output(ctx *gin.Context) (interface{}, error) {
 // 取消聊天首发
 type CancelFirstChatExecution struct {
 	ginx.MethodPost
+	// 会话模式
+	ChatMode string `in:"query" name:"chatMode" validate:"omitempty,oneof=cli"`
 	// 伙伴标识
-	WakerID string `in:"query" name:"wakerId" validate:"required,max=32"`
+	WakerID string `in:"query" name:"wakerId" validate:"max=32"`
 	// 首次发送标识
 	ClientRequestID string `in:"query" name:"clientRequestId" validate:"required,max=64"`
 }
@@ -66,10 +70,12 @@ func (c *CancelFirstChatExecution) Path() string { return "/first-send/cancel" }
 func (c *CancelFirstChatExecution) Output(ctx *gin.Context) (interface{}, error) {
 	wakerID := strings.TrimSpace(c.WakerID)
 	identity, err := requestidempotency.New(c.ClientRequestID, nil)
-	if err != nil || wakerID == "" {
+	native := c.ChatMode == constants.ChatModeCLI && wakerID == ""
+	partner := c.ChatMode == "" && wakerID != ""
+	if err != nil || (!native && !partner) {
 		return nil, status_error.BadRequest
 	}
-	if err := stopChatSubmission(ctx.Request.Context(), identity.ResourceID("chat", wakerID), identity.ID); err != nil {
+	if err := stopChatSubmission(ctx.Request.Context(), execution.FirstSendChatID(identity, c.ChatMode, wakerID), identity.ID); err != nil {
 		return nil, ginx.WithStack(err)
 	}
 	return ginx.CommonSuccessResponse(), nil

@@ -90,6 +90,9 @@ type agentBindings struct {
 // prepareAgent 按授权、说明、注册的顺序装配宿主能力。只有注册成功才发布本轮变化，
 // 可选工具不可用时保留原始输入，分叉预览则停在生成声明之后。
 func (m *service) prepareAgent(ctx, executionContext context.Context, environment models.RuntimeEnvironment, chat models.Chat, executionID string, request pendingMessage, turn *agentTurn) (preparedAgentConnection, error) {
+	if chat.ChatMode == constants.ChatModeCLI {
+		return preparedAgentConnection{}, nil
+	}
 	// 调用方显式签发的能力和定向工作流属于本轮依赖。普通工作台的默认工具可以省略。
 	required := request.message.Workflow != nil || request.workflowCreationSessionID != "" ||
 		request.message.Actor == constants.WakerOnboardingActor || len(request.toolCapabilities) != 0 ||

@@ -18,9 +18,15 @@ import (
 )
 
 func TestNativeProductCanonicalFork(t *testing.T) {
-	canonicalForkSource(t, false, "")
+	canonicalForkSource(t, CreateChatSpec{WakerID: "native-waker"})
 }
-func canonicalForkSource(t *testing.T, hidden bool, project string) {
+
+// TestCLIChatCanonicalFork 验证私有空间分叉、父会话删除及重启后原生历史的独立续接。
+func TestCLIChatCanonicalFork(t *testing.T) {
+	canonicalForkSource(t, CreateChatSpec{ChatMode: constants.ChatModeCLI})
+}
+
+func canonicalForkSource(t *testing.T, create CreateChatSpec) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	fixture := newNativeProductFixture(t, ctx, "codex", "TestNativeExecutionCodexChild", constants.PermissionLevelAuto)
@@ -29,7 +35,7 @@ func canonicalForkSource(t *testing.T, hidden bool, project string) {
 	tools := agentPreparationFixture(t)
 	configure := func() {
 		manager := core.(*service)
-		if project != "" {
+		if create.WorkingDirectory != "" {
 			env := manager.runtimeEnvironments.(nativeFixtureEnvironment)
 			env.entry.Detection.Capabilities = agent.CapabilitySet{agent.CapabilityAddDirectory: false}
 			manager.runtimeEnvironments = env
@@ -51,10 +57,10 @@ func canonicalForkSource(t *testing.T, hidden bool, project string) {
 		t.Fatal(err)
 	}
 	options := WorkOptions{EntryPoint: WorkbenchEntryPoint, RuntimeID: "codex", Model: "fixture-model", Reasoning: "high", PermissionLevel: constants.PermissionLevelAuto, SessionPolicy: constants.RuntimeSessionPolicyContinue}
-	if hidden {
+	if create.HiddenFromWakerHistory {
 		options.EntryPoint = MainConversationEntryPoint
 	}
-	first, err := core.Start(ctx, WorkIntent{ClientRequestID: "canonical-fork-parent", Chat: ChatTarget{Create: &CreateChatSpec{WakerID: "native-waker", HiddenFromWakerHistory: hidden, WorkingDirectory: project}}, Input: WorkInput{Actor: "user", Content: "first-success", Attachments: []AttachmentInput{{SourcePath: attachment}}}, Options: options})
+	first, err := core.Start(ctx, WorkIntent{ClientRequestID: "canonical-fork-parent", Chat: ChatTarget{Create: &create}, Input: WorkInput{Actor: "user", Content: "first-success", Attachments: []AttachmentInput{{SourcePath: attachment}}}, Options: options})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +118,13 @@ func canonicalForkSource(t *testing.T, hidden bool, project string) {
 		t.Fatalf("exact fork did not preserve only selected history: %+v %v", inherited, err)
 	}
 	inheritedID := inherited.Resources[1].ID
+	if fork := inherited.Resources[1].Fork; fork == nil || !fork.Available {
+		t.Fatalf("inherited boundary unavailable: %+v", fork)
+	}
+	branch, err := core.ForkChat(ctx, chatservice.ForkInput{ChatID: child, ExecutionID: inheritedID, ClientRequestID: "fork-inherited"})
+	if err != nil || branch == "" || branch == child {
+		t.Fatalf("refork inherited boundary: %q %v", branch, err)
+	}
 	summary, err := chats.GetMessageFileChanges(ctx, child, inheritedID)
 	if err != nil || summary.TotalFiles != 1 {
 		t.Fatalf("inherited actual file result: %+v %v", summary, err)
@@ -135,6 +148,12 @@ func canonicalForkSource(t *testing.T, hidden bool, project string) {
 	if err != nil || loaded.LastRuntimeID != "codex" || loaded.LastModel != "fixture-model" || loaded.LastReasoning != "high" || loaded.LastPermissionLevel != constants.PermissionLevelAuto || loaded.LastFast == nil || !*loaded.LastFast {
 		t.Fatalf("fork lost selected execution configuration: %+v %v", loaded, err)
 	}
+	if create.ChatMode == constants.ChatModeCLI {
+		if loaded.ChatMode != constants.ChatModeCLI || loaded.WakerID != "" || loaded.WorkspaceDirectory == first.Chat.WorkspaceDirectory ||
+			len(loaded.AdditionalWorkingDirectories) != 0 {
+			t.Fatalf("fork lost CLI mode or reused parent private workspace: %+v", loaded)
+		}
+	}
 	options.EntryPoint = WorkbenchEntryPoint
 	childSession := binding.Session
 	verify := func(chatID, text string) AcceptedExecution {
@@ -142,6 +161,9 @@ func canonicalForkSource(t *testing.T, hidden bool, project string) {
 		work, err := core.Start(ctx, WorkIntent{Chat: ChatTarget{ChatID: chatID}, Input: WorkInput{Actor: "user", Content: text}, Options: options})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if create.ChatMode == constants.ChatModeCLI && (work.Chat.WorkspaceDirectory != loaded.WorkspaceDirectory || work.Chat.ChatMode != constants.ChatModeCLI) {
+			t.Fatalf("child workspace changed: %+v", work.Chat)
 		}
 		waitNativeProductStatus(t, ctx, store, work, constants.ExecutionStatusCompleted)
 		if err := core.CancelExecutionAndWait(ctx, work.Chat.ID, work.Execution.ID); err != nil {
@@ -167,6 +189,9 @@ func canonicalForkSource(t *testing.T, hidden bool, project string) {
 		t.Fatal(err)
 	}
 	wire := string(trace)
+	if create.ChatMode == constants.ChatModeCLI && (strings.Contains(wire, "bot_capabilities") || strings.Contains(wire, "Fixture instructions.") || strings.Contains(wire, "workflow.runs.start")) {
+		t.Fatal("CLI fork received host tools or partner instructions")
+	}
 	for _, text := range []string{"parent-after-boundary", "child-first-input", "child-after-restart"} {
 		if strings.Count(wire, text) != 1 {
 			t.Fatalf("input %q replayed or missing:\n%s", text, wire)
@@ -177,7 +202,7 @@ func canonicalForkSource(t *testing.T, hidden bool, project string) {
 			t.Fatalf("fork child replayed parent history: %s", line)
 		}
 	}
-	if strings.Count(wire, `"method":"thread/fork"`) != 2 || strings.Count(wire, `"method":"turn/start"`) != 4 || strings.Count(wire, `"method":"thread/start"`) != 2 {
+	if strings.Count(wire, `"method":"thread/fork"`) != 3 || strings.Count(wire, `"method":"turn/start"`) != 4 || strings.Count(wire, `"method":"thread/start"`) != 2 {
 		t.Fatalf("fork submitted a prompt or rebuilt history:\n%s", wire)
 	}
 	if !strings.Contains(wire, `"method":"thread/resume"`) || !strings.Contains(wire, `"lastTurnId":"fixture-turn-`) {

@@ -168,20 +168,29 @@ func (l *ThreadLifecycle) ForkSession(ctx context.Context, request ThreadRequest
 		return binding, err
 	}
 	if request.Fork.HistoryIdentity != "" {
-		var current threadConfiguration
-		if json.Unmarshal(cfg, &current) != nil {
-			return binding, status_error.ChatForkUnavailable
-		}
-		if current.Identity != request.Fork.HistoryIdentity && request.CoreMemoryOwner != "" {
-			// A workbench source with no prior snapshot still has an unscoped identity.
-			request.CoreMemoryOwner = ""
-			cfg, err = freezeThreadSettings(&request)
-			if err != nil || json.Unmarshal(cfg, &current) != nil {
+		// A private workspace belongs to one Chat. Check the source history
+		// in its own cwd and keep the child binding in the new directory.
+		sourceCWD := request.Connection.Account.CWD
+		if request.Fork.SourceCWD != "" {
+			sourceCWD, err = resolveAgentDirectory(request.Fork.SourceCWD)
+			if err != nil {
 				return binding, status_error.ChatForkUnavailable
 			}
+			request.Fork.SourceCWD = sourceCWD
 		}
-		if current.Identity != request.Fork.HistoryIdentity {
-			return binding, status_error.ChatForkUnavailable
+		if threadHistoryIdentity(&request, sourceCWD) != request.Fork.HistoryIdentity {
+			// A workbench source with no prior snapshot still has an unscoped identity.
+			if request.CoreMemoryOwner == "" {
+				return binding, status_error.ChatForkUnavailable
+			}
+			request.CoreMemoryOwner = ""
+			if threadHistoryIdentity(&request, sourceCWD) != request.Fork.HistoryIdentity {
+				return binding, status_error.ChatForkUnavailable
+			}
+			cfg, err = freezeThreadSettings(&request)
+			if err != nil {
+				return binding, status_error.ChatForkUnavailable
+			}
 		}
 	}
 	operationContext, cancel := context.WithCancel(ctx)
@@ -970,6 +979,24 @@ func freezeThreadSettings(request *ThreadRequest) (json.RawMessage, error) {
 		}
 		request.Selection = &settings
 	}
+	connectors := slices.Clone(request.Connection.Resources.ConnectorIDs)
+	slices.Sort(connectors)
+	configuration := threadConfiguration{
+		Identity:        threadHistoryIdentity(request, account.CWD),
+		CoreMemoryOwner: request.CoreMemoryOwner,
+		Instructions:    configurationDigest(request.Session.DeveloperInstructions),
+		Resources:       configurationDigest([]any{request.Connection.Resources.Skills, request.Connection.Resources.Plugins, slices.Compact(connectors), request.ResourceGeneration}),
+	}
+	encoded, err := json.Marshal(configuration)
+	if err != nil {
+		return nil, status_error.RuntimeConfigurationInvalid
+	}
+	return encoded, nil
+}
+
+// threadHistoryIdentity uses a resolved directory and the frozen session scope.
+func threadHistoryIdentity(request *ThreadRequest, cwd string) string {
+	account := &request.Connection.Account
 	// Credential generations and startup environment decide process reuse, not
 	// whether a verified subject can access the same native history directory.
 	historyHome := account.DataHome
@@ -981,24 +1008,13 @@ func freezeThreadSettings(request *ThreadRequest) (json.RawMessage, error) {
 	}
 	directories := append(slices.Clone(request.Session.AdditionalDirectories), request.Connection.Launch.ACPAdditionalDirectories...)
 	slices.Sort(directories)
-	connectors := slices.Clone(request.Connection.Resources.ConnectorIDs)
-	slices.Sort(connectors)
-	configuration := threadConfiguration{
-		Identity: configurationDigest([]any{account.AccountID, historyHome, account.NativeConfigHome, account.CWD, slices.Compact(directories),
-			request.Connection.Launch.CursorPermissionMode, request.Connection.Launch.ProcessPermissionMode,
-			request.Connection.Launch.Claude, request.Connection.Launch.RequireNoTools}),
-		Instructions: configurationDigest(request.Session.DeveloperInstructions),
-		Resources:    configurationDigest([]any{request.Connection.Resources.Skills, request.Connection.Resources.Plugins, slices.Compact(connectors), request.ResourceGeneration}),
-	}
+	identity := configurationDigest([]any{account.AccountID, historyHome, account.NativeConfigHome, cwd, slices.Compact(directories),
+		request.Connection.Launch.CursorPermissionMode, request.Connection.Launch.ProcessPermissionMode,
+		request.Connection.Launch.Claude, request.Connection.Launch.RequireNoTools})
 	if request.CoreMemoryOwner != "" {
-		configuration.CoreMemoryOwner = request.CoreMemoryOwner
-		configuration.Identity = configurationDigest([]string{configuration.Identity, request.CoreMemoryOwner})
+		identity = configurationDigest([]string{identity, request.CoreMemoryOwner})
 	}
-	encoded, err := json.Marshal(configuration)
-	if err != nil {
-		return nil, status_error.RuntimeConfigurationInvalid
-	}
-	return encoded, nil
+	return identity
 }
 
 func newTurnID() string {

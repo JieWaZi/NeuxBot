@@ -14,6 +14,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 )
@@ -182,5 +183,212 @@ func TestExternalJSONCannotGrantAdditionalChatDirectories(t *testing.T) {
 	}
 	if len(create.AdditionalWorkingDirectories) != 0 || create.ExecutionWorkspaceDirectory != "" {
 		t.Fatal("external JSON expanded the host-only workspace scope")
+	}
+}
+
+// TestCLIChatFirstSendRollback 验证原生会话首发互斥，准备失败后释放请求并回收空目录。
+func TestCLIChatFirstSendRollback(t *testing.T) {
+	ctx := t.Context()
+	manager := newMessageTestService(t, t.TempDir(), messageTestOptions{rejectLaunch: true})
+	intent := WorkIntent{
+		ClientRequestID: "cli-first",
+		Chat:            ChatTarget{Create: &CreateChatSpec{ChatMode: constants.ChatModeCLI}},
+		Input:           WorkInput{Actor: "user", Content: "hello"},
+		Options:         WorkOptions{EntryPoint: WorkbenchEntryPoint, RuntimeID: agentapi.RuntimeIDCodex, Model: "fixture-model", PermissionLevel: constants.PermissionLevelAuto},
+	}
+	id := FirstSendChatID(requestidempotency.Identity{ID: intent.ClientRequestID}, constants.ChatModeCLI, "")
+	root, err := manager.execution.(*service).storage.ChatRoot(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRollback := func() {
+		t.Helper()
+		if _, err := os.Stat(root); !os.IsNotExist(err) {
+			t.Fatalf("failed first send left a private workspace: %v", err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "outside.go")
+	if err := os.WriteFile(outside, []byte("package outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invalid := intent
+	invalid.Input.CodeReferences = []CodeReferenceInput{{Path: outside}}
+	if _, err := manager.execution.Start(ctx, invalid); !errors.Is(err, status_error.BadRequest) {
+		t.Fatalf("outside reference accepted: %v", err)
+	}
+	assertRollback()
+	first := intent
+	claimed := 0
+	first.ClaimAttachments = func([]AttachmentInput) (func(bool), error) {
+		// 首发资格已取得、权威记录尚未写入，第二次提交必须等待原请求完成。
+		claimed++
+		if _, err := manager.execution.Start(ctx, intent); !errors.Is(err, status_error.CreateRequestInProgress) {
+			t.Fatalf("duplicate first send: %v", err)
+		}
+		return func(bool) {}, nil
+	}
+	for range 2 {
+		if _, err := manager.execution.Start(ctx, first); !errors.Is(err, status_error.RuntimeUnavailable) {
+			t.Fatalf("expected rejected native launch: %v", err)
+		}
+		assertRollback()
+	}
+	if claimed != 2 {
+		t.Fatalf("first send did not release its reservation: %d attempts", claimed)
+	}
+}
+
+// TestCLIChatProjectScope 验证原生会话无需伙伴，项目默认目录和附加根分别交给原生客户端。
+func TestCLIChatProjectScope(t *testing.T) {
+	for _, supported := range []bool{true, false} {
+		t.Run(map[bool]string{true: "native", false: "private-links"}[supported], func(t *testing.T) {
+			ctx := t.Context()
+			env, err := (readyRuntimeEnvironmentReader{}).Get(ctx, agentapi.RuntimeIDCodex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.Detection.Capabilities[agentapi.CapabilityAddDirectory] = supported
+			manager := newMessageTestService(t, t.TempDir(), messageTestOptions{runtimeEnvironments: nativeFixtureEnvironment{entry: env}})
+			if err := manager.wakers.Delete(ctx, "waker-1"); err != nil {
+				t.Fatal(err)
+			}
+			project := models.Project{ID: util.New(), Name: "原生项目"}
+			if err := manager.projects.Create(ctx, project); err != nil {
+				t.Fatal(err)
+			}
+			var dirs []models.ProjectDirectory
+			for i := 0; i < 2; i++ {
+				root := filepath.Join(t.TempDir(), []string{"server", "web"}[i])
+				if err := os.Mkdir(root, 0700); err != nil {
+					t.Fatal(err)
+				}
+				source, err := resolveWorkingDirectory(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := manager.projectSources.Ensure(ctx, source); err != nil {
+					t.Fatal(err)
+				}
+				dirs = append(dirs, models.ProjectDirectory{Source: source, IsDefault: i == 1, LoadInstructions: true})
+			}
+			if err := manager.projects.ReplaceDirectories(ctx, project.ID, dirs); err != nil {
+				t.Fatal(err)
+			}
+			cwd, extra := dirs[1].Source.Path, dirs[0].Source.Path
+			if err := os.WriteFile(filepath.Join(cwd, "AGENTS.md"), []byte("host must not inject this"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			intent := WorkIntent{
+				ClientRequestID: "cli-project",
+				Chat:            ChatTarget{Create: &CreateChatSpec{ChatMode: constants.ChatModeCLI, ProjectID: project.ID}},
+				Input:           WorkInput{Actor: "user", Content: "first-success"},
+				Options:         WorkOptions{EntryPoint: WorkbenchEntryPoint, RuntimeID: agentapi.RuntimeIDCodex, Model: "fixture-model", PermissionLevel: constants.PermissionLevelAuto},
+			}
+			first, err := manager.execution.Start(ctx, intent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitForChatTerminal(t, manager, first.Chat.ID)
+			if first.Chat.ChatMode != constants.ChatModeCLI || first.Chat.WakerID != "" || first.Chat.TeamID != "" || first.Chat.WorkspaceDirectory != cwd ||
+				first.Chat.ProjectID != project.ID || !slices.Equal(first.Chat.AdditionalWorkingDirectories, []string{cwd, extra}) {
+				t.Fatalf("wrong frozen CLI scope: %+v", first.Chat)
+			}
+			state := messageChat{chat: first.Chat, additionalDirectories: first.Chat.AdditionalWorkingDirectories}
+			scope := nativeWorkspace(state, pendingMessage{}, &preparedMessageFiles{executionWorkspaceDirectory: cwd})
+			thread, err := manager.execution.(*service).prepareNativeThread(ctx, state, pendingMessage{}, env, agentTurn{workspace: scope}, sessionResources{}, preparedAgentConnection{})
+			if err != nil || len(thread.Connection.Launch.CodexConfig) != 0 || thread.Session.DeveloperInstructions != nil {
+				t.Fatalf("CLI inherited host configuration: %+v %v", thread.Connection.Launch.CodexConfig, err)
+			}
+			var expected []string
+			if supported {
+				expected = []string{extra}
+			}
+			if scope.Managed || !slices.Equal(thread.Session.AdditionalDirectories, expected) {
+				t.Fatalf("unexpected native additional directories: %+v", thread.Session.AdditionalDirectories)
+			}
+			if _, err := os.Stat(filepath.Join(cwd, "fixture-change.txt")); err != nil {
+				t.Fatalf("CLI did not start in the selected directory: %v", err)
+			}
+			if replay, err := manager.execution.Start(ctx, intent); err != nil || replay.Execution.ID != first.Execution.ID || !replay.Replayed {
+				t.Fatalf("first submission identity lost: %+v %v", replay, err)
+			}
+			if err := manager.projects.ReplaceDirectories(ctx, project.ID, []models.ProjectDirectory{{Source: dirs[0].Source, IsDefault: true}}); err != nil {
+				t.Fatal(err)
+			}
+			next := WorkIntent{Chat: ChatTarget{ChatID: first.Chat.ID}, Input: WorkInput{Actor: "user", Content: "follow up", SubmissionID: "follow"}, Options: intent.Options}
+			withBot := next
+			withBot.Input.SkillIDs = []string{"forbidden"}
+			if _, err := manager.execution.Start(ctx, withBot); !errors.Is(err, status_error.BadRequest) {
+				t.Fatalf("CLI accepted partner skills: %v", err)
+			}
+			resumed, err := manager.execution.Start(ctx, next)
+			if err != nil || resumed.Chat.WorkspaceDirectory != cwd {
+				t.Fatalf("follow-up changed directory: %+v %v", resumed, err)
+			}
+			waitForChatTerminal(t, manager, first.Chat.ID)
+			if replay, err := manager.execution.Start(ctx, next); err != nil || replay.Execution.ID != resumed.Execution.ID || !replay.Replayed {
+				t.Fatalf("follow-up identity lost: %+v %v", replay, err)
+			}
+			calls := manager.nativeCalls(t, "turn/start")
+			if len(calls) != 2 || len(manager.nativeCalls(t, "thread/start")) != 1 {
+				t.Fatalf("unexpected native calls: %s", calls)
+			}
+			for _, call := range calls {
+				if !strings.Contains(string(call), cwd) || !strings.Contains(string(call), extra) {
+					t.Fatalf("native call omitted project roots: %s", call)
+				}
+			}
+			if !supported {
+				private, err := manager.execution.(*service).storage.CLIWorkspace(first.Chat.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(private, constants.ProjectEntriesDirectoryName, first.Chat.ID, "server")
+				if target, err := filepath.EvalSymlinks(link); err != nil || target != extra || !strings.Contains(string(calls[0]), link) {
+					t.Fatalf("missing private extra root: %s %v %s", target, err, calls[0])
+				}
+				// 原生历史保留上轮交付的绝对入口，附加根失效后必须撤销该链接。
+				keep := filepath.Join(filepath.Dir(link), "keep.txt")
+				if err := os.WriteFile(keep, []byte("keep"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(extra, extra+"-saved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(t.TempDir(), extra); err != nil {
+					t.Fatal(err)
+				}
+				next.Input.SubmissionID = "redirected"
+				if _, err := manager.execution.Start(ctx, next); err != nil {
+					t.Fatal(err)
+				}
+				waitForChatTerminal(t, manager, first.Chat.ID)
+				if _, err := os.Lstat(link); !os.IsNotExist(err) {
+					t.Fatalf("stale private link retained: %v", err)
+				}
+				if content, err := os.ReadFile(keep); err != nil || string(content) != "keep" {
+					t.Fatalf("unrelated file changed: %v", err)
+				}
+				if err := os.Remove(extra); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(extra+"-saved", extra); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wire, err := os.ReadFile(manager.trace)
+			if err != nil || strings.Contains(string(wire), "host must not inject this") || strings.Contains(string(wire), "Workspace directories") || strings.Contains(string(wire), "bot_capabilities") {
+				t.Fatalf("unexpected host instructions: %v %s", err, wire)
+			}
+			if err := manager.chats.DeleteChat(ctx, first.Chat.ID); err != nil {
+				t.Fatal(err)
+			}
+			if entries, err := os.ReadDir(cwd); err != nil || len(entries) != 2 {
+				t.Fatalf("host changed the user's working tree: %v %v", entries, err)
+			}
+			if entries, err := os.ReadDir(extra); err != nil || len(entries) != 0 {
+				t.Fatalf("host changed the additional directory: %v %v", entries, err)
+			}
+		})
 	}
 }

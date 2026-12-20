@@ -91,11 +91,20 @@ func AcquireAdmission(root, wakerID string, chatIDs ...string) (func(), error) {
 	if !safeSegment(wakerID) {
 		return nil, status_error.BadRequest
 	}
+	return acquireAdmission(root, wakerID, chatIDs)
+}
+
+// AcquireChatAdmission 只登记原生会话自己的接纳操作，保留与分叉、删除的互斥。
+func AcquireChatAdmission(root string, chatIDs ...string) (func(), error) {
+	return acquireAdmission(root, "", chatIDs)
+}
+
+func acquireAdmission(root, wakerID string, chatIDs []string) (func(), error) {
 	operations.Lock()
 	defer operations.Unlock()
 	prefix := filepath.Clean(root) + "\x00"
 	wakerKey := prefix + "waker:" + wakerID
-	if operations.busy[wakerKey] {
+	if wakerID != "" && operations.busy[wakerKey] {
 		return nil, status_error.ChatHasActiveExecution
 	}
 	keys := make(map[string]bool, len(chatIDs))
@@ -112,7 +121,9 @@ func AcquireAdmission(root, wakerID string, chatIDs ...string) (func(), error) {
 		}
 		keys[key] = true
 	}
-	operations.admissions[wakerKey]++
+	if wakerID != "" {
+		operations.admissions[wakerKey]++
+	}
 	for key := range keys {
 		operations.busy[key] = true
 	}
@@ -123,6 +134,9 @@ func AcquireAdmission(root, wakerID string, chatIDs ...string) (func(), error) {
 			defer operations.Unlock()
 			for key := range keys {
 				delete(operations.busy, key)
+			}
+			if wakerID == "" {
+				return
 			}
 			operations.admissions[wakerKey]--
 			if operations.admissions[wakerKey] == 0 {

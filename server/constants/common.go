@@ -1,5 +1,8 @@
 package constants
 
+// ChatModeCLI 标识直接使用原生智能体、无伙伴或团队归属的会话。
+const ChatModeCLI = "cli"
+
 const (
 	// RuntimeEventTopic 是智能体程序与探测状态共用的事件主题。
 	RuntimeEventTopic = "runtimes"
@@ -36,6 +39,12 @@ const ChatInteractionProjectionTimeoutMillis = 10_000
 
 // UsageDeletedWakerGroupKey 标识用量明细中的已删除伙伴组，位于伙伴 UUID 命名空间之外。
 const UsageDeletedWakerGroupKey = "~deleted"
+
+// UsageSourceCLI 标识用户直接发起的原生会话调用。
+const UsageSourceCLI = "cli"
+
+// UsageCLIGroupKey 仅用于伙伴维度的原生会话分组，不作为伙伴标识保存。
+const UsageCLIGroupKey = "~cli"
 
 // WorkBoardRequestKindApproval 表示待用户审批的工作请求。
 const WorkBoardRequestKindApproval = "approval"
@@ -500,6 +509,10 @@ const (
 const (
 	// AgentExecutionWorkspaceOwnerKind 标识伙伴固定执行工作区归属标记。
 	AgentExecutionWorkspaceOwnerKind = "agent-execution-workspace"
+	// CLIWorkspaceOwnerKind 标识原生会话独占的受管目录。
+	CLIWorkspaceOwnerKind = "cli-workspace"
+	// CLIWorkspaceDirectoryName 是原生会话目录下受管工作目录的名称。
+	CLIWorkspaceDirectoryName = "workspace"
 	// IsolatedExecutionWorkspaceOwnerKind 标识工作流等宿主领域拥有的隔离执行目录。
 	IsolatedExecutionWorkspaceOwnerKind = "isolated-execution-workspace"
 	// ThreadExecutionWorkspaceOwnerKind 标识团队对话 thread 级共享执行工作区归属标记。

@@ -46,6 +46,11 @@ func (m *service) BeginFileChanges(ctx context.Context, chat models.Chat, execut
 	}
 	space := chat.WorkspaceDirectory
 	roots := append([]string{space}, workingDirectories...)
+	if chat.ChatMode == constants.ChatModeCLI && len(chat.AdditionalWorkingDirectories) != 0 {
+		// 项目默认目录已经是首个授权根，不能再按受管空间过滤其原生配置文件。
+		space = ""
+		roots = workingDirectories
+	}
 	capture, err := changes.Begin(ctx, directory, executionID, roots, changes.Options{FilePaths: referencedFiles, ManagedSpace: space, ExcludePaths: []string{directory}})
 	if err != nil {
 		return nil, err

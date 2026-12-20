@@ -235,6 +235,8 @@ func (s *Service) Groups(ctx context.Context, filter Filter, token, group, curso
 			key.Key = row.WakerID
 			if _, exists := liveWakers[key.Key]; key.Key != "" && !exists {
 				key.Key = constants.UsageDeletedWakerGroupKey
+			} else if key.Key == "" && row.Source == constants.UsageSourceCLI {
+				key.Key = constants.UsageCLIGroupKey
 			}
 		case "provider":
 			key.Key = row.Provider

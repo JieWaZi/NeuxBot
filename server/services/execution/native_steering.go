@@ -9,7 +9,6 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/agent"
 	"github.com/JieWaZi/NeuxBot/server/internal/chat/eventlog"
-	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/repositories/models"
 	chatservice "github.com/JieWaZi/NeuxBot/server/services/chat"
@@ -23,7 +22,7 @@ type NativeChatSteerer interface {
 
 // nativeSteeringTarget 固定占位所有者、配置和日志发送门。
 type nativeSteeringTarget struct {
-	// chat 标识现有来源及伙伴。
+	// chat 固定会话的原生模式或伙伴归属。
 	chat models.Chat
 	// execution 保存该回合已准备的实际运行配置。
 	execution models.Execution
@@ -31,7 +30,7 @@ type nativeSteeringTarget struct {
 	journal chatservice.NativeJournal
 	// turn 拥有原生回合身份和取消边界。
 	turn *agent.Turn
-	// chatInputSource 是可直接引导的普通或团队成员输入来源。
+	// chatInputSource 是可直接引导的普通、原生或团队成员输入来源。
 	chatInputSource string
 	// beforePublicReply 仅为可引导的公开默认 Chat 提供答复前检查。
 	beforePublicReply func() bool
@@ -40,7 +39,7 @@ type nativeSteeringTarget struct {
 func (m *service) registerNativeSteering(state messageChat, execution models.Execution, journal chatservice.NativeJournal, turn *agent.Turn, request pendingMessage) {
 	chat := state.chat
 	target := &nativeSteeringTarget{chat: chat, execution: execution, journal: journal, turn: turn}
-	if trustedWorkbenchEntryPoint(request, state) != "" ||
+	if chat.ChatMode == constants.ChatModeCLI || trustedWorkbenchEntryPoint(request, state) != "" ||
 		(state.threadWorkspaceID != "" && request.automaticRunID == "" && request.imReplyLinkID == "" && request.message.Workflow == nil) {
 		target.chatInputSource = nativeUsageSource(request, state)
 	}
@@ -234,7 +233,7 @@ func (m *service) commitChatSteering(ctx context.Context, target *nativeSteering
 		defer release()
 		ctx = locked
 	}
-	release, err := chatstorage.AcquireAdmission(m.storage.Root(), target.chat.WakerID, target.chat.ID)
+	release, err := m.acquireAdmission(target.chat)
 	if err != nil {
 		return err
 	}

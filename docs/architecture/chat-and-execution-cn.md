@@ -6,6 +6,8 @@
 
 工作 Chat 是执行消息与原生会话的容器。用户输入、结构化执行事件和终态结果写入追加式 JSONL；查询索引与当前消息投影可以重建。SQLite 保存聊天聚合摘要、查询定位和其他业务数据，不另存一套 Execution 状态或可编辑聊天正文。
 
+用户从任务列表直接启动 CLI 时，创建请求显式指定 `chatMode=cli`，首发和取消使用相同的独立请求范围。原生会话通过原有 Chat 日志恢复模式、执行设置和[工作范围](workspace-and-storage-cn.md)，跳过伙伴资源、工单、宿主工具和复盘接纳。对应测试覆盖[项目目录与续聊](../../server/services/execution/managed_workspace_test.go)、[分叉](../../server/services/execution/native_fork_test.go)和[历史恢复与删除](../../server/services/chat/recovery_test.go)。
+
 Execution 负责中立工作意图、权限和配置校验、业务接纳、执行终态及取消。`ThreadLifecycle` 按 Chat 维护原生绑定和配置兼容；`Turn` 拥有本轮输入；`ProviderRuntime` 独占原生进程、账号与资源租约。共享 cwd 不合并聊天身份或原生进程。
 
 Execution 只取消实际原生执行并管理其资源收尾。聊天与团队的公开停止用例分别调用 Execution 和 Workflow，按原提交回执或确切 Execution 身份停止关联运行；执行注册表不反向编排 Workflow。工具能力的 Context 直接属于该执行，取消即撤销工具访问。

@@ -73,7 +73,7 @@ const pendingChatPredicate = "active_execution_id<>'' AND (waiting_approval=1 OR
 // boardPendingQueries 是全局扫描与精确定位共用的等待候选查询。
 func boardPendingQueries(db *gorm.DB, at int64) (chats, humans, operations *gorm.DB) {
 	// OR 等待条件会让 SQLite 误选两个布尔索引并在每批重复排序；该部分索引按主键有序续批。
-	chats = db.Model(&models.Chat{}).Table("chats INDEXED BY idx_chat_pending_id").Select("id,waker_id,team_id,title,active_execution_id,waiting_approval,waiting_elicitation,pending_approvals,pending_elicitations,hidden_from_waker_history").
+	chats = db.Model(&models.Chat{}).Table("chats INDEXED BY idx_chat_pending_id").Select("id,chat_mode,last_runtime_id,waker_id,team_id,title,active_execution_id,waiting_approval,waiting_elicitation,pending_approvals,pending_elicitations,hidden_from_waker_history").
 		Where(pendingChatPredicate).Where(strings.ReplaceAll(workBoardCurrentChat, "chat.id", "chats.id"))
 	humans = db.Model(&models.WorkflowHumanRequest{}).Select("id,run_id,instance_id,prompt,created_at,deadline_at").Where("status='waiting' AND (deadline_at=0 OR deadline_at>?)", at)
 	operations = db.Model(&models.WorkflowOperationRequest{}).Select("id,run_id,instance_id,description,created_at").Where("status='waiting'")
@@ -307,6 +307,9 @@ func (c *workBoardController) attentionBatch(ctx context.Context, at int64, chat
 			continue
 		}
 		a := models.WorkBoardAttention{OwnerKind: constants.WorkOwnerKindChat, OwnerID: chat.ID, WorkTitle: chat.Title, ExecutorID: chat.WakerID, ActorName: wakerNames[chat.WakerID], Source: "chat", ChatID: chat.ID, WakerID: chat.WakerID}
+		if chat.ChatMode == constants.ChatModeCLI {
+			a.RuntimeID = chat.LastRuntimeID
+		}
 		if chat.TeamID != "" {
 			a.ChannelID, a.ExecutorID, a.Source = chat.TeamID, chat.TeamID, "team"
 		}

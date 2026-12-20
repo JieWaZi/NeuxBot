@@ -943,6 +943,10 @@ export type GithubComJieWaZiNeuxBotServerApisChatsChatWorkflowRunsResponse = {
 
 export type GithubComJieWaZiNeuxBotServerApisChatsCreateChatRequest = GithubComJieWaZiNeuxBotServerApisChatsMessageRequest & {
     /**
+     * 会话模式
+     */
+    chatMode?: string;
+    /**
      * 客户端首次发送标识
      */
     clientRequestId: string;
@@ -965,7 +969,7 @@ export type GithubComJieWaZiNeuxBotServerApisChatsCreateChatRequest = GithubComJ
     /**
      * 伙伴标识
      */
-    wakerId: string;
+    wakerId?: string;
     /**
      * 工作目录
      */
@@ -5898,6 +5902,52 @@ export type GithubComJieWaZiNeuxBotServerApisRuntimeOptionsUpdateRuntimeEnvironm
      * 是否默认
      */
     isDefault?: boolean;
+};
+
+/**
+ * WorkspaceResults 工作区搜索结果
+ */
+export type GithubComJieWaZiNeuxBotServerApisSearchWorkspaceResults = {
+    /**
+     * 任务会话
+     */
+    chats?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
+    /**
+     * 连接器
+     */
+    connectors?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
+    /**
+     * 团队会话
+     */
+    conversations?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
+    /**
+     * 还有结果
+     */
+    hasMore?: boolean;
+    /**
+     * 伙伴
+     */
+    partners?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
+    /**
+     * 技能
+     */
+    skills?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
+    /**
+     * 自动任务
+     */
+    tasks?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
+    /**
+     * 团队
+     */
+    teams?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
+    /**
+     * 工单
+     */
+    work?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
+    /**
+     * 工作流
+     */
+    workflows?: Array<GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry>;
 };
 
 /**
@@ -12421,6 +12471,44 @@ export type GithubComJieWaZiNeuxBotServerInternalWorkspacefilesScope = {
 };
 
 /**
+ * SearchEntry 是全局搜索的只读导航摘要。
+ */
+export type GithubComJieWaZiNeuxBotServerRepositoriesControllersSearchEntry = {
+    /**
+     * 会话标识
+     */
+    conversationId?: string;
+    /**
+     * 资源标识
+     */
+    id?: string;
+    /**
+     * 智能体标识
+     */
+    lastRuntimeId?: string;
+    /**
+     * 角色名称
+     */
+    roleName?: string;
+    /**
+     * 团队标识
+     */
+    teamId?: string;
+    /**
+     * 展示名称
+     */
+    title?: string;
+    /**
+     * 活动时间
+     */
+    updatedAt?: number;
+    /**
+     * 伙伴标识
+     */
+    wakerId?: string;
+};
+
+/**
  * WorkflowChatRequest 保留实际节点的请求身份，聊天和画布提交到同一入口。
  */
 export type GithubComJieWaZiNeuxBotServerRepositoriesControllersWorkflowChatRequest = {
@@ -13208,6 +13296,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsChat = {
      */
     additionalWorkingDirectories?: Array<string>;
     /**
+     * 会话模式
+     */
+    chatMode?: string;
+    /**
      * CreatedAt 是 Chat 建立时的 Unix 毫秒时间。
      */
     createdAt?: number;
@@ -13302,6 +13394,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsChat = {
      */
     title?: string;
     /**
+     * 未读消息数
+     */
+    unreadMessageCount?: number;
+    /**
      * UpdatedAt 是最近一次权威事件提交时的 Unix 毫秒时间。
      */
     updatedAt?: number;
@@ -13314,11 +13410,11 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsChat = {
      */
     waitingElicitation?: boolean;
     /**
-     * WakerID 是对话永久绑定的伙伴标识。
+     * 伙伴标识
      */
     wakerId?: string;
     /**
-     * WorkspaceDirectory 是该 Chat 的受管 Runtime cwd，保存独立指令、技能与附件。
+     * 执行目录
      */
     workspaceDirectory?: string;
 };
@@ -14872,6 +14968,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardAttention = 
      */
     runId?: string;
     /**
+     * 智能体标识
+     */
+    runtimeId?: string;
+    /**
      * Source 是该工作当前来源。
      */
     source?: string;
@@ -14955,6 +15055,10 @@ export type GithubComJieWaZiNeuxBotServerRepositoriesModelsWorkBoardEntry = {
      * ReviewCount 是此工作等待团队人工验收的任务数。
      */
     reviewCount?: number;
+    /**
+     * 智能体标识
+     */
+    runtimeId?: string;
     /**
      * Source 是对话、团队、工作流、自动任务或 IM 来源。
      */
@@ -22222,6 +22326,10 @@ export type ListChatsData = {
          */
         beforeUpdatedAt?: number;
         /**
+         * 会话模式
+         */
+        chatMode?: string;
+        /**
          * 分页上限
          */
         limit?: number;
@@ -22297,13 +22405,17 @@ export type CancelFirstChatExecutionData = {
     path?: never;
     query: {
         /**
+         * 会话模式
+         */
+        chatMode?: string;
+        /**
          * 首次发送标识
          */
         clientRequestId: string;
         /**
          * 伙伴标识
          */
-        wakerId: string;
+        wakerId?: string;
     };
     url: '/api/v1/chats/first-send/cancel';
 };
@@ -43873,6 +43985,51 @@ export type RestartRuntimeResponses = {
 };
 
 export type RestartRuntimeResponse = RestartRuntimeResponses[keyof RestartRuntimeResponses];
+
+export type SearchWorkspaceData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * 页码
+         */
+        page?: number;
+        /**
+         * 关键词
+         */
+        query?: string;
+    };
+    url: '/api/v1/search';
+};
+
+export type SearchWorkspaceErrors = {
+    /**
+     * >
+     * * `[DatabaseOperationCancelled][40800001001]`
+     *
+     */
+    408: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseError][50000000002]`
+     *
+     */
+    500: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+    /**
+     * >
+     * * `[DatabaseBusy][50300001001]`
+     *
+     */
+    503: GithubComJieWaZiNeuxBotServerApisMiddlewareApplicationErrorFormatter;
+};
+
+export type SearchWorkspaceError = SearchWorkspaceErrors[keyof SearchWorkspaceErrors];
+
+export type SearchWorkspaceResponses = {
+    200: GithubComJieWaZiNeuxBotServerApisSearchWorkspaceResults;
+};
+
+export type SearchWorkspaceResponse = SearchWorkspaceResponses[keyof SearchWorkspaceResponses];
 
 export type ListLibrarySkillsData = {
     body?: never;

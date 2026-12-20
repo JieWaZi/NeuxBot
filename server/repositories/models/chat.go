@@ -96,6 +96,10 @@ type PendingElicitation struct {
 
 // Chat 保存可由权威 JSONL 重建的对话查询索引。
 type Chat struct {
+	// 会话模式
+	ChatMode string `gorm:"size:16;not null;default:''" json:"chatMode,omitempty"`
+	// 未读消息数
+	UnreadMessageCount int64 `gorm:"-" json:"unreadMessageCount,omitempty"`
 	// LastActivityAt 是已从权威工作事件核验的最近活动时间（Unix 毫秒），零表示尚未核验。
 	LastActivityAt int64 `gorm:"not null;default:0;index:idx_chat_retention,priority:2" json:"lastActivityAt"`
 	// RetentionProtected 表示用户明确将会话排除在过期清理之外。
@@ -113,8 +117,8 @@ type Chat struct {
 	// LastAccountID 是最近一次发送固定使用的账号，重开聊天时恢复该选择。
 	LastAccountID string `gorm:"type:varchar(32);not null;default:''" json:"lastAccountId"`
 	// ID 是 32 位无连字符 UUID。
-	ID string `gorm:"index:idx_chat_retention,priority:3;index:idx_chat_pending_id,where:active_execution_id <> '' AND (waiting_approval = 1 OR waiting_elicitation = 1);index:idx_chat_pending_waker,priority:2,where:active_execution_id <> '' AND (waiting_approval = 1 OR waiting_elicitation = 1);index:idx_chat_board_count,priority:2;index:idx_chat_board_executor_count,priority:3;index:idx_chat_board_terminal_count,priority:4,where:active_execution_id = '';column:id;type:varchar(32);primaryKey;index:idx_chat_board_identity,priority:1;index:idx_chat_board_activity,priority:2,sort:desc;index:idx_chat_board_executor,priority:3,sort:desc;index:idx_chat_board_title,priority:2" json:"id"`
-	// WakerID 是对话永久绑定的伙伴标识。
+	ID string `gorm:"index:idx_chat_visible_activity,priority:3,sort:desc;index:idx_chat_retention,priority:3;index:idx_chat_pending_id,where:active_execution_id <> '' AND (waiting_approval = 1 OR waiting_elicitation = 1);index:idx_chat_pending_waker,priority:2,where:active_execution_id <> '' AND (waiting_approval = 1 OR waiting_elicitation = 1);index:idx_chat_board_count,priority:2;index:idx_chat_board_executor_count,priority:3;index:idx_chat_board_terminal_count,priority:4,where:active_execution_id = '';column:id;type:varchar(32);primaryKey;index:idx_chat_board_identity,priority:1;index:idx_chat_board_activity,priority:2,sort:desc;index:idx_chat_board_executor,priority:3,sort:desc;index:idx_chat_board_title,priority:2" json:"id"`
+	// 伙伴标识
 	WakerID string `gorm:"index:idx_chat_pending_waker,priority:1;index:idx_chat_board_count,priority:3;index:idx_chat_board_executor_count,priority:1;index:idx_chat_board_terminal_count,priority:2,where:active_execution_id = '';index:idx_chat_board_identity,priority:2;column:waker_id;type:varchar(32);not null;index;index:idx_chat_board_executor,priority:1" json:"wakerId"`
 	// TeamID 是普通会话所属的团队，WakerID 仍定位实际执行伙伴。
 	TeamID string `gorm:"size:32;not null;default:'';index" json:"teamId,omitempty"`
@@ -124,7 +128,7 @@ type Chat struct {
 	ProjectID string `gorm:"column:project_id;type:varchar(32);not null;default:'';index" json:"projectId,omitempty"`
 	// ProjectName 是首次发送时冻结的项目展示名称或临时文件夹名称。
 	ProjectName string `gorm:"column:project_name;type:varchar(80);not null;default:''" json:"projectName"`
-	// WorkspaceDirectory 是该 Chat 的受管 Runtime cwd，保存独立指令、技能与附件。
+	// 执行目录
 	WorkspaceDirectory string `gorm:"column:workspace_directory;type:text;not null" json:"workspaceDirectory"`
 	// AdditionalWorkingDirectories 是首次发送时冻结并授权的真实目录，首项是用户终端起始目录。
 	AdditionalWorkingDirectories []string `gorm:"column:additional_working_directories;type:text;not null;serializer:json" json:"additionalWorkingDirectories"`
@@ -159,11 +163,11 @@ type Chat struct {
 	// LastPermissionLevel 是最近一次实际发送冻结的产品权限等级。
 	LastPermissionLevel constants.PermissionLevel `gorm:"column:last_permission_level;type:varchar(24);not null;default:''" json:"lastPermissionLevel,omitempty"`
 	// HiddenFromWakerHistory 表示该 Chat 由其他产品入口拥有，不出现在伙伴普通对话列表。
-	HiddenFromWakerHistory bool `gorm:"index:idx_chat_board_count,priority:4;index:idx_chat_board_executor_count,priority:4;index:idx_chat_board_terminal_count,priority:5,where:active_execution_id = '';column:hidden_from_waker_history;not null;default:false;index" json:"hiddenFromWakerHistory,omitempty"`
+	HiddenFromWakerHistory bool `gorm:"index:idx_chat_board_count,priority:4;index:idx_chat_board_executor_count,priority:4;index:idx_chat_board_terminal_count,priority:5,where:active_execution_id = '';column:hidden_from_waker_history;not null;default:false;index;index:idx_chat_visible_activity,priority:1" json:"hiddenFromWakerHistory,omitempty"`
 	// CreatedAt 是 Chat 建立时的 Unix 毫秒时间。
 	CreatedAt int64 `gorm:"column:created_at;autoCreateTime:milli" json:"createdAt"`
 	// UpdatedAt 是最近一次权威事件提交时的 Unix 毫秒时间。
-	UpdatedAt int64 `gorm:"index:idx_chat_board_count,priority:1;index:idx_chat_board_executor_count,priority:2;index:idx_chat_board_terminal_count,priority:3,where:active_execution_id = '';column:updated_at;autoUpdateTime:milli;index;index:idx_chat_board_activity,priority:1,sort:desc;index:idx_chat_board_executor,priority:2,sort:desc" json:"updatedAt"`
+	UpdatedAt int64 `gorm:"index:idx_chat_visible_activity,priority:2,sort:desc;index:idx_chat_board_count,priority:1;index:idx_chat_board_executor_count,priority:2;index:idx_chat_board_terminal_count,priority:3,where:active_execution_id = '';column:updated_at;autoUpdateTime:milli;index;index:idx_chat_board_activity,priority:1,sort:desc;index:idx_chat_board_executor,priority:2,sort:desc" json:"updatedAt"`
 }
 
 // TableName 返回对话索引模型使用的表名。

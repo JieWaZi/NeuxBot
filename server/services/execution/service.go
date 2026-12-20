@@ -45,6 +45,8 @@ type Service interface {
 	Close()
 	// Start 校验并执行一个入口无关的工作意图。
 	Start(ctx context.Context, intent WorkIntent) (AcceptedExecution, error)
+	// ResolveWorkbenchTarget 读取续聊的固定归属，供工作台在查询移交工单前分流。
+	ResolveWorkbenchTarget(context.Context, string) (ChatTarget, error)
 	// ValidateConfiguration 校验 Runtime、模型、推理强度和权限组合可以用于下一次执行。
 	ValidateConfiguration(ctx context.Context, config ExecutionConfiguration) error
 	// ResolveConfiguration 解析并校验有效账号、模型和推理配置，供编排入口冻结后续执行。

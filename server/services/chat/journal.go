@@ -259,7 +259,7 @@ func (m *service) LoadExecutionOrigin(ctx context.Context, chatID string) (*even
 		return nil, err
 	}
 	var created eventlog.ChatCreatedData
-	if len(records) != 1 || records[0].Type != constants.ChatEventTypeCreated || json.Unmarshal(records[0].Data, &created) != nil || created.WakerID == "" {
+	if len(records) != 1 || records[0].Type != constants.ChatEventTypeCreated || json.Unmarshal(records[0].Data, &created) != nil || !created.ValidOwner() {
 		return nil, status_error.ChatLogCorrupted
 	}
 	return &created, nil

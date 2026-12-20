@@ -67,6 +67,8 @@ type MessageHistoryPage struct {
 
 // ListChatsInput 保存最近对话稳定游标分页条件。
 type ListChatsInput struct {
+	// ChatMode 仅在查询无伙伴的原生会话时指定。
+	ChatMode string
 	// WakerID 是需要筛选的伙伴标识。
 	WakerID string
 	// TeamID 筛选团队所属的普通会话，必须与伙伴标识互斥。
@@ -138,7 +140,13 @@ func (m *service) GetChatSummary(
 	return m.queryIndexes.getSummary(ctx, chatID)
 }
 
-// ListChats 返回一位伙伴的最近对话及首屏草稿可复用的最近有效项目。
+// ValidListScope 要求查询范围明确限定为一位伙伴、一个团队或原生会话。
+func ValidListScope(mode, wakerID, teamID string) bool {
+	return mode == constants.ChatModeCLI && wakerID == "" && teamID == "" ||
+		mode == "" && (wakerID == "") != (teamID == "")
+}
+
+// ListChats 返回选定范围内按活动时间倒序排列的会话。
 func (m *service) ListChats(
 	ctx context.Context,
 	input ListChatsInput,
@@ -147,12 +155,22 @@ func (m *service) ListChats(
 	input.TeamID = strings.TrimSpace(input.TeamID)
 	input.BeforeID = strings.TrimSpace(input.BeforeID)
 	input.Query = strings.TrimSpace(input.Query)
-	if len([]rune(input.Query)) > 120 || (input.WakerID == "") == (input.TeamID == "") || input.BeforeUpdatedAt < 0 ||
+	if len([]rune(input.Query)) > 120 || !ValidListScope(input.ChatMode, input.WakerID, input.TeamID) || input.BeforeUpdatedAt < 0 ||
 		(input.BeforeUpdatedAt == 0) != (input.BeforeID == "") ||
 		input.Limit < 1 || input.Limit > 100 {
 		return ChatList{}, status_error.BadRequest
 	}
-	return m.queryIndexes.readChatList(ctx, input)
+	if input.ChatMode != constants.ChatModeCLI || m.queryIndexes.reading == nil || m.queryIndexes.transactionController == nil {
+		return m.queryIndexes.readChatList(ctx, input)
+	}
+	// 原生会话没有伙伴摘要，列表页与该页的阅读游标使用同一快照。
+	var page ChatList
+	err := m.queryIndexes.transactionController.Transaction(ctx, func(tx context.Context) error {
+		var err error
+		page, err = m.queryIndexes.readChatList(tx, input)
+		return err
+	})
+	return page, err
 }
 
 // CountMessagesByWakerGroupedByDay 从每 Chat 派生索引精确统计指定时区的消息活动。
@@ -380,7 +398,7 @@ func replayChatState(records []eventlog.Record) (chatState, error) {
 		return chatState{}, status_error.ChatLogCorrupted
 	}
 	var data eventlog.ChatCreatedData
-	if err := json.Unmarshal(records[0].Data, &data); err != nil {
+	if err := json.Unmarshal(records[0].Data, &data); err != nil || data.ChatMode != "" && !data.ValidOwner() {
 		return chatState{}, status_error.ChatLogCorrupted
 	}
 	last := records[len(records)-1]
@@ -388,6 +406,7 @@ func replayChatState(records []eventlog.Record) (chatState, error) {
 		executions: map[string]*models.Execution{},
 		chat: models.Chat{
 			ID:                    records[0].ChatID,
+			ChatMode:              data.ChatMode,
 			ForkSourceChatID:      data.ForkSourceChatID,
 			ForkSourceExecutionID: data.ForkSourceExecutionID,
 			WakerID:               data.WakerID,
@@ -1015,6 +1034,11 @@ func (m *service) deleteChatsAtomically(ctx context.Context, chatIDs []string, p
 		}
 		if chat.WorkspaceDirectory == "" {
 			return status_error.ChatDirectoryOwnershipInvalid
+		}
+		if chat.ChatMode == constants.ChatModeCLI {
+			// 只清理 Conversations 下的私有文件。真实 cwd 可能已离线且不属于应用。
+			targets = append(targets, chatDeletionTarget{chatID: chatID})
+			continue
 		}
 		threadWorkspaceID := strings.TrimSpace(state.threadWorkspaceID)
 		if threadWorkspaceID != "" {

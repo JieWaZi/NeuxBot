@@ -2053,6 +2053,7 @@ func TestThreadTurnColdSummaryUsesVerifiedPreviousSource(t *testing.T) {
 			lifecycle, store, req, trace := newTurnFixture(t, "codex")
 			configureThreadFixture(&req, trace)
 			input := chatTurn(0, "cold-summary-old-question")
+			input.UsageSource = constants.UsageSourceCLI
 			old := completeThreadFixtureTurn(t, lifecycle, store, req, input, true)
 			if err := lifecycle.CloseThread(t.Context(), req.ChatID); err != nil {
 				t.Fatal(err)
@@ -2062,7 +2063,16 @@ func TestThreadTurnColdSummaryUsesVerifiedPreviousSource(t *testing.T) {
 			req.Connection.Account.Subject = "new-subject"
 			req.Summarize = true
 			next := chatTurn(1, "cold-summary-current-question")
+			next.UsageSource = constants.UsageSourceCLI
 			ports := chatPorts(req.ChatID, next, false)
+			var summary *agent.NativeResultKey
+			admit := ports.Admit
+			ports.Admit = func(ctx context.Context, admission agent.TurnAdmission) (agent.ConversationBatch, error) {
+				if handoff := admission.Binding.Handoff; handoff != nil {
+					summary = handoff.Summary
+				}
+				return admit(ctx, admission)
+			}
 			var checked bool
 			ports.ResolveHandoffSource = func(_ context.Context, binding agent.NativeBinding) (agent.HandoffSource, error) {
 				checked = binding.Session == old.Binding.Session && binding.Session.Subject == previous.Connection.Account.Subject
@@ -2078,6 +2088,15 @@ func TestThreadTurnColdSummaryUsesVerifiedPreviousSource(t *testing.T) {
 			result := turn.Run(t.Context())
 			if result.Outcome == nil || result.OperationError != nil || result.StorageError != nil || !checked {
 				t.Fatalf("cold switch = %+v, verified binding=%t", result, checked)
+			}
+			if allowed {
+				if summary == nil {
+					t.Fatal("missing private summary")
+				}
+				row, err := store.ReadNativeResult(t.Context(), *summary)
+				if err != nil || row.Attribution == nil || row.Attribution.Source != constants.UsageSourceCLI || row.Attribution.WakerID != "" || row.Attribution.ChatID != req.ChatID {
+					t.Fatalf("CLI summary attribution = %+v, err = %v", row.Attribution, err)
+				}
 			}
 			line := fixturePromptLine(t, trace, next.Text)
 			if strings.Contains(line, "private switch summary") != allowed ||
@@ -3187,6 +3206,25 @@ func TestQoderContextWindowRestartsProcessAndResumesNativeSession(t *testing.T) 
 		strings.Count(wire, `"method":"session/resume"`) != 2 ||
 		strings.Count(wire, "--context-window=400000") != 1 {
 		t.Fatalf("expected new only on the first turn and two native resumes: %s", wire)
+	}
+}
+
+func TestThreadForkRejectsMismatchedSourceCWD(t *testing.T) {
+	lifecycle, store, req, trace := newTurnFixture(t, "codex")
+	configureThreadFixture(&req, trace)
+	source := completeThreadFixtureTurn(t, lifecycle, store, req, chatTurn(0, "source"), true)
+	// The target's directory still matches the original binding. A different
+	// source directory must not inherit that authority.
+	req.ChatID = "child"
+	req.Fork = &agent.AgentForkRequest{
+		SourceSessionID: source.Binding.Session.SessionID, SourceCWD: t.TempDir(),
+		HistoryIdentity: source.Binding.HistoryIdentity(), ReceiptDirectory: t.TempDir(), Position: "source-turn",
+	}
+	if _, err := lifecycle.ForkSession(t.Context(), req, nil); !errors.Is(err, status_error.ChatForkUnavailable) {
+		t.Fatalf("fork with a foreign source directory: %v", err)
+	}
+	if body, err := os.ReadFile(trace); err != nil || strings.Contains(string(body), "thread/fork") {
+		t.Fatalf("unverified history reached native fork: %s %v", body, err)
 	}
 }
 

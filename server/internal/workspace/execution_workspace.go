@@ -9,6 +9,7 @@ import (
 
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
+	"github.com/JieWaZi/NeuxBot/server/internal/logx"
 )
 
 // ProjectLink 保存真实项目来源及其独立展示标签，是否投射入口由原生目录能力决定。
@@ -188,6 +189,11 @@ func isNativeSkillDiscoveryRoot(root, name string) bool {
 	}
 }
 
+// IsWorkspaceOwnerFile 按实际文件系统的大小写规则识别工作区根目录的归属标记。
+func IsWorkspaceOwnerFile(root, path string) bool {
+	return filepath.Dir(path) == root && sameWorkspaceEntry(root, filepath.Base(path), constants.ChatContextOwnerFileName)
+}
+
 func sameWorkspaceEntry(root, name, expected string) bool {
 	if name == expected {
 		return true
@@ -344,6 +350,25 @@ func EnsureIsolatedExecutionWorkspace(root, chatID, wakerID string) error {
 	if root == "" || chatID == "" || wakerID == "" {
 		return status_error.ManagedWorkspaceError
 	}
+	return ensureChatWorkspace(root, chatID, wakerID, constants.IsolatedExecutionWorkspaceOwnerKind)
+}
+
+// EnsureCLIWorkspace 仅在原生会话私有目录内建立归属，真实项目目录不写入标记。
+func EnsureCLIWorkspace(root, chatID string) error {
+	if !isSafeDirectoryName(chatID) || filepath.Base(filepath.Dir(root)) != chatID || !filepath.IsAbs(root) || filepath.Base(root) != constants.CLIWorkspaceDirectoryName {
+		return status_error.ChatDirectoryOwnershipInvalid
+	}
+	for _, parent := range []string{filepath.Dir(filepath.Dir(root)), filepath.Dir(root)} {
+		if info, err := os.Lstat(parent); err == nil && !info.IsDir() {
+			return status_error.ChatDirectoryOwnershipInvalid
+		} else if err != nil && !os.IsNotExist(err) {
+			return status_error.ManagedWorkspaceError
+		}
+	}
+	return ensureChatWorkspace(root, chatID, "", constants.CLIWorkspaceOwnerKind)
+}
+
+func ensureChatWorkspace(root, chatID, wakerID, kind string) error {
 	if info, err := os.Lstat(root); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.IsDir()) {
 		return status_error.ChatDirectoryOwnershipInvalid
 	} else if err != nil && !os.IsNotExist(err) {
@@ -353,14 +378,17 @@ func EnsureIsolatedExecutionWorkspace(root, chatID, wakerID string) error {
 		return status_error.ManagedWorkspaceError
 	}
 	marker := filepath.Join(root, constants.ChatContextOwnerFileName)
-	if content, err := os.ReadFile(marker); err == nil {
-		var owner ownerMarker
-		if json.Unmarshal(content, &owner) != nil || owner.Kind != constants.IsolatedExecutionWorkspaceOwnerKind || owner.ChatID != chatID || owner.WakerID != wakerID {
+	if _, err := os.Lstat(marker); err == nil {
+		owner, err := ReadExecutionWorkspaceOwner(root)
+		if err != nil {
+			return err
+		}
+		if owner.Kind != kind || owner.ChatID != chatID || owner.WakerID != wakerID {
 			return status_error.ChatDirectoryOwnershipInvalid
 		}
 	} else if !os.IsNotExist(err) {
 		return status_error.ManagedWorkspaceError
-	} else if err := writeJSON(marker, ownerMarker{Kind: constants.IsolatedExecutionWorkspaceOwnerKind, ChatID: chatID, WakerID: wakerID}, status_error.ManagedWorkspaceError); err != nil {
+	} else if err := writeJSON(marker, ownerMarker{Kind: kind, ChatID: chatID, WakerID: wakerID}, status_error.ManagedWorkspaceError); err != nil {
 		return err
 	}
 	return nil
@@ -385,7 +413,7 @@ func ValidateAgentWorkspaceDeletion(root, wakerID string) error {
 type ProjectEntry struct {
 	// SourcePath 是已冻结并规范化的真实项目根。
 	SourcePath string `json:"sourcePath"`
-	// Path 是相对实际 cwd 的 Chat 独有入口，不改变真实文件身份。
+	// Path 是当前会话的项目入口。普通会话使用相对路径，原生会话兼容入口使用私有目录的绝对路径。
 	Path string `json:"path"`
 }
 
@@ -471,6 +499,58 @@ func PrepareProjectEntries(root, chatID string, projects []ProjectLink) ([]Proje
 		entries = append(entries, project.Entry(chatID))
 	}
 	return entries, rollback, nil
+}
+
+// RevokeCLIProjectEntries 仅撤销原生会话先前交付且本轮失效的项目链接，不跟随已改指向的项目根。
+func RevokeCLIProjectEntries(root, chatID string, unavailable []ProjectLink) error {
+	if !isSafeDirectoryName(chatID) {
+		return status_error.ChatDirectoryOwnershipInvalid
+	}
+	directory := filepath.Join(root, constants.ProjectEntriesDirectoryName, chatID)
+	real, err := filepath.EvalSymlinks(directory)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || real != directory {
+		return status_error.ChatDirectoryOwnershipInvalid
+	}
+	parent, err := ReadExecutionWorkspaceOwner(root)
+	if err != nil {
+		return err
+	}
+	if parent.Kind != constants.CLIWorkspaceOwnerKind || parent.ChatID != chatID {
+		return status_error.ChatDirectoryOwnershipInvalid
+	}
+	entries, err := os.OpenRoot(directory)
+	if err != nil {
+		logx.Errorf("open CLI project entries failed: chat_id=%s error=%v", chatID, err)
+		return status_error.ManagedWorkspaceError
+	}
+	defer entries.Close()
+	owner, err := ReadWorkspaceOwnerAt(entries)
+	if err != nil {
+		return err
+	}
+	if owner.Kind != constants.ChatProjectEntriesOwnerKind || owner.ChatID != chatID {
+		return status_error.ChatDirectoryOwnershipInvalid
+	}
+	for _, link := range unavailable {
+		if !isSafeDirectoryName(link.EntryName) || !filepath.IsAbs(link.SourcePath) {
+			return status_error.ChatDirectoryOwnershipInvalid
+		}
+		target, err := entries.Readlink(link.EntryName)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || target != link.SourcePath {
+			return status_error.ChatDirectoryOwnershipInvalid
+		}
+		if err := entries.Remove(link.EntryName); err != nil && !os.IsNotExist(err) {
+			logx.Errorf("revoke CLI project entry failed: chat_id=%s error=%v", chatID, err)
+			return status_error.ManagedWorkspaceError
+		}
+	}
+	return nil
 }
 
 // ValidateProjectEntriesDeletion 只接受当前 Chat 拥有的真实入口目录，不跟随替换链接。

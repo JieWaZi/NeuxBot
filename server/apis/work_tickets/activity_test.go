@@ -232,8 +232,15 @@ func TestActivityDelegationTextFollowsWorkSourceAuthorization(t *testing.T) {
 	if rows := lookup("other", "child"); len(rows) != 0 {
 		t.Fatalf("unrelated subject received activity: %+v", rows)
 	}
+	matches, err := SearchWorkDestinations(t.Context(), tickets, "handoff")
+	if err != nil || len(matches) != 1 || matches[0].ID != chat.ID || matches[0].Title != "Review the handoff" || matches[0].WakerID != "receiver" {
+		t.Fatalf("search destination: %+v %v", matches, err)
+	}
 	if err := db.Model(&chat).UpdateColumn("hidden_from_waker_history", false).Error; err != nil {
 		t.Fatal(err)
+	}
+	if hidden, err := SearchWorkDestinations(t.Context(), tickets, "handoff"); err != nil || len(hidden) != 0 {
+		t.Fatalf("unauthorized search destination: %+v %v", hidden, err)
 	}
 	if rows := lookup("sender", "child"); len(rows) != 1 || rows[0].Title != "" || rows[0].Content != "" || rows[0].WorkChatID != "" {
 		t.Fatalf("activity exposed an unauthorized work source: %+v", rows)

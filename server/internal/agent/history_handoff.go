@@ -23,7 +23,12 @@ func (t *Turn) summarize(conn *providerConnection, binding NativeBinding, previo
 	if binding.coreMemoryOwner() != "" {
 		instructions += " Exclude reference data from any partner core-memory snapshot."
 	}
-	child := newTurn(t.ctx, t.lifecycle, t.thread, TurnRequest{HostInvocationID: newTurnID(), Text: instructions, UsageSource: "handoff", UsageWakerID: t.input.UsageWakerID}, TurnPorts{})
+	// A direct CLI chat has no partner ID. Retain its attribution for the private summary.
+	usageSource := "handoff"
+	if t.input.UsageSource == constants.UsageSourceCLI {
+		usageSource = constants.UsageSourceCLI
+	}
+	child := newTurn(t.ctx, t.lifecycle, t.thread, TurnRequest{HostInvocationID: newTurnID(), Text: instructions, UsageSource: usageSource, UsageWakerID: t.input.UsageWakerID}, TurnPorts{})
 	defer child.cancel()
 	child.setSession(conn, binding)
 	child.effective = previous

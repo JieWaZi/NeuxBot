@@ -15,6 +15,36 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+func TestCommittedCLIChatActivityOnlyRefreshesNativeHistory(t *testing.T) {
+	hub := events.New()
+	defer hub.Close()
+	database := WithEventPublisher(newTestDB(t), hub)
+	chat := models.Chat{ID: "native", ChatMode: constants.ChatModeCLI}
+	if err := database.Create(&chat).Error; err != nil {
+		t.Fatal(err)
+	}
+	changes := hub.Subscribe("entities", events.Resource{Kind: "global"})
+	defer changes.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(changes.Events) != 1 {
+			t.Fatalf("got %d entity updates for one native chat", len(changes.Events))
+		}
+		change := <-changes.Events
+		if change.Type != constants.EntityActivityChangedEventType || change.Resource != (events.Resource{Kind: "chat", ID: chat.ID}) {
+			t.Fatalf("wrong native history update: %+v", change)
+		}
+	}
+	controller := NewChatController(database)
+	check(controller.AdvanceProjection(t.Context(), chat.ID, 0, map[string]any{"active_execution_id": "execution", "latest_sequence": 1}))
+	check(controller.AdvanceProjection(t.Context(), chat.ID, 1, map[string]any{"active_execution_id": "", "latest_sequence": 2}))
+	check(controller.AdvanceProjection(t.Context(), chat.ID, 2, map[string]any{"retention_protected": true, "latest_sequence": 3}))
+	check(controller.Delete(t.Context(), chat.ID))
+}
+
 func TestCommittedOrdinaryChatActivityOnlyRefreshesItsWaker(t *testing.T) {
 	hub := events.New()
 	defer hub.Close()

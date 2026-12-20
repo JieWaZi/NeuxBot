@@ -136,6 +136,8 @@ var (
 	ProjectControllerManager controllers.ProjectController
 	// WorkBoardControllerManager 聚合原工作的窄查询。
 	WorkBoardControllerManager controllers.WorkBoardController
+	// WorkspaceSearchManager 提供跨目录的搜索摘要。
+	WorkspaceSearchManager controllers.WorkspaceSearchController
 	// ChatControllerManager 提供全局对话查询索引接口。
 	ChatControllerManager controllers.ChatController
 	// ChatDeletionIntentControllerManager 提供 Chat/Team 聚合删除的权威提交标记。
@@ -370,6 +372,7 @@ func loadDB(ctx context.Context, configuration *Configuration) error {
 	RunViewingControllerManager = controllers.NewRunViewingController(DB)
 	WorkBoardControllerManager = controllers.NewWorkBoardController(DB)
 
+	WorkspaceSearchManager = controllers.NewWorkspaceSearchController(DB)
 	ChatControllerManager = controllers.NewChatController(DB)
 	ChatDeletionIntentControllerManager = controllers.NewChatDeletionIntentController(DB)
 	ChannelControllerManager = controllers.NewChannelController(DB)

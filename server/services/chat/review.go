@@ -32,7 +32,7 @@ func (m *service) ListReviewChatIDs(ctx context.Context) ([]string, error) {
 // execution creation fact and is read only after a successful terminal.
 func (m *service) reviewAdmission(ctx context.Context, turn StartedTurn) []agent.ConversationChange {
 	changes := factsToChanges(turn.Facts)
-	if m.freezeReview == nil || turn.Chat.HiddenFromWakerHistory {
+	if m.freezeReview == nil || turn.Chat.HiddenFromWakerHistory || turn.Chat.ChatMode == constants.ChatModeCLI {
 		return changes
 	}
 	for _, change := range changes {

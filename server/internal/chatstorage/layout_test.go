@@ -1,12 +1,82 @@
 package chatstorage
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
+	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/internal/workspace"
 )
+
+func TestLayoutRollsBackOnlyEmptyCLIWorkspace(t *testing.T) {
+	for _, scenario := range []string{"empty", "empty-projects", "with-file", "committed", "symlink"} {
+		t.Run(scenario, func(t *testing.T) {
+			layout, err := NewLayout(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			const id = "cli-chat"
+			root, _ := layout.ChatRoot(id)
+			cwd, _ := layout.CLIWorkspace(id)
+			if err := workspace.EnsureCLIWorkspace(cwd, id); err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "empty-projects", "with-file":
+				if err := os.Mkdir(filepath.Join(cwd, constants.ProjectEntriesDirectoryName), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "with-file" {
+					if err := os.WriteFile(filepath.Join(cwd, "user.txt"), []byte("keep"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "committed":
+				logDir, _ := layout.ChatLogDirectory(id)
+				if err := os.MkdirAll(logDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(logDir, id+".jsonl"), []byte("{}"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				other := filepath.Join(t.TempDir(), "other")
+				if err := os.Rename(cwd, other); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(other, cwd); err != nil {
+					t.Skipf("workspace symlink unavailable: %v", err)
+				}
+				cwd = other
+			}
+			err = layout.RemoveEmptyChatAggregate(id)
+			if scenario == "symlink" {
+				if !errors.Is(err, status_error.ChatDirectoryOwnershipInvalid) {
+					t.Fatalf("unexpected symlink outcome: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "empty" || scenario == "empty-projects" {
+				if _, err := os.Stat(root); !os.IsNotExist(err) {
+					t.Fatalf("rollback left a partial aggregate: %v", err)
+				}
+				return
+			}
+			if _, err := os.Stat(filepath.Join(cwd, constants.ChatContextOwnerFileName)); err != nil {
+				t.Fatalf("lost a workspace owner: %v", err)
+			}
+			if scenario == "with-file" {
+				if data, err := os.ReadFile(filepath.Join(cwd, "user.txt")); string(data) != "keep" || err != nil {
+					t.Fatalf("rollback touched a user file: %s %v", data, err)
+				}
+			}
+		})
+	}
+}
 
 func TestLayoutSeparatesTeamMemberCWDAndSharesProjects(t *testing.T) {
 	layout, err := NewLayout(t.TempDir())

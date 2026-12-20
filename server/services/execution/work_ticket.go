@@ -105,6 +105,9 @@ type workTicketTurn struct {
 }
 
 func (m *service) confirmTicketReplay(ctx context.Context, request pendingMessage, execution models.Execution) error {
+	if request.origin != nil && request.origin.ChatMode == constants.ChatModeCLI {
+		return nil
+	}
 	if m.workTickets == nil || !(request.ticket.Start || request.ticket.DelegationID != "" || request.ticket.ResumeTicket.ID != "" || request.ticket.PublicReplyID != "" || request.replyToMessageID != "") {
 		return nil
 	}
@@ -117,6 +120,9 @@ func (m *service) confirmTicketReplay(ctx context.Context, request pendingMessag
 }
 
 func (m *service) resolveWorkTicketReference(ctx context.Context, request *pendingMessage) error {
+	if request.origin != nil && request.origin.ChatMode == constants.ChatModeCLI {
+		return nil
+	}
 	quoteID := ticketQuoteID(*request)
 	if request.ticket.Start && quoteID != "" {
 		return status_error.BadRequest

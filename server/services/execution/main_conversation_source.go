@@ -96,25 +96,29 @@ func MainConversationTarget(work models.MainConversationWork, create *CreateChat
 // admissionChat 只提取团队准入和接纳锁需要的永久归属。执行状态要等上一轮交出位置后再读。
 func (m *service) admissionChat(ctx context.Context, target ChatTarget, request *pendingMessage) (models.Chat, error) {
 	if source := target.MainConversationSource; source != nil {
-		if target.ChatID == "" || target.Create != nil || source.WakerID == "" {
+		if target.ChatID == "" || target.Create != nil || source.WakerID == "" || source.ChatMode != "" {
 			return models.Chat{}, status_error.BadRequest
 		}
 		return models.Chat{ID: target.ChatID, WakerID: source.WakerID}, nil
 	}
 	if target.ChatID != "" {
-		origin, err := m.journal.LoadExecutionOrigin(ctx, target.ChatID)
-		if err != nil {
-			return models.Chat{}, err
+		origin := target.origin
+		if origin == nil || target.originChatID != target.ChatID {
+			var err error
+			origin, err = m.journal.LoadExecutionOrigin(ctx, target.ChatID)
+			if err != nil {
+				return models.Chat{}, err
+			}
 		}
 		// 只在打开日志时核对持有者。主会话无须再按 ChatID 查绑定或历史团队线程。
 		if target.mainWakerID != "" && (!origin.HiddenFromWakerHistory || origin.WakerID != target.mainWakerID) {
 			return models.Chat{}, status_error.ChatDirectoryOwnershipInvalid
 		}
 		request.origin = origin
-		return models.Chat{ID: target.ChatID, WakerID: origin.WakerID, TeamID: origin.TeamID}, nil
+		return models.Chat{ID: target.ChatID, ChatMode: origin.ChatMode, WakerID: origin.WakerID, TeamID: origin.TeamID}, nil
 	}
 	if target.Create != nil {
-		return models.Chat{WakerID: strings.TrimSpace(target.Create.WakerID)}, nil
+		return models.Chat{ChatMode: target.Create.ChatMode, WakerID: strings.TrimSpace(target.Create.WakerID)}, nil
 	}
 	return models.Chat{}, status_error.BadRequest
 }

@@ -123,6 +123,7 @@ const boardChatTeamID = `COALESCE(NULLIF(chat.team_id,''), CASE WHEN chat.hidden
  END,'')`
 
 const workBoardChatSelect = `SELECT 'chat' AS owner_kind, chat.id AS owner_id, chat.title,
+CASE WHEN chat.chat_mode='` + constants.ChatModeCLI + `' THEN chat.last_runtime_id ELSE '' END AS runtime_id,
 COALESCE(NULLIF(chat.board_team_id,''),chat.waker_id) AS executor_id, '' AS executor_name,
 CASE WHEN EXISTS(SELECT 1 FROM automatic_runs a WHERE a.chat_id=chat.id AND a.thread_id='') THEN 'automatic'
  WHEN EXISTS(SELECT 1 FROM im_conversation_links im WHERE im.chat_id=chat.id AND im.thread_id='') THEN 'im'

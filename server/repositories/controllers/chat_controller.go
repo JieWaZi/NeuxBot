@@ -51,6 +51,8 @@ type ChatController interface {
 	ListNavigationChats(ctx context.Context, ids []string) ([]models.Chat, error)
 	// ListByWakerBefore 按稳定活动游标返回一位伙伴更早的 Chat。
 	ListByWakerBefore(ctx context.Context, wakerID string, beforeUpdatedAt int64, beforeID string, limit int, titleQuery ...string) ([]models.Chat, error)
+	// ListCLIBefore 按稳定活动游标读取原生会话。
+	ListCLIBefore(ctx context.Context, beforeUpdatedAt int64, beforeID string, limit int, titleQuery string) ([]models.Chat, error)
 	// ListByTeamBefore 按同一活动游标返回团队所属的普通 Chat。
 	ListByTeamBefore(ctx context.Context, teamID string, beforeUpdatedAt int64, beforeID string, limit int, titleQuery ...string) ([]models.Chat, error)
 	// ListRecentProjectCandidates 按稳定活动游标读取有界项目候选。
@@ -232,8 +234,13 @@ func (c *chatController) ListByWakerBefore(
 	limit int,
 	titleQuery ...string,
 ) ([]models.Chat, error) {
-	query := controllerDB(ctx, c.db).Where("waker_id = ? AND team_id = ''", wakerID)
+	query := controllerDB(ctx, c.db).Where("waker_id = ? AND team_id = '' AND chat_mode = ''", wakerID)
 	return listVisibleChatsBefore(query, beforeUpdatedAt, beforeID, limit, titleQuery)
+}
+
+func (c *chatController) ListCLIBefore(ctx context.Context, beforeUpdatedAt int64, beforeID string, limit int, titleQuery string) ([]models.Chat, error) {
+	query := controllerDB(ctx, c.db).Where("chat_mode = ? AND waker_id = '' AND team_id = ''", constants.ChatModeCLI)
+	return listVisibleChatsBefore(query, beforeUpdatedAt, beforeID, limit, []string{titleQuery})
 }
 
 func (c *chatController) ListByTeamBefore(ctx context.Context, teamID string, beforeUpdatedAt int64, beforeID string, limit int, titleQuery ...string) ([]models.Chat, error) {
@@ -501,9 +508,9 @@ func (c *chatController) deleteChat(ctx context.Context, id string, preserveWork
 	value, registered := c.db.Get(eventPublisherSetting)
 	publisher, publishesEvents := value.(events.Publisher)
 	if registered && publishesEvents && publisher != nil {
-		// 删除前保留普通 Chat 的伙伴归属，提交后不依赖已经移除的索引行恢复活动范围。
+		// 删除前保留会话的活动范围，提交后无需再读已经移除的索引行。
 		var chat models.Chat
-		if err := db.Select("id", "waker_id", "team_id", "hidden_from_waker_history").Where("id = ?", id).Find(&chat).Error; err != nil {
+		if err := db.Select("id", "chat_mode", "waker_id", "team_id", "hidden_from_waker_history").Where("id = ?", id).Find(&chat).Error; err != nil {
 			return databaseError("capture_deleted_chat_activity", "chat_id="+id, err)
 		}
 		if chat.ID != "" && !chat.HiddenFromWakerHistory {
@@ -511,6 +518,8 @@ func (c *chatController) deleteChat(ctx context.Context, id string, preserveWork
 				affectedEntities = append(affectedEntities, eventsResource("channel", chat.TeamID))
 			} else if chat.WakerID != "" {
 				affectedEntities = append(affectedEntities, eventsResource("waker", chat.WakerID))
+			} else if chat.ChatMode == constants.ChatModeCLI {
+				affectedEntities = append(affectedEntities, eventsResource("chat", chat.ID))
 			}
 		}
 		if chat.HiddenFromWakerHistory {

@@ -378,6 +378,7 @@ func (c *recoveryCoordinator) staticProjectionMatches(
 		return false, err
 	}
 	return indexed.ID == chatID &&
+		indexed.ChatMode == data.ChatMode &&
 		indexed.WakerID == data.WakerID &&
 		indexed.TeamID == data.TeamID &&
 		indexed.ProjectID == data.ProjectID &&

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"github.com/JieWaZi/NeuxBot/server/apis/middleware"
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	"github.com/JieWaZi/NeuxBot/server/internal/chatstorage"
 	"github.com/JieWaZi/NeuxBot/server/internal/workspacefiles"
@@ -45,7 +46,12 @@ func (g *OpenScope) Output(ctx *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}
-	scope, err := files.OpenChat(middleware.AuthSubject(ctx), g.Body.ChatID, detail.Chat.WorkspaceDirectory, private, detail.Chat.AdditionalWorkingDirectories)
+	var scope workspacefiles.Scope
+	if detail.Chat.ChatMode == constants.ChatModeCLI && len(detail.Chat.AdditionalWorkingDirectories) != 0 {
+		scope, err = files.OpenProjectChat(middleware.AuthSubject(ctx), g.Body.ChatID, detail.Chat.WorkspaceDirectory, private, detail.Chat.AdditionalWorkingDirectories)
+	} else {
+		scope, err = files.OpenChat(middleware.AuthSubject(ctx), g.Body.ChatID, detail.Chat.WorkspaceDirectory, private, detail.Chat.AdditionalWorkingDirectories)
+	}
 	if err != nil {
 		return nil, ginx.WithStack(err)
 	}

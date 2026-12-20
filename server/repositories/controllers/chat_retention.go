@@ -61,7 +61,7 @@ func retentionCandidateQuery(db *gorm.DB, cutoff int64) *gorm.DB {
 	taskWork := retentionTaskWork(db).Where("NOT EXISTS (?) AND NOT EXISTS (?)", openInputs, openTickets)
 	return db.Model(&models.Chat{}).
 		Where("last_activity_at > 0 AND last_activity_at < ? AND latest_sequence > 0", cutoff).
-		Where("waker_id <> '' AND retention_protected = 0 AND active_execution_id = '' AND waiting_approval = 0 AND waiting_elicitation = 0").
+		Where("(waker_id <> '' OR chat_mode = ?) AND retention_protected = 0 AND active_execution_id = '' AND waiting_approval = 0 AND waiting_elicitation = 0", constants.ChatModeCLI).
 		Where("hidden_from_waker_history = 0 OR EXISTS (?)", taskWork).
 		Where("NOT EXISTS (SELECT 1 FROM wakers WHERE wakers.id = chats.waker_id AND onboarding_chat_id = chats.id AND onboarding_status = ?)", constants.WakerOnboardingStatusPending).
 		Where("NOT EXISTS (SELECT 1 FROM channel_threads WHERE lead_chat_id = chats.id)").
@@ -143,14 +143,14 @@ func (c *chatController) DeleteRetentionCandidate(ctx context.Context, candidate
 }
 
 func (c *chatController) ListStorageChats(ctx context.Context, ids []string) ([]models.Chat, error) {
-	return readRelatedRows[models.Chat](controllerDB(ctx, c.db), "id", "id, title, waker_id, hidden_from_waker_history, latest_sequence, fork_source_chat_id", ids)
+	return readRelatedRows[models.Chat](controllerDB(ctx, c.db), "id", "id, title, waker_id, chat_mode, hidden_from_waker_history, latest_sequence, fork_source_chat_id", ids)
 }
 
 func (c *chatController) ListRetentionBackfill(ctx context.Context, afterID string, limit int) ([]ChatRetentionCandidate, error) {
 	var rows []ChatRetentionCandidate
 	db := controllerDB(ctx, c.db)
 	err := db.Model(&models.Chat{}).
-		Where("id > ? AND last_activity_at = 0 AND latest_sequence > 0 AND waker_id <> ''", afterID).
+		Where("id > ? AND last_activity_at = 0 AND latest_sequence > 0 AND (waker_id <> '' OR chat_mode = ?)", afterID, constants.ChatModeCLI).
 		Where("hidden_from_waker_history = 0 OR EXISTS (?)", retentionTaskWork(db)).
 		Select("id, latest_sequence").Order("id ASC").Limit(limit).Find(&rows).Error
 	if err != nil {

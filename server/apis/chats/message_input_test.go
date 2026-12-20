@@ -12,6 +12,7 @@ import (
 	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
+	"github.com/JieWaZi/NeuxBot/server/internal/requestidempotency"
 	"github.com/JieWaZi/NeuxBot/server/internal/teamwork"
 	"github.com/JieWaZi/NeuxBot/server/internal/util"
 	"github.com/JieWaZi/NeuxBot/server/repositories/controllers"
@@ -127,6 +128,15 @@ type createChatReplayExecution struct {
 	intent execution.WorkIntent
 	// prepare 在真实 HTTP 首发委托期间模拟原生准备和业务提交。
 	prepare func(context.Context, execution.WorkIntent) (execution.AcceptedExecution, error)
+	// stoppedChat 是接纳前取消所定位的会话。
+	stoppedChat string
+	// stoppedSubmission 是接纳前取消所定位的原提交。
+	stoppedSubmission string
+}
+
+func (s *createChatReplayExecution) CancelSubmissionAndWait(_ context.Context, chatID, submissionID string) error {
+	s.stoppedChat, s.stoppedSubmission = chatID, submissionID
+	return nil
 }
 
 func (s *createChatReplayExecution) Start(ctx context.Context, intent execution.WorkIntent) (execution.AcceptedExecution, error) {
@@ -223,5 +233,79 @@ func TestCreateChatCanReplayBeforeClaimingUnavailableUpload(t *testing.T) {
 	}
 	if _, err := core.intent.ClaimAttachments(core.intent.Input.Attachments); !errors.Is(err, status_error.MessageAttachmentInvalid) {
 		t.Fatalf("fresh admission without staged bytes = %v", err)
+	}
+}
+
+func TestCLIChatCancelFirstSendUsesOriginalScope(t *testing.T) {
+	previous, workflow := global.ExecutionService, global.WorkflowService
+	t.Cleanup(func() { global.ExecutionService, global.WorkflowService = previous, workflow })
+	core := &createChatReplayExecution{}
+	global.ExecutionService, global.WorkflowService = core, nil
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chats/first-send/cancel", nil)
+	intent := CancelFirstChatExecution{ClientRequestID: "first", ChatMode: constants.ChatModeCLI}
+	if _, err := intent.Output(ctx); err != nil {
+		t.Fatal(err)
+	}
+	identity := requestidempotency.Identity{ID: "first"}
+	if core.stoppedChat != execution.FirstSendChatID(identity, constants.ChatModeCLI, "") || core.stoppedSubmission != identity.ID {
+		t.Fatalf("native cancellation = %q %q", core.stoppedChat, core.stoppedSubmission)
+	}
+	nativeID := core.stoppedChat
+	intent.WakerID = "partner"
+	if _, err := intent.Output(ctx); !util.HasStatusCode(err, status_error.BadRequest) {
+		t.Fatalf("mixed scope cancellation = %v", err)
+	}
+	intent.ChatMode = ""
+	if _, err := intent.Output(ctx); err != nil || core.stoppedChat == nativeID || core.stoppedChat != identity.ResourceID("chat", "partner") {
+		t.Fatalf("partner cancellation = %q, %v", core.stoppedChat, err)
+	}
+}
+
+func TestCLIChatHTTPRequiresExplicitScope(t *testing.T) {
+	previous := global.ExecutionService
+	t.Cleanup(func() { global.ExecutionService = previous })
+	core := &createChatReplayExecution{}
+	global.ExecutionService = core
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chats", nil)
+	for _, body := range []CreateChatRequest{
+		{}, {ChatMode: "invalid", WakerID: "partner"},
+		{ChatMode: constants.ChatModeCLI, WakerID: "partner"},
+		{ChatMode: constants.ChatModeCLI, TeamID: "team"},
+		{ChatMode: constants.ChatModeCLI, OptimizeProfile: true},
+		{ChatMode: constants.ChatModeCLI, StartWork: true},
+		{ChatMode: constants.ChatModeCLI, ProjectID: "app", WorkingDirectory: "/work"},
+		{ChatMode: constants.ChatModeCLI, MessageRequest: MessageRequest{WorkflowID: "workflow"}},
+		{ChatMode: constants.ChatModeCLI, MessageRequest: MessageRequest{SkillIDs: []string{"skill"}}},
+		{ChatMode: constants.ChatModeCLI, MessageRequest: MessageRequest{PluginIDs: []string{"plugin"}}},
+		{ChatMode: constants.ChatModeCLI, MessageRequest: MessageRequest{ConnectorIDs: []string{"connector"}}},
+	} {
+		if err := (&CreateChat{Body: body}).Validate(ctx); !util.HasStatusCode(err, status_error.BadRequest) {
+			t.Fatalf("unexpected create scope accepted: %+v, %v", body, err)
+		}
+	}
+	create := CreateChat{Body: CreateChatRequest{
+		ChatMode: constants.ChatModeCLI, ProjectID: "app", ClientRequestID: "first",
+		MessageRequest: MessageRequest{RuntimeID: "codex", Text: "inspect project"},
+	}}
+	if err := create.Validate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create.Output(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if target := core.intent.Chat.Create; target == nil || target.ChatMode != constants.ChatModeCLI || target.WakerID != "" || target.ProjectID != "app" || core.intent.Options.RuntimeID != "codex" {
+		t.Fatalf("native project intent = %+v", core.intent)
+	}
+	for _, query := range []*ListChats{{}, {ChatMode: constants.ChatModeCLI, WakerID: "a"}, {ChatMode: constants.ChatModeCLI, TeamID: "b"}, {WakerID: "a", TeamID: "b"}} {
+		if err := query.Validate(ctx); !util.HasStatusCode(err, status_error.BadRequest) {
+			t.Fatalf("unexpected list scope accepted: %+v", query)
+		}
+	}
+	for _, query := range []*ListChats{{ChatMode: constants.ChatModeCLI}, {WakerID: "a"}, {TeamID: "b"}} {
+		if err := query.Validate(ctx); err != nil || query.Limit != 50 {
+			t.Fatalf("list scope %+v, %v", query, err)
+		}
 	}
 }

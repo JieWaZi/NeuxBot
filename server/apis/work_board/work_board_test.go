@@ -52,6 +52,33 @@ func (l *boardReadTrace) Trace(_ context.Context, started time.Time, fields func
 	}
 }
 
+func TestCLIChatBoardAndApprovalUseRuntimeWithoutPartner(t *testing.T) {
+	db := boardDatabase(t, nil)
+	chatID := util.New()
+	row := models.Chat{
+		ID: chatID, ChatMode: constants.ChatModeCLI, LastRuntimeID: "codex", Title: "原生会话",
+		ActiveExecutionID: util.New(), WaitingApproval: true,
+		PendingApprovals: []models.PendingApproval{{ApprovalID: "approval", Title: "检查权限"}},
+	}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"", "action"} {
+		value, err := callBoard(t, &ListWorkBoard{}, "?source=chat&mode="+mode, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := value.(WorkBoardPage)
+		if mode == "action" {
+			if len(page.Attention) != 1 || page.Attention[0].OwnerID != chatID || page.Attention[0].RuntimeID != "codex" || page.Attention[0].WakerID != "" {
+				t.Fatalf("native approval: %+v", page)
+			}
+		} else if len(page.Resources) != 1 || page.Resources[0].ChatID != chatID || page.Resources[0].RuntimeID != "codex" || page.Resources[0].WakerID != "" {
+			t.Fatalf("native chat: %+v", page)
+		}
+	}
+}
+
 func TestTeamOrdinaryChatAppearsUnderTeamWork(t *testing.T) {
 	db := boardDatabase(t, nil)
 	actor, teamID, chatID := util.New(), util.New(), util.New()

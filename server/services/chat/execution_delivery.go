@@ -75,7 +75,7 @@ func (m *service) PublishExecutionDelivery(ctx context.Context, delivery Executi
 		logx.Errorf("decode chat delivery owner failed: chat_id=%s execution_id=%s error=%v", delivery.ChatID, delivery.ExecutionID, err)
 		return status_error.ChatLogCorrupted
 	}
-	if records[0].Type != constants.ChatEventTypeCreated || created.WakerID == "" {
+	if records[0].Type != constants.ChatEventTypeCreated || !created.ValidOwner() {
 		return status_error.ChatLogCorrupted
 	}
 	directory, err := m.storage.ChatRoot(delivery.ChatID)
@@ -111,7 +111,12 @@ func (m *service) PublishExecutionDelivery(ctx context.Context, delivery Executi
 	}
 
 	// 与接纳和分叉互斥提交，但与保护临时目录的引用共存。
-	release, err := chatstorage.AcquireAdmission(m.storage.Root(), created.WakerID, delivery.ChatID)
+	var release func()
+	if created.ChatMode == constants.ChatModeCLI {
+		release, err = chatstorage.AcquireChatAdmission(m.storage.Root(), delivery.ChatID)
+	} else {
+		release, err = chatstorage.AcquireAdmission(m.storage.Root(), created.WakerID, delivery.ChatID)
+	}
 	if err != nil {
 		return err
 	}

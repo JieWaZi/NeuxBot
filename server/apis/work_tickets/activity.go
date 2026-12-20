@@ -252,21 +252,7 @@ func (page *activityPage) project(tx context.Context, rows []models.WorkTicket) 
 // item 从子单沿原父链找回发起人，再按请求主体、团队名册和工作来源决定可见字段。
 func (page *activityPage) item(tx context.Context, row models.WorkTicket) (*workTicketActivity, error) {
 	o := page.query
-	root, branch := row, row
-	var delegates []string
-	senderWakerID := row.DelegatorWakerID
-	for depth := 0; root.ParentTicketID != "" && depth < workticket.MaximumDelegationDepth; depth++ {
-		delegates = append(delegates, root.TeamDelegateID())
-		branch = root
-		root = page.sources.Ancestors[root.ParentTicketID]
-		if root.ID == "" {
-			break
-		}
-		// 旧工单未保存发起人，只能使用从未移交的直接父单负责人。
-		if depth == 0 && senderWakerID == "" && !root.Transferred {
-			senderWakerID = root.OwnerWakerID
-		}
-	}
+	root, branch, delegates, senderWakerID := page.ancestry(row)
 	if root.ID == "" || root.ParentTicketID != "" || root.OriginKind != constants.WorkTicketOriginMain {
 		return nil, nil
 	}
@@ -535,4 +521,58 @@ func activityTitle(title string) string {
 		return string(runes[:96]) + "…"
 	}
 	return string(runes)
+}
+
+func (page *activityPage) ancestry(row models.WorkTicket) (root, branch models.WorkTicket, delegates []string, senderWakerID string) {
+	root, branch = row, row
+
+	senderWakerID = row.DelegatorWakerID
+	for depth := 0; root.ParentTicketID != "" && depth < workticket.MaximumDelegationDepth; depth++ {
+		delegates = append(delegates, root.TeamDelegateID())
+		branch = root
+		root = page.sources.Ancestors[root.ParentTicketID]
+		if root.ID == "" {
+			break
+		}
+		// 旧工单未保存发起人，只能使用从未移交的直接父单负责人。
+		if depth == 0 && senderWakerID == "" && !root.Transferred {
+			senderWakerID = root.OwnerWakerID
+		}
+	}
+
+	return
+}
+
+// SearchWorkDestinations 复用活动列表的父链和名册校验，只返回可打开的工作地址。
+func SearchWorkDestinations(ctx context.Context, rows []models.WorkTicket, term string) ([]controllers.SearchEntry, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	page := activityPage{query: &ListWorkTicketActivity{}, active: map[string]string{}, replies: map[string]models.WorkTicket{}}
+	if err := page.loadSources(ctx, rows); err != nil {
+		return nil, err
+	}
+	var items []controllers.SearchEntry
+	for _, row := range rows {
+		root, _, _, _ := page.ancestry(row)
+		page.conversationID = root.OriginID
+		view, err := page.item(ctx, row)
+		if err != nil {
+			return nil, err
+		}
+		if view == nil || view.WorkChatID == "" || !strings.Contains(strings.ToLower(view.Title), strings.ToLower(term)) {
+			continue
+		}
+		item := controllers.SearchEntry{ID: view.WorkChatID, Title: view.Title, UpdatedAt: row.CreatedAt, ConversationID: view.WorkConversationID, LastRuntimeID: view.RuntimeID}
+		switch view.WorkSubjectType {
+		case "team":
+			item.TeamID = view.WorkSubjectID
+		case "waker":
+			item.WakerID = view.WorkSubjectID
+		default:
+			continue
+		}
+		items = append(items, item)
+	}
+	return items, nil
 }

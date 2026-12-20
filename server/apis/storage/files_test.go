@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/JieWaZi/NeuxBot/server/constants"
 	"github.com/JieWaZi/NeuxBot/server/constants/status_error"
 	"github.com/JieWaZi/NeuxBot/server/global"
 	filesystem "github.com/JieWaZi/NeuxBot/server/internal/storage"
@@ -61,6 +62,7 @@ func TestStorageFilesScopeAndDelete(t *testing.T) {
 		{ID: "foreign", WakerID: "nova", Title: "Foreign"},
 		{ID: "internal", WakerID: "lumi", Title: "Internal", HiddenFromWakerHistory: true, ActiveExecutionID: "scheduled"},
 		{ID: "legacy", WakerID: "nova", Title: "Legacy", ForkSourceChatID: "deleted-parent"},
+		{ID: "direct", ChatMode: constants.ChatModeCLI, Title: "CLI task"},
 	} {
 		if err := chats.Create(ctx, chat); err != nil {
 			t.Fatal(err)
@@ -80,6 +82,8 @@ func TestStorageFilesScopeAndDelete(t *testing.T) {
 		"Conversations/legacy/attachments/ancestor/extra.png",
 		"Conversations/internal/attachments/message/upload.png",
 		"Conversations/first/log/journal.jsonl",
+		"Conversations/direct/attachments/message/upload.png",
+		"Conversations/direct/workspace/note.txt",
 	} {
 		target := filepath.Join(managed, path)
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
@@ -89,7 +93,7 @@ func TestStorageFilesScopeAndDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"first", "second"} {
+	for _, id := range []string{"first", "second", "direct"} {
 		marker, err := json.Marshal(map[string]string{
 			"kind": "message-attachments", "chatId": id, "messageId": "message",
 		})
@@ -203,4 +207,48 @@ func TestStorageFilesScopeAndDelete(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(managed, "Conversations/legacy/attachments/ancestor/extra.png")); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("CLI files belong only to their chat", func(t *testing.T) {
+		result, err := (&ListStorageEntities{Kind: "wakers"}).Output(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page := result.(EntityPage); page.Total != 2 {
+			t.Fatalf("unexpected partner ranking: %+v", page)
+		}
+		result, err = (&ListStorageEntities{Kind: "chats"}).Output(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var direct EntityUsage
+		for _, row := range result.(EntityPage).Items {
+			if row.ID == "direct" {
+				direct = row
+			}
+		}
+		if direct.Title != "CLI task" || direct.WakerID != "" || direct.WakerName != "" || direct.FileCount != 1 || direct.Bytes < 8 {
+			t.Fatalf("CLI storage row: %+v", direct)
+		}
+		result, err = (&ListStorageFiles{Kind: "chats", ID: "direct"}).Output(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := result.(StorageFilePage)
+		if page.Total != 1 || page.Title != direct.Title || page.Items[0].RelativePath != "attachments/message/upload.png" {
+			t.Fatalf("CLI files: %+v", page)
+		}
+		file := page.Items[0]
+		if _, err := (&DeleteStorageFile{Data: DeleteStorageFileInput{
+			Kind: "wakers", ID: "lumi", FileID: file.ID, Version: file.Version,
+		}}).Output(ctx); !errors.Is(err, status_error.WorkspaceResourceNotFound) {
+			t.Fatalf("cross-owner delete: %v", err)
+		}
+		if _, err := (&DeleteStorageFile{Data: DeleteStorageFileInput{
+			Kind: "chats", ID: "direct", FileID: file.ID, Version: file.Version,
+		}}).Output(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(managed, "Conversations/direct/workspace/note.txt")); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

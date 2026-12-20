@@ -49,7 +49,7 @@ func (s *Service) ValidateWorkIntent(ctx context.Context, intent execution.WorkI
 		if err != nil {
 			return err
 		}
-		chatID = identity.ResourceID("chat", intent.Chat.Create.WakerID)
+		chatID = execution.FirstSendChatID(identity, intent.Chat.Create.ChatMode, intent.Chat.Create.WakerID)
 	}
 	link, err := s.maintenanceChatLink(ctx, chatID)
 	if err != nil || link == nil {

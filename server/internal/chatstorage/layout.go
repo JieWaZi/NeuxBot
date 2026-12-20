@@ -3,6 +3,7 @@ package chatstorage
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,6 +212,15 @@ func (l *Layout) ChatRoot(chatID string) (string, error) {
 	return filepath.Join(l.root, chatDirectoryName, chatID), nil
 }
 
+// CLIWorkspace 返回随原生会话独立清理的私有工作目录，不包含用户的真实项目。
+func (l *Layout) CLIWorkspace(chatID string) (string, error) {
+	root, err := l.ChatRoot(chatID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, constants.CLIWorkspaceDirectoryName), nil
+}
+
 // ChatLogDirectory 返回普通 Chat 的权威日志目录。
 func (l *Layout) ChatLogDirectory(chatID string) (string, error) {
 	root, err := l.ChatRoot(chatID)
@@ -308,6 +318,18 @@ func (l *Layout) RemoveEmptyChatAggregate(chatID string) error {
 	if err != nil {
 		return err
 	}
+	for _, path := range []string{filepath.Dir(root), root} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil || !info.IsDir() {
+			return status_error.ChatDirectoryOwnershipInvalid
+		}
+	}
+	if err := removeEmptyCLIWorkspace(root, chatID); err != nil {
+		return err
+	}
 	for _, path := range []string{
 		filepath.Join(root, constants.ExecutionWorkspaceAttachmentsDirectory),
 		filepath.Join(root, "file-results"),
@@ -321,6 +343,70 @@ func (l *Layout) RemoveEmptyChatAggregate(chatID string) error {
 			logx.Errorf("remove empty chat aggregate failed: path=%s error=%v", path, err)
 			return status_error.ManagedWorkspaceError
 		}
+	}
+	return nil
+}
+
+// removeEmptyCLIWorkspace 只回收未接纳的私有空目录和归属文件，保留已有日志或用户文件的目录。
+func removeEmptyCLIWorkspace(root, chatID string) error {
+	path := filepath.Join(root, constants.CLIWorkspaceDirectoryName)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !info.IsDir() {
+		return status_error.ChatDirectoryOwnershipInvalid
+	}
+	if _, err := os.Lstat(filepath.Join(root, logDirectoryName, chatID+".jsonl")); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	dir, err := os.OpenRoot(path)
+	if err != nil {
+		return status_error.ManagedWorkspaceError
+	}
+	defer dir.Close()
+	actual, err := dir.Stat(".")
+	if err != nil || !os.SameFile(info, actual) {
+		return status_error.ChatDirectoryOwnershipInvalid
+	}
+	owner, err := workspace.ReadWorkspaceOwnerAt(dir)
+	if err != nil || owner.Kind != constants.CLIWorkspaceOwnerKind || owner.ChatID != chatID || owner.WakerID != "" {
+		return status_error.ChatDirectoryOwnershipInvalid
+	}
+	handle, err := dir.Open(".")
+	if err != nil {
+		return status_error.ManagedWorkspaceError
+	}
+	// 归属文件和兼容入口以外只要还有一项，就保留目录和归属文件。
+	entries, err := handle.ReadDir(3)
+	_ = handle.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return status_error.ManagedWorkspaceError
+	}
+	hasProjects := false
+	for _, entry := range entries {
+		if entry.Name() == constants.ChatContextOwnerFileName {
+			continue
+		}
+		// 多目录兼容链接撤销后可能留下空的 projects 父目录。
+		if entry.Name() != constants.ProjectEntriesDirectoryName || !entry.IsDir() {
+			return nil
+		}
+		hasProjects = true
+	}
+	if hasProjects {
+		if err := dir.Remove(constants.ProjectEntriesDirectoryName); err != nil {
+			if isDirectoryNotEmpty(err) {
+				return nil
+			}
+			return status_error.ManagedWorkspaceError
+		}
+	}
+	if err := dir.Remove(constants.ChatContextOwnerFileName); err != nil {
+		return status_error.ManagedWorkspaceError
+	}
+	if err := os.Remove(path); err != nil && !isDirectoryNotEmpty(err) {
+		return status_error.ManagedWorkspaceError
 	}
 	return nil
 }

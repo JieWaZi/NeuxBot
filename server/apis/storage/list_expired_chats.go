@@ -102,7 +102,9 @@ func (d *ListExpiredChats) Output(ctx *gin.Context) (interface{}, error) {
 	}
 	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
-		ids = append(ids, row.WakerID)
+		if row.WakerID != "" {
+			ids = append(ids, row.WakerID)
+		}
 	}
 	names, err := wakerNames(req, ids)
 	if err != nil {

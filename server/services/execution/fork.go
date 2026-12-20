@@ -79,6 +79,7 @@ func (m *service) prepareNativeFork(ctx context.Context, input chatservice.Nativ
 		return fail(err)
 	}
 	// 分支发布为独立的可见工作台 Chat。工具声明跟随子 Chat，原生分叉仍由来源线程持有。
+	sourceCWD := state.workspaceDirectory
 	state.chat.ID, state.chat.HiddenFromWakerHistory = input.BranchChatID, false
 	request.chatID = input.BranchChatID
 	state.chat.WorkspaceDirectory, state.workspaceDirectory = input.Workspace, input.Workspace
@@ -87,14 +88,14 @@ func (m *service) prepareNativeFork(ctx context.Context, input chatservice.Nativ
 	for _, root := range roots {
 		files.projectEntries = append(files.projectEntries, root.Entry(input.BranchChatID))
 	}
-	resources, err := m.sessionResourcesForTurn(ctx, state.chat.WakerID, request, environment)
+	resources, err := m.sessionResourcesForTurn(ctx, state.chat, request, environment)
 	if err != nil {
 		return fail(err)
 	}
 	// 为目录构造提供独立作用域，不复用父执行，也不注册可调用的连接。
 	scope := util.New()
 	// 仅构造普通本地对话的默认工作流目录。指定工作流的消费租约只能由真实发送创建。
-	if m.bindLocalWorkflowTurn != nil {
+	if state.chat.ChatMode != constants.ChatModeCLI && m.bindLocalWorkflowTurn != nil {
 		request.workflowBinding, err = m.bindLocalWorkflowTurn(ctx, state.chat, scope, nil, "")
 		if err != nil {
 			return fail(err)
@@ -119,7 +120,7 @@ func (m *service) prepareNativeFork(ctx context.Context, input chatservice.Nativ
 	if thread.Connection.Account.Subject != input.Boundary.Session.Subject {
 		return fail(status_error.ChatForkUnavailable)
 	}
-	thread.Fork = &agent.AgentForkRequest{HistoryIdentity: input.Boundary.HistoryIdentity, SourceSessionID: input.Boundary.Session.SessionID, SourceCWD: input.Workspace, Position: input.Boundary.Position, ReceiptDirectory: input.ReceiptDirectory, ReconcileOnly: input.ReconcileOnly, BeforeFork: input.BeforeFork}
+	thread.Fork = &agent.AgentForkRequest{HistoryIdentity: input.Boundary.HistoryIdentity, SourceSessionID: input.Boundary.Session.SessionID, SourceCWD: sourceCWD, Position: input.Boundary.Position, ReceiptDirectory: input.ReceiptDirectory, ReconcileOnly: input.ReconcileOnly, BeforeFork: input.BeforeFork}
 	acquire := func(ctx context.Context, selection agent.ResourceSelection) (agent.ResourceLease, error) {
 		return m.acquireNativeResources(ctx, input.ChatID, state.chat.WakerID, environment.Detection, tools, resources, selection)
 	}

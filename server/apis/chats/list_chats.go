@@ -14,6 +14,8 @@ import (
 // 对话列表
 type ListChats struct {
 	ginx.MethodGet
+	// 会话模式
+	ChatMode string `in:"query" name:"chatMode" validate:"omitempty,oneof=cli"`
 	// 伙伴标识
 	WakerID string `in:"query" name:"wakerId" validate:"max=32"`
 	// 团队标识
@@ -47,7 +49,7 @@ func (l *ListChats) Path() string {
 
 // Validate 校验分页范围。
 func (l *ListChats) Validate(*gin.Context) error {
-	if (strings.TrimSpace(l.WakerID) == "") == (strings.TrimSpace(l.TeamID) == "") ||
+	if !chat.ValidListScope(l.ChatMode, strings.TrimSpace(l.WakerID), strings.TrimSpace(l.TeamID)) ||
 		l.BeforeUpdatedAt < 0 ||
 		(l.BeforeUpdatedAt == 0) != (strings.TrimSpace(l.BeforeID) == "") ||
 		l.Limit < 0 ||
@@ -66,6 +68,7 @@ func (l *ListChats) Output(ctx *gin.Context) (interface{}, error) {
 	result, err := global.ChatService.ListChats(
 		ctx,
 		chat.ListChatsInput{
+			ChatMode:        l.ChatMode,
 			WakerID:         l.WakerID,
 			TeamID:          l.TeamID,
 			Query:           l.Query,
