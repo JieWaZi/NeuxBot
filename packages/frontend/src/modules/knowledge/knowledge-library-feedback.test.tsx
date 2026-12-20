@@ -61,6 +61,7 @@ it("首次读取失败时保留列表壳，恢复前不展示空库", async () =
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(notices.result.current).toHaveLength(1);
   expect(screen.queryByText("没有找到知识库")).not.toBeInTheDocument();
+  expect(screen.queryByText("还没有知识库")).not.toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "重试" }),
   ).not.toBeInTheDocument();

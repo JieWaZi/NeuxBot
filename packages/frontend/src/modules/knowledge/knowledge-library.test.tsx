@@ -244,4 +244,43 @@ it("加载时保留操作和搜索，并在卡片区域显示骨架", () => {
   expect(screen.getByRole("button", { name: "新建知识库" })).toBeEnabled();
   expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
   expect(screen.queryByText("没有找到知识库")).not.toBeInTheDocument();
+  expect(screen.queryByText("还没有知识库")).not.toBeInTheDocument();
+});
+
+it("未创建知识库和筛选无结果使用不同插画，保留唯一的页头操作", async () => {
+  const create = vi.fn();
+  const connect = vi.fn();
+  const view = (search: string, location: "all" | "remote" = "all") => (
+    <TooltipProvider>
+      <LibraryList
+        libraries={[]}
+        open={vi.fn()}
+        create={create}
+        onAddRemote={connect}
+        search={search}
+        location={location}
+      />
+    </TooltipProvider>
+  );
+  const { container, rerender } = render(view(""));
+  expect(
+    screen.getByText("还没有知识库").closest(".sr-only"),
+  ).toHaveTextContent("集中保存原件");
+  expect(container.querySelector('[data-art="knowledge"]')).toHaveAttribute(
+    "aria-hidden",
+    "true",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "新建知识库" }));
+  await userEvent.click(screen.getByRole("button", { name: "连接远端" }));
+  expect(create).toHaveBeenCalledOnce();
+  expect(connect).toHaveBeenCalledOnce();
+  rerender(view("测试"));
+  expect(
+    screen.getByRole("status").querySelector(".empty-copy"),
+  ).toHaveTextContent("没有找到知识库");
+  expect(container.querySelector('[data-art="search"]')).toBeInTheDocument();
+  expect(screen.getByRole("searchbox")).toHaveValue("测试");
+  rerender(view("", "remote"));
+  expect(screen.getByRole("status")).toHaveTextContent("没有找到知识库");
+  expect(screen.queryByText("还没有知识库")).toBeNull();
 });

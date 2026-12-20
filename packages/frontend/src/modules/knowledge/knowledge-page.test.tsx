@@ -2104,6 +2104,42 @@ it("目录搜索从当前分页归零，URL 与请求共享筛选并展示服务
   expect(requests).toContainEqual({ search: "", offset: 0 });
 });
 
+it.each([
+  [50, 50, 0],
+  [150, 51, 50],
+])(
+  "目录偏移量 %i 越界且仍有 %i 个库时回到偏移量 %i，保留筛选",
+  async (offset, total, expected) => {
+    const requests: number[] = [];
+    server.use(
+      http.get(
+        "http://bot.test/api/v1/knowledge/connections/libraries",
+        ({ request }) => {
+          const current = Number(
+            new URL(request.url).searchParams.get("offset"),
+          );
+          requests.push(current);
+          return HttpResponse.json({
+            items: current === expected ? [library] : [],
+            total,
+          });
+        },
+      ),
+    );
+    show(`/knowledge?search=中文&location=remote&librariesOffset=${offset}`);
+    await screen.findByRole("heading", { name: library.name });
+    expect(requests).toEqual([offset, expected]);
+    const url = new URL(
+      screen.getByLabelText("当前路由").textContent ?? "",
+      "http://bot.test",
+    );
+    expect(url.searchParams.get("librariesOffset")).toBe(String(expected));
+    expect(url.searchParams.get("search")).toBe("中文");
+    expect(url.searchParams.get("location")).toBe("remote");
+    expect(screen.queryByText("没有找到知识库")).toBeNull();
+  },
+);
+
 it("目录搜索直链保留筛选并从服务器分页读取", async () => {
   const requests: URLSearchParams[] = [];
   server.use(

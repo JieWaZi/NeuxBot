@@ -65,12 +65,14 @@ export function jobsOptions(
   });
 }
 
+export const libraryPageSize = 50;
+
 export function librariesOptions(
   offset: number,
   location: LibraryLocation = "all",
   search = "",
 ) {
-  const query = { offset, limit: 50, location, search };
+  const query = { offset, limit: libraryPageSize, location, search };
   return queryOptions({
     queryKey: knowledgeKeys.libraries(offset, location, search),
     // 返回列表时读取详情已更新的统计摘要，不等待全局缓存新鲜期。

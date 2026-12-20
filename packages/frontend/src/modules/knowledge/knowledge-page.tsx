@@ -54,7 +54,12 @@ import { LibraryList } from "./knowledge-library";
 import type { createLibraryDeleter } from "./delete-library";
 import { useKnowledgeWrites } from "./knowledge-writes";
 import { useKnowledgeWorkspaceQueries } from "./knowledge-workspace-queries";
-import { knowledgeKeys, toLibrary, toSource } from "./knowledge-queries";
+import {
+  knowledgeKeys,
+  libraryPageSize,
+  toLibrary,
+  toSource,
+} from "./knowledge-queries";
 import {
   readRoute,
   isOrganizableSource,
@@ -299,6 +304,29 @@ export function KnowledgePage() {
       { replace: true },
     );
   }, [legacy, params, navigate, detail, route.libraryId]);
+  const libraryTotal = libraries.data?.total;
+  const outOfRange =
+    libraries.isSuccess &&
+    libraryTotal !== undefined &&
+    listOffset > 0 &&
+    listOffset >= libraryTotal;
+  useEffect(() => {
+    if (!active || detail || legacy || !outOfRange || libraries.isFetching)
+      return;
+    const lastPage = Math.max(1, Math.ceil(libraryTotal / libraryPageSize));
+    const query = new URLSearchParams(params);
+    query.set("librariesOffset", String((lastPage - 1) * libraryPageSize));
+    navigate(`?${query}`, { replace: true });
+  }, [
+    active,
+    detail,
+    legacy,
+    outOfRange,
+    libraries.isFetching,
+    libraryTotal,
+    params,
+    navigate,
+  ]);
   function changeQuery(patch: Record<string, string>) {
     const query = new URLSearchParams(params);
     for (const [key, value] of Object.entries(patch)) query.set(key, value);
@@ -602,7 +630,7 @@ export function KnowledgePage() {
           state={
             libraries.error
               ? "error"
-              : libraries.isPending
+              : libraries.isPending || outOfRange
                 ? "loading"
                 : undefined
           }
@@ -616,16 +644,20 @@ export function KnowledgePage() {
           onLocationChange={(value) =>
             changeQuery({ location: value, librariesOffset: "0" })
           }
-          total={libraries.data?.total}
+          total={libraryTotal}
           pagination={
-            (libraries.data?.total ?? 0) > 50 ? (
+            !outOfRange &&
+            libraryTotal !== undefined &&
+            libraryTotal > libraryPageSize ? (
               <Pagination
                 labels={paginationLabels}
-                page={Math.floor(listOffset / 50) + 1}
-                pageSize={50}
-                totalItems={libraries.data?.total ?? 0}
+                page={Math.floor(listOffset / libraryPageSize) + 1}
+                pageSize={libraryPageSize}
+                totalItems={libraryTotal}
                 onPageChange={(page) =>
-                  changeQuery({ librariesOffset: String((page - 1) * 50) })
+                  changeQuery({
+                    librariesOffset: String((page - 1) * libraryPageSize),
+                  })
                 }
               />
             ) : null

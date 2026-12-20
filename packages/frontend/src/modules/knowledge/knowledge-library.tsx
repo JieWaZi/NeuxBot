@@ -2,7 +2,7 @@ import { Select } from "@/shared/ui/select";
 import { KnowledgeLoading } from "./knowledge-loading";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
-import { BookOpen, Cloud } from "lucide-react";
+import { Cloud } from "lucide-react";
 import {
   PageAction,
   PageCreateAction,
@@ -62,6 +62,7 @@ export function LibraryList({
 }) {
   const t = useCopy();
   const active = useRouteSceneActive();
+  const emptyCatalog = !total && !search.trim() && location === "all";
   const [deleting, setDeleting] = useState<Library | null>(null);
   return (
     <ResourcePageSurface>
@@ -146,9 +147,12 @@ export function LibraryList({
       ) : state !== "error" ? (
         <EmptyState
           className="mt-6"
-          icon={BookOpen}
-          title={t("emptyLibraries")}
-          description={t("emptyLibrariesHelp")}
+          scene={emptyCatalog ? "knowledge" : "search"}
+          previewOnly={emptyCatalog}
+          title={t(emptyCatalog ? "emptyLibraries" : "noMatchingLibraries")}
+          description={t(
+            emptyCatalog ? "emptyLibrariesHelp" : "librarySearchHelp",
+          )}
         />
       ) : null}
       {pagination ? (
