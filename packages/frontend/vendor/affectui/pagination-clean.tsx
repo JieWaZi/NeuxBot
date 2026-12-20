@@ -22,6 +22,7 @@ export type PaginationProps = Omit<
   disabled?: boolean;
   summary: ReactNode;
   sizePicker?: ReactNode;
+  icons?: { previous: ReactNode; next: ReactNode; gap: ReactNode };
   labels: { page: (page: number) => string; next: string; previous: string };
 };
 
@@ -32,6 +33,7 @@ export function Pagination({
   disabled,
   summary,
   sizePicker,
+  icons,
   labels,
   className,
   ref,
@@ -116,14 +118,14 @@ export function Pagination({
             aria-disabled={disabled || page <= 1 || undefined}
             onClick={() => go(page - 1)}
           >
-            <ChevronIcon dir="left" />
+            {icons?.previous ?? <ChevronIcon dir="left" />}
           </button>
         </li>
         {!tight &&
           slots(page, count).map((p, i) =>
             p === 0 ? (
               <li key={i} className="ui-pgnc__gap" aria-hidden="true">
-                …
+                {icons?.gap ?? "…"}
               </li>
             ) : (
               <li key={i}>
@@ -151,7 +153,7 @@ export function Pagination({
             aria-disabled={disabled || page >= count || undefined}
             onClick={() => go(page + 1)}
           >
-            <ChevronIcon dir="right" />
+            {icons?.next ?? <ChevronIcon dir="right" />}
           </button>
         </li>
       </ul>

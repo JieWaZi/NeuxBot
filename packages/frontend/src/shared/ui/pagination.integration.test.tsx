@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { Pagination } from "./pagination";
+import { SettingsLayout } from "./settings-layout";
 
 const labels = {
   navigation: "结果分页",
@@ -63,6 +64,32 @@ describe("Pagination", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
+  });
+
+  it("分页的方向和省略图标仅在设置面板切换到 Lucide", () => {
+    const pagination = (
+      <Pagination
+        labels={labels}
+        page={2}
+        pageSize={10}
+        totalItems={120}
+        onPageChange={vi.fn()}
+      />
+    );
+    const { rerender } = render(pagination);
+    expect(
+      screen.getByRole("button", { name: "上一页" }).querySelector("svg"),
+    ).not.toHaveClass("lucide-chevron-left");
+    rerender(<SettingsLayout value>{pagination}</SettingsLayout>);
+    expect(
+      screen.getByRole("button", { name: "上一页" }).querySelector("svg"),
+    ).toHaveClass("lucide-chevron-left");
+    expect(
+      screen.getByRole("button", { name: "下一页" }).querySelector("svg"),
+    ).toHaveClass("lucide-chevron-right");
+    expect(
+      screen.getByRole("navigation").querySelector(".lucide-ellipsis"),
+    ).toBeInTheDocument();
   });
 
   it("支持切换每页条数", async () => {

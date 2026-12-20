@@ -1,6 +1,8 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { DialogCloseIcon } from "#affectui/overlay-clean";
-import type { ComponentProps, ReactNode } from "react";
+import { X } from "lucide-react";
+import { useContext, type ComponentProps, type ReactNode } from "react";
+import { SettingsLayout } from "./settings-layout";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/shared/lib/cn";
@@ -69,6 +71,7 @@ export function DialogContent({
   closing = false,
   visual,
   headingLayout = "default",
+  onEscapeKeyDown,
   container,
   description,
   layout = "content",
@@ -76,6 +79,7 @@ export function DialogContent({
   title,
   ...props
 }: DialogContentProps) {
+  const settings = useContext(SettingsLayout);
   const { t } = useTranslation("common");
   return (
     <DialogPrimitive.Portal container={container}>
@@ -90,6 +94,19 @@ export function DialogContent({
       />
       <DialogPrimitive.Content
         data-motion={layout === "stage" ? "none" : "popup"}
+        onEscapeKeyDown={(event) => {
+          // 原生顶层列表仍由触发框持有焦点，第一次 Esc 仅关闭列表。
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.matches(
+              ".ui-settings-select__field[aria-expanded=true]",
+            )
+          ) {
+            event.preventDefault();
+            return;
+          }
+          onEscapeKeyDown?.(event);
+        }}
         className={cn(
           "left-1/2 z-50 flex -translate-x-1/2 flex-col outline-none",
           layout === "search"
@@ -159,7 +176,11 @@ export function DialogContent({
                 )}
                 aria-label={t("close")}
               >
-                <DialogCloseIcon />
+                {settings ? (
+                  <X size={16} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <DialogCloseIcon />
+                )}
               </DialogPrimitive.Close>
             </header>
             {description ? (

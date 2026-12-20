@@ -46,6 +46,7 @@ export type BreadcrumbProps = Omit<ComponentPropsWithRef<"nav">, "children"> & {
   items: readonly BreadcrumbItem[];
   moreLabel: (count: number) => string;
   overlay?: ReactNode;
+  foldIcons?: { more: ReactNode; nest: ReactNode };
   /** What sits between the crumbs */
   separator?: "slash" | "chevron" | ReactNode;
   /** The most crumbs shown before the middle folds into … (the first and the last ones stay) */
@@ -56,6 +57,7 @@ export function Breadcrumb({
   items,
   moreLabel,
   overlay,
+  foldIcons,
   separator = "slash",
   maxItems = 4,
   className,
@@ -128,7 +130,12 @@ export function Breadcrumb({
         nodes.push(sep("s-more"));
         nodes.push(
           <li key="more" className="ui-bcrc__item">
-            <More items={folded} moreLabel={moreLabel} overlay={overlay} />
+            <More
+              items={folded}
+              moreLabel={moreLabel}
+              overlay={overlay}
+              foldIcons={foldIcons}
+            />
           </li>,
         );
       }
@@ -256,7 +263,8 @@ function More({
   items,
   moreLabel,
   overlay,
-}: Pick<BreadcrumbProps, "items" | "moreLabel" | "overlay">) {
+  foldIcons,
+}: Pick<BreadcrumbProps, "items" | "moreLabel" | "overlay" | "foldIcons">) {
   const uid = useId();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -341,7 +349,7 @@ function More({
           }
         }}
       >
-        <MoreIcon />
+        {foldIcons?.more ?? <MoreIcon />}
       </button>
       {open && (
         <div
@@ -365,7 +373,7 @@ function More({
                   {item.icon != null ? (
                     <Glyph icon={item.icon} />
                   ) : (
-                    <NestIcon />
+                    (foldIcons?.nest ?? <NestIcon />)
                   )}
                 </span>
                 <span className="ui-bcrc__menu-label" dir="auto">

@@ -49,10 +49,38 @@ it("ignores click and drop submissions while disabled", () => {
     />,
   );
   const target = screen.getByRole("button", { name: "选择文件" });
+  fireEvent.dragOver(target, { dataTransfer: { types: ["Files"] } });
+  expect(target).not.toHaveAttribute("data-dragging");
   fireEvent.click(target);
   fireEvent.drop(target, {
     dataTransfer: { files: [new File(["bytes"], "file.zip")] },
   });
   expect(choose).not.toHaveBeenCalled();
   expect(drop).not.toHaveBeenCalled();
+});
+
+it("only highlights file drags and resets when they leave the drop area", () => {
+  const onFiles = vi.fn();
+  render(
+    <FileDropZone
+      label="选择文件"
+      description="拖入一个文件"
+      releaseLabel="松开以上传"
+      onChoose={vi.fn()}
+      onFiles={onFiles}
+    />,
+  );
+  const target = screen.getByRole("button", { name: "选择文件" });
+  fireEvent.dragOver(target, { dataTransfer: { types: ["text/plain"] } });
+  expect(target).not.toHaveAttribute("data-dragging");
+  const dataTransfer = { types: ["Files"], dropEffect: "none" };
+  fireEvent.dragEnter(target, { dataTransfer });
+  expect(target).toHaveAttribute("data-dragging", "true");
+  expect(target).toHaveAccessibleDescription("松开以上传");
+  expect(dataTransfer.dropEffect).toBe("copy");
+  fireEvent.dragLeave(target);
+  expect(target).not.toHaveAttribute("data-dragging");
+  expect(target).toHaveAccessibleDescription("拖入一个文件");
+  fireEvent.drop(target, { dataTransfer: { files: [] } });
+  expect(onFiles).not.toHaveBeenCalled();
 });

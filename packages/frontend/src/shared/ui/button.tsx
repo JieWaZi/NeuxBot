@@ -2,7 +2,13 @@ import { Button as CleanButton } from "#affectui/button-clean";
 import { Slot, Slottable } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import { LoaderCircle } from "lucide-react";
-import { Children, isValidElement, type ComponentPropsWithRef } from "react";
+import { SettingsLayout } from "./settings-layout";
+import {
+  Children,
+  useContext,
+  isValidElement,
+  type ComponentPropsWithRef,
+} from "react";
 
 import { cn } from "@/shared/lib/cn";
 
@@ -63,6 +69,8 @@ export const buttonVariants = cva(
         option:
           "min-h-control-sm w-full items-start justify-start gap-2 px-2 py-1.5 type-body [&_svg:not([data-companion-avatar])]:size-icon-md",
         row: "min-h-row-compact w-full items-center justify-start gap-3 px-0 py-1.5 type-body [&_svg:not([data-companion-avatar])]:size-icon-md",
+        "row-label":
+          "min-h-control-sm min-w-0 justify-start gap-2 rounded-sm text-left focus-visible:ring-inset focus-visible:ring-offset-0",
         sm: "h-button-sm gap-1.5 px-3 type-ui [&_svg:not([data-companion-avatar])]:size-icon-xs",
         md: "h-button-md gap-1.5 px-4 type-ui [&_svg:not([data-companion-avatar])]:size-icon-sm",
         lg: "h-button-lg gap-2 px-5 type-body [&_svg:not([data-companion-avatar])]:size-icon-md",
@@ -89,6 +97,7 @@ export const buttonVariants = cva(
       },
     },
     compoundVariants: [
+      { size: "row-label", variant: "plain", class: "text-inherit" },
       {
         size: [
           "icon-sm",
@@ -137,16 +146,27 @@ export function Button({
   variant,
   ...props
 }: ButtonProps) {
+  const settings = useContext(SettingsLayout);
+  // 设置列表的删除图标沿用危险文字按钮的底色，仍保留紧凑的方形命中区。
+  const dangerIcon =
+    settings && size === "icon-sm" && variant === "danger-quiet";
+  const cleanSize =
+    (settings && size === "settings") || dangerIcon ? "sm" : size;
+  const cleanVariant =
+    settings && variant === "settings-outline" ? "secondary" : variant;
   const clean =
     !asChild &&
     !attached &&
     (!shape || shape === "default") &&
-    (!size || size === "sm" || size === "md" || size === "lg") &&
-    (!variant ||
-      variant === "primary" ||
-      variant === "secondary" ||
-      variant === "ghost" ||
-      variant === "danger-quiet");
+    (!cleanSize ||
+      cleanSize === "sm" ||
+      cleanSize === "md" ||
+      cleanSize === "lg") &&
+    (!cleanVariant ||
+      cleanVariant === "primary" ||
+      cleanVariant === "secondary" ||
+      cleanVariant === "ghost" ||
+      cleanVariant === "danger-quiet");
   const Component = asChild ? Slot : "button";
   const content =
     asChild && isValidElement(children) && children.type !== Slottable ? (
@@ -183,10 +203,18 @@ export function Button({
         loading={loading}
         progress={spinner}
         variant={
-          variant === "danger-quiet" ? "destructive" : (variant ?? "primary")
+          cleanVariant === "danger-quiet"
+            ? "destructive"
+            : (cleanVariant ?? "primary")
         }
-        size={size ?? "md"}
-        className={cn(buttonVariants({ size, variant: null }), className)}
+        size={cleanSize ?? "md"}
+        className={cn(
+          buttonVariants({
+            size: dangerIcon ? size : cleanSize,
+            variant: null,
+          }),
+          className,
+        )}
       >
         {children}
       </CleanButton>

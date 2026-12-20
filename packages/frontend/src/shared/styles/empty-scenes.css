@@ -1,0 +1,116 @@
+/* 以插画为中心，文字和唯一的下一步紧随其后。容器变宽只增加留白。 */
+.empty-collection,
+[data-slot="settings-empty"] {
+  min-width: 0;
+  width: 100%;
+  container: collection / inline-size;
+}
+.empty-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-content: center;
+  padding: clamp(20px, 6vh, 68px) 12px;
+  text-align: center;
+  white-space: normal;
+}
+.empty-copy {
+  min-width: 0;
+  width: min(100%, 360px);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.empty-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  color: var(--content-primary);
+  font-weight: 500;
+}
+.empty-description {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--content-secondary);
+}
+.empty-actions,
+.settings-inset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+.empty-actions {
+  justify-content: center;
+}
+.empty-panel > .empty-art {
+  width: min(100%, 394px, 58vh);
+  margin-bottom: 12px;
+}
+/* 目录预览是视觉主体，只有可见文案需要图文间距。 */
+.empty-panel:has(> :is(.empty-inspect, .empty-product)) {
+  padding-block: clamp(16px, 4vh, 40px);
+}
+.empty-panel > :is(.empty-inspect, .empty-product) {
+  width: min(100%, clamp(360px, 74vh, 512px));
+  margin-bottom: 8px;
+}
+:is(.empty-inspect, .empty-product) + .empty-copy .empty-title {
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: normal;
+}
+:is(.empty-inspect, .empty-product) + .empty-copy .empty-description {
+  margin-top: 4px;
+}
+.empty-panel > .empty-folder {
+  width: min(100%, 360px, 54vh);
+  margin-block: -18px -12px;
+}
+[data-illustrated="compact"] .empty-panel {
+  padding-block: 14px;
+}
+[data-illustrated="compact"] .empty-title {
+  font-size: 13px;
+  line-height: 20px;
+}
+[data-illustrated="compact"] .empty-description {
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+[data-illustrated="compact"] .empty-art {
+  width: min(100%, 200px);
+  margin-bottom: 6px;
+}
+.empty-panel > .empty-art:has(+ .sr-only) {
+  margin-bottom: 0;
+}
+[data-slot="settings-empty"] .settings-inset-panel {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 18px;
+}
+[data-slot="settings-empty"] .settings-inset-visual {
+  width: clamp(138px, 31cqi, 186px);
+}
+.settings-inset-actions {
+  margin-top: 10px;
+}
+@container collection (max-width: 370px) {
+  [data-slot="settings-empty"] .settings-inset-panel {
+    flex-direction: column-reverse;
+    gap: 6px;
+    text-align: center;
+    padding: 10px 12px 15px;
+  }
+  [data-slot="settings-empty"] .settings-inset-text {
+    flex: none;
+    max-width: 100%;
+  }
+  .settings-inset-actions {
+    justify-content: center;
+  }
+}

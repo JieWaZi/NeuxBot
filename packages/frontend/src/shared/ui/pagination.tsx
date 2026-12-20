@@ -1,3 +1,6 @@
+import { ChevronLeft, ChevronRight, Ellipsis } from "lucide-react";
+import { useContext } from "react";
+import { SettingsLayout } from "./settings-layout";
 import { Select, SelectMenuItem } from "@/shared/ui/select";
 import {
   Pagination as CleanPagination,
@@ -6,6 +9,12 @@ import {
 import { FieldControlChevron } from "./field-control-trigger";
 
 import { Button } from "@/shared/ui/button";
+
+const settingsIcons = {
+  previous: <ChevronLeft size={14} strokeWidth={1.5} aria-hidden="true" />,
+  next: <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />,
+  gap: <Ellipsis size={14} strokeWidth={1.5} aria-hidden="true" />,
+};
 
 type PaginationGap = "start-gap" | "end-gap";
 
@@ -49,6 +58,7 @@ export function Pagination({
   totalItems,
   pending = false,
 }: PaginationProps) {
+  const settings = useContext(SettingsLayout);
   const normalizedPageSize = Math.max(1, pageSize);
   const normalizedTotalItems = Math.max(0, totalItems);
   const totalPages = Math.max(
@@ -61,6 +71,7 @@ export function Pagination({
     <CleanPagination
       aria-label={labels.navigation}
       labels={labels}
+      icons={settings ? settingsIcons : undefined}
       page={currentPage}
       pageCount={totalPages}
       onPageChange={onPageChange}

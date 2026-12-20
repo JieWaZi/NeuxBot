@@ -1,0 +1,101 @@
+/* 参考 affectUI Lead Sourcing，三块图标共用一条两端渐隐的连线。 */
+.settings-review {
+  --review-shine:
+    var(--aui-orange), var(--aui-pink), var(--aui-purple), var(--aui-blue);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(100%, 220px);
+  height: 88px;
+  padding-inline: min(8%, 18px);
+  overflow: hidden;
+  color: var(--ink);
+}
+.settings-review::before {
+  position: absolute;
+  inset-inline: 0;
+  height: 1.5px;
+  content: "";
+  background: color-mix(in srgb, var(--faint) 60%, transparent);
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 22% 78%,
+    transparent
+  );
+}
+
+.settings-review__tile,
+.settings-review__agent {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  aspect-ratio: 1;
+  border-radius: var(--aui-radius);
+  background: var(--card);
+  box-shadow:
+    var(--card-shadow),
+    inset 0 -2px var(--chip);
+}
+.settings-review__tile small {
+  position: absolute;
+  top: calc(100% + 4px);
+  white-space: nowrap;
+  color: var(--text);
+  font: 500 11px/14px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.settings-review__agent {
+  width: 46px;
+  border-radius: var(--aui-radius-lg);
+}
+.settings-review__agent::after {
+  position: absolute;
+  inset: auto 12% -2px;
+  height: 5px;
+  content: "";
+  background: linear-gradient(to right, var(--review-shine));
+  filter: blur(5px);
+  opacity: 0.46;
+}
+
+/* 上下只露出淡化的方块边缘，留出对话轮次的位置。 */
+.settings-review__tile:first-child {
+  --echo-offset: 100%;
+}
+.settings-review__tile:last-child {
+  --echo-offset: -100%;
+}
+.settings-review__tile::before,
+.settings-review__tile::after {
+  position: absolute;
+  left: var(--echo-offset);
+  bottom: calc(100% + 8px);
+  width: 100%;
+  height: 100%;
+  content: "";
+  border-radius: inherit;
+  background: inherit;
+  box-shadow: inherit;
+  mask-image: linear-gradient(transparent 50%, black);
+  opacity: 0.65;
+}
+.settings-review__tile::after {
+  top: calc(100% + 8px);
+  bottom: auto;
+  scale: 1 -1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-review::before {
+    background-image: linear-gradient(
+      to right,
+      transparent 44%,
+      var(--review-shine),
+      transparent 56%
+    );
+    background-size: 240% 100%;
+  }
+}

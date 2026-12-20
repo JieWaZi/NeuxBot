@@ -1,6 +1,8 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { SelectChevron } from "#affectui/overlay-clean";
-import type { ButtonHTMLAttributes } from "react";
+import { ChevronDown } from "lucide-react";
+import { useContext, type ButtonHTMLAttributes } from "react";
+import { SettingsLayout } from "./settings-layout";
 
 import { cn } from "@/shared/lib/cn";
 
@@ -70,12 +72,17 @@ export function FieldControlTrigger({
 }
 
 export function FieldControlChevron() {
+  const settings = useContext(SettingsLayout);
   return (
     <span
       className="ui-selc__chevron text-muted-foreground size-icon-sm shrink-0"
       aria-hidden="true"
     >
-      <SelectChevron />
+      {settings ? (
+        <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+      ) : (
+        <SelectChevron />
+      )}
     </span>
   );
 }

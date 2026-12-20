@@ -24,6 +24,7 @@ export function StatusPill({
 }) {
   return (
     <span
+      data-slot="status-pill"
       data-status={tone}
       className={cn(
         "type-ui inline-flex w-fit shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-medium whitespace-nowrap",

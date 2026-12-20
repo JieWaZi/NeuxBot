@@ -1,5 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import { SettingsLayout } from "./settings-layout";
 import { describe, expect, it, vi } from "vitest";
 import {
   AppSceneWorkspaceContextProvider,
@@ -88,4 +90,30 @@ describe("SceneBreadcrumbs", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText("Code Review")).not.toBeInTheDocument();
   });
+});
+
+it("设置路径折叠时菜单入口和层级指示都使用 Lucide", async () => {
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter>
+      <SettingsLayout value>
+        <SceneBreadcrumbs
+          ariaLabel="设置路径"
+          items={[
+            { label: "设置" },
+            { label: "消息接入", href: "/settings/integrations" },
+            { label: "飞书" },
+            { label: "协作连接" },
+            { label: "聊天授权" },
+          ]}
+        />
+      </SettingsLayout>
+    </MemoryRouter>,
+  );
+  const menu = screen.getByRole("button", { expanded: false });
+  expect(menu.querySelector("svg")).toHaveClass("lucide-ellipsis");
+  await user.click(menu);
+  const parent = screen.getByRole("menuitem", { name: "消息接入" });
+  expect(parent.querySelector("svg")).toHaveClass("lucide-corner-down-right");
+  expect(parent).toHaveAttribute("href", "/settings/integrations");
 });

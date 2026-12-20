@@ -1,3 +1,4 @@
+import { SegmentedControl as TrayControl } from "#affectui/segmented-control-tray";
 import {
   SegmentContent,
   segmentTarget,
@@ -107,9 +108,12 @@ type SegmentedOption<T extends string> = {
   disabled?: boolean;
 };
 
-type SegmentedControlProps<T extends string> = VariantProps<
-  typeof segmentedControlVariants
+type SegmentVariants = VariantProps<typeof segmentedControlVariants>;
+type SegmentedControlProps<T extends string> = Omit<
+  SegmentVariants,
+  "appearance"
 > & {
+  appearance?: SegmentVariants["appearance"] | "settings";
   value: T;
   options: readonly SegmentedOption<T>[];
   onValueChange: (value: T) => void;
@@ -140,6 +144,21 @@ export function SegmentedControl<T extends string>({
     appearance === "catalog-form";
   const controlSize = iconOnly || appearance === "catalog-form" ? null : size;
   const segmentRefs = useRef(new Map<string, HTMLButtonElement>());
+  if (appearance === "settings") {
+    return (
+      <TrayControl
+        aria-label={ariaLabel}
+        size={size ?? "sm"}
+        variant="tray"
+        options={[...options]}
+        value={value}
+        onChange={onValueChange}
+        disabled={disabled}
+        className={className}
+        fullWidth={distribution === "fill"}
+      />
+    );
+  }
   const tabStop = options.some(
     (option) => option.value === value && !option.disabled,
   )

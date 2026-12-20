@@ -6,6 +6,10 @@ NeuxBot 自有代码与文档采用根目录 [MIT License](LICENSE)。以下版�
 
 工作台的双侧栏与配色参考 [Agent Chat Rail](https://www.affectui.com/screens/agent-chat-rail) 及其 App Shell、Agent Thread。普通会话使用 [affectUI](https://affectui.collectui.pro/components) 的 Clean 组件，包括 AI Answer、Thinking Loader、Shimmer Loader、Thinking State、Message Actions、Approval Card、Permission Request、Decision Card、Chat Composer、Context Window 和 Tool Calls Network，并复用 Run Controls 的停止和排队图标。组件源码位于 `packages/frontend/vendor/affectui`，`packages/frontend/src` 负责编辑器、Markdown、运行状态、授权、国际化和宿主操作的适配。原组件的权利归原权利人，适用 affectUI 的授权条款。
 
+设置模块使用 affectUI 的 App Shell Inset、Settings General、Preferences、Notifications、Security、Models 和 Subscription 布局，以及 Select Clean、Segmented Control Clean、Command Menu Clean 和 Model Wheel。设置相关源码及样式收录在 `packages/frontend/vendor/affectui`，按 NeuxBot 的导航、表单与 Lucide 图标适配。
+
+空状态使用 affectUI 的 [Glass Folder](https://affectui.collectui.pro/illustrations/glass-folder)、[Inspect Agent Card](https://affectui.collectui.pro/illustrations/inspect-agent-card)、[Inspect Composer](https://affectui.collectui.pro/illustrations/inspect-composer)、[Agent Mode](https://affectui.collectui.pro/illustrations/agent-mode)、[Tab Overload](https://affectui.collectui.pro/illustrations/tab-overload) 和 Model Wheel。Agent Mode 和 Tab Overload 分别适配工作流步骤和知识库视图，使用宿主配色、Lucide 图标与本地化示例。两款 Inspect 在 `packages/frontend/vendor/affectui/inspect-scene.tsx` 共用选框测量、透视、渐隐与标注动效，适配 NeuxBot 的资源字段、Lucide 图标、国际化和视区播放。
+
 资源试用卡使用 [Iris Gradient](https://www.affectui.com/motion/iris-gradient)、[Lagoon Gradient](https://www.affectui.com/motion/lagoon-gradient) 和 [Apricot Gradient](https://www.affectui.com/motion/apricot-gradient)。三款渐变在 `packages/frontend/vendor/affectui/folded-gradient.tsx` 共用渲染逻辑，保留各自的明暗色板与噪声偏移，适配宿主可见性与减少动态效果设置。
 
 右侧工作台新标签页使用 [App Shell Flat](https://www.affectui.com/screens/app-shell-flat) 与 [App Shell Inset](https://www.affectui.com/screens/app-shell) 共用的 WorkspacePanel。`packages/frontend/vendor/affectui/app-shell-workspace.tsx` 复用原版 workspaceCss 和明暗配色，接入宿主导航和当前工作台的最近记录。`app-shell-icons.tsx` 的图标取自 Hugeicons Free（`@hugeicons/core-free-icons` 4.5.0，MIT）。
@@ -17,6 +21,8 @@ NeuxBot 自有代码与文档采用根目录 [MIT License](LICENSE)。以下版�
 侧栏搜索使用 [Command Menu Clean](https://www.affectui.com/components/command-menu)，适配异步结果、路由链接与键盘导航。侧栏筛选和新建使用 [Dropdown Menu Clean](https://www.affectui.com/components/dropdown-menu)，适配触发器、计数与浮层定位。图标按钮使用 [Icon Button Clean](https://www.affectui.com/components/icon-button)。
 
 共享控件使用并适配 affectUI Clean 的 Breadcrumb、Button、Text Field、Text Area、Card、Pagination、Empty State 和 Badge。Switch、Checkbox、Segmented Control 复用对应组件的轨道、标记、选项或键盘逻辑。Select、Dropdown Menu、Dialog、Popover 与 Tooltip 的表面、图标和动效按宿主需要提取到 `overlay-clean.css` 与 `overlay-clean.tsx`，交互由 Radix 管理。搜索与多选列表适配 [Combobox Clean](https://www.affectui.com/components/combobox) 的匹配高亮、选项和列表高度过渡。单选行复用 Select 的勾号和 [Model Picker Clean](https://www.affectui.com/components/model-picker) 的选中动效，多选行复用 Checkbox 的标记。
+
+技能导入使用 [Dropzone Clean](https://www.affectui.com/components/dropzone) 的拖放区、文件叠页及动效，适配单个 ZIP 文件、宿主文件选择与暂存流程。
 
 Tool Calls Network、Decision Card、Permission Request、面包屑、表单、分页和浮层中的部分图标来自 Hugeicons Free（MIT）。
 

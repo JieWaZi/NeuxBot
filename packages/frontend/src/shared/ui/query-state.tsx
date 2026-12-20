@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/shared/lib/cn";
@@ -17,6 +18,7 @@ export function QueryState({
   loadingLayout,
   error,
   emptyLabel,
+  emptyState,
   onRetry,
 }: {
   pending?: boolean;
@@ -24,6 +26,7 @@ export function QueryState({
   loadingLayout?: ResourceLoadingLayout;
   error?: unknown;
   emptyLabel?: string;
+  emptyState?: ReactNode;
   onRetry: () => void;
 }) {
   const { t } = useTranslation("common");
@@ -36,6 +39,7 @@ export function QueryState({
         label={t("detailState.loading")}
       />
     );
+  if (!error && emptyState != null) return emptyState;
   return (
     <div
       className={cn(

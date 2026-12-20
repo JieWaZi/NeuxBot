@@ -1,0 +1,189 @@
+/* Colors and motion as variables – override them on .ui-settings-select (see Theming in the docs) */
+.ui-settings-select {
+  --ui-settings-select-title: var(--aui-ink, rgba(0, 0, 0, 0.88));
+  --ui-settings-select-ink: var(--aui-ink, rgba(0, 0, 0, 0.88));
+  --ui-settings-select-subtle: var(--aui-muted, rgba(0, 0, 0, 0.45));
+  --ui-settings-select-faint: var(--aui-placeholder, rgba(0, 0, 0, 0.3));
+  --ui-settings-select-icon: var(--aui-muted, rgba(0, 0, 0, 0.447));
+  --ui-settings-select-surface: var(--aui-surface, #ffffff);
+  --ui-settings-select-menu: var(--aui-surface, #ffffff);
+  --ui-settings-select-glow: rgba(0, 0, 0, 0.045);
+  --ui-settings-select-readonly: rgba(0, 0, 0, 0.02);
+  --ui-settings-select-shadow: 0 0 0 0.5px var(--aui-border, rgba(0, 0, 0, 0.08)), 0 1px 1px -1px rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --ui-settings-select-shadow-hover: 0 0 0 0.5px var(--aui-border-strong, rgba(0, 0, 0, 0.13)), 0 1px 1px -1px rgba(0, 0, 0, 0.12), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
+  --ui-settings-select-shadow-open: 0 0 0 1px var(--aui-border-strong, rgba(0, 0, 0, 0.28)), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
+  --ui-settings-select-shadow-menu: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 8px 24px -6px rgba(0, 0, 0, 0.14), 0 2px 6px -2px rgba(0, 0, 0, 0.06);
+  --ui-settings-select-danger: var(--aui-danger, #c4320a);
+  --ui-settings-select-danger-edge: color-mix(in srgb, var(--aui-red, #f04438) 55%, transparent);
+  --ui-settings-select-focus: var(--aui-focus, rgba(0, 96, 226, 0.7));
+  --ui-settings-select-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --h: 32px;
+  --px: 10px;
+  --fs: 13px;
+  --radius: var(--aui-radius, 7px);
+
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ui-settings-select-ink);
+  -webkit-font-smoothing: antialiased;
+}
+.ui-settings-select[data-size="sm"] { --h: 28px; --px: 8px; --radius: calc(var(--aui-radius, 7px) - 1px); }
+.ui-settings-select[data-size="lg"] { --h: 36px; --px: 12px; --fs: 14px; --radius: calc(var(--aui-radius, 7px) + 1px); }
+/* Touch screens: a comfortable tap height and 16px text */
+@media (pointer: coarse) {
+  .ui-settings-select { --fs: 16px; }
+  .ui-settings-select[data-size="sm"] { --h: 34px; }
+  .ui-settings-select[data-size="md"] { --h: 38px; }
+  .ui-settings-select[data-size="lg"] { --h: 40px; }
+}
+
+.ui-settings-select__head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.ui-settings-select__label { min-width: 0; font-weight: 500; color: var(--ui-settings-select-title); overflow-wrap: anywhere; cursor: default; }
+.ui-settings-select__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-settings-select-subtle); }
+
+/* The field: the Text Field's look – white, a hairline edge that firms up on hover and while open */
+.ui-settings-select__field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--h);
+  min-width: 0;
+  margin: 0;
+  padding: 0 calc(var(--px) - 2px) 0 var(--px);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--ui-settings-select-surface);
+  box-shadow: var(--ui-settings-select-shadow);
+  font: inherit;
+  font-size: var(--fs);
+  color: var(--ui-settings-select-ink);
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: box-shadow 140ms ease, background-color 140ms ease;
+}
+.ui-settings-select__field:hover { box-shadow: var(--ui-settings-select-shadow-hover); }
+.ui-settings-select[data-open] .ui-settings-select__field { box-shadow: var(--ui-settings-select-shadow-open); }
+.ui-settings-select__field:focus-visible { outline: 2px solid var(--ui-settings-select-focus); outline-offset: 2px; }
+.ui-settings-select[data-invalid] .ui-settings-select__field { box-shadow: 0 0 0 1px var(--ui-settings-select-danger-edge), 0 1px 2px 0 rgba(0, 0, 0, 0.05); }
+.ui-settings-select__field:disabled { background: var(--ui-settings-select-readonly); box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.06); cursor: not-allowed; }
+.ui-settings-select[data-disabled] { opacity: 0.55; }
+
+.ui-settings-select__value { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ui-settings-select__value[data-empty] { color: var(--ui-settings-select-faint); }
+.ui-settings-select__icon { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ui-settings-select-icon); }
+.ui-settings-select__icon > svg, .ui-settings-select__icon > img { display: block; width: 16px; height: 16px; }
+.ui-settings-select__chevron { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ui-settings-select-icon); transition: transform 240ms var(--ui-settings-select-ease); }
+.ui-settings-select[data-open] .ui-settings-select__chevron { transform: rotate(180deg); }
+
+/* The list: a white card in the top layer, at the field's edge */
+.ui-settings-select__list {
+  position: fixed;
+  inset: auto;
+  z-index: 1000;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ui-settings-select-menu);
+  box-shadow: var(--ui-settings-select-shadow-menu);
+  color: var(--ui-settings-select-ink);
+  font: inherit;
+  overflow-x: hidden; overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  transform-origin: top center;
+  animation: ui-settings-select-in 200ms var(--ui-settings-select-ease) both;
+}
+.ui-settings-select__list[data-up] { transform-origin: bottom center; }
+.ui-settings-select__list::backdrop { display: none; }
+
+/* One soft highlight that glides between the rows */
+.ui-settings-select__glow {
+  position: absolute;
+  top: 0;
+  left: 4px;
+  right: 4px;
+  border-radius: 6px;
+  background: var(--ui-settings-select-glow);
+  pointer-events: none;
+  transition: transform 180ms var(--ui-settings-select-ease), height 180ms var(--ui-settings-select-ease);
+}
+
+.ui-settings-select__option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+  user-select: none;
+}
+.ui-settings-select__option[aria-disabled] { color: var(--ui-settings-select-faint); cursor: default; }
+.ui-settings-select__option[aria-disabled] .ui-settings-select__icon { opacity: 0.5; }
+.ui-settings-select__text { display: grid; flex: 1; min-width: 0; }
+.ui-settings-select__option-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ui-settings-select__option[aria-selected="true"] .ui-settings-select__option-label { font-weight: 500; }
+.ui-settings-select__option-hint { overflow: hidden; font-size: 12px; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-settings-select-subtle); }
+.ui-settings-select__check { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ui-settings-select-ink); }
+.ui-settings-select__check :is(path, polyline) { stroke-dasharray: 24; animation: ui-settings-select-draw 280ms 40ms var(--ui-settings-select-ease) both; }
+@media (pointer: coarse) {
+  .ui-settings-select__option { min-height: 40px; font-size: 15px; }
+}
+
+.ui-settings-select__message { margin: 0; font-size: 12px; line-height: 16px; color: var(--ui-settings-select-subtle); overflow-wrap: anywhere; animation: ui-settings-select-message 260ms var(--ui-settings-select-ease); }
+.ui-settings-select[data-invalid] .ui-settings-select__message { color: var(--ui-settings-select-danger); }
+
+@keyframes ui-settings-select-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+}
+.ui-settings-select__list[data-up] { animation-name: ui-settings-select-in-up; }
+@keyframes ui-settings-select-in-up {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+}
+@keyframes ui-settings-select-draw {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes ui-settings-select-message {
+  from { opacity: 0; transform: translateY(-3px); filter: blur(2px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-settings-select *, .ui-settings-select__list { animation-duration: 1ms !important; }
+  .ui-settings-select__glow, .ui-settings-select__chevron, .ui-settings-select__field { transition-duration: 1ms; }
+}
+
+/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
+:where(.dark, [data-theme="dark"]) .ui-settings-select {
+  --ui-settings-select-title: var(--aui-ink, rgba(255, 255, 255, 0.92));
+  --ui-settings-select-ink: var(--aui-ink, rgba(255, 255, 255, 0.9));
+  --ui-settings-select-subtle: var(--aui-muted, rgba(255, 255, 255, 0.46));
+  --ui-settings-select-faint: var(--aui-placeholder, rgba(255, 255, 255, 0.3));
+  --ui-settings-select-icon: var(--aui-muted, rgba(255, 255, 255, 0.5));
+  --ui-settings-select-surface: var(--aui-surface, #1c1c1e);
+  --ui-settings-select-menu: var(--aui-surface, #1f1f22);
+  --ui-settings-select-glow: rgba(255, 255, 255, 0.07);
+  --ui-settings-select-readonly: rgba(255, 255, 255, 0.03);
+  --ui-settings-select-shadow: 0 0 0 0.5px var(--aui-border, rgba(255, 255, 255, 0.14)), 0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --ui-settings-select-shadow-hover: 0 0 0 0.5px var(--aui-border-strong, rgba(255, 255, 255, 0.2)), 0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --ui-settings-select-shadow-open: 0 0 0 1px var(--aui-border-strong, rgba(255, 255, 255, 0.3)), 0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --ui-settings-select-shadow-menu: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 12px 32px -8px rgba(0, 0, 0, 0.6);
+  --ui-settings-select-danger: var(--aui-danger, #ff8a7a);
+  --ui-settings-select-danger-edge: color-mix(in srgb, var(--aui-red, #ff6b5f) 50%, transparent);
+  --ui-settings-select-focus: var(--aui-focus, rgba(77, 141, 255, 0.8));
+}

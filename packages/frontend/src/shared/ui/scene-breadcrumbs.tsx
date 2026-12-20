@@ -1,9 +1,17 @@
 import { Breadcrumb } from "#affectui/breadcrumb-clean";
+import { CornerDownRight, Ellipsis } from "lucide-react";
+import { useContext } from "react";
+import { SettingsLayout } from "./settings-layout";
 import { useTranslation } from "react-i18next";
 
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { NativeOverlayPresence } from "./native-overlay";
 import { SceneChromeLayout, SceneChromePortal } from "./scene-chrome-portal";
+
+const settingsFoldIcons = {
+  more: <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />,
+  nest: <CornerDownRight size={15} strokeWidth={1.5} aria-hidden="true" />,
+};
 
 export type SceneBreadcrumbItem = {
   readonly label: string;
@@ -21,6 +29,7 @@ export function SceneBreadcrumbs({
 }) {
   const { t } = useTranslation("common");
   const active = useRouteSceneActive();
+  const settings = useContext(SettingsLayout);
   if (!active || !items.length) return null;
   return (
     <SceneChromePortal>
@@ -29,6 +38,7 @@ export function SceneBreadcrumbs({
           aria-label={ariaLabel}
           data-desktop-no-drag-region
           items={items}
+          foldIcons={settings ? settingsFoldIcons : undefined}
           moreLabel={(count) => t("moreBreadcrumbs", { count })}
           overlay={<NativeOverlayPresence />}
         />

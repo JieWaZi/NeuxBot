@@ -15,6 +15,15 @@
 @import "./ai-answer.css";
 @import "./notification.css";
 @import "./welcome.css";
+@import "../../../vendor/affectui/select-clean.css";
+@import "../../../vendor/affectui/segmented-control-tray.css";
+@import "../../../vendor/affectui/settings.css";
+@import "../../../vendor/affectui/model-wheel.css";
+@import "./settings.css";
+@import "./settings-memory.css";
+@import "./settings-services.css";
+@import "./empty-illustration.css";
+@import "./empty-scenes.css";
 @import "@ncdai/react-wheel-picker/style.css" layer(components);
 @source "../../../node_modules/streamdown/dist/*.js";
 @source "../../../node_modules/@streamdown/mermaid/dist/*.js";

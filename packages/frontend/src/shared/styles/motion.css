@@ -265,6 +265,26 @@
   }
 }
 
+/* 自动整理示意图的两段连线共用一次扫光，扫出右端后短暂停留。 */
+@media (prefers-reduced-motion: no-preference) {
+  .settings-review::before {
+    animation: review-shine 3s linear infinite paused;
+  }
+  .settings-review[data-visible="true"]::before {
+    animation-play-state: running;
+  }
+}
+
+@keyframes review-shine {
+  from {
+    background-position: 100% 0;
+  }
+  60%,
+  to {
+    background-position: 0 0;
+  }
+}
+
 [data-running-shimmer="true"]:not([data-text])::after {
   position: absolute;
   inset: 0;

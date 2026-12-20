@@ -99,15 +99,20 @@
 [data-state="open"] > .ui-selc__chevron {
   transform: rotate(180deg);
 }
+/* Lucide 的路径使用 24 单位画布，原勾号则用 pathLength 归一到 1。 */
+.ui-selc__lucide :is(path, polyline) {
+  --ui-selc-tick-length: 24;
+}
 .ui-dmc__tick,
-.ui-selc__tick {
-  stroke-dasharray: 1;
+.ui-selc__tick,
+.ui-selc__lucide :is(path, polyline) {
+  stroke-dasharray: var(--ui-selc-tick-length, 1);
   animation: ui-selc-draw 280ms 40ms
     var(--aui-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 @keyframes ui-selc-draw {
   from {
-    stroke-dashoffset: 1;
+    stroke-dashoffset: var(--ui-selc-tick-length, 1);
   }
   to {
     stroke-dashoffset: 0;
@@ -118,7 +123,8 @@
     transition: none;
   }
   .ui-dmc__tick,
-  .ui-selc__tick {
+  .ui-selc__tick,
+  .ui-selc__lucide :is(path, polyline) {
     animation: none;
   }
 }

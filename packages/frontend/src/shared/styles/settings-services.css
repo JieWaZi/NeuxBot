@@ -1,0 +1,89 @@
+/* API、MCP 共用的可复制地址。长地址自然折行，保留操作和服务状态。 */
+.settings-surface .settings-service-row > .ui-sg-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+.settings-service-address {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.settings-service-address > :first-child {
+  flex: none;
+  margin-right: 6px;
+}
+.settings-service-address > :nth-child(2) {
+  min-width: 0;
+  color: var(--text);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.settings-service-address code,
+.settings-mcp-address input,
+.settings-mcp-code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+.settings-copy-success {
+  color: var(--status-success-content);
+}
+
+.settings-mcp-address .ui-sg-control {
+  flex: 1;
+  max-width: 380px;
+}
+.settings-mcp-address .ui-sg-field {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+.settings-mcp-code {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border-radius: var(--aui-radius);
+  background: var(--frame);
+  line-height: 18px;
+  color: var(--ink);
+  user-select: text;
+}
+.settings-mcp-code:focus-visible {
+  outline: 2px solid var(--ui-as-focus);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-copy-success :is(path, polyline) {
+    stroke-dasharray: 24;
+    animation: settings-service-check 300ms var(--ease) both;
+  }
+}
+@keyframes settings-service-check {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@container ui-as-main (max-width: 600px) {
+  .settings-mcp-address .ui-sg-control {
+    flex: none;
+    max-width: 100%;
+  }
+}
+@container ui-as-main (max-width: 460px) {
+  .settings-service-address {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .settings-service-address > :first-child {
+    flex-basis: 100%;
+  }
+  .settings-service-address > :nth-child(2) {
+    max-width: calc(100% - 38px);
+  }
+}
