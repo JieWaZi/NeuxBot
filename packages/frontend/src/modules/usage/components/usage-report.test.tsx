@@ -62,13 +62,17 @@ it("shows a last-request Token subtotal and measured zero", () => {
   expect(screen.getByText("0")).toBeInTheDocument();
 });
 
-it("shows one deleted partner row with the recorded usage and calls", () => {
+it("keeps native sessions separate from deleted and unknown partners", () => {
   render(
     <UsageReport
       groupBy="waker"
       groups={[
         { key: "", metrics: { invocations: 1 } },
         { key: "active", metrics: { invocations: 2 } },
+        {
+          key: "~cli",
+          metrics: { invocations: 3, totalWithCacheRead: 120 },
+        },
         {
           key: "~deleted",
           metrics: { invocations: 6, knownTotalWithCacheRead: 150 },
@@ -87,6 +91,9 @@ it("shows one deleted partner row with the recorded usage and calls", () => {
   ).toBeInTheDocument();
   expect(within(row).getByRole("cell", { name: "6" })).toBeInTheDocument();
   expect(row).not.toHaveTextContent("~deleted");
+  const cli = screen.getByRole("row", { name: /^原生会话/ });
+  expect(within(cli).getByRole("cell", { name: "120" })).toBeInTheDocument();
+  expect(within(cli).getByRole("cell", { name: "3" })).toBeInTheDocument();
   expect(screen.getByRole("rowheader", { name: "未知" })).toBeInTheDocument();
   expect(screen.getByRole("rowheader", { name: "伙伴 A" })).toBeInTheDocument();
 });

@@ -223,6 +223,10 @@ it("shows zero counters and a zero trend when the selected range has no invocati
   }));
   openPage(`${novemberRange}&provider=grok&groupBy=model`);
   expect(await screen.findByText("0 次调用")).toBeInTheDocument();
+  await screen.findByText("这个范围没有已记录的调用。");
+  expect(
+    screen.getByRole("table").querySelector('[data-art="usage"]'),
+  ).toBeInTheDocument();
   expect(
     screen.getByText("缓存写入", { selector: "dt" }).parentElement,
   ).toHaveTextContent("0");
@@ -233,6 +237,29 @@ it("shows zero counters and a zero trend when the selected range has no invocati
   expect(
     within(trend).getByRole("button", { name: "11月1日 · 0 Token" }),
   ).toBeInTheDocument();
+});
+
+it("keeps an incomplete usage snapshot distinct from confirmed empty data", async () => {
+  fixture.summary.mockResolvedValue({
+    snapshot: "incomplete",
+    metrics: { invocations: 0 },
+    coverage: { reasons: ["native_projection_incomplete"] },
+  });
+  fixture.groups.mockResolvedValue({
+    snapshot: "incomplete",
+    groups: [],
+    totalGroups: 0,
+  });
+  openPage();
+  await screen.findByText(/部分回合暂时无法读取/);
+  await waitFor(() =>
+    expect(screen.queryByRole("status", { name: "用量明细" })).toBeNull(),
+  );
+  expect(
+    screen.getByRole("table").querySelector('[data-art="usage"]'),
+  ).toBeNull();
+  expect(screen.queryByText("没有调用记录")).toBeNull();
+  expect(screen.queryByText("这个范围没有已记录的调用。")).toBeNull();
 });
 
 it("shows six primary agents and selects another agent from the overflow menu", async () => {
@@ -279,12 +306,13 @@ it("shows six primary agents and selects another agent from the overflow menu", 
   expect(search?.get("from")).toBe(String(Date.parse("2026-11-01")));
 });
 
-it("offers only the four supported source filters and treats an old source link as all sources", async () => {
+it("supports the native session filter and treats an old source link as all sources", async () => {
   const user = userEvent.setup();
+  const navigate = vi.fn();
   fixture.groups.mockImplementation(async (snapshot) =>
     page(snapshot, "2026-11-01"),
   );
-  openPage(`${novemberRange}&source=knowledge_generation`);
+  openPage(`${novemberRange}&source=knowledge_generation`, navigate);
   const source = screen.getByRole("combobox", { name: "筛选调用来源" });
   expect(source).toHaveTextContent("全部来源");
   source.focus();
@@ -295,10 +323,14 @@ it("offers only the four supported source filters and treats an old source link 
   expect(options.map((option) => option.textContent)).toEqual([
     "全部来源",
     "伙伴聊天",
+    "原生会话",
     "团队",
     "工作流",
     "自动任务",
   ]);
+  await user.click(screen.getByRole("option", { name: "原生会话" }));
+  expect(navigate.mock.lastCall?.[0].get("source")).toBe("cli");
+  expect(source).toHaveTextContent("原生会话");
 });
 
 it("shows searchable partner options with static avatars in a wider popover", async () => {

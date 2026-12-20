@@ -2,6 +2,7 @@ export type UsageGroupBy = "day" | "model" | "waker";
 
 export const usageSources = [
   { value: "chat", label: "sourceChat" },
+  { value: "cli", label: "sourceCLI" },
   { value: "team", label: "sourceTeam" },
   { value: "workflow", label: "sourceWorkflow" },
   { value: "automatic", label: "sourceAutomatic" },

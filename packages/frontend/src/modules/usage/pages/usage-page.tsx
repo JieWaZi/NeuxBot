@@ -276,6 +276,7 @@ export function UsagePage({
   const confirmedEmpty =
     displaySummary?.metrics?.invocations === 0 &&
     !displaySummary.coverage?.reasons?.includes("native_projection_incomplete");
+  const showEmpty = confirmedEmpty && !showRetained && !summary.isError;
   const providerRows = useMemo(
     () =>
       displayProviders.data?.pages.flatMap((page) => page.groups ?? []) ?? [],
@@ -435,7 +436,7 @@ export function UsagePage({
             groups={providerRows}
             pending={Boolean(filters.provider) || providerPending}
             emptyLabel={
-              displaySummary && !providerPending && !providerError
+              showEmpty && !providerPending && !providerError
                 ? t("noDailyUsage")
                 : undefined
             }
@@ -504,10 +505,10 @@ export function UsagePage({
               summary.isPending || Boolean(displaySummary && breakdownPending)
             }
             emptyLabel={
-              displaySummary &&
+              showEmpty &&
               !breakdownPending &&
-              !groups.isError &&
-              !displayGroups.isError
+              groups.isSuccess &&
+              !groups.hasNextPage
                 ? t("empty")
                 : undefined
             }

@@ -101,25 +101,53 @@ it("connects idle days to the first recorded call from the start of the selected
   ).toBeInTheDocument();
 });
 
-it("keeps a missing Token category unknown on a recorded day", () => {
+it("leaves gaps for missing counts while plotting reported zeroes", () => {
   const { container } = render(
     <UsageTrend
       from="2026-11-10"
-      to="2026-11-12"
+      to="2026-11-13"
       hasMore={false}
       groups={[
         { key: "2026-11-10", metrics: { knownTokens: { input: 12 } } },
-        { key: "2026-11-11", metrics: { knownTokens: { output: 6 } } },
-        { key: "2026-11-12", metrics: { knownTokens: { input: 4 } } },
+        {
+          key: "2026-11-11",
+          metrics: {
+            invocations: 1,
+            missingUsageInvocations: 1,
+            knownTokens: {
+              input: null,
+              output: null,
+              cacheRead: null,
+              cacheWrite: null,
+            },
+          },
+        },
+        {
+          key: "2026-11-12",
+          metrics: { knownTokens: { output: 6 }, knownTotalWithCacheRead: 6 },
+        },
+        {
+          key: "2026-11-13",
+          metrics: { knownTokens: { input: 4, output: 0 } },
+        },
       ]}
     />,
   );
-  const inputSegments = container.querySelectorAll(
-    "svg g.text-usage-input path[stroke='currentColor']",
+  const lines = container.querySelectorAll("svg path[stroke='currentColor']");
+  expect(lines).toHaveLength(3);
+  const input = container.querySelectorAll(
+    "svg .text-usage-input path[stroke]",
   );
-  expect(inputSegments).toHaveLength(2);
+  expect(input).toHaveLength(2);
+  expect(input[0]?.getAttribute("d")).toMatch(/^M 125 4 h /);
+  expect(input[1]?.getAttribute("d")).toMatch(/^M 875 \S+ h /);
+  const output = container.querySelector("svg .text-usage-output path[stroke]");
+  expect(output?.getAttribute("d")).toMatch(/^M 625 142 C .+ 875 280$/);
   expect(
     screen.getByRole("button", { name: "11月11日 · 未知" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "11月12日 · 已记录 6 Token" }),
   ).toBeInTheDocument();
 });
 

@@ -160,7 +160,7 @@ export function UsageTrend({
     const availableSeries = usageSeries.flatMap((item) => {
       const values = days.map(({ metrics }) => {
         const value = metrics?.knownTokens?.[item.key] ?? null;
-        maximum = Math.max(maximum, value ?? 0);
+        if (value !== null) maximum = Math.max(maximum, value);
         return value;
       });
       return values.some((value) => value !== null)

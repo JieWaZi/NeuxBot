@@ -11,6 +11,7 @@ import { localizedNumberFormat } from "@/shared/i18n/format";
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
 import { Skeleton } from "@/shared/ui/skeleton";
 import {
@@ -28,6 +29,7 @@ import { usageSeries } from "../model/usage-series";
 type Metrics = NonNullable<Summary["metrics"]>;
 type Group = NonNullable<ListUsageGroupsResponse["groups"]>[number];
 const deletedWakerGroupKey = "~deleted";
+const nativeSessionGroupKey = "~cli";
 const numbers = localizedNumberFormat();
 
 function TokenValue({ metrics }: { metrics: Metrics }) {
@@ -277,7 +279,11 @@ export function UsageReport({
                 colSpan={3}
                 className="text-content-secondary px-0 py-3"
               >
-                {emptyLabel}
+                <EmptyState
+                  scene="usage"
+                  density="compact"
+                  title={emptyLabel}
+                />
               </TableCell>
             </TableRow>
           ) : null}
@@ -287,10 +293,10 @@ export function UsageReport({
             let label = t("unknown");
             if (group.key) {
               if (groupBy === "waker") {
-                label =
-                  group.key === deletedWakerGroupKey
-                    ? t("deletedWakers")
-                    : (names.get(group.key) ?? group.key);
+                if (group.key === nativeSessionGroupKey) label = t("sourceCLI");
+                else if (group.key === deletedWakerGroupKey)
+                  label = t("deletedWakers");
+                else label = names.get(group.key) ?? group.key;
               } else {
                 label =
                   runtime?.models?.find(({ id }) => id === group.key)?.name ||
