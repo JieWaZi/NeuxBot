@@ -477,7 +477,7 @@ export function WorkbenchFileWorkspace({
         ) : (
           <EmptyState
             density="compact"
-            icon={FolderOpen}
+            scene={normalizedQuery ? "search" : "files"}
             title={t(
               normalizedQuery
                 ? "workspace.noMatchingChatFiles"

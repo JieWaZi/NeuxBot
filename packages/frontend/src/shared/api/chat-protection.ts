@@ -1,4 +1,4 @@
-import { chatListKey } from "./chat-list-key";
+import { chatListKey, nativeChatListKey } from "./chat-list-key";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { getChatQueryKey } from "./generated/@tanstack/react-query.gen";
 import { updateChatProtection } from "./generated/sdk.gen";
@@ -29,7 +29,9 @@ export function useChatProtection() {
         client.invalidateQueries({
           queryKey: getChatQueryKey({ path: { chatId } }),
         }),
-        client.invalidateQueries({ queryKey: chatListKey(wakerId) }),
+        client.invalidateQueries({
+          queryKey: wakerId ? chatListKey(wakerId) : nativeChatListKey,
+        }),
       ]);
     },
   });

@@ -435,6 +435,58 @@ it.each([
   },
 );
 
+it("原生会话在待处理与待查看列表中使用 CLI 名称并保留请求和消息定位", async () => {
+  server.use(
+    http.get(`${origin}/api/v1/work-board/summary`, () =>
+      boardResponse({
+        attentionCount: 1,
+        resultCount: 1,
+        attention: [
+          {
+            id: "cli-request",
+            ownerKind: "chat",
+            chatId: "cli-chat",
+            requestId: "cli-question",
+            runtimeId: "cursor",
+            source: "chat",
+            kind: "input",
+            title: "补充原生会话范围",
+          },
+        ],
+        results: [
+          {
+            ...entry,
+            title: "原生任务完成",
+            wakerId: undefined,
+            executorName: undefined,
+            runtimeId: "codex",
+            source: "chat",
+          },
+        ],
+      }),
+    ),
+  );
+  mount();
+  const request = await screen.findByRole(
+    "link",
+    {
+      name: /^补充原生会话范围/,
+    },
+    { timeout: 5000 },
+  );
+  expect(request).toHaveTextContent("Cursor");
+  expect(request).toHaveAttribute(
+    "href",
+    "/chats/cli-chat?chatMode=cli&request=cli-question",
+  );
+  const result = await screen.findByRole("link", { name: /^原生任务完成/ });
+  expect(result).toHaveTextContent("Codex");
+  expect(result).toHaveAttribute(
+    "href",
+    `/chats/${entry.chatId}?chatMode=cli&message=${entry.firstUnreadMessageID}`,
+  );
+});
+
 it("表格标题筛选不影响收件箱计数，展示结果链接不提前提交已读", async () => {
   const summaries = vi.fn();
   const lists = vi.fn();
@@ -820,7 +872,12 @@ it("零数据概览展示0，关注区和筛选无匹配使用不同空状态，
   );
   mount("/work-board?query=missing");
   const user = userEvent.setup();
-  await screen.findByText("没有匹配的工作");
+  const searchEmpty = await screen.findByText("没有匹配的工作");
+  expect(
+    searchEmpty
+      .closest('[role="status"]')
+      ?.querySelector('[data-art="search"]'),
+  ).toBeInTheDocument();
   await user.click(screen.getByRole("radio", { name: "看板" }));
   expect(await screen.findByText("没有待处理事项")).toBeInTheDocument();
   expect(
@@ -838,6 +895,9 @@ it("零数据概览展示0，关注区和筛选无匹配使用不同空状态，
     ),
   );
   await screen.findByText("还没有近期工作记录");
+  expect(
+    screen.getByRole("table").querySelector('[data-art="history"]'),
+  ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
   expect(
@@ -918,6 +978,44 @@ it("分页使用当前筛选的真实总数，切换每页条数回到首屏并�
     "aria-current",
     "page",
   );
+});
+
+it("完整的待办表格为空才显示插画，未同步和刷新失败时保留状态提示", async () => {
+  let status = "recovering";
+  server.use(
+    http.get(`${origin}/api/v1/work-board/summary`, () =>
+      boardResponse({ attentionCount: 0 }),
+    ),
+    http.get(`${origin}/api/v1/work-board`, () =>
+      status === "error"
+        ? HttpResponse.json({}, { status: 503 })
+        : boardResponse({
+            totalSize: 0,
+            attention: [],
+            complete: status === "ready",
+            incompleteReason:
+              status === "recovering" ? "recovering" : undefined,
+          }),
+    ),
+  );
+  const client = mount("/work-board?mode=action");
+  const illustration = () =>
+    screen.getByRole("table").querySelector('[data-art="inbox"]');
+  await screen.findByText("正在恢复会话阅读记录，未读数会自动更新。");
+  expect(illustration()).toBeNull();
+  status = "ready";
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["work-board", "list"] });
+  });
+  await screen.findByText("没有待处理事项");
+  expect(illustration()).toBeInTheDocument();
+  status = "error";
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["work-board", "list"] });
+  });
+  await screen.findByRole("alert");
+  expect(illustration()).toBeNull();
+  expect(screen.queryByText("没有待处理事项")).not.toBeInTheDocument();
 });
 
 it("总数字段缺失时显示读取失败，不能把已有记录误报为共0项", async () => {

@@ -79,7 +79,8 @@ import {
 } from "../api/chat-queries";
 import { listAiAccountsOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { useQueryEvents } from "@/shared/api/use-query-events";
-import { teamChatListKey } from "@/shared/api/chat-list-key";
+import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
+import { nativeChatListKey, teamChatListKey } from "@/shared/api/chat-list-key";
 import {
   ChatWorkspaceSurface,
   type ChatWorkspaceAdapter,
@@ -315,7 +316,10 @@ function ChatView({
   const sceneActive =
     routeActive && active && (boardDraft?.active ?? entry?.active ?? true);
   const [searchParams, setSearchParams] = useSearchParams();
+  const nativeRoute =
+    !entry && !boardDraft && searchParams.get("chatMode") === "cli";
   const optimizeProfile =
+    !nativeRoute &&
     !entry &&
     !boardDraft &&
     !chatId &&
@@ -335,7 +339,7 @@ function ChatView({
     );
   };
   const promptDraft =
-    !entry && !boardDraft && !chatId
+    !nativeRoute && !entry && !boardDraft && !chatId
       ? readChatDraftIntent(
           location.state,
           searchParams.get("draftId") ?? "",
@@ -363,7 +367,7 @@ function ChatView({
   );
   const teamWorkspace = Boolean(conversation?.independentTeam);
   const [draftWorkspaceSelections, selectDraftWorkspace] =
-    useDraftWorkspaceSelections(!teamWorkspace);
+    useDraftWorkspaceSelections(!teamWorkspace && !nativeRoute);
   const [selectedSkillIDsByWaker, setSelectedSkillIDsByWaker] = useState<
     Record<string, string[]>
   >(() =>
@@ -497,6 +501,25 @@ function ChatView({
   );
   const activeMemberWakerId = activeMemberTab?.wakerId;
   const activeChatId = activeMemberTab?.chatId ?? chatId;
+  const detailQuery = useQuery({
+    ...getChatOptions({
+      path: { chatId: activeChatId ?? "pending" },
+    }),
+    enabled: sceneActive && Boolean(activeChatId),
+    subscribed: sceneActive,
+  });
+  // 草稿通过显式入口选择模式，续聊始终信任服务端冻结的归属。
+  const nativeChat =
+    !entry &&
+    !boardDraft &&
+    !activeMemberTab &&
+    (activeChatId && detailQuery.data?.chat
+      ? detailQuery.data.chat.chatMode === "cli"
+      : nativeRoute);
+  const awaitingChat = Boolean(
+    !entry && activeChatId && !detailQuery.data?.chat,
+  );
+  const needsWaker = !nativeChat && !awaitingChat;
   const startingChat = !activeChatId && !conversation?.source?.id;
   const {
     workflow,
@@ -511,7 +534,9 @@ function ChatView({
           activeMemberTab?.id ?? "partner",
         ]),
     Boolean(conversation && !conversation.fixedMember) ||
-      (!entry && (Boolean(boardDraft) || presentation === "workspace")),
+      (!entry &&
+        needsWaker &&
+        (Boolean(boardDraft) || presentation === "workspace")),
     { preserveTextDraft: Boolean(conversation) },
   );
   const currentChatKey = conversationKeyOf(workspaceScopeKey, activeChatId);
@@ -560,15 +585,8 @@ function ChatView({
 
   const wakersQuery = useQuery({
     ...listWakersOptions({ query: { pageNum: 1, pageSize: 100 } }),
-    enabled: sceneActive && !boardDraft,
-    subscribed: sceneActive,
-  });
-  const detailQuery = useQuery({
-    ...getChatOptions({
-      path: { chatId: activeChatId ?? "pending" },
-    }),
-    enabled: sceneActive && Boolean(activeChatId),
-    subscribed: sceneActive,
+    enabled: sceneActive && !boardDraft && needsWaker,
+    subscribed: sceneActive && needsWaker,
   });
   useChatHistoryVisibility(activeChatId, sceneActive);
   const messagesQuery = useInfiniteQuery({
@@ -586,10 +604,12 @@ function ChatView({
     enabled: readExecutionCatalog,
     subscribed: sceneActive,
   });
-  const wakers = wakersQuery.data?.resources ?? [];
-  const requestedWaker = searchParams.get("wakerId")?.trim() ?? "";
+  const wakers = needsWaker ? (wakersQuery.data?.resources ?? []) : [];
+  const requestedWaker = !needsWaker
+    ? ""
+    : (searchParams.get("wakerId")?.trim() ?? "");
   const draftTeamId =
-    !activeChatId && !entry && !boardDraft
+    !nativeChat && !activeChatId && !entry && !boardDraft
       ? searchParams.get("teamId")?.trim() || ""
       : "";
   const teamQuery = useQuery({
@@ -609,17 +629,19 @@ function ChatView({
       !wakers.some(({ id }) => id === teamLeadId),
     subscribed: sceneActive,
   });
-  const targetWakerID = boardDraft
-    ? (boardDraft.partner?.id ?? "")
-    : draftTeamId
-      ? teamLeadId || ""
-      : activeMemberWakerId ||
-        detailQuery.data?.chat?.wakerId ||
-        entry?.wakerId ||
-        resolvedWakerId ||
-        requestedWaker ||
-        wakers[0]?.id ||
-        "";
+  const targetWakerID = !needsWaker
+    ? ""
+    : boardDraft
+      ? (boardDraft.partner?.id ?? "")
+      : draftTeamId
+        ? teamLeadId || ""
+        : activeMemberWakerId ||
+          detailQuery.data?.chat?.wakerId ||
+          entry?.wakerId ||
+          resolvedWakerId ||
+          requestedWaker ||
+          wakers[0]?.id ||
+          "";
   const selectedWaker = boardDraft
     ? boardDraft.partner
     : draftTeamId
@@ -640,14 +662,14 @@ function ChatView({
       !routeTransitioning &&
       activeChat?.id === activeChatId &&
       !activeChat.hiddenFromWakerHistory &&
-      !wakersQuery.isPending &&
+      (nativeChat || !wakersQuery.isPending) &&
       !(
         selectedWaker?.onboardingStatus === "pending" &&
         selectedWaker.onboardingChatId === activeChatId
       ),
     );
   const ticketOrigin: WorkTicketOrigin | undefined =
-    activeChatId && ordinaryChatDestination && replyEnabled
+    !nativeChat && activeChatId && ordinaryChatDestination && replyEnabled
       ? { originKind: "chat", originId: activeChatId }
       : undefined;
   const ticketPages = useMemo(
@@ -679,7 +701,7 @@ function ChatView({
   const projectsQuery = useWorkspaceProjects(
     (!conversation || (teamSelectionReady && sceneActive)) &&
       sceneActive &&
-      Boolean(selectedWakerID),
+      (nativeChat || Boolean(selectedWakerID)),
     conversation?.projectTeamId
       ? { channelId: conversation.projectTeamId }
       : undefined,
@@ -882,6 +904,7 @@ function ChatView({
     (presentation === "composer" ? entry?.defaults?.runtimeId : undefined) ||
     detailQuery.data?.chat?.lastRuntimeId ||
     entry?.defaults?.runtimeId ||
+    (nativeChat && !activeChatId ? searchParams.get("runtimeId") : undefined) ||
     wakerDefaultModel?.runtimeId ||
     defaultRuntime?.id ||
     readyRuntimes[0]?.id ||
@@ -955,7 +978,7 @@ function ChatView({
         detailQuery.data?.chat?.lastPermissionLevel ||
         entry?.defaults?.permissionLevel ||
         teamLead?.permissionLevel ||
-        (startingChat
+        (startingChat && !nativeChat
           ? (partnerDefaultPermission ?? defaultNewChatPermission)
           : undefined),
     },
@@ -1118,9 +1141,8 @@ function ChatView({
     !activeChatId && (!entry || teamSelectionReady)
       ? searchParams.get("projectId")?.trim()
       : undefined;
-  const workspaceSelectionKey = requestedProjectId
-    ? workspaceScopeKey
-    : selectedWakerID;
+  const workspaceSelectionKey =
+    nativeChat || requestedProjectId ? workspaceScopeKey : selectedWakerID;
   const explicitDraftSelection =
     (!entry || teamSelectionReady) && workspaceSelectionKey
       ? (draftWorkspaceSelections[workspaceSelectionKey] ??
@@ -1173,11 +1195,16 @@ function ChatView({
   const linkAdditionalWorkingDirectories =
     conversation?.source?.additionalWorkingDirectories ??
     detailQuery.data?.chat?.additionalWorkingDirectories;
+  const managedWorkspace = Boolean(
+    activeChatId &&
+    !activeChat?.projectName &&
+    !(nativeChat && linkAdditionalWorkingDirectories?.length),
+  );
   const gitWorkspaceDirectories = resolveGitWorkspaceDirectories({
     additionalWorkingDirectories: linkAdditionalWorkingDirectories,
     selectedDraftProject,
     workspaceDirectory,
-    managed: Boolean(activeChatId && !detailQuery.data?.chat?.projectName),
+    managed: managedWorkspace,
   });
   const terminalWorkingDirectory =
     !entry && !boardDraft && presentation === "workspace"
@@ -1210,7 +1237,9 @@ function ChatView({
           queryKey: getChatQueryKey({ path: { chatId: targetChatId } }),
         });
       }
-      if (targetWakerId) {
+      if (nativeChat) {
+        void queryClient.invalidateQueries({ queryKey: nativeChatListKey });
+      } else if (targetWakerId) {
         void queryClient.invalidateQueries({
           queryKey: chatListKey(targetWakerId),
         });
@@ -1221,7 +1250,7 @@ function ChatView({
         });
       }
     },
-    [queryClient, teamId],
+    [nativeChat, queryClient, teamId],
   );
   const refreshEntry = entry?.onRefresh;
   const refreshDetail = useCallback(() => {
@@ -1278,13 +1307,15 @@ function ChatView({
     (approval: PendingApproval) => {
       const approvalId = approval.approvalId;
       if (!approvalId) return;
-      if (selectedWakerID) {
+      if (nativeChat || selectedWakerID) {
         void queryClient.invalidateQueries({
-          queryKey: chatListKey(selectedWakerID),
+          queryKey: selectedWakerID
+            ? chatListKey(selectedWakerID)
+            : nativeChatListKey,
         });
       }
     },
-    [queryClient, selectedWakerID],
+    [nativeChat, queryClient, selectedWakerID],
   );
   const messageSource = chatMessageSource(
     queryClient,
@@ -1344,11 +1375,13 @@ function ChatView({
       !sceneActive ||
       entry?.isHistoryLoading ||
       entry?.isSendDisabled ||
-      !selectedWakerID ||
+      (!nativeChat && !selectedWakerID) ||
       Boolean(draftTeamId && (!teamLead || !selectedWaker)) ||
       !effectiveRuntimeID ||
-      (boardDraft && !selectedRuntime) ||
+      ((boardDraft || nativeChat) && !selectedRuntime) ||
+      awaitingChat ||
       (ordinaryDraft &&
+        !nativeChat &&
         !boardDraft &&
         !conversation?.sessionSource?.lastRuntimeId &&
         wakersQuery.isPending) ||
@@ -1571,10 +1604,13 @@ function ChatView({
           },
         };
       }
+      const owner = nativeChat
+        ? { chatMode: "cli" as const }
+        : { wakerId: selectedWaker?.id ?? "" };
       const createInput = {
         ...message,
         ...(selection?.optimizeProfile ? { optimizeProfile: true } : {}),
-        wakerId: selectedWaker?.id ?? "",
+        ...owner,
         ...(draftTeamId ? { teamId: draftTeamId } : {}),
         projectId:
           explicitDraftSelection?.type === "project"
@@ -1597,7 +1633,7 @@ function ChatView({
       const cancelSubmission = async () => {
         await cancelFirst.mutateAsync({
           query: {
-            wakerId: createRequest.wakerId,
+            ...owner,
             clientRequestId: createRequest.clientRequestId,
           },
         });
@@ -1820,7 +1856,10 @@ function ChatView({
     if (selected) selectWorkingFolder(selected);
   };
   const selectedModelName = selectedModelOption?.name ?? selectedModel;
-  const wakerName = selectedWaker?.name ?? t("wakerFallback");
+  const wakerName = nativeChat
+    ? runtimeDisplayName(selectedRuntime ?? { id: effectiveRuntimeID }) ||
+      t("common:partnerNavigation.nativeChat")
+    : (selectedWaker?.name ?? t("wakerFallback"));
   const conversationAvatar = selectedWaker?.avatar;
   const conversationWakerId = selectedWakerID;
   const workspaceLabel =
@@ -1829,9 +1868,7 @@ function ChatView({
       : "") ||
     entry?.directoryLabel ||
     detailQuery.data?.chat?.projectName ||
-    (activeChatId && !detailQuery.data?.chat?.projectName
-      ? t("defaultWorkspace")
-      : "") ||
+    (managedWorkspace ? t("defaultWorkspace") : "") ||
     selectedDraftProject?.name ||
     (explicitDraftSelection?.type === "project"
       ? exactProject.isFetching || projectsQuery.isFetching
@@ -1853,11 +1890,12 @@ function ChatView({
       ? t("permissionDowngraded")
       : undefined;
 
-  const emptyState = selectedWaker ? null : (
-    <div className="text-content-secondary type-body grid h-full place-items-center px-6 text-center">
-      {t("createWakerFirst")}
-    </div>
-  );
+  const emptyState =
+    !needsWaker || selectedWaker ? null : (
+      <div className="text-content-secondary type-body grid h-full place-items-center px-6 text-center">
+        {t("createWakerFirst")}
+      </div>
+    );
   const contributedEmptyState =
     typeof entry?.emptyState === "function"
       ? entry.emptyState({
@@ -1882,7 +1920,9 @@ function ChatView({
     renderContextStrip: renderComposerContextStrip,
   } = useChatComposerControls({
     hideWorkspace: conversation?.view === "main" && !canConfigureTeamTurn,
-    preservePermissionOnModelChange: !boardDraft,
+    // 原生草稿切换 CLI 时跟随目标的默认权限，用户已显式选择的权限继续保留。
+    preservePermissionOnModelChange:
+      !boardDraft && (!nativeChat || !startingChat || Boolean(permissionLevel)),
     executionControlsDisabled: Boolean(
       conversation?.fixedMember ||
       (boardDraft &&
@@ -2176,6 +2216,7 @@ function ChatView({
       active: sceneActive,
       wakerName,
       wakerId: conversationWakerId,
+      nativeChat,
       emptyState: messageEmptyState,
       isHistoryLoading: historyIsLoading,
       historyError,
@@ -2216,7 +2257,7 @@ function ChatView({
           : undefined,
       onComposerReferencesChange: entry
         ? entry.onComposerReferencesChange
-        : !boardDraft && !activeChatId && !chatRuntime.isRunning
+        : !nativeChat && !boardDraft && !activeChatId && !chatRuntime.isRunning
           ? (ids) =>
               selectProfileOptimization(
                 ids.includes(wakerProfileOptimizationParam),
@@ -2377,17 +2418,20 @@ function ChatView({
       ) : (
         <ChatWorkspaceSurface
           ordinaryConversation
+          allowSideChat={nativeChat ? false : undefined}
           chatOwner={
-            teamId
-              ? { kind: "team", id: teamId }
-              : activeChatId === chatId && detailQuery.data?.chat?.wakerId
-                ? { kind: "waker", id: detailQuery.data.chat.wakerId }
-                : entry?.wakerId || resolvedWakerId || requestedWaker
-                  ? {
-                      kind: "waker",
-                      id: entry?.wakerId || resolvedWakerId || requestedWaker,
-                    }
-                  : undefined
+            nativeChat
+              ? undefined
+              : teamId
+                ? { kind: "team", id: teamId }
+                : activeChatId === chatId && detailQuery.data?.chat?.wakerId
+                  ? { kind: "waker", id: detailQuery.data.chat.wakerId }
+                  : entry?.wakerId || resolvedWakerId || requestedWaker
+                    ? {
+                        kind: "waker",
+                        id: entry?.wakerId || resolvedWakerId || requestedWaker,
+                      }
+                    : undefined
           }
           active={active && (entry?.active ?? true)}
           mainContent={entry?.mainContent}

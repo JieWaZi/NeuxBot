@@ -81,7 +81,11 @@ function invalidateResourceTimeline(queryClient: QueryClient, chatId: string) {
   });
 }
 
-import { chatListKey, teamChatListKey } from "@/shared/api/chat-list-key";
+import {
+  chatListKey,
+  nativeChatListKey,
+  teamChatListKey,
+} from "@/shared/api/chat-list-key";
 export { chatListKey };
 
 export const chatMessagesKey = (chatId: string) =>
@@ -380,9 +384,16 @@ export function teamChatListInfiniteOptions(teamId: string, query?: string) {
   return conversationListOptions({ teamId }, teamChatListKey(teamId), query);
 }
 
+export function nativeChatListInfiniteOptions(query?: string) {
+  return conversationListOptions({ chatMode: "cli" }, nativeChatListKey, query);
+}
+
 function conversationListOptions(
-  owner: { wakerId: string } | { teamId: string },
-  key: ReturnType<typeof chatListKey> | ReturnType<typeof teamChatListKey>,
+  owner: { wakerId: string } | { teamId: string } | { chatMode: "cli" },
+  key:
+    | ReturnType<typeof chatListKey>
+    | ReturnType<typeof teamChatListKey>
+    | typeof nativeChatListKey,
   query?: string,
 ) {
   return infiniteQueryOptions({

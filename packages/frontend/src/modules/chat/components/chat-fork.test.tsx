@@ -30,6 +30,7 @@ import {
 import { client } from "@/shared/api/generated/client.gen";
 import type { GlobalEventObserver } from "@/shared/api/global-events";
 import "@/shared/i18n";
+import { ChatPanelContext } from "@/shared/workspace/chat-panel-navigation";
 import { DropdownMenu, DropdownMenuContent } from "@/shared/ui/dropdown-menu";
 import {
   chatMessagesInfiniteOptions,
@@ -85,6 +86,15 @@ afterAll(() => {
   server.close();
   vi.unstubAllGlobals();
 });
+
+function ForkLocation() {
+  const location = useLocation();
+  return (
+    <output data-state={JSON.stringify(location.state)}>
+      {location.pathname + location.search}
+    </output>
+  );
+}
 
 function Harness({
   enabled = true,
@@ -400,6 +410,40 @@ describe("原生会话分叉入口", () => {
       "请等待当前执行和交互结束",
     );
   });
+  it.each([null, { kind: "waker" as const, id: "owner" }])(
+    "原生分叉沿用当前页签栏 %j",
+    async (panel) => {
+      targets();
+      server.use(
+        http.post(`${api}/fork`, () => HttpResponse.json({ chatId: "child" })),
+      );
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <ChatPanelContext.Provider value={panel}>
+              <ForkLocation />
+              <DropdownMenu open>
+                <DropdownMenuContent>
+                  <ChatForkMenuItem chatId="parent" wakerId="" enabled />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </ChatPanelContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      const item = await screen.findByRole("menuitem", {
+        name: "分支到新聊天",
+      });
+      await waitFor(() => expect(item).not.toHaveAttribute("data-disabled"));
+      fireEvent.click(item);
+      const route = await screen.findByText("/chats/child?chatMode=cli");
+      expect(route).toHaveAttribute(
+        "data-state",
+        JSON.stringify({ chatPanelOwner: panel }),
+      );
+    },
+  );
+
   it("多个入口共用即时互斥，成功导航新会话", async () => {
     targets();
     let calls = 0;

@@ -206,6 +206,7 @@ export function ChatHistoryNavigationRow({
   runtimeId,
   modelId,
   avatar,
+  nativeChat,
   description,
   timestamp,
   requestKinds,
@@ -228,6 +229,7 @@ export function ChatHistoryNavigationRow({
   runtimeId?: string;
   modelId?: string;
   avatar?: ReactNode;
+  nativeChat?: boolean;
   description?: string;
   timestamp?: number;
   requestKinds?: readonly string[];
@@ -280,66 +282,71 @@ export function ChatHistoryNavigationRow({
   ]
     .filter(Boolean)
     .join(" · ");
-  const contents = (
-    <>
-      {task && (
-        <span className="size-icon-md -mr-1 grid shrink-0 place-items-center">
-          {unreadLabel && status === "idle" ? (
-            <ConversationUnreadDot
-              label={unreadLabel}
-              className="bg-status-info-content"
-            />
-          ) : (
-            <ChatHistoryRowStatus status={status} mark={mark} t={t} />
-          )}
-        </span>
-      )}
-      {avatar ? (
+  const leadingIcon = avatar ? (
+    <span
+      aria-hidden="true"
+      className="relative isolate inline-flex shrink-0"
+      title={description}
+    >
+      {avatar}
+      {runtime ? (
         <span
-          aria-hidden="true"
-          className="relative isolate inline-flex shrink-0"
-          title={description}
-        >
-          {avatar}
-          {runtime ? (
-            <span
-              className="bg-surface-raised ring-surface-raised size-icon-md absolute -right-0.5 -bottom-0.5 z-10 grid place-items-center overflow-hidden rounded-full ring-1"
-              data-history-runtime={runtime}
-              title={modelLabel}
-            >
-              <RuntimeCliIcon
-                runtimeId={runtime}
-                size={16}
-                className="size-icon-md"
-              />
-            </span>
-          ) : null}
-        </span>
-      ) : ledger ? (
-        <ChatHistoryRowStatus status={status} t={t} />
-      ) : modelLabel || task ? (
-        <span
-          aria-hidden="true"
-          className={cn(
-            "grid shrink-0 place-items-center",
-            task ? "size-icon-md" : "size-icon-sm",
-          )}
+          className="bg-surface-raised ring-surface-raised size-icon-md absolute -right-0.5 -bottom-0.5 z-10 grid place-items-center overflow-hidden rounded-full ring-1"
+          data-history-runtime={runtime}
           title={modelLabel}
         >
-          {modelLabel ? (
-            <RuntimeCliIcon
-              runtimeId={runtime}
-              size={task ? 16 : 14}
-              className={task ? "size-icon-md" : "size-icon-sm"}
-            />
-          ) : (
-            <MessagesSquare
-              className="size-icon-md text-content-muted"
-              strokeWidth={1.5}
-            />
-          )}
+          <RuntimeCliIcon
+            runtimeId={runtime}
+            size={16}
+            className="size-icon-md"
+          />
         </span>
       ) : null}
+    </span>
+  ) : ledger ? (
+    <ChatHistoryRowStatus status={status} t={t} />
+  ) : modelLabel || task ? (
+    <span
+      aria-hidden="true"
+      className="grid shrink-0 place-items-center"
+      title={modelLabel}
+    >
+      {modelLabel ? (
+        <RuntimeCliIcon
+          runtimeId={runtime}
+          resolveProfile={nativeChat}
+          size={nativeChat ? 24 : task ? 16 : 14}
+          className={
+            nativeChat ? "size-icon-xl" : task ? "size-icon-md" : "size-icon-sm"
+          }
+        />
+      ) : (
+        <MessagesSquare
+          className="size-icon-md text-content-muted"
+          strokeWidth={1.5}
+        />
+      )}
+    </span>
+  ) : null;
+  const contents = (
+    <>
+      {task ? (
+        <span className="size-avatar-sm relative isolate grid shrink-0 place-items-center">
+          {leadingIcon}
+          <span className="bg-surface-raised size-icon-sm absolute -top-0.5 -left-0.5 z-10 grid place-items-center rounded-full empty:hidden">
+            {unreadLabel && status === "idle" ? (
+              <ConversationUnreadDot
+                label={unreadLabel}
+                className="bg-status-info-content"
+              />
+            ) : (
+              <ChatHistoryRowStatus status={status} mark={mark} t={t} />
+            )}
+          </span>
+        </span>
+      ) : (
+        leadingIcon
+      )}
       <span
         id={ledger || timestamp ? titleId : undefined}
         className={cn(
@@ -397,7 +404,7 @@ export function ChatHistoryNavigationRow({
       ledger
         ? "h-control-sm gap-1.5 px-1 py-0"
         : task
-          ? "min-h-control-md pl-0.5"
+          ? "min-h-control-md"
           : "min-h-row-compact",
     ),
   };

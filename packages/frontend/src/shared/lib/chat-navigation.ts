@@ -131,9 +131,23 @@ export function rememberChatLastActive(wakerId: string, chatId: string) {
 }
 
 export function chatHref(chatId: string, wakerId: string, teamId?: string) {
-  const params = new URLSearchParams({ wakerId: wakerId.trim() });
+  const params = new URLSearchParams(
+    wakerId.trim() || teamId?.trim()
+      ? { wakerId: wakerId.trim() }
+      : { chatMode: "cli" },
+  );
   if (teamId?.trim()) params.set("teamId", teamId.trim());
   return `/chats/${chatId.trim()}?${params.toString()}`;
+}
+
+export function nativeChatDraftHref(runtimeId?: string, projectId?: string) {
+  const params = new URLSearchParams({
+    draftId: crypto.randomUUID(),
+    chatMode: "cli",
+  });
+  if (runtimeId) params.set("runtimeId", runtimeId);
+  if (projectId) params.set("projectId", projectId);
+  return `/chat?${params}`;
 }
 
 export function chatDraftHref(

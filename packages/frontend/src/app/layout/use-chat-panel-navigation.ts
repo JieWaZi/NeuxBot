@@ -1,23 +1,21 @@
-import { createContext, useCallback, useContext, type MouseEvent } from "react";
+import { useCallback, useContext, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   withChatPanelOwner,
-  type ChatPanelOwner,
+  ChatPanelContext,
 } from "@/shared/workspace/chat-panel-navigation";
 import { navigateRouteImmediately } from "./immediate-route-navigation";
 
-export const ChatPanelContext = createContext<ChatPanelOwner | undefined>(
-  undefined,
-);
+export { ChatPanelContext };
 
 export function useChatPanelNavigation() {
   const panel = useContext(ChatPanelContext);
   const navigate = useNavigate();
   const openChat = useCallback(
-    (href: string) =>
+    (href: string, state?: unknown) =>
       navigate(href, {
         flushSync: true,
-        state: withChatPanelOwner(undefined, panel),
+        state: withChatPanelOwner(state, panel),
       }),
     [navigate, panel],
   );

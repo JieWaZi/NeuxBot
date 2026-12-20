@@ -2,6 +2,7 @@ import { lazy } from "react";
 
 export {
   chatListInfiniteOptions,
+  nativeChatListInfiniteOptions,
   teamChatListInfiniteOptions,
   chatMessagesInfiniteOptions,
   chatMessagesKey,

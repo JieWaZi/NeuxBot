@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import { TeamAvatarStack } from "@/modules/team";
 import { useWorkExecutors } from "@/shared/hooks/use-work-executors";
 import { cn } from "@/shared/lib/cn";
+import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
+import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
 import { Avatar } from "@/shared/ui/avatar";
 import {
   Tooltip,
@@ -111,15 +113,17 @@ export function WorkExecutorAvatar({
   kind,
   executorId,
   ownerKind,
+  runtimeId,
   size = "sm",
 }: {
   name: string;
   kind?: string;
   executorId?: string;
   ownerKind?: string;
+  runtimeId?: string;
   size?: "sm" | "xs";
 }) {
-  const executors = useWorkExecutors();
+  const executors = useWorkExecutors(!runtimeId);
   const wakerIds = new Set(
     executors.data?.wakers.flatMap((waker) => (waker.id ? [waker.id] : [])),
   );
@@ -143,8 +147,23 @@ export function WorkExecutorAvatar({
     resolvedKind === "team"
       ? executors.data?.teams.find((item) => item.channel?.id === executorId)
       : undefined;
-  const label = name.trim() || waker?.name || team?.channel?.name;
-  const visual: ReactNode = (
+  const label = runtimeId
+    ? runtimeDisplayName({ id: runtimeId })
+    : name.trim() || waker?.name || team?.channel?.name;
+  const visual: ReactNode = runtimeId ? (
+    <span
+      className={cn(
+        "inline-grid place-items-center",
+        size === "xs" ? "size-avatar-xs" : "size-avatar-sm",
+      )}
+    >
+      <RuntimeCliIcon
+        runtimeId={runtimeId}
+        resolveProfile
+        size={size === "xs" ? 20 : 24}
+      />
+    </span>
+  ) : (
     <ExecutorAvatarVisual
       kind={resolvedKind}
       name={label ?? ""}

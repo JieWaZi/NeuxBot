@@ -8,6 +8,7 @@ import {
   deleteTeamConversation,
   renameTeamConversation,
 } from "@/shared/api/generated/sdk.gen";
+import { searchWorkspaceInfiniteQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -101,6 +102,10 @@ export function ChatTaskDialog({
         evictDeletedChatsFromCache(queryClient, [chatId]);
         onDeleted(chatId);
       }
+      // 标题变更可能影响任意关键词的分页和最近会话，重开时不展示已失效的跳转。
+      void queryClient.resetQueries({
+        queryKey: searchWorkspaceInfiniteQueryKey(),
+      });
       await queryClient.invalidateQueries({
         queryKey: ["chats", "list"],
       });

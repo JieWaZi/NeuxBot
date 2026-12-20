@@ -49,6 +49,7 @@ import {
 } from "@/shared/api/use-query-events";
 import { workspaceAttentionResource } from "@/shared/api/reading-queries";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
+import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { WorkExecutorAvatar } from "./work-executor-avatar";
 import { MarkViewedDialog } from "./mark-viewed-dialog";
 import {
@@ -759,7 +760,11 @@ export function WorkBoardTable({
                 </Link>
                 <CompactRecordInfo
                   source={entry.source}
-                  name={entry.actorName}
+                  name={
+                    entry.runtimeId
+                      ? runtimeDisplayName({ id: entry.runtimeId })
+                      : entry.actorName
+                  }
                   at={entry.createdAt}
                 />
                 {entry.workTitle && entry.workTitle !== entry.title && (
@@ -772,6 +777,7 @@ export function WorkBoardTable({
                 <WorkExecutorAvatar
                   name={entry.actorName ?? ""}
                   kind={entry.wakerId ? "waker" : undefined}
+                  runtimeId={entry.runtimeId}
                   ownerKind={entry.ownerKind}
                   executorId={
                     entry.wakerId ||
@@ -822,7 +828,11 @@ export function WorkBoardTable({
                   </ChatReadingLink>
                   <CompactRecordInfo
                     source={entry.source}
-                    name={entry.executorName}
+                    name={
+                      entry.runtimeId
+                        ? runtimeDisplayName({ id: entry.runtimeId })
+                        : entry.executorName
+                    }
                     at={entry.updatedAt}
                   />
                   {unread ? (
@@ -835,6 +845,7 @@ export function WorkBoardTable({
                   <span className="inline-flex items-center gap-2 whitespace-nowrap">
                     <WorkExecutorAvatar
                       name={entry.executorName ?? ""}
+                      runtimeId={entry.runtimeId}
                       ownerKind={entry.ownerKind}
                       kind={
                         entry.channelId

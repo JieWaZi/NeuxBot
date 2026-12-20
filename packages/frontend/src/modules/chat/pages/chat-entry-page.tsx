@@ -29,8 +29,11 @@ export function ChatEntryPage({
   const sceneActive = useRouteSceneActive();
   const { chatId } = useParams();
   const [searchParams] = useSearchParams();
-  const requestedWakerId = searchParams.get("wakerId")?.trim() ?? "";
-  const resolveRecent = !chatId && !searchParams.get("draftId");
+  const nativeRoute = searchParams.get("chatMode") === "cli";
+  const requestedWakerId = nativeRoute
+    ? ""
+    : (searchParams.get("wakerId")?.trim() ?? "");
+  const resolveRecent = !chatId && !nativeRoute && !searchParams.get("draftId");
   const entryActive = sceneActive && routeCurrent;
   useLayoutEffect(() => {
     if (!entryActive || !requestedWakerId) return;
@@ -44,19 +47,20 @@ export function ChatEntryPage({
   const wakersQuery = useQuery({
     ...wakersOptions,
     enabled: entryActive && resolveRecent,
-    subscribed: entryActive && !chatId,
+    subscribed: entryActive && !chatId && !nativeRoute,
   });
   const wakers = chatId ? [] : (wakersQuery.data?.resources ?? []);
   const lastWakerId = chatId ? undefined : readChatLastWakerId();
   const lastActive = resolveRecent ? readChatLastActive() : undefined;
   const requestedWakerReady = Boolean(requestedWakerId);
-  const wakerId = chatId
-    ? ""
-    : resolveChatRecentTarget({
-        requestedWakerId,
-        lastWakerId,
-        wakers,
-      }).wakerId;
+  const wakerId =
+    chatId || nativeRoute
+      ? ""
+      : resolveChatRecentTarget({
+          requestedWakerId,
+          lastWakerId,
+          wakers,
+        }).wakerId;
   const listOptions = chatListInfiniteOptions(wakerId || "pending");
   const preferredChatId =
     resolveRecent && wakerId && lastActive?.wakerId === wakerId

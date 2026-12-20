@@ -361,6 +361,7 @@ function OverviewRow({
           <WorkExecutorAvatar
             size="xs"
             name={entry.executorName ?? ""}
+            runtimeId={entry.runtimeId}
             ownerKind={entry.ownerKind}
             executorId={
               entry.executorId ||

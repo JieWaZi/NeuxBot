@@ -5,14 +5,7 @@ import {
 } from "@/shared/workspace/file-reference";
 import { useFileReferenceContext } from "@/shared/workspace/file-reference-link";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Download,
-  FileText,
-  Folder,
-  MoreHorizontal,
-  Pencil,
-  Trash2,
-} from "lucide-react";
+import { Download, Folder, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { workspaceFileDragType } from "../model/workspace-file-drag";
@@ -40,6 +33,7 @@ import {
 } from "@/shared/platform";
 import { useWorkspaceQueryEvents } from "@/shared/api/workspace-events";
 import { cn } from "@/shared/lib/cn";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { Button } from "@/shared/ui/button";
 import { Collapsible, CollapsibleContent } from "@/shared/ui/collapsible";
 import { FileTreeRow } from "@/shared/ui/file-tree-row";
@@ -209,8 +203,9 @@ export function WorkspaceFileBrowser({
     const results = searchQuery.data ?? [];
     if (results.length === 0) {
       return (
-        <WorkspaceBrowserState
-          icon={FileText}
+        <EmptyState
+          density="compact"
+          scene="search"
           title={t("workspace.noMatchingProjectFiles")}
         />
       );
@@ -240,8 +235,9 @@ export function WorkspaceFileBrowser({
   const entries = rootQuery.data ?? [];
   if (entries.length === 0) {
     return (
-      <WorkspaceBrowserState
-        icon={Folder}
+      <EmptyState
+        density="compact"
+        scene="files"
         title={t("workspace.projectDirectoryEmpty")}
       />
     );
@@ -889,7 +885,7 @@ function WorkspaceBrowserState({
   title,
 }: {
   action?: ReactNode;
-  icon: typeof FileText;
+  icon: typeof Folder;
   title: string;
 }) {
   return (

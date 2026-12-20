@@ -749,6 +749,7 @@ vi.mock("@/modules/connector", async (original) => ({
 }));
 
 vi.mock("@/shared/platform", () => ({
+  selectDirectory: async () => "/tmp/native-folder",
   isDesktopRuntime: () => false,
   hasPlatformService: () => false,
   stageAttachment: async (file: File) => `/tmp/uploads/staged-${file.name}`,
@@ -837,7 +838,9 @@ vi.mock("../api/chat-queries", async (importOriginal) => ({
       return {
         chat: {
           id: path.chatId,
-          wakerId: "waker-1",
+          ...(path.chatId === "native-chat"
+            ? { chatMode: "cli" }
+            : { wakerId: "waker-1" }),
           title: "直接进入的对话",
           hiddenFromWakerHistory: hiddenWorkChatIds.includes(path.chatId),
           forkSourceChatId: forkSourceChatId.current,
@@ -1066,7 +1069,10 @@ function renderConnectorPromptDraft({
   return { client, view };
 }
 
-function renderProfileOptimizationDraft(optimizeProfile = true) {
+function renderProfileOptimizationDraft(
+  optimizeProfile = true,
+  route?: string,
+) {
   function Location() {
     const { pathname, search } = useLocation();
     return <output aria-label="对话路由">{pathname + search}</output>;
@@ -1080,7 +1086,8 @@ function renderProfileOptimizationDraft(optimizeProfile = true) {
         <TooltipProvider>
           <MemoryRouter
             initialEntries={[
-              `/chat?draftId=profile&wakerId=waker-1${optimizeProfile ? "&optimizeProfile=1" : ""}`,
+              route ??
+                `/chat?draftId=profile&wakerId=waker-1${optimizeProfile ? "&optimizeProfile=1" : ""}`,
             ]}
           >
             <Routes>
@@ -1104,6 +1111,176 @@ function renderProfileOptimizationDraft(optimizeProfile = true) {
 }
 
 describe("ChatPage", () => {
+  it("零伙伴也能在原生会话中切换 CLI，并携带指定项目首发", async () => {
+    wakerResources.current = [];
+    projectResources.current = [
+      {
+        id: "project-1",
+        name: "测试项目",
+        available: true,
+        sources: [{ path: "/tmp/project", available: true }],
+      },
+    ];
+    runtimeOptions.current[0] = {
+      ...runtimeOptions.current[0],
+      defaultPermissionLevel: "auto",
+      defaultAccountId: "B",
+      defaultModel: "b-model",
+    };
+    runtimeOptions.current.unshift({
+      id: "cursor",
+      name: "Cursor",
+      enabled: true,
+      isDefault: true,
+      defaultPermissionLevel: "default",
+      defaultModel: "cursor-model",
+      models: [{ id: "cursor-model", name: "Cursor Model" }],
+    });
+    chatLastRuntimeID.current = "codex";
+    createChat.mockResolvedValueOnce({
+      chat: {
+        id: "native-chat",
+        chatMode: "cli",
+        lastRuntimeId: "codex",
+        latestSequence: 1,
+      },
+      execution: {
+        id: "execution-2",
+        userMessageId: "message-2",
+        status: "running",
+      },
+    });
+    const { client, view } = renderProfileOptimizationDraft(
+      false,
+      "/chat?draftId=cli&chatMode=cli&projectId=project-1",
+    );
+    const user = userEvent.setup();
+    try {
+      const editor = await screen.findByRole("textbox", { name: "输入消息" });
+      expect(await screen.findByText("测试项目")).toBeInTheDocument();
+      expect(screen.queryByText("连接应用")).not.toBeInTheDocument();
+      const control = screen.getByTestId("composer-model-control");
+      await waitFor(() => expect(control).toHaveAccessibleName(/Cursor Model/));
+      await user.click(control);
+      await user.click(screen.getByRole("button", { name: "Codex" }));
+      await user.click(await screen.findByRole("radio", { name: "b-model" }));
+      await user.keyboard("{Escape}");
+      expect(control).toHaveAccessibleName(/b-model/);
+      expect(createChat).not.toHaveBeenCalled();
+      await user.type(editor, "检查项目");
+      await user.click(screen.getByRole("button", { name: "发送消息" }));
+      await waitFor(() => expect(createChat).toHaveBeenCalledOnce());
+      const body = createChat.mock.calls[0]?.[0]?.body;
+      expect(body).toMatchObject({
+        chatMode: "cli",
+        runtimeId: "codex",
+        permissionLevel: "auto",
+        accountId: "B",
+        model: "b-model",
+        projectId: "project-1",
+        workingDirectory: "",
+        text: "检查项目",
+        skillIds: [],
+        pluginIds: [],
+        connectorIds: [],
+      });
+      expect(body).not.toHaveProperty("wakerId");
+      expect(body).not.toHaveProperty("teamId");
+      await waitFor(
+        () =>
+          expect(screen.getByLabelText("对话路由")).toHaveTextContent(
+            "/chats/native-chat?chatMode=cli",
+          ),
+        { timeout: 5000 },
+      );
+      expect(recentProjectReads).not.toHaveBeenCalled();
+      expect(wakerPluginReads).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+  it.each(["", "/tmp/native-folder"])(
+    "原生会话不继承伙伴最近项目，允许使用默认空间或单目录 %s",
+    async (workingDirectory) => {
+      recentProjectID.current = "other-project";
+      window.localStorage.setItem(
+        draftWorkspaceStorageKey,
+        JSON.stringify({
+          "waker-1": { type: "folder", path: "/tmp/partner" },
+        }),
+      );
+      createChat.mockResolvedValueOnce({
+        chat: {
+          id: "native-chat",
+          chatMode: "cli",
+          lastRuntimeId: "codex",
+          latestSequence: 1,
+        },
+        execution: {
+          id: "native-execution",
+          userMessageId: "native-message",
+          status: "running",
+        },
+      });
+      const { client, view } = renderProfileOptimizationDraft(
+        false,
+        "/chat?draftId=cli-folder&chatMode=cli",
+      );
+      const user = userEvent.setup();
+      try {
+        const editor = await screen.findByRole("textbox", { name: "输入消息" });
+        const workspace = screen.getByTestId("composer-workspace-control");
+        expect(workspace).not.toHaveTextContent("partner");
+        if (workingDirectory) {
+          await user.click(workspace);
+          await user.click(screen.getByText("本地目录"));
+          expect(workspace).toHaveTextContent("native-folder");
+        }
+        await user.type(editor, "测试");
+        await user.click(screen.getByRole("button", { name: "发送消息" }));
+        await waitFor(() => expect(createChat).toHaveBeenCalledOnce());
+        const body = createChat.mock.calls[0]?.[0]?.body;
+        expect(body).toMatchObject({
+          chatMode: "cli",
+          runtimeId: "codex",
+          projectId: "",
+          workingDirectory,
+        });
+        expect(body).not.toHaveProperty("wakerId");
+        expect(recentProjectReads).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+        client.clear();
+      }
+    },
+  );
+
+  it("重开原生会话忽略 URL 中的伙伴提示和首位伙伴默认值", async () => {
+    chatLastRuntimeID.current = "codex";
+    const { client, view } = renderProfileOptimizationDraft(
+      false,
+      "/chats/native-chat?chatMode=cli&wakerId=waker-1",
+    );
+    const user = userEvent.setup();
+    try {
+      await screen.findByText("历史消息：native-chat");
+      const editor = await screen.findByRole("textbox", { name: "输入消息" });
+      await user.type(editor, "继续");
+      await user.click(screen.getByRole("button", { name: "发送消息" }));
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+      expect(sendMessage.mock.calls[0]?.[0]).toMatchObject({
+        path: { chatId: "native-chat" },
+        body: { runtimeId: "codex", text: "继续" },
+      });
+      expect(wakerPluginReads).not.toHaveBeenCalled();
+      expect(readWorkTickets).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+
   it("伙伴首发通过 # 仅提交保存过的工作流定义，选择可单独发送", async () => {
     workspaceWorkflow.definitions = [
       { id: "review", title: "代码评审", currentRevisionId: "revision-1" },

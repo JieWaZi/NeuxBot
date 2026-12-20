@@ -11,7 +11,6 @@ import {
   CircleAlert,
   RefreshCw,
   List,
-  ListTodo,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -349,9 +348,9 @@ export function WorkBoardPage() {
         </Button>
       }
     />
-  ) : !pending && !count && !(incomplete && mode === "awaiting_view") ? (
+  ) : list.isSuccess && !incomplete && !count && list.data.totalSize === 0 ? (
     <EmptyState
-      icon={filtered ? FolderSearch : ListTodo}
+      scene={filtered ? "search" : mode === "action" ? "inbox" : "history"}
       title={t(
         filtered
           ? "noMatches"
@@ -657,10 +656,7 @@ export function WorkBoardPage() {
               className="@container/records min-h-64 min-w-0 pt-3"
               aria-busy={list.isFetching}
             >
-              {incomplete &&
-              mode === "awaiting_view" &&
-              !count &&
-              !list.isError ? (
+              {incomplete && !count && !list.isError ? (
                 <p
                   role="status"
                   className="text-content-secondary type-ui mb-3"

@@ -14,6 +14,7 @@ import {
   workAttentionHref,
   workEntryHref,
 } from "../model/navigation";
+import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
 import { WorkExecutorAvatar } from "./work-executor-avatar";
 
 const compactTime = localizedDateTimeFormat({
@@ -82,7 +83,9 @@ export function WorkBoardInboxCard({
   const state = itemStatus(item);
   const title =
     entry.title?.trim() || (action && entry.workTitle?.trim()) || t("untitled");
-  const actor = (action ? entry.actorName : entry.executorName)?.trim();
+  const actor = entry.runtimeId
+    ? runtimeDisplayName({ id: entry.runtimeId })
+    : (action ? entry.actorName : entry.executorName)?.trim();
   const context = action ? entry.workTitle?.trim() : undefined;
   const source =
     entry.source && (entry.source !== "chat" || !actor)
@@ -134,6 +137,7 @@ export function WorkBoardInboxCard({
             <WorkExecutorAvatar
               name={actor ?? ""}
               kind={kind}
+              runtimeId={entry.runtimeId}
               ownerKind={entry.ownerKind}
               executorId={executor}
               size="xs"

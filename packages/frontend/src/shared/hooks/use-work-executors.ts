@@ -7,8 +7,9 @@ import type {
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 
 /** 选择执行者时完整加载执行者目录，避免把服务端第一页误当成全部伙伴和团队。 */
-export function useWorkExecutors() {
+export function useWorkExecutors(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ["work-executors"],
     queryFn: async ({ signal }) => {
       const wakers: Waker[] = [];

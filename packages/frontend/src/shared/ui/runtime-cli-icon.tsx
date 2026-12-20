@@ -6,7 +6,9 @@ import GeminiCLI from "@lobehub/icons/es/GeminiCLI/components/Color";
 import Grok from "@lobehub/icons/es/Grok/components/Mono";
 import Kimi from "@lobehub/icons/es/Kimi/components/Mono";
 import OpenCode from "@lobehub/icons/es/OpenCode/components/Mono";
-import { Bot } from "lucide-react";
+import { Bot, Terminal } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { listRuntimesOptions } from "@/shared/api/runtime-queries";
 
 import qoderIcon from "@/shared/assets/brands/qoder.svg";
 import workbuddyIcon from "@/shared/assets/brands/workbuddy.svg";
@@ -14,12 +16,15 @@ import { cn } from "@/shared/lib/cn";
 
 type RuntimeCliIconProps = {
   runtimeId?: string;
+  /** 历史记录只保存运行时 ID，按需从共享目录解析自定义配置的基础 CLI。 */
+  resolveProfile?: boolean;
   className?: string;
   size?: number;
 };
 
 export function RuntimeCliIcon({
   runtimeId,
+  resolveProfile,
   className,
   size = 16,
 }: RuntimeCliIconProps) {
@@ -103,11 +108,29 @@ export function RuntimeCliIcon({
     );
   }
 
+  if (resolveProfile && runtimeId) {
+    return (
+      <ProfileCliIcon runtimeId={runtimeId} size={size} className={className} />
+    );
+  }
   return (
     <Bot
       aria-hidden
       className={cn("size-icon-md shrink-0", className)}
       strokeWidth={1.5}
     />
+  );
+}
+
+function ProfileCliIcon({ runtimeId, className, size }: RuntimeCliIconProps) {
+  const { data: base } = useQuery({
+    ...listRuntimesOptions(),
+    select: ({ resources }) =>
+      resources?.find(({ id }) => id === runtimeId)?.baseRuntimeId,
+  });
+  return base ? (
+    <RuntimeCliIcon runtimeId={base} size={size} className={className} />
+  ) : (
+    <Terminal aria-hidden size={size} className={cn("shrink-0", className)} />
   );
 }

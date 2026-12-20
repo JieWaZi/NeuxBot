@@ -14,7 +14,14 @@ import { useNavigate } from "react-router-dom";
 import { showPendingNotification } from "@/shared/ui/notification-store";
 import { toast } from "@/shared/ui/sonner";
 
-import { forkChatMutation } from "@/shared/api/generated/@tanstack/react-query.gen";
+import {
+  ChatPanelContext,
+  withChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
+import {
+  forkChatMutation,
+  searchWorkspaceInfiniteQueryKey,
+} from "@/shared/api/generated/@tanstack/react-query.gen";
 import type { GithubComJieWaZiNeuxBotServerInternalChatMessageviewMessage as ChatMessage } from "@/shared/api/generated/types.gen";
 import { chatMessagesInfiniteOptions } from "../api/chat-queries";
 import { toApiError } from "@/shared/api/errors";
@@ -133,6 +140,7 @@ export function useChatFork({
 }): ForkControls {
   const { t } = useTranslation("chat");
   const navigate = useNavigate();
+  const panel = useContext(ChatPanelContext);
   const queryClient = useQueryClient();
   const active = Boolean(chatId) && enabled;
   const mutationKey = ["chat-fork", chatId];
@@ -185,7 +193,12 @@ export function useChatFork({
         void queryClient.invalidateQueries({ queryKey: ["chats", "list"] });
         operation.requests.delete(key);
         clearRequestId(key);
-        navigate(chatHref(result.chatId, wakerId ?? ""));
+        void queryClient.resetQueries({
+          queryKey: searchWorkspaceInfiniteQueryKey(),
+        });
+        navigate(chatHref(result.chatId, wakerId ?? ""), {
+          state: withChatPanelOwner(undefined, panel),
+        });
         doneLabel = t("forkCreated");
       } catch (error) {
         const failure = toApiError(error);
@@ -197,7 +210,17 @@ export function useChatFork({
         finishNotice(doneLabel);
       }
     },
-    [busy, chatId, mutateAsync, navigate, operation, queryClient, t, wakerId],
+    [
+      busy,
+      chatId,
+      mutateAsync,
+      navigate,
+      operation,
+      panel,
+      queryClient,
+      t,
+      wakerId,
+    ],
   );
   return useMemo(
     () => ({ targets, latestTarget, pending, busy, fork }),

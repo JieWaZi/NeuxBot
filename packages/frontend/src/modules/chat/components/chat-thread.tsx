@@ -275,6 +275,7 @@ type ChatThreadProps = {
   queuedMessages?: readonly QueuedChatPreview[];
   wakerName: string;
   wakerId?: string;
+  nativeChat?: boolean;
   /** 消息作者索引，可提供独立身份或正文署名。 */
   messageAuthors?: Readonly<Record<string, ChatMessageAuthor>>;
   /** 团队成员名称索引，用于原消息尚未加载时展示引用作者。 */
@@ -2737,6 +2738,7 @@ const Composer = memo(function Composer({
   composerRecovery,
   settings,
   effects,
+  nativeChat,
   contextReferences,
   onContextReferencesChange,
   renderContextStrip,
@@ -2801,6 +2803,7 @@ const Composer = memo(function Composer({
   composerRecovery?: ReactNode;
   settings?: ReactNode;
   effects?: ReactNode;
+  nativeChat?: boolean;
   contextReferences?: ChatComposerContextReference[];
   onContextReferencesChange?: (ids: string[]) => void;
   renderContextStrip?: ChatThreadProps["renderComposerContextStrip"];
@@ -3000,7 +3003,7 @@ const Composer = memo(function Composer({
             ordinary && inputSize !== "compact" && showWorkspace ? (
               <>
                 {renderContextStrip?.("folder")}
-                <ChatComposerApps {...apps} />
+                {!nativeChat && <ChatComposerApps {...apps} />}
               </>
             ) : undefined
           }
@@ -3307,6 +3310,7 @@ function ChatThreadContent({
   queuedMessages,
   wakerName,
   wakerId,
+  nativeChat,
   messageAuthors,
   teamReplyAuthorNames,
   timelineEvents = emptyList,
@@ -3966,6 +3970,7 @@ function ChatThreadContent({
                       composerRecovery={composerRecovery}
                       settings={renderComposerSettings?.()}
                       effects={composerEffects}
+                      nativeChat={nativeChat}
                       contextReferences={composerReferences}
                       onContextReferencesChange={onComposerReferencesChange}
                       renderContextStrip={renderComposerContextStrip}

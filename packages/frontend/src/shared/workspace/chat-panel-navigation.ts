@@ -1,7 +1,12 @@
+import { createContext } from "react";
 import type { ChatSceneOwner } from "./app-scene-model";
 
 /** null 表示从未选中伙伴或团队的面板打开。 */
 export type ChatPanelOwner = ChatSceneOwner | null;
+
+export const ChatPanelContext = createContext<ChatPanelOwner | undefined>(
+  undefined,
+);
 
 export function sameChatOwner(
   left: ChatPanelOwner | undefined,
