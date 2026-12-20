@@ -2370,6 +2370,8 @@ export const baseEn = {
     browserAddressPlaceholder: "Enter a URL",
     attachmentOnlyMessage: "Please see the attachment.",
     runtimeUnavailable: "No agents available",
+    selectionUnavailable:
+      "Current selection unavailable. Switch accounts or models.",
     runtimeDisabled: "Disabled",
     runtimeDisabledSwitch:
       "This chat's agent is disabled. Choose another agent.",

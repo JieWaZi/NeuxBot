@@ -259,6 +259,12 @@ const ProcessExpansion = createContext<Map<string, boolean> | undefined>(
 
 export type ReplyGroupPosition = "first" | "continuation";
 
+/** 首发画布只在编辑器为空时挂载演示，恢复草稿也会收回挂载点。 */
+export type ChatComposerPrompt = {
+  placeholder: string;
+  hostRef?: (element: HTMLDivElement | null) => void;
+};
+
 type ChatThreadProps = {
   fork?: React.ContextType<typeof ChatForkContext>;
   forkBoundaryMessageId?: string;
@@ -316,6 +322,8 @@ type ChatThreadProps = {
   historyError?: { message: string; onRetry: () => void; error?: unknown };
   renderComposerSettings?: () => ReactNode;
   composerLayout?: "compact" | "tall" | "ordinary";
+  /** 仅保留编辑器和发送按钮的首条输入。 */
+  composerPrompt?: ChatComposerPrompt;
   composerEffects?: ReactNode;
   composerReferences?: ChatComposerContextReference[];
   onComposerReferencesChange?: (ids: string[]) => void;
@@ -2734,6 +2742,7 @@ const Composer = memo(function Composer({
   singleSubmission = false,
   alwaysShowSend = false,
   inputSize,
+  prompt,
   activityStatus,
   composerRecovery,
   settings,
@@ -2799,6 +2808,7 @@ const Composer = memo(function Composer({
   singleSubmission?: boolean;
   alwaysShowSend?: boolean;
   inputSize?: ComponentProps<typeof ComposerInputBody>["size"];
+  prompt?: ChatComposerPrompt;
   activityStatus?: ReactNode;
   composerRecovery?: ReactNode;
   settings?: ReactNode;
@@ -2945,6 +2955,18 @@ const Composer = memo(function Composer({
     setSubmissionState((current) => ({ ...current, pending: true }));
     aui.composer.send({ steer: !queueOnly && primaryAction === "steer" });
   };
+  const sendButton =
+    !isTransfer && primaryAction !== "stop" ? (
+      <Send
+        type="button"
+        aria-label={sendLabel}
+        title={primaryAction === "steer" ? t("steerCurrentHint") : sendLabel}
+        data-run-action={primaryAction}
+        data-chat-primary-action="send"
+        disabled={sendDisabled || !composerCanSend}
+        onClick={() => submitComposer()}
+      />
+    ) : null;
   const currentApproval = pendingApprovals[0];
   const errorNotices = useChatErrorNotices({
     scopes: errorScopes,
@@ -2973,7 +2995,11 @@ const Composer = memo(function Composer({
     ));
 
   return (
-    <div className="w-full">
+    <div
+      className="w-full"
+      ref={composerIsEmpty && !composerError ? prompt?.hostRef : undefined}
+      data-prompt-host={prompt ? "" : undefined}
+    >
       <ComposerPrimitive.Root
         className="w-full"
         onSubmit={(event) => {
@@ -3028,7 +3054,10 @@ const Composer = memo(function Composer({
             onResolveApproval={onResolveApproval}
           />
           {/* 审批期间保留输入草稿和发送恢复状态。 */}
-          <div hidden={Boolean(currentApproval)}>
+          <div
+            hidden={Boolean(currentApproval)}
+            data-composer-prompt={prompt ? "" : undefined}
+          >
             <InputBody data-chat-composer-input-body size={inputSize}>
               <ChatComposerInput
                 contextReferences={contextReferences}
@@ -3037,13 +3066,16 @@ const Composer = memo(function Composer({
                 disabled={
                   isWorkStopping || disabled || Boolean(currentApproval)
                 }
-                placeholder={t(
-                  workTicketTransfer?.replyHasTicket
-                    ? "workTicket.transferReplyPlaceholder"
-                    : workflowPicker?.search
-                      ? "placeholderWithWorkflows"
-                      : "placeholder",
-                )}
+                placeholder={
+                  prompt?.placeholder ??
+                  t(
+                    workTicketTransfer?.replyHasTicket
+                      ? "workTicket.transferReplyPlaceholder"
+                      : workflowPicker?.search
+                        ? "placeholderWithWorkflows"
+                        : "placeholder",
+                  )
+                }
                 ariaLabel={t("messageInput")}
                 skills={skills}
                 skillsError={skillsError}
@@ -3121,49 +3153,65 @@ const Composer = memo(function Composer({
                 }
               />
             </InputBody>
-            <Tools
-              leading={
-                <>
-                  <AddAttachmentButton
-                    apps={apps}
-                    references={{
-                      "@": members.length
-                        ? t(
-                            fileRoots.length
-                              ? "team.mentionMenu"
-                              : "team.member",
-                          )
-                        : fileRoots.length
-                          ? t("fileReferenceMenu")
-                          : undefined,
-                      "/": [
-                        skills.length && t("skills"),
-                        plugins.length && t("plugin:plugins"),
-                      ]
-                        .filter(Boolean)
-                        .join(" · "),
-                      "#": [
-                        connectors.length && t("connectors"),
-                        workflowPicker?.search && t("workflow.group"),
-                      ]
-                        .filter(Boolean)
-                        .join(" · "),
-                    }}
-                    onReference={(trigger) => insertRef.current?.(trigger)}
-                    disabled={isWorkStopping || disabled}
-                    onAttachmentsChange={refreshComposer}
-                  />
-                  {ordinary ? renderContextStrip?.("approval") : null}
-                  <ComposerContextUsage
-                    metrics={contextMetrics}
-                    visible={showUsageMetrics}
-                  />
-                </>
-              }
-            >
-              {settings}
-              {primaryAction === "stop" && effectiveIsRunning ? (
-                <ComposerPrimitive.Cancel asChild>
+            {prompt ? (
+              sendButton
+            ) : (
+              <Tools
+                leading={
+                  <>
+                    <AddAttachmentButton
+                      apps={apps}
+                      references={{
+                        "@": members.length
+                          ? t(
+                              fileRoots.length
+                                ? "team.mentionMenu"
+                                : "team.member",
+                            )
+                          : fileRoots.length
+                            ? t("fileReferenceMenu")
+                            : undefined,
+                        "/": [
+                          skills.length && t("skills"),
+                          plugins.length && t("plugin:plugins"),
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
+                        "#": [
+                          connectors.length && t("connectors"),
+                          workflowPicker?.search && t("workflow.group"),
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
+                      }}
+                      onReference={(trigger) => insertRef.current?.(trigger)}
+                      disabled={isWorkStopping || disabled}
+                      onAttachmentsChange={refreshComposer}
+                    />
+                    {ordinary ? renderContextStrip?.("approval") : null}
+                    <ComposerContextUsage
+                      metrics={contextMetrics}
+                      visible={showUsageMetrics}
+                    />
+                  </>
+                }
+              >
+                {settings}
+                {primaryAction === "stop" && effectiveIsRunning ? (
+                  <ComposerPrimitive.Cancel asChild>
+                    <Stop
+                      aria-label={
+                        isWorkStopping ? t("team.stoppingWork") : t("stop")
+                      }
+                      title={
+                        isWorkStopping ? t("team.stoppingWork") : t("stop")
+                      }
+                      data-chat-primary-action="stop"
+                      loading={isWorkStopping}
+                    />
+                  </ComposerPrimitive.Cancel>
+                ) : null}
+                {primaryAction === "stop" && !effectiveIsRunning ? (
                   <Stop
                     aria-label={
                       isWorkStopping ? t("team.stoppingWork") : t("stop")
@@ -3171,46 +3219,22 @@ const Composer = memo(function Composer({
                     title={isWorkStopping ? t("team.stoppingWork") : t("stop")}
                     data-chat-primary-action="stop"
                     loading={isWorkStopping}
+                    onClick={onStopWork}
                   />
-                </ComposerPrimitive.Cancel>
-              ) : null}
-              {primaryAction === "stop" && !effectiveIsRunning ? (
-                <Stop
-                  aria-label={
-                    isWorkStopping ? t("team.stoppingWork") : t("stop")
-                  }
-                  title={isWorkStopping ? t("team.stoppingWork") : t("stop")}
-                  data-chat-primary-action="stop"
-                  loading={isWorkStopping}
-                  onClick={onStopWork}
-                />
-              ) : null}
-              {isTransfer ? (
-                <Send
-                  type="button"
-                  aria-label={t("send")}
-                  title={t("send")}
-                  disabled={disabled || isWorkStopping || transfer.pending}
-                  data-chat-primary-action="send"
-                  onClick={submitTransfer}
-                />
-              ) : null}
-              {!isTransfer && primaryAction !== "stop" ? (
-                <Send
-                  type="button"
-                  aria-label={sendLabel}
-                  title={
-                    primaryAction === "steer"
-                      ? t("steerCurrentHint")
-                      : sendLabel
-                  }
-                  data-run-action={primaryAction}
-                  data-chat-primary-action="send"
-                  disabled={sendDisabled || !composerCanSend}
-                  onClick={() => submitComposer()}
-                />
-              ) : null}
-            </Tools>
+                ) : null}
+                {isTransfer ? (
+                  <Send
+                    type="button"
+                    aria-label={t("send")}
+                    title={t("send")}
+                    disabled={disabled || isWorkStopping || transfer.pending}
+                    data-chat-primary-action="send"
+                    onClick={submitTransfer}
+                  />
+                ) : null}
+                {sendButton}
+              </Tools>
+            )}
           </div>
         </Surface>
       </ComposerPrimitive.Root>
@@ -3335,6 +3359,7 @@ function ChatThreadContent({
   historyError,
   renderComposerSettings,
   composerLayout,
+  composerPrompt,
   composerEffects,
   composerReferences,
   onComposerReferencesChange,
@@ -3754,6 +3779,9 @@ function ChatThreadContent({
           }}
         >
           <div
+            data-prompt-scene={
+              composerPrompt && centerEmptyState ? "" : undefined
+            }
             className={cn(
               "flex h-full min-h-0 flex-col",
               centerEmptyState && "justify-center",
@@ -3764,7 +3792,8 @@ function ChatThreadContent({
               <div
                 className={cn(
                   "relative flex min-h-0",
-                  centerEmptyState ? "shrink-0" : "flex-1",
+                  centerEmptyState && !composerPrompt && "shrink-0",
+                  !centerEmptyState && "flex-1",
                 )}
               >
                 <div
@@ -3965,11 +3994,20 @@ function ChatThreadContent({
                       disabled={composerDisabled}
                       singleSubmission={composerSingleSubmission}
                       alwaysShowSend={composerAlwaysShowSend}
-                      inputSize={layout === "ordinary" ? "tall" : layout}
+                      inputSize={
+                        composerPrompt
+                          ? "compact"
+                          : layout === "ordinary"
+                            ? "tall"
+                            : layout
+                      }
+                      prompt={composerPrompt}
                       activityStatus={activityStatus}
                       composerRecovery={composerRecovery}
-                      settings={renderComposerSettings?.()}
-                      effects={composerEffects}
+                      settings={
+                        composerPrompt ? undefined : renderComposerSettings?.()
+                      }
+                      effects={composerPrompt ? undefined : composerEffects}
                       nativeChat={nativeChat}
                       contextReferences={composerReferences}
                       onContextReferencesChange={onComposerReferencesChange}

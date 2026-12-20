@@ -16,11 +16,6 @@ export function WorkflowCanvasPlaceholder({
   active?: boolean;
 }) {
   const { t } = useTranslation("workflow");
-  const diagram = (
-    <div className="pointer-events-none h-full min-h-0 w-full max-w-6xl">
-      <WorkflowGenerationDiagram />
-    </div>
-  );
   return (
     <div
       role={state === "empty" ? "img" : "status"}
@@ -28,11 +23,13 @@ export function WorkflowCanvasPlaceholder({
       aria-busy={state !== "empty"}
       data-motion="view"
       data-state="open"
-      className="surface-pattern-dots surface-pattern-dots-canvas flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-6"
+      className="bg-surface-canvas surface-pattern-dots surface-pattern-dots-canvas flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-6"
     >
-      <Suspense fallback={diagram}>
-        <GenerationAnimation active={active} />
-      </Suspense>
+      <div className="pointer-events-none h-full min-h-0 w-11/12 max-w-3xl">
+        <Suspense fallback={<WorkflowGenerationDiagram />}>
+          <GenerationAnimation active={active} />
+        </Suspense>
+      </div>
     </div>
   );
 }

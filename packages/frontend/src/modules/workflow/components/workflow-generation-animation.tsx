@@ -49,7 +49,7 @@ export function WorkflowGenerationAnimation({ active }: { active: boolean }) {
       ref={host}
       aria-hidden="true"
       data-workflow-generation-playing={playing}
-      className="pointer-events-none flex h-full min-h-0 w-full max-w-6xl items-center justify-center"
+      className="flex h-full min-h-0 w-full items-center justify-center"
     >
       <Player
         ref={player}

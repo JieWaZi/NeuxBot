@@ -24,6 +24,37 @@
   --composer-input-max-height: 5lh;
 }
 
+.ui-th .ui-ccc:has([data-composer-prompt]) {
+  max-width: 36rem;
+}
+
+.ui-th .ui-ccc__write:has(> [data-composer-prompt]) {
+  padding: 10px 10px 10px 14px;
+  box-shadow:
+    0 0 0 1px var(--composer-border),
+    var(--composer-shadow);
+}
+
+.ui-th
+  .ui-ccc__write:has(
+    > [data-composer-prompt] [data-chat-composer-input]:focus-visible
+  ) {
+  box-shadow:
+    0 0 0 1px var(--field-border-focus),
+    var(--composer-shadow);
+}
+
+.ui-th [data-composer-prompt]:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ui-th [data-composer-prompt] .ui-ccc__field {
+  flex: 1;
+  min-width: 0;
+}
+
 .ui-th .ui-ansc a[data-chat-link="web"],
 .ui-th .ui-ansc .ui-ansc__cite {
   color: var(--status-info-content);

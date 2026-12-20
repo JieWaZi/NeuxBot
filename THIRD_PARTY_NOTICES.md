@@ -24,6 +24,8 @@ NeuxBot 自有代码与文档采用根目录 [MIT License](LICENSE)。以下版�
 
 技能导入使用 affectUI [Dropzone Clean](https://www.affectui.com/components/dropzone) 的拖放区，适配单个 ZIP 文件、宿主文件选择与暂存流程。等待扫描时使用 [Empty Calendar](https://www.affectui.com/illustrations/empty-calendar) 的卡片插画与动效，适配技能来源、本地化文案和视区可见性。
 
+新建工作流的示例使用 affectUI [Agent Team](https://www.affectui.com/illustrations/agent-team) 的输入与发送动画，配合 [AI Chat / Workflow Builder](https://www.affectui.com/screens/ai-chat-workflow) 的画布、分组、节点、应用标记、连线和示例执行时序。源码适配位于 `packages/frontend/vendor/affectui` 中的 `agent-team-workflow.tsx` 和 `ai-chat-workflow.tsx`，支持本地化示例、视区播放和减少动态效果设置。
+
 Tool Calls Network、Decision Card、Permission Request、面包屑、表单、分页和浮层中的部分图标来自 Hugeicons Free（MIT）。
 
 ```text

@@ -389,7 +389,7 @@ function WorkflowShell({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-function readyCreationRuntime() {
+function readyCreationRuntime(defaultAccountId?: string) {
   server.use(
     http.get(`${origin}/api/v1/runtimes`, () =>
       HttpResponse.json({
@@ -398,8 +398,10 @@ function readyCreationRuntime() {
             id: "codex",
             name: "Codex",
             enabled: true,
+            installed: true,
             state: "ready",
             defaultModel: "native",
+            defaultAccountId,
             models: [
               {
                 id: "native",
@@ -969,11 +971,32 @@ it("已有工作流默认画布铺满主容器，会话展开收起保留共享�
   expect(input).toHaveTextContent("保留共享聊天草稿");
 });
 
-it("新建工作流立即显示空白输入框，不展示大头像和问候或创建空记录", async () => {
+it("新建工作流仅显示流程示例、空白输入和发送，不创建空记录", async () => {
   const create = vi.fn(() => HttpResponse.json({ id: "new-flow" }));
   server.use(http.post(`${origin}/api/v1/workflows`, create));
   renderScene("/workflows/new");
-  await screen.findByRole("textbox", { name: "输入消息" });
+  const input = await screen.findByRole("textbox", { name: "输入消息" });
+  const composer = input.closest("[data-chat-composer]");
+  if (!(composer instanceof HTMLElement)) throw new Error("缺少工作流输入框");
+  const preview = document.querySelector<HTMLElement>("[data-workflow-intro]");
+  expect(composer.closest("[data-prompt-scene]")).toContainElement(preview);
+  expect(preview).toHaveAttribute("aria-hidden", "true");
+  expect(preview?.querySelectorAll("[data-step]")).toHaveLength(7);
+  expect(preview?.querySelector("button, input, [contenteditable]")).toBeNull();
+  expect(input).toHaveTextContent(/^$/);
+  expect(input.querySelector("[data-placeholder]")).toHaveAttribute(
+    "data-placeholder",
+    "描述你想创建的工作流…",
+  );
+  expect(input.closest("[data-composer-compact]")).not.toBeNull();
+  expect(
+    within(composer).queryByTestId("composer-workspace-control"),
+  ).toBeNull();
+  expect(within(composer).queryByTestId("composer-model-control")).toBeNull();
+  expect(within(composer).queryByText("连接应用")).toBeNull();
+  expect(within(composer).getAllByRole("button")).toEqual([
+    within(composer).getByRole("button", { name: "发送消息" }),
+  ]);
   expect(screen.queryByRole("heading", { name: "欢迎使用工作流" })).toBeNull();
   expect(
     screen.getByTestId("chat-page-layout").querySelector(".size-avatar-docked"),
@@ -998,6 +1021,39 @@ it("新建工作流立即显示空白输入框，不展示大头像和问候或�
   ).not.toBeInTheDocument();
 });
 
+it("新建工作流默认账号失效时可以在原输入框切换账号，保留草稿并恢复发送", async () => {
+  readyCreationRuntime("missing-account");
+  server.use(
+    http.get(`${origin}/api/v1/runtimes/codex/models`, () =>
+      HttpResponse.json({
+        runtimeId: "codex",
+        accountId: "system",
+        state: "fresh",
+        defaultModel: "native",
+        models: [{ id: "native", name: "Native" }],
+      }),
+    ),
+  );
+  const user = userEvent.setup();
+  renderScene("/workflows/new");
+  const input = await screen.findByRole("textbox", { name: "输入消息" });
+  await user.click(input);
+  await user.paste("整理每周进展");
+  const send = screen.getByRole("button", { name: "发送消息" });
+  expect(
+    await screen.findByText("当前配置不可用，请切换账号或模型。"),
+  ).toBeVisible();
+  expect(send).toBeDisabled();
+  await user.click(await screen.findByTestId("composer-model-control"));
+  await user.click(screen.getByRole("combobox", { name: "账号" }));
+  await user.click(await screen.findByRole("option", { name: "内置账号" }));
+  await user.click(await screen.findByRole("radio", { name: "Native" }));
+  await waitFor(() => expect(send).toBeEnabled());
+  expect(screen.queryByTestId("composer-model-control")).toBeNull();
+  expect(screen.getByRole("textbox", { name: "输入消息" })).toBe(input);
+  expect(input).toHaveTextContent("整理每周进展");
+});
+
 it.each(["保存版本", "执行结束"])(
   "首次发送立即展开聊天和横向流水线，%s后按实际数据切换画布",
   async (outcome) => {
@@ -1013,20 +1069,25 @@ it.each(["保存版本", "执行结束"])(
     let generated = false;
     let completed = false;
     const content = "生成会议材料工作流";
+    const submitted = vi.fn();
     server.use(
       http.post(`${origin}/api/v1/workflows`, create),
-      http.post(`${origin}/api/v1/workflows/flow/creation/messages`, () =>
-        HttpResponse.json({
-          id: "creation",
-          chatId: "creation-chat",
-          chat: { id: "creation-chat", latestSequence: 1 },
-          acceptedExecutionId: "generation",
-          execution: {
-            id: "generation",
-            userMessageId: "request",
-            status: "running",
-          },
-        }),
+      http.post(
+        `${origin}/api/v1/workflows/flow/creation/messages`,
+        async ({ request }) => {
+          submitted(await request.json());
+          return HttpResponse.json({
+            id: "creation",
+            chatId: "creation-chat",
+            chat: { id: "creation-chat", latestSequence: 1 },
+            acceptedExecutionId: "generation",
+            execution: {
+              id: "generation",
+              userMessageId: "request",
+              status: "running",
+            },
+          });
+        },
       ),
       http.get(`${origin}/api/v1/workflows/flow`, () =>
         HttpResponse.json({
@@ -1107,8 +1168,14 @@ it.each(["保存版本", "执行结束"])(
     await user.paste(content);
     const send = screen.getByRole("button", { name: "发送消息" });
     await waitFor(() => expect(send).toBeEnabled());
-    await user.click(send);
+    if (outcome === "保存版本") await user.keyboard("{Enter}");
+    else await user.click(send);
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(document.querySelector("[data-workflow-intro]")).toBeNull();
+    expect(input.closest("[data-composer-compact]")).toBeNull();
+    expect(
+      screen.getByTestId("composer-workspace-control"),
+    ).toBeInTheDocument();
     expect(screen.getByTestId("chat-page-layout")).not.toHaveAttribute(
       "data-chat-canvas-input",
     );
@@ -1133,6 +1200,9 @@ it.each(["保存版本", "执行结束"])(
     expect(screen.getByText(content)).toBeInTheDocument();
     await act(async () => releaseCreate());
     await screen.findByText("正在编排会议步骤");
+    expect(submitted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ content }),
+    );
     expect(
       screen.getByRole("status", { name: "正在生成工作流…" }),
     ).toBeInTheDocument();

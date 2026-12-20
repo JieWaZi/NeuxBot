@@ -1852,6 +1852,7 @@ export const workspaceResources = {
       runtimeUnavailable: "没有可用的智能体",
       runtimeDisabled: "已停用",
       runtimeDisabledSwitch: "当前对话的智能体已停用，请选择其他智能体",
+      selectionUnavailable: "当前配置不可用，请切换账号或模型。",
       ready: "可用",
       runtimeSection: "智能体",
       backToRuntimeList: "返回智能体列表",

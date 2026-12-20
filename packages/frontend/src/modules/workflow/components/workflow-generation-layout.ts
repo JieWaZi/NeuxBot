@@ -35,8 +35,8 @@ export const generationPipelineChannels = [
   { id: "stage-two-three", x1: 720, y1: 100, x2: 780, y2: 100 },
   { id: "prepare", x1: 180, y1: 220, x2: 180, y2: 244 },
   { id: "dispatch", x1: 324, y1: 280, x2: 416, y2: 184 },
-  { id: "process", x1: 560, y1: 220, x2: 560, y2: 296 },
+  { id: "process", x1: 560, y1: 220, x2: 560, y2: 244 },
   { id: "merge", x1: 560, y1: 344, x2: 560, y2: 364 },
-  { id: "assemble", x1: 560, y1: 412, x2: 560, y2: 456 },
+  { id: "assemble", x1: 560, y1: 432, x2: 560, y2: 456 },
   { id: "output", x1: 704, y1: 492, x2: 796, y2: 184 },
 ];

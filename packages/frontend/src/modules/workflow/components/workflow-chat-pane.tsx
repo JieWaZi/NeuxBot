@@ -18,6 +18,7 @@ import {
   getWorkflowRunOptions,
 } from "../api/workflow-queries";
 import type { ExecutionDefaults } from "../model/types";
+import { WorkflowIntro } from "./workflow-intro";
 
 type CanvasReference = NonNullable<
   SendWorkflowCreationMessageData["body"]["canvasReferences"]
@@ -106,6 +107,7 @@ export function WorkflowChatPane({
   const acceptedSessions = useRef(new Map<string, string>());
   const [draftScopeId] = useState(() => draftId ?? id);
   const [firstMessageSubmitted, setFirstMessageSubmitted] = useState(false);
+  const [promptHost, setPromptHost] = useState<HTMLDivElement | null>(null);
   const [draftBinding, setDraftBinding] = useState<{
     scopeKey: string;
     chatId: string;
@@ -159,7 +161,16 @@ export function WorkflowChatPane({
         defaults: session?.defaults,
         directoryLabel: t("defaultDirectory"),
         mainContent,
-        canvasInput: id === "new" && !firstMessageSubmitted,
+        canvasInput:
+          id === "new" && !firstMessageSubmitted
+            ? {
+                placeholder: t("createPlaceholder"),
+                hostRef: setPromptHost,
+                preview: (
+                  <WorkflowIntro active={active} composer={promptHost} />
+                ),
+              }
+            : false,
         showSummary: false,
         showFileChanges: false,
         history,

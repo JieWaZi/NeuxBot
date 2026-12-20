@@ -10,6 +10,7 @@ import { useInstalledPluginReferences } from "@/modules/plugin";
 import { useExecutionSelection } from "@/shared/hooks/use-execution-selection";
 import type { ExecutionSelection } from "@/shared/hooks/use-execution-selection";
 import { ChatConversation } from "../components/chat-conversation";
+import type { ChatComposerPrompt } from "../components/chat-thread";
 import type { ComposerWorkTicketTransfer } from "../components/use-composer-work-ticket-transfer";
 import { useChatAccountSelection } from "../model/use-chat-account-selection";
 import {
@@ -173,8 +174,8 @@ export function ChatPage({
 
 /** 业务入口贡献身份、发送接纳和内容；普通聊天的其余能力共用同一实现。 */
 export type ChatWorkspaceEntry = {
-  /** 首条输入在完整画布内居中，发送后在主容器内展开会话与业务内容。 */
-  canvasInput?: boolean;
+  /** 首发前居中展示示例和精简输入，false 表示已展开会话和画布。 */
+  canvasInput?: false | (ChatComposerPrompt & { preview: ReactNode });
   showSummary?: boolean;
   showFileChanges?: boolean;
   active?: boolean;
@@ -989,6 +990,10 @@ function ChatView({
     matchesWakerDefault &&
     !runtimesQuery.isPending &&
     !executionSelection.valid;
+  const nativeSelectionBlocked =
+    !boardDraft &&
+    executionSelection.usesNativeCatalog &&
+    !executionSelection.valid;
   const boardExecution = boardDraft
     ? resolveNewChatExecution({
         runtime: selectedRuntime,
@@ -1386,9 +1391,7 @@ function ChatView({
         !conversation?.sessionSource?.lastRuntimeId &&
         wakersQuery.isPending) ||
       wakerDefaultUnavailable ||
-      (!boardDraft &&
-        executionSelection.usesNativeCatalog &&
-        !executionSelection.valid),
+      nativeSelectionBlocked,
     ),
     serverManagedQueue: false,
     allowSteering:
@@ -2193,6 +2196,14 @@ function ChatView({
               ),
             )}
           </div>
+        ) : entry?.canvasInput &&
+          nativeSelectionBlocked &&
+          selectedRuntime &&
+          !executionSelection.loading ? (
+          <div className="type-ui flex w-full min-w-0 flex-wrap items-center justify-between gap-2">
+            <span role="alert">{t("selectionUnavailable")}</span>
+            {renderComposerSettings()}
+          </div>
         ) : undefined,
       activityStatus:
         !conversation && retryFirstSubmission ? (
@@ -2217,7 +2228,10 @@ function ChatView({
       wakerName,
       wakerId: conversationWakerId,
       nativeChat,
-      emptyState: messageEmptyState,
+      emptyState: entry?.canvasInput
+        ? entry.canvasInput.preview
+        : messageEmptyState,
+      composerPrompt: entry?.canvasInput || undefined,
       isHistoryLoading: historyIsLoading,
       historyError,
       replyTo: replyEnabled ? replyTo : undefined,
@@ -2435,7 +2449,11 @@ function ChatView({
           }
           active={active && (entry?.active ?? true)}
           mainContent={entry?.mainContent}
-          canvasInput={entry?.canvasInput}
+          canvasInput={
+            entry?.canvasInput === undefined
+              ? undefined
+              : Boolean(entry.canvasInput)
+          }
           showSummary={entry?.showSummary}
           directoryLabel={entry?.directoryLabel}
           onNewChat={entry?.onNewChat}
