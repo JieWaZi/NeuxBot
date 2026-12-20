@@ -202,17 +202,17 @@ sequenceDiagram
 - **授权及交付。** 核对本轮 MCP／CLI 注入能力、收件人和写入校验。涉及重启、停止、移交或成员失效时，测试同一身份的回执对账和旧执行失效。显式发言、工单报告、实时交付及恢复补发使用同一回址语义。
 - **展示及续办。** 从实际公开消息与工单活动核对发言正文、原交办下的发送或委派行、已确认的收件行、头像真实来源和受托方入口。验证重载、历史分页、引用或从工作记录接续时仍能定位同一个工单。公开资格改动同时核对历史正文、摘要、未读和通知。
 
-现有验证入口包括[来源选择与重投](../../server/apis/main_conversations/send_test.go)、[队列配置与本轮输入](../../server/global/main_conversation_input_test.go)、[伙伴收发信](../../server/apis/main_conversations/partner_inbox_local_test.go)、[默认派工集成测试](../../server/apis/main_conversations/default_dispatch_test.go)、[委派回件与权限测试](../../server/services/workticket/delegation_test.go)、[原生投递集成测试](../../server/apis/main_conversations/native_delivery_test.go)和[前端主会话测试](../../packages/frontend/src/modules/chat/pages/main-conversation-page.test.tsx)。
+现有实现与验证入口包括[来源选择与重投](../../server/apis/main_conversations/send_test.go)、[队列配置与本轮输入](../../server/apis/main_conversations/queue_resume_test.go)、[伙伴收发信](../../server/services/mainconversation/partner_inbox.go)、[默认派工集成测试](../../server/apis/main_conversations/default_dispatch_test.go)、[委派回件与权限测试](../../server/services/workticket/delegation_test.go)、[原生投递集成测试](../../server/apis/main_conversations/native_delivery_test.go)和[前端主会话测试](../../packages/frontend/src/modules/chat/pages/main-conversation-page.test.tsx)。
 
 沿同一次提交排查时，可以用下面几组测试对照实际记录。
 
 | 现象 | 先核对的身份与证据 | 用例入口 |
 | --- | --- | --- |
 | 选错伙伴、范围或重复开工 | 用 `submissionId` 查队列，按 [UserMessageID](../../server/services/mainconversation/messages.go) 查公开接纳。用实际的 `SourceChatID` 查来源提交 | [发送和路由组合](../../server/apis/main_conversations/send_test.go) |
-| 模型收到不属于本轮的内容 | 查看 `EntryPoint`、可见范围和 `ContextInstructions`。核对实际签发的工具和回址 | [本轮输入与队列配置](../../server/global/main_conversation_input_test.go) |
-| 伙伴发信后没有结果 | 沿两侧消息标识核对收件和发件，查收件回合的答复、派工或失败。中断后查原执行的原生结果 | [来信、双派工和重启恢复](../../server/apis/main_conversations/partner_inbox_local_test.go) |
-| 子单一直等待或撤权后还在更新 | 沿 `ParentTicketID` 向上核对每次委派、当前执行与团队成员，再查直属父单是否消费了回件 | [多级委派](../../server/services/workticket/delegation_test.go)、[执行中移除成员](../../server/apis/main_conversations/delegated_team_revocation_test.go)和[移交后来源](../../server/apis/work_tickets/activity_test.go) |
-| 普通聊天上传重试失败 | 用 `chatId` 和原提交标识查执行日志，核对原上传引用及权限 | [附件接纳和重放](../../server/services/execution/work_test.go)与[重启后按原提交重试](../../server/apis/main_conversations/native_ordinary_replay_test.go) |
+| 模型收到不属于本轮的内容 | 查看 `EntryPoint`、可见范围和 `ContextInstructions`。核对实际签发的工具和回址 | [本轮输入与队列配置](../../server/apis/main_conversations/queue_resume_test.go) |
+| 伙伴发信后没有结果 | 沿两侧消息标识核对收件和发件，查收件回合的答复、派工或失败。中断后查原执行的原生结果 | [伙伴来信与入队](../../server/services/mainconversation/partner_inbox.go) |
+| 子单一直等待或撤权后还在更新 | 沿 `ParentTicketID` 向上核对每次委派、当前执行与团队成员，再查直属父单是否消费了回件 | [多级委派与成员撤权](../../server/services/workticket/delegation_test.go)和[移交后来源](../../server/apis/work_tickets/activity_test.go) |
+| 普通聊天上传重试失败 | 用 `chatId` 和原提交标识查执行日志，核对原上传引用及权限 | [附件接纳和重放](../../server/services/execution/work_test.go)与[原生回合恢复与重试](../../server/services/execution/native_turn_test.go) |
 
 ### 按能力找文件
 
