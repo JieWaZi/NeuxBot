@@ -1782,6 +1782,19 @@ it("取消删除不提交，删除失败保留执行记录和就地错误", asyn
   expect(remove).toHaveBeenCalledTimes(1);
 });
 
+it("最后一条运行已清理时，执行直链仍在侧栏说明历史为空", async () => {
+  server.use(
+    http.get(`${origin}/api/v1/workflows/flow/runs/expired`, () =>
+      HttpResponse.json({}, { status: 404 }),
+    ),
+  );
+  renderScene("/workflows/flow/runs/expired");
+  const history = await screen.findByRole("complementary", {
+    name: "执行记录",
+  });
+  expect(await within(history).findByText("还没有运行记录")).toBeVisible();
+});
+
 it("没有执行记录时禁用执行过程入口，旧执行列表地址展示工作流画布", async () => {
   const user = userEvent.setup();
   renderScene("/workflows/flow?tab=runs");

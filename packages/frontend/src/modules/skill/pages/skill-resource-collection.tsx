@@ -11,6 +11,7 @@ import {
   localApiErrorMessage,
 } from "@/shared/api/local-error-surface";
 import { listLibrarySkills } from "@/shared/api/generated/sdk.gen";
+import { ResourceCatalogEmpty } from "@/shared/ui/resource-catalog-empty";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
 import { ResourceCatalogToolbar } from "@/shared/ui/resource-catalog";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
@@ -200,7 +201,14 @@ export function SkillResourceCollection({
             loadingLayout="catalog-rows"
             pending={query.isPending}
             error={query.error}
-            emptyLabel={t(search ? "noResults" : "empty")}
+            emptyState={
+              <ResourceCatalogEmpty
+                kind="skills"
+                search={Boolean(search)}
+                category={category !== null}
+                installed={Boolean(wakerId)}
+              />
+            }
             onRetry={() => void query.refetch()}
           />
         ) : (

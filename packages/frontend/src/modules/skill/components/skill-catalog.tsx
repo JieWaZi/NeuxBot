@@ -6,7 +6,7 @@ import { ResourceCardGrid } from "@/shared/ui/resource-page";
 import { ResourceCatalogGroup } from "@/shared/ui/resource-catalog";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
-import { EmptyState } from "@/shared/ui/empty-state";
+import { ResourceCatalogEmpty } from "@/shared/ui/resource-catalog-empty";
 import { SkillCard } from "./skill-card";
 import type { SkillSummary } from "../model/types";
 
@@ -93,9 +93,7 @@ export function SkillCatalog({
         {items.length ? (
           rows(items.slice(0, shown), category)
         ) : (
-          <EmptyState
-            title={t(hasSearch ? "plugin:noResults" : "emptyTitle")}
-          />
+          <ResourceCatalogEmpty kind="skills" category search={hasSearch} />
         )}
         <ResourceInfiniteScroll
           hasMore={active && items.length > shown}

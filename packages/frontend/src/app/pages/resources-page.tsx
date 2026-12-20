@@ -125,6 +125,7 @@ function ResourcesContent({ wakerId }: { wakerId: string }) {
           size="md"
           width="full"
           aria-label={searchLabel}
+          clearLabel={t("clearSearch")}
           placeholder={searchLabel}
           {...input}
         />

@@ -468,7 +468,11 @@ export function WorkflowRunView({
         ) : query.isPending ? (
           <WorkflowCanvasPlaceholder state="loading" active={active} />
         ) : query.isSuccess ? (
-          <EmptyState title={t("noExecutionNodes")} />
+          <EmptyState
+            density="compact"
+            scene="workflow"
+            title={t("noExecutionNodes")}
+          />
         ) : null}
         {switching ? (
           <div className="absolute inset-0 flex min-h-0 min-w-0">

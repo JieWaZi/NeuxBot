@@ -19,6 +19,7 @@ import {
 import { useResourcePages } from "@/shared/hooks/use-resource-pages";
 import { useResourceWindow } from "@/shared/hooks/use-resource-window";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
+import { ResourceCatalogEmpty } from "@/shared/ui/resource-catalog-empty";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
 import {
   listWakerConnectorsOptions,
@@ -205,7 +206,13 @@ export function ConnectorResourceCollection({
             loadingLayout="catalog-rows"
             pending={query.isPending}
             error={query.error}
-            emptyLabel={t(search ? "noResults" : "empty")}
+            emptyState={
+              <ResourceCatalogEmpty
+                kind="connectors"
+                search={Boolean(search)}
+                installed={Boolean(wakerId)}
+              />
+            }
             onRetry={() => void query.refetch()}
           />
         ) : null}

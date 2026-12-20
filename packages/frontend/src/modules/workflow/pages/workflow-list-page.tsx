@@ -1,11 +1,9 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Workflow } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
-import { EmptyState } from "@/shared/ui/empty-state";
+import { ResourceCatalogEmpty } from "@/shared/ui/resource-catalog-empty";
 import { ResourceCardGrid } from "@/shared/ui/resource-page";
 import { ResourceLoadingState } from "@/shared/ui/resource-loading-state";
-import { QueryState } from "@/shared/ui/query-state";
 import { WorkflowCard } from "../components/workflow-card";
 import { WorkflowQueryError } from "../components/query-feedback";
 import { listWorkflowsInfiniteOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
@@ -48,7 +46,6 @@ export function WorkflowResourceCollection({
         : undefined,
   });
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
-  const filtered = Boolean(search.trim()) || category !== null;
   const groups = new Map<string, typeof items>();
   for (const item of items) {
     for (const name of new Set(
@@ -82,16 +79,11 @@ export function WorkflowResourceCollection({
       {query.isPending ? (
         <ResourceLoadingState layout="catalog-rows" label={t("loading")} />
       ) : !query.data ? null : !items.length ? (
-        filtered ? (
-          <QueryState
-            emptyLabel={t("plugin:noResults")}
-            onRetry={() => void query.refetch()}
-          />
-        ) : (
-          <EmptyState
-            title={t("empty")}
-            description={t("emptyHelp")}
-            icon={Workflow}
+        !query.isError && (
+          <ResourceCatalogEmpty
+            kind="workflow"
+            search={Boolean(search.trim())}
+            category={category !== null}
           />
         )
       ) : category !== null ? (

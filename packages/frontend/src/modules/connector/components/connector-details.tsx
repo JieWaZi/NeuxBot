@@ -3,6 +3,7 @@ import { Info, Wrench } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { DetailSection } from "@/shared/ui/detail-section";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import {
@@ -174,20 +175,19 @@ export function ConnectorDetails({
               </ResourceCatalogRow>
             ))}
           </ResourceCatalogRows>
-        ) : (
-          <div className="grid min-w-0 gap-1 px-4 py-3">
-            <p className="type-resource-body text-resource-content font-medium">
-              {t("detail.noTools")}
-            </p>
-            <p className="type-resource-caption text-resource-muted">
-              {t(
-                managed
-                  ? "plugin:connectorToolsEmpty"
-                  : "detail.noToolsDescription",
-              )}
-            </p>
-          </div>
-        )}
+        ) : !error && !testing && testStatus !== "failed" ? (
+          <EmptyState
+            density="compact"
+            className="px-4"
+            scene="connectors"
+            title={t("detail.noTools")}
+            description={t(
+              managed
+                ? "plugin:connectorToolsEmpty"
+                : "detail.noToolsDescription",
+            )}
+          />
+        ) : null}
       </DetailSection>
       <DetailSection appearance="catalog" title={t("detail.information")}>
         <div className="grid min-w-0 gap-3 px-4 py-3">

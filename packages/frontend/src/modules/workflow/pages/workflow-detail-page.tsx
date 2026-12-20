@@ -475,8 +475,16 @@ export function WorkflowDetailPage() {
             </Suspense>
           ) : runs.isPending ? (
             <WorkflowLoadingState className="surface-pattern-dots min-h-0 flex-1 p-6" />
+          ) : runs.isError ? (
+            !runsVisible && (
+              <WorkflowQueryError
+                error={runs.error}
+                retrying={runs.isFetching}
+                onRetry={() => void runs.refetch()}
+              />
+            )
           ) : (
-            <EmptyState title={t("noRuns")} />
+            <EmptyState scene="history" title={t("noRuns")} />
           )
         ) : revision?.manifest?.nodes?.length ? (
           <div
@@ -767,8 +775,11 @@ export function WorkflowDetailPage() {
                 retrying={runs.isFetching}
                 onRetry={() => void runs.refetch()}
               />
-            ) : !runItems.length ? (
-              <p className="text-content-secondary type-ui px-2 py-3">
+            ) : runs.isSuccess && !runItems.length && !runs.hasNextPage ? (
+              <p
+                role="status"
+                className="text-content-secondary type-ui px-2 py-3"
+              >
                 {t("noRuns")}
               </p>
             ) : null}

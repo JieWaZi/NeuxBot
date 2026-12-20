@@ -20,6 +20,7 @@ import {
   listPlugins,
   listWorkflows,
 } from "@/shared/api/generated/sdk.gen";
+import { ResourceCatalogEmpty } from "@/shared/ui/resource-catalog-empty";
 import { ResourcesPage } from "./resources-page";
 
 const state = vi.hoisted(() => ({
@@ -424,7 +425,7 @@ it("技能分类页使用面包屑与分类内搜索，滚动追加且不重复�
   expect(
     screen.queryByRole("link", { name: "查看技能 独立技能29" }),
   ).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
   const skillLibrary = within(screen.getByRole("navigation", { name: "技能" }));
   await waitFor(() =>
     expect(skillLibrary.getByRole("link", { name: "技能" })).toHaveAttribute(
@@ -647,14 +648,24 @@ it("插件滚动查询追加，后续页失败保留已读条目并提供重试"
 });
 
 it.each([false, true])(
-  "独立连接器为空时只展示一处空状态（插件为空=%s）",
+  "空连接器目录只展示插画与页头添加入口，保留读屏提示（插件为空=%s）",
   async (bundledEmpty) => {
     state.independentEmpty = true;
     state.bundledEmpty = bundledEmpty;
     mount("?category=connectors");
-    await screen.findByText("暂无资源");
+    const message = await screen.findByText("尚未添加连接器。");
+    const empty = message.closest('[role="status"]');
+    expect(message.closest(".sr-only")).toHaveTextContent(
+      "可接入本地或远程 MCP 服务。",
+    );
+    expect(empty?.querySelector('[data-art="connectors"]')).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    expect(empty?.querySelector(".empty-copy")).toBeNull();
+    expect(screen.getByRole("button", { name: "添加连接器" })).toBeVisible();
     expect(screen.queryByText("0 个连接器")).not.toBeInTheDocument();
-    expect(screen.getAllByText("暂无资源")).toHaveLength(1);
+    expect(screen.queryByText("添加第一个连接器")).toBeNull();
     expect(
       screen.queryByRole("heading", { name: /独立安装|来自插件/ }),
     ).not.toBeInTheDocument();
@@ -756,12 +767,55 @@ it("独立技能为空时只展示一个空态", async () => {
   state.independentEmpty = true;
   state.bundledEmpty = true;
   mount("?category=skills");
-  await screen.findByText("暂无资源");
-  expect(screen.getAllByText("暂无资源")).toHaveLength(1);
+  const empty = await screen.findByText("添加第一个技能");
+  const preview = empty
+    .closest('[role="status"]')
+    ?.querySelector('[data-art="skills"]');
+  expect(preview).toHaveAttribute("aria-hidden", "true");
+  expect(preview).toHaveTextContent("会议纪要示例");
+  expect(preview).not.toHaveTextContent(/GitHub|ZIP/);
+  expect(empty.closest(".sr-only")).toHaveTextContent(
+    "从 GitHub 导入，或上传 ZIP 文件",
+  );
+  expect(screen.getAllByText("添加第一个技能")).toHaveLength(1);
   expect(screen.queryByRole("article")).not.toBeInTheDocument();
   expect(screen.queryByText("0 个技能")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "添加技能" })).toBeVisible();
 });
+
+it("空插件目录只展示插画，选中分类后恢复可见的无匹配提示", () => {
+  const { rerender } = render(<ResourceCatalogEmpty kind="plugins" />);
+  const status = screen.getByRole("status");
+  expect(status.querySelector('[data-art="plugins"]')).toBeInTheDocument();
+  expect(status.querySelector(".empty-copy")).toBeNull();
+  expect(status.querySelector(".sr-only")).toHaveTextContent("暂无可用插件");
+  rerender(<ResourceCatalogEmpty kind="plugins" category />);
+  expect(status.querySelector(".empty-copy")).toHaveTextContent(
+    "没有匹配的资源",
+  );
+});
+
+it.each([
+  ["skills", "尚未安装技能"],
+  ["connectors", "尚未安装连接器"],
+  ["plugins", "尚未安装插件"],
+] as const)(
+  "伙伴的 %s 空列表说明安装位置，筛选后只显示匹配提示",
+  (kind, title) => {
+    const { rerender } = render(<ResourceCatalogEmpty kind={kind} installed />);
+    const status = screen.getByRole("status");
+    expect(status).toHaveAttribute("data-illustrated", "compact");
+    expect(status.querySelector(".ui-mw[data-still]")).toBeInTheDocument();
+    expect(status.querySelector("[data-row]")).toBeNull();
+    expect(screen.getByText(title).closest(".empty-copy")).toBeVisible();
+    expect(screen.getByText("在资源库中为这位伙伴安装")).toBeVisible();
+    expect(screen.queryByText(/添加第一个|检查更新以刷新/)).toBeNull();
+    rerender(<ResourceCatalogEmpty kind={kind} installed search />);
+    expect(screen.getByText("没有匹配的资源")).toBeVisible();
+    expect(screen.queryByText(title)).toBeNull();
+    expect(screen.queryByText("在资源库中为这位伙伴安装")).toBeNull();
+  },
+);
 
 it("技能摘要后续页失败不发布不完整分类，重试后恢复完整概览", async () => {
   state.skillTotal = 131;
@@ -800,4 +854,21 @@ it("disables actual connector installations in the shared partner picker", async
   expect(existing).toBeChecked();
   expect(existing).toBeDisabled();
   expect(screen.getByRole("checkbox", { name: "待安装伙伴" })).toBeEnabled();
+});
+
+it("技能搜索无结果时保留搜索和清除入口，清除后只展示技能空态", async () => {
+  state.independentEmpty = true;
+  state.bundledEmpty = true;
+  const user = userEvent.setup();
+  mount("?category=skills&search=missing");
+  const result = await screen.findByText("没有匹配的资源");
+  expect(
+    result.closest('[role="status"]')?.querySelector('[data-art="search"]'),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("添加第一个技能")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "清除搜索" }));
+  expect(
+    (await screen.findByText("添加第一个技能")).closest(".sr-only"),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("没有匹配的资源")).toBeNull();
 });

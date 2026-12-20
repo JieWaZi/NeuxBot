@@ -26,6 +26,7 @@ import {
 } from "@/shared/hooks/use-resource-pages";
 import { useResourceWindow } from "@/shared/hooks/use-resource-window";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
+import { ResourceCatalogEmpty } from "@/shared/ui/resource-catalog-empty";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import {
@@ -282,7 +283,14 @@ export function PluginResourceCollection({
               Boolean(category && (isFetching || seekingCategory))
             }
             error={query.error}
-            emptyLabel={t(search ? "noResults" : "empty")}
+            emptyState={
+              <ResourceCatalogEmpty
+                kind="plugins"
+                search={Boolean(search)}
+                category={Boolean(category)}
+                installed={Boolean(wakerId)}
+              />
+            }
             onRetry={() =>
               void (nextPageError ? query.fetchNextPage() : query.refetch())
             }

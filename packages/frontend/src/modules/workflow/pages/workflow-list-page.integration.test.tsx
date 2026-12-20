@@ -277,6 +277,27 @@ it("工作流删除操作打开确认弹窗", async () => {
   );
 });
 
+it("空库演示如何描述流程目标，保留搜索且不产生工作流条目", async () => {
+  server.use(
+    http.get(`${origin}/api/v1/workflows`, () =>
+      HttpResponse.json({ items: [] }),
+    ),
+  );
+  renderList();
+  const title = await screen.findByText("创建第一个工作流");
+  expect(title.closest(".sr-only")).toHaveTextContent(
+    "描述目标，生成步骤和执行规则",
+  );
+  const art = title
+    .closest('[role="status"]')
+    ?.querySelector('[data-art="workflow"]');
+  expect(art).toHaveAttribute("aria-hidden", "true");
+  expect(art).toHaveTextContent("整理本周的会议记录");
+  expect(art?.querySelector("input, button, textarea")).toBeNull();
+  expect(screen.getByRole("searchbox", { name: "搜索工作流" })).toBeEnabled();
+  expect(screen.queryByRole("article")).toBeNull();
+});
+
 it("首次加载保留搜索并使用目录行骨架，失败提供重试而不显示空库", async () => {
   let rejectRequest: (() => void) | undefined;
   server.use(
@@ -296,7 +317,7 @@ it("首次加载保留搜索并使用目录行骨架，失败提供重试而不�
   await act(async () => rejectRequest?.());
   await screen.findByRole("alert");
   expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
-  expect(screen.queryByText("创建你的第一个工作流")).not.toBeInTheDocument();
+  expect(screen.queryByText("创建第一个工作流")).not.toBeInTheDocument();
 });
 
 it("后台刷新失败保留已加载条目，并可就近重试", async () => {
@@ -348,7 +369,9 @@ it("搜索调用真实工作流查询，无匹配与空库分别表达", async (
     target: { value: "不存在" },
   });
   await screen.findByText("没有匹配的资源");
-  expect(screen.queryByText("创建你的第一个工作流")).not.toBeInTheDocument();
+  expect(document.querySelector('[data-art="search"]')).toBeInTheDocument();
+  expect(document.querySelector('[data-art="workflow"]')).toBeNull();
+  expect(screen.queryByText("创建第一个工作流")).not.toBeInTheDocument();
   expect(searches.at(-1)).toBe("不存在");
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索工作流" }), {
     target: { value: "" },
