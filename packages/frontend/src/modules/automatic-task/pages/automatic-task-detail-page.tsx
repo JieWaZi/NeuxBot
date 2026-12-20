@@ -468,69 +468,63 @@ export function AutomaticTaskDetailPage() {
             nextRunAt={task.nextRunAt}
           />
         ) : null}
-        {showMissed ||
-        history.isPending ||
-        history.isError ||
-        history.data?.resources?.length ||
-        page > 1 ? (
-          <section className="ui-ags-section">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-              <h2 className="ui-ags-label">{t("history")}</h2>
-              {showMissed && (
-                <span className="type-caption text-content-secondary tabular-nums">
-                  {t("missedRuns", { count: task.missedCount })}
-                  {task.lastMissedAt
-                    ? ` · ${t("lastMissed", { time: formatTime(task.lastMissedAt, timezone, i18n.language) })}`
-                    : null}
-                </span>
-              )}
-            </div>
-            {history.isError || history.isPending ? (
-              <QueryState
-                dense
-                pending={history.isPending}
-                error={history.error}
-                onRetry={() => void history.refetch()}
-              />
-            ) : history.data?.resources?.length ? (
-              <ul
-                aria-label={t("history")}
-                className="ui-ags-card ui-ags-history"
-              >
-                {history.data.resources.map((entry) => (
-                  <AutomaticTaskRunRow
-                    key={entry.id}
-                    entry={entry}
-                    timezone={timezone}
-                    error={entry.errorCode ? errorLabel(entry) : undefined}
-                  />
-                ))}
-              </ul>
-            ) : page > 1 ? (
-              <p className="type-body text-content-secondary">
-                {t("noHistory")}
-              </p>
-            ) : null}
-            {(history.data?.totalSize ?? 0) > historySize || page > 1 ? (
-              <Pagination
-                labels={labels}
-                page={page}
-                pageSize={historySize}
-                totalItems={history.data?.totalSize ?? 0}
-                onPageChange={(value) =>
-                  setParams(
-                    (previous) => {
-                      const next = new URLSearchParams(previous);
-                      next.set("historyPage", String(value));
-                      return next;
-                    },
-                    { replace: true },
-                  )
-                }
-              />
-            ) : null}
-          </section>
-        ) : null}
+        <section className="ui-ags-section">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+            <h2 className="ui-ags-label">{t("history")}</h2>
+            {showMissed && (
+              <span className="type-caption text-content-secondary tabular-nums">
+                {t("missedRuns", { count: task.missedCount })}
+                {task.lastMissedAt
+                  ? ` · ${t("lastMissed", { time: formatTime(task.lastMissedAt, timezone, i18n.language) })}`
+                  : null}
+              </span>
+            )}
+          </div>
+          {history.isError || history.isPending ? (
+            <QueryState
+              dense
+              pending={history.isPending}
+              error={history.error}
+              onRetry={() => void history.refetch()}
+            />
+          ) : history.data?.resources?.length ? (
+            <ul
+              aria-label={t("history")}
+              className="ui-ags-card ui-ags-history"
+            >
+              {history.data.resources.map((entry) => (
+                <AutomaticTaskRunRow
+                  key={entry.id}
+                  entry={entry}
+                  timezone={timezone}
+                  error={entry.errorCode ? errorLabel(entry) : undefined}
+                />
+              ))}
+            </ul>
+          ) : (
+            <p role="status" className="type-ui text-content-secondary">
+              {t(page > 1 ? "noHistoryOnPage" : "noHistory")}
+            </p>
+          )}
+          {(history.data?.totalSize ?? 0) > historySize || page > 1 ? (
+            <Pagination
+              labels={labels}
+              page={page}
+              pageSize={historySize}
+              totalItems={history.data?.totalSize ?? 0}
+              onPageChange={(value) =>
+                setParams(
+                  (previous) => {
+                    const next = new URLSearchParams(previous);
+                    next.set("historyPage", String(value));
+                    return next;
+                  },
+                  { replace: true },
+                )
+              }
+            />
+          ) : null}
+        </section>
         <Dialog
           open={manualOpen}
           onOpenChange={(open) => {

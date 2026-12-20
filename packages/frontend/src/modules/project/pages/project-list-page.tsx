@@ -19,7 +19,7 @@ import {
 } from "@/shared/ui/resource-page";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { withLocalErrorMutation } from "@/shared/api/local-error-surface";
-import { FolderPlus, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -178,7 +178,7 @@ function WakerProjectList({ wakerId }: { wakerId: string }) {
           ) : projects.length === 0 ? (
             <EmptyState
               density="compact"
-              icon={FolderPlus}
+              scene={search ? "search" : "projects"}
               title={search ? t("noResults") : t("emptyHint")}
             />
           ) : (

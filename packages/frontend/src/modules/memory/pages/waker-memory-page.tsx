@@ -43,7 +43,7 @@ import {
   normalizeDateInput,
 } from "@/shared/lib/local-date";
 import { Button } from "@/shared/ui/button";
-import { QueryState } from "@/shared/ui/query-state";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { DateRangePicker } from "@/shared/ui/date-range-picker";
 import {
   Dialog,
@@ -364,6 +364,7 @@ export function WakerMemoryPanel({
         compact={embedded}
         sectionRef={regularGroup}
         title={t("regular.title")}
+        filtered={filtered}
         empty={t(filtered ? "manager.noResults" : "regular.empty")}
         items={regularItems}
         query={regular}
@@ -407,15 +408,10 @@ export function WakerMemoryPanel({
             <div className="grid min-w-0 gap-4">
               {searchField}
               {empty ? (
-                <QueryState
-                  dense
-                  emptyLabel={t(
-                    filtered ? "manager.noResults" : "manager.empty",
-                  )}
-                  onRetry={() => {
-                    void core.refetch();
-                    void regular.refetch();
-                  }}
+                <EmptyState
+                  density="compact"
+                  scene={filtered ? "search" : "documents"}
+                  title={t(filtered ? "manager.noResults" : "manager.empty")}
                 />
               ) : (
                 groups

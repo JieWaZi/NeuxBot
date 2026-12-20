@@ -105,6 +105,7 @@ function PartnerInstalledResources({ wakerId }: { wakerId: string }) {
       {empty ? (
         <EmptyState
           density="compact"
+          scene="plugins"
           title={t("partnerResourcesEmpty")}
           description={t("partnerResourcesEmptyHint")}
         />

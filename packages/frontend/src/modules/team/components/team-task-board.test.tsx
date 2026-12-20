@@ -37,6 +37,28 @@ function taskCard(subject: string) {
 }
 
 describe("TeamTaskBoard", () => {
+  it("只在已选择会话且成功读取零项任务时展示空看板插画", () => {
+    const props = { channelId: "channel-1", members: [], tasks: [] };
+    const { rerender, container } = render(<TeamTaskBoard {...props} />);
+    const illustration = () => container.querySelector('[data-art="tasks"]');
+    expect(screen.getByText(/首次发送后会建立团队会话/)).toBeVisible();
+    expect(illustration()).toBeNull();
+    rerender(<TeamTaskBoard {...props} threadId="thread-1" loading />);
+    expect(screen.getByRole("region", { name: "看板" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    expect(illustration()).toBeNull();
+    rerender(
+      <TeamTaskBoard {...props} threadId="thread-1" errorMessage="读取失败" />,
+    );
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(illustration()).toBeNull();
+    rerender(<TeamTaskBoard {...props} threadId="thread-1" />);
+    expect(screen.getByText("负责人尚未创建正式任务。")).toBeVisible();
+    expect(illustration()).toHaveAttribute("aria-hidden", "true");
+  });
+
   it("按状态展示任务，并用发起人和执行人表达流转关系", () => {
     renderBoard([
       {

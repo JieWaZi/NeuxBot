@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, ws } from "msw";
 import { setupServer } from "msw/node";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -20,6 +20,9 @@ const base = "http://127.0.0.1:8080";
 const path = `${base}/api/v1/memory/wakers/waker-1/memories`;
 const readProjects = vi.fn();
 const server = setupServer(
+  ws
+    .link("ws://127.0.0.1:8080/api/v1/events")
+    .addEventListener("connection", () => {}),
   http.get(`${base}/api/v1/projects`, () => {
     readProjects();
     return HttpResponse.json({ resources: [], totalSize: 0 });
@@ -73,12 +76,10 @@ it("隐藏的记忆页释放两个列表观察者，重新显示时恢复", asyn
   expect(reads).not.toHaveBeenCalled();
   view.rerender(scene("memory"));
   await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
-  const queries = client
-    .getQueryCache()
-    .findAll({
-      predicate: ({ queryKey }) =>
-        (queryKey[0] as { _id?: string })?._id === "listMemories",
-    });
+  const queries = client.getQueryCache().findAll({
+    predicate: ({ queryKey }) =>
+      (queryKey[0] as { _id?: string })?._id === "listMemories",
+  });
   expect(queries.map((query) => query.getObserversCount())).toEqual([1, 1]);
   view.rerender(scene("other"));
   expect(queries.map((query) => query.getObserversCount())).toEqual([0, 0]);
@@ -110,6 +111,26 @@ function renderPage(search = "") {
 function group(name: string) {
   return within(screen.getByRole("region", { name }));
 }
+
+it.each([
+  ["", "documents"],
+  ["?search=missing", "search"],
+])("空记忆列表按筛选条件选择图示 %s", async (search, scene) => {
+  server.use(
+    http.get(path, () =>
+      HttpResponse.json({ pageNum: 1, resources: [], totalSize: 0 }),
+    ),
+  );
+  renderPage(search);
+  await waitFor(() =>
+    expect(document.querySelector("[data-art]")).toHaveAttribute(
+      "data-art",
+      scene,
+    ),
+  );
+  expect(document.querySelectorAll("[data-art]")).toHaveLength(1);
+  expect(screen.queryByRole("navigation")).toBeNull();
+});
 
 it("filters both memory groups and paginates each independently", async () => {
   const reads: Array<{ core: string | null; page: string | null }> = [];

@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import type { GithubComJieWaZiNeuxBotServerApisSkillsWakerSkillResponse } from "@/shared/api/generated/types.gen";
 import type { GithubComJieWaZiNeuxBotServerApisMcpConnectorResponse } from "@/shared/api/generated/types.gen";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 
 import {
   wakerOverviewConnectorPreviewLimit,
@@ -136,9 +137,12 @@ export function WakerSkillsToolsSection({
             />
           </div>
         ) : (
-          <p className="text-muted-foreground type-body">
-            {t("detail.noSkills")}
-          </p>
+          <EmptyState
+            density="compact"
+            className="min-h-32"
+            scene="skills"
+            title={t("detail.noSkills")}
+          />
         )}
 
         <div className="flex flex-wrap gap-2">
@@ -192,9 +196,12 @@ export function WakerSkillsToolsSection({
             />
           </div>
         ) : (
-          <p className="text-muted-foreground type-body">
-            {t("detail.noConnectors")}
-          </p>
+          <EmptyState
+            density="compact"
+            className="min-h-32"
+            scene="connectors"
+            title={t("detail.noConnectors")}
+          />
         )}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="surface" onClick={onAddConnector}>

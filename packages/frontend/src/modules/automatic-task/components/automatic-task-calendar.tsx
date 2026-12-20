@@ -25,7 +25,6 @@ import type {
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
-import { EmptyState } from "@/shared/ui/empty-state";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import { QueryState, QueryRefreshError } from "@/shared/ui/query-state";
@@ -194,6 +193,7 @@ export function AutomaticTaskCalendar({
     : activity.isRefetchError
       ? activity
       : null;
+  const hasTasks = Boolean(calendar.data?.resources?.length);
   return (
     <div className="ui-sdl grid min-w-0 grid-cols-1 gap-5">
       {activity.data ? (
@@ -357,18 +357,16 @@ export function AutomaticTaskCalendar({
             {t("calendar.partial")}
           </p>
         ) : null}
-        {calendar.data && !calendar.data.resources?.length ? (
-          <EmptyState
-            density="compact"
-            title={t(hasFilters ? "noResults" : "empty")}
-          />
-        ) : calendar.data ? (
+        {calendar.data ? (
           <>
-            {!events.length && !calendar.data.partial && (
-              <p role="status" className="type-ui text-content-secondary">
-                {t("calendar.noEvents")}
-              </p>
-            )}
+            {calendar.isSuccess &&
+              !events.length &&
+              !calendar.data.partial &&
+              (hasTasks || hasFilters) && (
+                <p role="status" className="type-ui text-content-secondary">
+                  {t(hasTasks ? "calendar.noEvents" : "noResults")}
+                </p>
+              )}
             <div className="ui-sdl-calendar">
               <Calendar
                 events={events}

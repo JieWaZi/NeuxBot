@@ -1,10 +1,11 @@
-import { ChevronDown, ChevronUp, Columns3 } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsChannelTask as ChannelTask } from "@/shared/api/generated/types.gen";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { Skeleton } from "@/shared/ui/skeleton";
 import {
   formatTeamTaskTime,
@@ -220,16 +221,9 @@ export function TeamTaskBoard({
     return (
       <section
         aria-label={t("taskBoard.boardTitle")}
-        className="bg-surface-panel grid h-full min-h-0 place-items-center p-6 text-center"
+        className="bg-surface-panel grid h-full min-h-0 place-items-center overflow-y-auto p-6"
       >
-        <div className="flex max-w-64 flex-col items-center gap-3">
-          <span className="bg-surface-tertiary text-muted-foreground grid size-10 place-items-center rounded-xl">
-            <Columns3 className="size-icon-md" />
-          </span>
-          <p className="text-muted-foreground type-body">
-            {t("taskBoard.empty")}
-          </p>
-        </div>
+        <EmptyState scene="tasks" title={t("taskBoard.empty")} />
       </section>
     );
   }

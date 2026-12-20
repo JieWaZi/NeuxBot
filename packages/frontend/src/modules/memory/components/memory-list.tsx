@@ -202,8 +202,21 @@ export function MemoryList({
   );
 }
 
-export function MemoryListEmpty({ text }: { text: string }) {
-  return <EmptyState className="min-h-32" density="compact" title={text} />;
+export function MemoryListEmpty({
+  text,
+  filtered,
+}: {
+  text: string;
+  filtered?: boolean;
+}) {
+  return (
+    <EmptyState
+      className="min-h-32"
+      density="compact"
+      scene={filtered ? "search" : "documents"}
+      title={text}
+    />
+  );
 }
 
 export function MemoryListError({

@@ -17,6 +17,7 @@ import {
   withLocalErrorMutation,
 } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
 import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
 import { RouteSearchDraft } from "@/shared/ui/route-search-draft";
@@ -206,18 +207,24 @@ export function ProjectCatalogPane({
               dense
               pending={query.isPending}
               error={query.error}
-              emptyLabel={
-                search.trim()
-                  ? t("noResults")
-                  : t(
-                      selectedOnly
-                        ? selection?.channelId
-                          ? "selection.teamEmpty"
-                          : "selection.empty"
-                        : selection
-                          ? "emptyProjects"
-                          : "emptyHint",
-                    )
+              emptyState={
+                <EmptyState
+                  density="compact"
+                  scene={search.trim() ? "search" : "projects"}
+                  title={
+                    search.trim()
+                      ? t("noResults")
+                      : t(
+                          selectedOnly
+                            ? selection?.channelId
+                              ? "selection.teamEmpty"
+                              : "selection.empty"
+                            : selection
+                              ? "emptyProjects"
+                              : "emptyHint",
+                        )
+                  }
+                />
               }
               onRetry={() => void query.refetch()}
             />

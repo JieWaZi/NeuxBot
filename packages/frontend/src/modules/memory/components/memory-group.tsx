@@ -9,6 +9,7 @@ import { ResourceLoadingState } from "@/shared/ui/resource-loading-state";
 
 type MemoryGroupProps = ComponentProps<typeof MemoryList> & {
   empty: string;
+  filtered?: boolean;
   page: number;
   pageSize: number;
   title: string;
@@ -25,6 +26,7 @@ type MemoryGroupProps = ComponentProps<typeof MemoryList> & {
 
 export function MemoryGroup({
   empty,
+  filtered,
   page,
   pageSize,
   title,
@@ -68,12 +70,14 @@ export function MemoryGroup({
           ) : null}
           {listProps.items.length ? (
             <MemoryList {...listProps} />
-          ) : listProps.compact ? (
+          ) : query.error ? null : listProps.compact ||
+            total > 0 ||
+            page > 1 ? (
             <p className="type-body text-content-secondary px-3 py-2">
               {empty}
             </p>
           ) : (
-            <MemoryListEmpty text={empty} />
+            <MemoryListEmpty text={empty} filtered={filtered} />
           )}
           {total > pageSize || page > 1 ? (
             <div className="max-w-full overflow-x-auto">
