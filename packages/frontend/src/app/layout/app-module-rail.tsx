@@ -112,6 +112,11 @@ export function AppModuleRail({
             label: t("appNavigation.chat"),
             icon: MessagesSquare,
           })}
+          {moduleButton({
+            id: "resources",
+            label: t("plugin:title"),
+            icon: LayoutGrid,
+          })}
           {pages
             .filter(({ id }) => pinnedModules.includes(id))
             .map(moduleButton)}
@@ -178,11 +183,6 @@ export function AppModuleRail({
           className="mt-auto flex shrink-0 flex-col items-center gap-0.5 pt-4"
           data-desktop-no-drag-region
         >
-          {moduleButton({
-            id: "resources",
-            label: t("plugin:title"),
-            icon: LayoutGrid,
-          })}
           {moduleButton({
             id: "settings",
             label: t("partnerNavigation.settings"),

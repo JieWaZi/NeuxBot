@@ -11,16 +11,16 @@ import "@/shared/i18n";
 import { AppModuleRail } from "./app-module-rail";
 
 describe("AppModuleRail", () => {
-  it("自动任务默认展示，资源库在底部设置上方，不重复提供工作看板入口", async () => {
+  it("资源库固定在聊天下方第二位，自动任务默认展示，不重复提供工作看板入口", async () => {
     const user = userEvent.setup();
     const onNavigate = vi.fn();
     render(<AppModuleRail activeModule="resources" onNavigate={onNavigate} />);
     const rail = screen.getByRole("navigation", { name: "模块导航" });
     for (const [label, id] of [
       ["聊天", "partners"],
+      ["资源库", "resources"],
       ["用量统计", "usage"],
       ["自动任务", "automatic-tasks"],
-      ["资源库", "resources"],
       ["设置", "settings"],
     ] as const) {
       await user.click(within(rail).getByRole("button", { name: label }));
@@ -37,10 +37,10 @@ describe("AppModuleRail", () => {
       within(rail)
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["聊天", "用量统计", "自动任务", "更多模块", "资源库", "设置"]);
+    ).toEqual(["聊天", "资源库", "用量统计", "自动任务", "更多模块", "设置"]);
     expect(
       within(rail).getByRole("button", { name: "资源库" }).parentElement,
-    ).toBe(within(rail).getByRole("button", { name: "设置" }).parentElement);
+    ).toBe(within(rail).getByRole("button", { name: "聊天" }).parentElement);
     expect(within(rail).queryByRole("button", { name: "任务看板" })).toBeNull();
     await user.click(within(rail).getByRole("button", { name: "更多模块" }));
     expect(screen.queryByRole("menuitem", { name: "任务看板" })).toBeNull();
