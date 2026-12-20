@@ -3,6 +3,16 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { FileDropZone } from "./file-drop-zone";
 
+it("只在指定文件类型时展示叠页，切换外观保留同一个拖放按钮", () => {
+  const props = { label: "选择文件", onChoose: vi.fn(), onFiles: vi.fn() };
+  const view = render(<FileDropZone {...props} />);
+  const target = screen.getByRole("button", { name: props.label });
+  expect(target.querySelector(".ui-dzc__stack")).toBeNull();
+  view.rerender(<FileDropZone {...props} badges={["PDF", "PNG"]} />);
+  expect(target.querySelector(".ui-dzc__stack")).toHaveTextContent("PDFPNG");
+  expect(target).toBe(screen.getByRole("button", { name: props.label }));
+});
+
 it("supports keyboard selection and browser File drops through independent callbacks", async () => {
   const user = userEvent.setup();
   const choose = vi.fn(),

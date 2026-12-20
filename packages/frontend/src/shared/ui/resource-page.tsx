@@ -19,6 +19,7 @@ import { cn } from "@/shared/lib/cn";
 import { Button } from "./button";
 import { PageHeader, PageHeaderBack } from "./page-header";
 import { SearchField } from "./search-field";
+import { SettingsFooter } from "./settings-footer";
 import {
   Tooltip,
   TooltipContent,
@@ -239,14 +240,15 @@ export function ResourcePageSurface({
   contentClassName,
   contentLayout = "scroll",
   appearance = "default",
-  contentWidth = appearance === "catalog" ? "reading" : "full",
+  contentWidth = appearance === "default" ? "full" : "reading",
   ...props
 }: ComponentProps<"div"> & {
   contentClassName?: string;
   contentLayout?: "scroll" | "pane" | "form";
-  appearance?: "default" | "catalog";
+  appearance?: "default" | "catalog" | "settings";
   contentWidth?: "full" | "reading";
 }) {
+  const settings = appearance === "settings";
   const viewportRef = useScrollFadeRef();
   const [footerHost, setFooterHost] = useState<HTMLDivElement | null>(null);
   return (
@@ -256,10 +258,15 @@ export function ResourcePageSurface({
         data-appearance={appearance}
         data-content-layout={contentLayout}
         className={cn(
-          "@container/resource-page flex h-full min-h-0 min-w-0 flex-col overflow-hidden",
-          appearance === "catalog"
-            ? "bg-resource-canvas text-resource-content"
-            : "bg-surface-scene",
+          "flex h-full min-h-0 min-w-0 flex-col overflow-hidden",
+          settings
+            ? "settings-surface settings-scene"
+            : cn(
+                "@container/resource-page",
+                appearance === "catalog"
+                  ? "bg-resource-canvas text-resource-content"
+                  : "bg-surface-scene",
+              ),
           className,
         )}
         {...props}
@@ -269,9 +276,9 @@ export function ResourcePageSurface({
           ref={contentLayout === "pane" ? undefined : viewportRef}
           className={cn(
             "min-h-0 flex-1",
-            pageGutterClassName,
+            settings ? "@container/ui-as-main" : pageGutterClassName,
             contentLayout === "pane"
-              ? "pt-page-content-top overflow-hidden"
+              ? cn("overflow-hidden", !settings && "pt-page-content-top")
               : cn(
                   pageVerticalClassName,
                   "scrollbar-hidden scroll-pb-scene-bottom overflow-y-auto overscroll-contain",
@@ -283,8 +290,9 @@ export function ResourcePageSurface({
             <div
               data-slot="resource-page-content"
               className={cn(
-                pageColumnClassName,
-                "@container/resource-catalog",
+                settings
+                  ? "ui-as-page ui-sg settings-form-page"
+                  : cn(pageColumnClassName, "@container/resource-catalog"),
                 contentLayout === "form" && "flex min-h-full flex-col",
                 contentLayout === "pane" && "flex h-full min-h-0 flex-col",
               )}
@@ -311,31 +319,40 @@ export function ResourcePageFooter({
   className,
   appearance = "page",
   ...props
-}: ComponentProps<"footer"> & { appearance?: "page" | "dialog" }) {
+}: ComponentProps<"footer"> & { appearance?: "page" | "dialog" | "settings" }) {
   const host = useContext(ResourcePageFooterHost);
-  const footer = (
-    <footer
-      data-slot="resource-page-footer"
-      {...props}
-      className={cn(
-        "shrink-0",
-        pageGutterClassName,
-        appearance === "page"
-          ? "bg-resource-surface border-resource-border min-h-15 border-t py-3"
-          : "py-4",
-        className,
-      )}
-    >
-      <div
-        className={cn(
-          pageColumnClassName,
-          "flex flex-wrap items-center justify-between gap-3",
-        )}
+  const footer =
+    appearance === "settings" ? (
+      <SettingsFooter
+        data-slot="resource-page-footer"
+        {...props}
+        className={className}
       >
         {children}
-      </div>
-    </footer>
-  );
+      </SettingsFooter>
+    ) : (
+      <footer
+        data-slot="resource-page-footer"
+        {...props}
+        className={cn(
+          "shrink-0",
+          pageGutterClassName,
+          appearance === "page"
+            ? "bg-resource-surface border-resource-border min-h-15 border-t py-3"
+            : "py-4",
+          className,
+        )}
+      >
+        <div
+          className={cn(
+            pageColumnClassName,
+            "flex flex-wrap items-center justify-between gap-3",
+          )}
+        >
+          {children}
+        </div>
+      </footer>
+    );
   if (appearance === "dialog" || host === undefined) return footer;
   return host ? createPortal(footer, host) : null;
 }

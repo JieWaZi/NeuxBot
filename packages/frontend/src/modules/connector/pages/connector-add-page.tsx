@@ -2,8 +2,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { WakerDetailLayout } from "@/modules/waker";
 import { resourceListBack } from "@/shared/lib/resource-navigation";
-import { PageHeader } from "@/shared/ui/page-header";
-import { ResourcePageSurface } from "@/shared/ui/resource-page";
+import { ResourceFormPage } from "@/shared/ui/resource-form";
 import { SceneBreadcrumbs } from "@/shared/ui/scene-breadcrumbs";
 import { ConnectorForm } from "../components/connector-form-dialog";
 
@@ -27,22 +26,15 @@ export function ConnectorAddPage() {
           { label: t("form.createTitle") },
         ]}
       />
-      <ResourcePageSurface appearance="catalog" contentLayout="pane">
+      <ResourceFormPage
+        title={t("form.createTitle")}
+        backAction={{
+          label: t("common:backToList"),
+          onClick: () => navigate(back),
+        }}
+      >
         <ConnectorForm
           wakerId={wakerId}
-          renderHeader={(transportControl) => (
-            <PageHeader
-              appearance="compact"
-              layout="form"
-              title={t("form.createTitle")}
-              backAction={{
-                label: t("common:backToList"),
-                onClick: () => navigate(back),
-              }}
-              actions={transportControl}
-              className="shrink-0"
-            />
-          )}
           onSaved={(connectorId) => {
             if (!connectorId) return;
             navigate(
@@ -51,7 +43,7 @@ export function ConnectorAddPage() {
             );
           }}
         />
-      </ResourcePageSurface>
+      </ResourceFormPage>
     </WakerDetailLayout>
   );
 }

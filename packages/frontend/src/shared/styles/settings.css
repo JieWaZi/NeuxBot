@@ -79,6 +79,12 @@
 .settings-surface .ui-sg-label {
   overflow-wrap: anywhere;
 }
+.settings-surface .settings-row[data-tone="warning"] {
+  background: var(--status-warning-surface);
+}
+.settings-surface .settings-row[data-tone="warning"] .ui-sg-label small {
+  color: var(--text);
+}
 .settings-surface [role="switch"] {
   width: 44px;
   height: 32px;
@@ -102,6 +108,7 @@
 }
 .settings-surface .ui-sm-models > div > .settings-row:first-child,
 .settings-row + .settings-row,
+.settings-field-row + .settings-row,
 .settings-field-row + .settings-field-row,
 .settings-link + .settings-link,
 .settings-link + .settings-row,
@@ -213,6 +220,21 @@
 .settings-surface .settings-link-compact {
   min-height: 48px;
 }
+/* 添加页的页头固定，底部留白由可滚动的表单正文提供。 */
+.ui-as-page.settings-form-page {
+  padding-bottom: 0;
+  gap: 36px;
+}
+.settings-form-fields > .settings-group > .ui-sg-head {
+  margin-top: 0;
+}
+.settings-form-fields .ui-sg-card > .settings-field-stack {
+  padding: 14px 16px;
+  gap: 8px;
+}
+.settings-field-stack > label {
+  color: var(--strong);
+}
 .settings-surface .settings-field-title {
   color: var(--strong);
   font-size: 14px;
@@ -318,8 +340,12 @@
     font-size: 20px;
     line-height: 26px;
   }
+  /* Radix 会在表单里的复选框旁插入一个用于提交的隐藏 input。 */
   .settings-surface
-    .ui-sg-row:has(> .ui-sg-control > [role="switch"]:only-child) {
+    .ui-sg-row:has(
+      > .ui-sg-control
+        > :is([role="switch"]:only-child, [role="checkbox"]:only-of-type)
+    ) {
     flex-direction: row;
     align-items: center;
   }

@@ -56,7 +56,7 @@ function Stack({ badges }: { badges: readonly [string, string] }) {
 
 /** 受控单文件模式，已选择的文件名和实际传输状态由调用方传入。 */
 export function DropzoneArea({
-  badges = ["PDF", "PNG"],
+  badges,
   label,
   hint,
   fileName,
@@ -95,7 +95,7 @@ export function DropzoneArea({
         aria-label={label}
         aria-describedby={description || undefined}
       >
-        <Stack badges={badges} />
+        {badges && <Stack badges={badges} />}
         <span
           id={`${id}-name`}
           className="ui-dzc__title"

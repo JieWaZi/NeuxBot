@@ -1,10 +1,11 @@
 import { MultiSelect } from "@/shared/ui/multi-select";
 import { useQuery } from "@tanstack/react-query";
-import { useId } from "react";
+import { useContext, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { listResourceCategoriesOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { QueryRefreshError } from "./query-state";
+import { SettingsLayout } from "./settings-layout";
 
 type ResourceCategoryProps = {
   type: "plugin" | "skill" | "connector" | "workflow";
@@ -38,6 +39,7 @@ export function ResourceCategoryInput({
   disabled,
 }: ResourceCategoryProps & { id?: string }) {
   const { t } = useTranslation("common");
+  const settings = useContext(SettingsLayout);
   const query = useQuery(
     listResourceCategoriesOptions(withLocalErrorSurface({ query: { type } })),
   );
@@ -45,7 +47,7 @@ export function ResourceCategoryInput({
     <>
       <MultiSelect
         variant="tags"
-        appearance="catalog"
+        appearance={settings ? "default" : "catalog"}
         id={id}
         label={t("resourceCategory.label")}
         placeholder={t("resourceCategory.placeholder")}

@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { uploadFileBytesLimit } from "@neuxbot/platform-contracts/upload-byte-limits";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,7 +125,22 @@ describe("SkillAddPage", () => {
     const results = screen.getByRole("region", { name: "识别到的技能" });
     const content = source.closest('[data-slot="skill-form-content"]');
     expect(content).toHaveClass("min-h-0", "flex-1", "overflow-y-auto");
-    expect(content).not.toContainElement(screen.getByRole("radiogroup"));
+    const switcher = within(source).getByRole("radiogroup", {
+      name: "技能来源",
+    });
+    expect(switcher.closest(".ui-segc")).toHaveAttribute(
+      "data-variant",
+      "tray",
+    );
+    expect(content).not.toContainElement(
+      screen.getByRole("heading", { level: 1 }),
+    );
+    expect(content?.closest(".ui-as-page")).toHaveClass("ui-sg");
+    const rows = url.closest(".settings-field-stack")?.children;
+    expect(rows).toHaveLength(3);
+    expect(rows?.[0]).toHaveTextContent("GitHub 地址");
+    expect(rows?.[1]).toContainElement(url);
+    expect(rows?.[2]).toHaveTextContent(/根目录和两级子目录/);
     expect(content).toContainElement(results);
     expect(
       source.querySelector('[data-slot="settings-card"]'),
@@ -132,9 +148,38 @@ describe("SkillAddPage", () => {
     expect(
       results.querySelector('[data-slot="settings-card"]'),
     ).toContainElement(within(results).getByText("等待扫描"));
+    expect(within(results).getByRole("status")).toHaveAttribute(
+      "data-illustrated",
+      "compact",
+    );
+    expect(within(results).getByText(/仓库地址.*扫描并继续/)).toBeVisible();
+    expect(results).not.toHaveTextContent("ZIP");
     expect(
       screen.queryByRole("button", { name: "扫描并继续" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("ZIP 使用整行上传区，键盘切换来源时保留分组和焦点", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const group = screen.getByRole("group", { name: "技能来源" });
+    within(group).getByRole("radio", { name: "GitHub" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(within(group).getByRole("radio", { name: "ZIP" })).toHaveFocus();
+    const upload = within(group).getByRole("button", {
+      name: "选择 ZIP 压缩包",
+    });
+    expect(upload.closest(".settings-field-stack")).toContainElement(
+      within(group).getByText("技能压缩包"),
+    );
+    expect(upload.closest(".settings-field-row")).toBeNull();
+    expect(upload).toHaveAccessibleDescription(/64 MiB.*500 MiB/);
+    const results = screen.getByRole("region", { name: "识别到的技能" });
+    expect(group.querySelector(".ui-dzc__stack, .ui-ec")).toBeNull();
+    expect(results.querySelector(".ui-ec-front")).toHaveTextContent("ZIP");
+    expect(results).not.toHaveTextContent(/GitHub|仓库地址/);
+    expect(within(results).getByText(/ZIP.*扫描并继续/)).toBeVisible();
+    expect(fixture.scan).not.toHaveBeenCalled();
   });
 
   it("shows malformed URL errors at the GitHub field and clears them when corrected", async () => {
@@ -145,6 +190,9 @@ describe("SkillAddPage", () => {
     expect(url).toHaveFocus();
     expect(url).toHaveAttribute("aria-invalid", "true");
     expect(url).toHaveAccessibleDescription(/请输入完整的 GitHub 仓库地址/);
+    expect(
+      screen.getByRole("region", { name: "识别到的技能" }),
+    ).not.toHaveTextContent("扫描并继续");
     expect(fixture.scan).not.toHaveBeenCalled();
     await scanGit();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -287,6 +335,10 @@ describe("SkillAddPage", () => {
       const form = viewport?.querySelector("form");
       const footer = screen.getByLabelText("添加状态");
       expect(footer.parentElement).toBe(footerHost);
+      expect(footer).toHaveClass("settings-footer");
+      expect(
+        within(footer).getByRole("button", { name: "扫描并继续" }),
+      ).toHaveAttribute("data-variant", "primary");
       expect(footerHost?.parentElement).toBe(surface);
       expect(viewport?.contains(footer)).toBe(false);
       expect(footer).not.toHaveClass("sticky", "fixed", "bottom-0");
@@ -339,10 +391,12 @@ describe("SkillAddPage", () => {
     expect(
       screen.getAllByRole("radiogroup", { name: "技能来源" }),
     ).toHaveLength(1);
-    expect(source.closest("header")).toContainElement(
-      screen.getByRole("heading", { level: 1, name: "添加技能" }),
+    expect(screen.getByRole("group", { name: "技能来源" })).toContainElement(
+      source,
     );
-    expect(source.closest("form")).toBeNull();
+    expect(source.closest("form")).toContainElement(
+      screen.getByRole("textbox", { name: "GitHub 地址" }),
+    );
     expect(
       within(screen.getByRole("navigation", { name: "技能" })).getByText(
         "添加技能",
@@ -495,15 +549,21 @@ describe("SkillAddPage", () => {
     );
     renderPage();
     const source = screen.getByRole("radiogroup", { name: "技能来源" });
-    expect(source).toHaveClass("w-fit");
-    expect(source).not.toHaveClass("w-full");
+    expect(source.closest(".ui-segc")).not.toHaveAttribute("data-full");
     const region = screen.getByRole("region", { name: "识别到的技能" });
     expect(within(region).getByText("等待扫描")).toBeVisible();
+    const illustration = region.querySelector('[data-art="skill-import"]');
+    expect(illustration).toHaveTextContent("SKILL.md");
+    expect(illustration?.querySelector(".ui-mw")).toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: "GitHub 地址" }), {
       target: { value: "https://github.com/example/empty.git" },
     });
+    expect(illustration).toBeInTheDocument();
+    expect(region).not.toHaveTextContent("填写仓库地址");
+    expect(within(region).getByText(/扫描并继续.*SKILL\.md/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "扫描并继续" }));
     await waitFor(() => expect(region).toHaveAttribute("aria-busy", "true"));
+    expect(illustration).not.toBeInTheDocument();
     expect(
       within(region).getByRole("status", { name: "正在扫描…" }),
     ).toHaveAttribute("aria-busy", "true");
@@ -512,6 +572,12 @@ describe("SkillAddPage", () => {
     await act(async () => finish?.({ token: "empty", candidates: [] }));
     expect(region).toHaveAttribute("aria-busy", "false");
     expect(within(region).getByText("没有发现技能")).toBeVisible();
+    expect(region.querySelector('[data-art="skill-import"]')).toBeNull();
+    expect(within(region).getByRole("status")).toHaveAttribute(
+      "data-illustrated",
+      "compact",
+    );
+    expect(within(region).queryByText("等待扫描")).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "添加 0 个技能" }),
     ).toBeDisabled();
@@ -524,7 +590,7 @@ describe("SkillAddPage", () => {
     });
     const target = screen.getByRole("button", { name: "选择 ZIP 压缩包" });
     expect(target).toHaveAccessibleDescription(/64 MiB.*500 MiB/);
-    expect(target.querySelectorAll(".ui-dzc__sheet")).toHaveLength(3);
+    expect(target.querySelector(".ui-dzc__stack")).toBeNull();
     fireEvent.dragOver(target, {
       dataTransfer: { types: ["Files"], dropEffect: "none" },
     });
@@ -653,6 +719,9 @@ describe("SkillAddPage", () => {
       dataTransfer: { files: [file] },
     });
     expect(await screen.findByText("正在上传压缩包…")).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "识别到的技能" }),
+    ).not.toHaveTextContent("扫描并继续");
     expect(screen.getByRole("radio", { name: "GitHub" })).toBeDisabled();
     view.unmount();
     await act(async () => finish?.("upload:late-file"));

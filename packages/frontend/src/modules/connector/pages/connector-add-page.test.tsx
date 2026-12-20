@@ -104,11 +104,18 @@ it("基本信息与连接配置分组，切换协议只替换连接字段", asyn
   mount("/resources/connectors/new");
   const basic = screen.getByRole("group", { name: "基本信息" });
   const connection = screen.getByRole("group", { name: "连接配置" });
+  const transport = within(connection).getByRole("radiogroup", {
+    name: "传输方式",
+  });
+  expect(transport.closest(".ui-segc")).toHaveAttribute("data-variant", "tray");
+  expect(basic.closest(".ui-as-page")).toHaveClass("ui-sg");
   const name = within(basic).getByRole("textbox", { name: "名称" });
   expect(name).toBeRequired();
+  expect(name.closest(".ui-tfc")).toHaveAttribute("data-size", "sm");
   expect(name).not.toHaveAccessibleDescription();
   expect(within(basic).getByRole("textbox", { name: "说明" })).toBeVisible();
   const categories = within(basic).getByRole("combobox", { name: "分类" });
+  expect(categories.parentElement).toHaveClass("min-h-control-sm");
   await user.click(within(basic).getByText("分类"));
   expect(categories).toHaveFocus();
   await user.type(categories, "项目{Enter}");
@@ -125,6 +132,15 @@ it("基本信息与连接配置分组，切换协议只替换连接字段", asyn
     name: "我信任此连接器，并允许伙伴直接使用",
   });
   expect(trust).toHaveAccessibleDescription(/不会逐次询问/);
+  expect(trust.closest(".settings-row")).toHaveClass("ui-sg-card");
+  expect(trust.closest(".settings-row")).toHaveAttribute(
+    "data-tone",
+    "warning",
+  );
+  await user.click(screen.getByText("我信任此连接器，并允许伙伴直接使用"));
+  expect(trust).toBeChecked();
+  await user.click(screen.getByText(/连接器可以启动本地命令/));
+  expect(trust).not.toBeChecked();
   await user.click(screen.getByRole("radio", { name: "HTTP" }));
   expect(
     within(connection).getByRole("textbox", { name: "服务地址" }),
@@ -135,7 +151,7 @@ it("基本信息与连接配置分组，切换协议只替换连接字段", asyn
   expect(create).not.toHaveBeenCalled();
 });
 
-it("伙伴右栏沿用同一分组，传输方式在正文首行，底部取消返回原面板", async () => {
+it("伙伴右栏的传输方式归入连接配置，底部取消返回原面板", async () => {
   const user = userEvent.setup();
   const onBack = vi.fn();
   render(
@@ -152,6 +168,9 @@ it("伙伴右栏沿用同一分组，传输方式在正文首行，底部取消�
     .closest("header");
   const transport = screen.getByRole("radiogroup", { name: "传输方式" });
   expect(header).not.toContainElement(transport);
+  expect(screen.getByRole("group", { name: "连接配置" })).toContainElement(
+    transport,
+  );
   const content = transport.closest('[data-slot="connector-form-content"]');
   expect(content).toContainElement(
     screen.getByRole("group", { name: "基本信息" }),
@@ -191,12 +210,12 @@ it("页面内新建 STDIO，保留参数、敏感字段及安全返回上下文"
   const header = screen
     .getByRole("heading", { level: 1, name: "添加连接器" })
     .closest("header");
-  const form = header?.closest("form");
-  expect(header).toContainElement(transport);
-  expect(form?.firstElementChild).toBe(header);
+  const form = transport.closest("form");
+  expect(header).not.toContainElement(transport);
   expect(
     form?.querySelector('[data-slot="connector-form-content"]'),
-  ).not.toContainElement(transport);
+  ).toContainElement(transport);
+  expect(form).not.toContainElement(header);
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
   expect(screen.queryByText("启动/测试超时（秒）")).not.toBeInTheDocument();
   expect(
@@ -209,12 +228,9 @@ it("页面内新建 STDIO，保留参数、敏感字段及安全返回上下文"
     '-y "project tools"',
   );
   await user.click(screen.getByRole("button", { name: "添加" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "配置项名称" }),
-    "API_TOKEN",
-  );
-  await user.type(screen.getByLabelText("敏感值"), "secret");
-  expect(screen.getByLabelText("敏感值")).toHaveAttribute("type", "password");
+  await user.type(screen.getByRole("textbox", { name: "变量名" }), "API_TOKEN");
+  await user.type(screen.getByLabelText("变量值"), "secret");
+  expect(screen.getByLabelText("变量值")).toHaveAttribute("type", "password");
   await user.click(screen.getByRole("checkbox"));
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(create).toHaveBeenCalledOnce());
@@ -355,7 +371,7 @@ it("提交中锁定草稿与信任确认，避免同一表单重复保存", asyn
     ),
   );
 });
-it("复用编辑表单保留内置限制与敏感值局部更新", async () => {
+it("复用编辑表单保留内置限制与变量值局部更新", async () => {
   const user = userEvent.setup();
   const saved = vi.fn();
   render(
@@ -402,23 +418,29 @@ it("复用编辑表单保留内置限制与敏感值局部更新", async () => {
   expect(
     screen.queryByRole("button", { name: "添加" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByLabelText("敏感值")).toHaveValue("");
-  expect(screen.getByLabelText("敏感值")).toHaveAttribute(
+  expect(screen.getByLabelText("变量值")).toHaveValue("");
+  expect(
+    screen.queryByRole("button", { name: "显示明文" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByLabelText("变量值")).toHaveAttribute(
     "placeholder",
     "留空以保留已有值",
   );
   await user.click(screen.getByRole("button", { name: "清除" }));
-  expect(screen.getByLabelText("敏感值")).toHaveAttribute(
+  expect(screen.getByLabelText("变量值")).toHaveAttribute(
     "placeholder",
     "保存后清除已有值",
   );
   await user.click(screen.getByRole("button", { name: "撤销清除" }));
   expect(screen.queryByText("有未保存的更改")).not.toBeInTheDocument();
-  expect(screen.getByLabelText("敏感值")).toHaveAttribute(
+  expect(screen.getByLabelText("变量值")).toHaveAttribute(
     "placeholder",
     "留空以保留已有值",
   );
-  await user.type(screen.getByLabelText("敏感值"), "replacement");
+  await user.type(screen.getByLabelText("变量值"), "replacement");
+  await user.click(screen.getByRole("button", { name: "显示明文" }));
+  expect(screen.getByLabelText("变量值")).toHaveAttribute("type", "text");
+  expect(screen.getByLabelText("变量值")).toHaveValue("replacement");
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(update).toHaveBeenCalledOnce());
   expect(update.mock.calls[0]?.[0]).toMatchObject({
@@ -432,7 +454,7 @@ it("复用编辑表单保留内置限制与敏感值局部更新", async () => {
   expect(saved).toHaveBeenCalledWith("builtin");
 });
 
-it("顶部传输切换共享同一草稿，并由重置恢复默认状态", async () => {
+it("连接配置的传输切换共享同一草稿，并由重置恢复默认状态", async () => {
   const user = userEvent.setup();
   mount("/resources/connectors/new");
   await user.type(screen.getByRole("textbox", { name: "命令" }), "npx");
@@ -481,7 +503,48 @@ it("远程地址格式错误时保留字段说明，在原位置提示并可继�
   expect(create).not.toHaveBeenCalled();
 });
 
-it("请求头增删保留同行敏感值，错误聚焦空名称和信任确认", async () => {
+it("只切换当前行新输入的明文，清空和切换协议后重新隐藏", async () => {
+  const user = userEvent.setup();
+  mount("/resources/connectors/new");
+  await user.click(screen.getByRole("radio", { name: "HTTP" }));
+  const add = screen.getByRole("button", { name: "添加" });
+  await user.click(add);
+  await user.click(add);
+  const [first, second] = screen.getAllByLabelText("请求头值");
+  if (!first || !second) throw new Error("缺少请求头字段");
+  await user.type(first, "first");
+  await user.type(second, "second");
+  const show = screen.getAllByRole("button", { name: "显示明文" })[0];
+  if (!show) throw new Error("缺少显示按钮");
+  expect(show).toHaveAttribute("aria-controls", first.id);
+  show.focus();
+  await user.keyboard(" ");
+  expect(first).toHaveAttribute("type", "text");
+  expect(second).toHaveAttribute("type", "password");
+  expect(show).toHaveAccessibleName("隐藏明文");
+  await user.keyboard("{Enter}");
+  expect(first).toHaveAttribute("type", "password");
+  await user.click(show);
+  await user.clear(first);
+  await user.type(first, "new");
+  expect(first).toHaveAttribute("type", "password");
+  const [showAgain] = screen.getAllByRole("button", { name: "显示明文" });
+  if (!showAgain) throw new Error("重新输入后缺少显示按钮");
+  await user.click(showAgain);
+  expect(first).toHaveAttribute("type", "text");
+  const http = screen.getByRole("radio", { name: "HTTP", checked: true });
+  http.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(
+    screen.getByRole("radio", { name: "SSE", checked: true }),
+  ).toHaveFocus();
+  const next = screen.getAllByLabelText("请求头值")[0];
+  expect(next).toHaveValue("new");
+  expect(next).toHaveAttribute("type", "password");
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("请求头增删保留同行请求头值，错误聚焦空名称和信任确认", async () => {
   const user = userEvent.setup();
   mount("/resources/connectors/new");
   await user.click(screen.getByRole("radio", { name: "HTTP" }));
@@ -493,29 +556,37 @@ it("请求头增删保留同行敏感值，错误聚焦空名称和信任确认"
   });
   const headers = within(screen.getByRole("region", { name: "请求头" }));
   const add = headers.getByRole("button", { name: "添加" });
+  expect(add).toHaveAttribute("data-variant", "secondary");
+  expect(add.closest(".settings-row")).toContainElement(
+    headers.getByText("请求头"),
+  );
   await user.click(add);
-  expect(headers.getByRole("textbox", { name: "配置项名称" })).toHaveFocus();
+  expect(headers.getByRole("textbox", { name: "请求头名称" })).toHaveFocus();
   await user.click(add);
   const [, secondName] = headers.getAllByRole("textbox", {
-    name: "配置项名称",
+    name: "请求头名称",
   });
-  const [, secondValue] = headers.getAllByLabelText("敏感值");
+  const [, secondValue] = headers.getAllByLabelText("请求头值");
   expect(secondName).toHaveFocus();
+  expect(secondName?.closest(".settings-field-stack")).toBeInTheDocument();
+  expect(secondValue?.closest(".settings-field-stack")).toBeInTheDocument();
   await user.keyboard("X-Token{Tab}second");
   expect(secondValue).toHaveValue("second");
   await user.click(screen.getByRole("button", { name: "保存" }));
   const invalid = headers.getByRole("textbox", {
-    name: "配置项名称",
-    description: "配置项名称不能为空。",
+    name: "请求头名称",
+    description: "请求头名称不能为空。",
   });
   expect(invalid).toHaveFocus();
   expect(invalid).toBeInvalid();
   expect(
     headers.getByRole("button", { name: "移除配置项 X-Token" }),
   ).toBeVisible();
-  await user.click(headers.getByRole("button", { name: "移除配置项" }));
+  const remove = headers.getByRole("button", { name: "移除配置项" });
+  expect(remove).toHaveAttribute("data-variant", "destructive");
+  await user.click(remove);
   expect(add).toHaveFocus();
-  expect(headers.getByLabelText("敏感值")).toBe(secondValue);
+  expect(headers.getByLabelText("请求头值")).toBe(secondValue);
   expect(secondValue).toHaveValue("second");
   await user.click(screen.getByRole("button", { name: "保存" }));
   const trust = screen.getByRole("checkbox");
@@ -686,6 +757,10 @@ it.each(["STDIO", "HTTP"])(
       '[data-slot="connector-form-content"]',
     );
     const footer = screen.getByLabelText("连接器保存状态");
+    expect(footer).toHaveClass("settings-footer");
+    expect(
+      within(footer).getByRole("button", { name: "保存" }),
+    ).toHaveAttribute("data-variant", "primary");
     expect(surface).toHaveAttribute("data-content-layout", "pane");
     expect(viewport).toHaveClass("overflow-hidden");
     expect(viewport).not.toHaveClass("overflow-y-auto", "pb-8");
@@ -708,8 +783,12 @@ it.each(["STDIO", "HTTP"])(
     expect(scrollContent?.contains(screen.getByRole("checkbox"))).toBe(true);
     for (let index = 0; index < 4; index++)
       await user.click(screen.getByRole("button", { name: "添加" }));
-    expect(screen.getAllByLabelText("敏感值")).toHaveLength(4);
-    for (const field of screen.getAllByLabelText("敏感值"))
+    expect(
+      screen.getAllByLabelText(transport === "STDIO" ? "变量值" : "请求头值"),
+    ).toHaveLength(4);
+    for (const field of screen.getAllByLabelText(
+      transport === "STDIO" ? "变量值" : "请求头值",
+    ))
       expect(scrollContent?.contains(field)).toBe(true);
     expect(
       scrollContent?.contains(
@@ -720,7 +799,9 @@ it.each(["STDIO", "HTTP"])(
     expect(footer.parentElement).toBe(footerHost);
     await user.click(screen.getByRole("button", { name: "重置" }));
     expect(screen.queryByLabelText("连接器保存状态")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("敏感值")).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/^(变量值|请求头值)$/),
+    ).not.toBeInTheDocument();
     expect(surface?.querySelector('[data-slot="connector-form-content"]')).toBe(
       scrollContent,
     );

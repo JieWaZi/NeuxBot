@@ -1,3 +1,4 @@
+import { EmptyCalendar } from "#affectui/empty-calendar";
 import { GlassFolder } from "#affectui/glass-folder";
 import {
   Bot,
@@ -22,6 +23,11 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { useContext, useRef } from "react";
+import { useTranslation } from "react-i18next";
+import { useReducedMotionPreference } from "@/shared/hooks/use-reduced-motion-preference";
+import { useContentVisibility } from "@/shared/lib/content-presentation";
+import { ContentVisibility } from "@/shared/lib/content-visibility";
 import { EmptyProductPreview } from "./empty-product-preview";
 import { EmptyResourcePreview } from "./empty-resource-preview";
 import { ModelWheel } from "./model-wheel";
@@ -48,6 +54,8 @@ export type IllustrationKind =
   | "plugins"
   | "projects"
   | "search"
+  | "skill-import-git"
+  | "skill-import-zip"
   | "skills"
   | "tasks"
   | "usage"
@@ -99,6 +107,29 @@ function FieldPreview({ kind }: { kind: keyof typeof fieldMarks }) {
   );
 }
 
+/** 视区监听挂在可见容器上，装饰性的卡片和按钮不参与读屏或实际操作。 */
+function SkillImportPreview({ source }: { source: "GitHub" | "ZIP" }) {
+  const { t } = useTranslation("common", { keyPrefix: "emptyPreview" });
+  const ref = useRef<HTMLDivElement>(null);
+  const active = useContext(ContentVisibility);
+  const reduced = useReducedMotionPreference(active);
+  const playing = useContentVisibility(ref, active && !reduced, "viewport");
+  return (
+    <div ref={ref} className="empty-art empty-skill-import">
+      <div
+        data-art="skill-import"
+        aria-hidden="true"
+        data-playing={playing || undefined}
+      >
+        <EmptyCalendar
+          label=""
+          card={{ title: "SKILL.md", badge: source, action: t("addToLibrary") }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function EmptyIllustration({
   kind,
   compact = false,
@@ -114,6 +145,10 @@ export function EmptyIllustration({
   }
 
   switch (kind) {
+    case "skill-import-git":
+      return <SkillImportPreview source="GitHub" />;
+    case "skill-import-zip":
+      return <SkillImportPreview source="ZIP" />;
     case "skills":
     case "plugins":
     case "connectors":

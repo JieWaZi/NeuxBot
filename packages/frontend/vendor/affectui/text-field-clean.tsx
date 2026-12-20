@@ -18,6 +18,8 @@ import { useControlRef } from "./control-ref";
  * firms up the edge – no ring. The styles are injected below, so no extra files are needed.
  */
 
+export type PasswordToggleLabels = { show: string; hide: string };
+
 export type TextFieldProps = Omit<
   ComponentPropsWithRef<"input">,
   "size" | "prefix"
@@ -38,7 +40,7 @@ export type TextFieldProps = Omit<
   optional?: boolean;
   /** A small × that empties the field while it has a value */
   clearable?: boolean;
-  revealPassword?: boolean;
+  revealPassword?: boolean | PasswordToggleLabels;
   /** A copy button – for API keys, links and IDs, usually with readOnly */
   copyable?: boolean;
   /** Shows "12/40" under the field; needs maxLength */
@@ -87,8 +89,19 @@ export function TextField({
   const [own, setOwn] = useState(String(defaultValue ?? ""));
   const text = value !== undefined && value !== null ? String(value) : own;
 
-  const isPassword = revealPassword && type === "password";
+  const isPassword = Boolean(revealPassword) && type === "password";
+  const canReveal = isPassword && !disabled && text.length > 0;
   const [revealed, setRevealed] = useState(false);
+  // A cleared or locked field must not reveal the next value on entry.
+  if (revealed && !canReveal) setRevealed(false);
+  const revealLabel =
+    typeof revealPassword === "object"
+      ? revealed
+        ? revealPassword.hide
+        : revealPassword.show
+      : revealed
+        ? "Hide password"
+        : "Show password";
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
@@ -110,7 +123,7 @@ export function TextField({
       window.setTimeout(() => setOwn(input.current?.value ?? ""));
     form.addEventListener("reset", onReset);
     return () => form.removeEventListener("reset", onReset);
-  }, [value]);
+  }, [input, value]);
   const showClear = clearable && !disabled && !readOnly && text.length > 0;
   const scale = SIZES.includes(size) ? size : "md";
 
@@ -190,7 +203,7 @@ export function TextField({
           className={["ui-tfc__input", inputClassName]
             .filter(Boolean)
             .join(" ")}
-          type={isPassword && revealed ? "text" : type}
+          type={canReveal && revealed ? "text" : type}
           value={value}
           defaultValue={defaultValue}
           disabled={disabled}
@@ -237,11 +250,13 @@ export function TextField({
             <ClearIcon />
           </button>
         )}
-        {isPassword && !disabled && (
+        {canReveal && (
           <button
             type="button"
             className="ui-tfc__action"
-            aria-label={revealed ? "Hide password" : "Show password"}
+            aria-label={revealLabel}
+            aria-controls={inputId}
+            title={revealLabel}
             aria-pressed={revealed}
             onClick={() => setRevealed((r) => !r)}
           >

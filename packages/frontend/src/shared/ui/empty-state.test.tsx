@@ -57,6 +57,71 @@ it("读取期间显示骨架，失败只显示重试，成功空集合保留唯�
   expect(create).toHaveBeenCalledOnce();
 });
 
+it("技能导入使用 Empty Calendar 的三个独立悬停区，离屏暂停且不占用焦点", () => {
+  let visible = true;
+  let update = () => {};
+  const disconnect = vi.fn();
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => (visible ? new DOMRect(0, 0, 200, 110) : new DOMRect()),
+  );
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(notify: (entries: IntersectionObserverEntry[]) => void) {
+        update = () => notify([]);
+      }
+      observe = vi.fn();
+      disconnect = disconnect;
+    },
+  );
+  const view = render(
+    <EmptyState scene="skill-import-git" density="compact" title="等待扫描" />,
+  );
+  const art = view.container.querySelector('[data-art="skill-import"]');
+  expect(art).toHaveAttribute("aria-hidden", "true");
+  const svg = art?.querySelector(".ui-ec-art");
+  expect(svg).toHaveAttribute("viewBox", "0 0 320 240");
+  expect(
+    svg?.querySelector(".ui-ec-back-left .ui-ec-card"),
+  ).toBeInTheDocument();
+  expect(
+    svg?.querySelector(".ui-ec-back-right .ui-ec-card"),
+  ).toBeInTheDocument();
+  expect(svg?.querySelector(".ui-ec-front .ui-ec-blob")).toBeInTheDocument();
+  expect(svg?.querySelectorAll(".ui-ec-front .ui-ec-bar")).toHaveLength(3);
+  expect(svg).toHaveTextContent("GitHub");
+  expect(svg).not.toHaveTextContent(/Calendar|Join meeting|EMPTY/);
+  expect(art?.querySelector("button, a, input, [tabindex]")).toBeNull();
+  expect(art).toHaveAttribute("data-playing");
+  visible = false;
+  act(update);
+  expect(art).not.toHaveAttribute("data-playing");
+  view.unmount();
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it("减少动态效果时保留技能文件图和操作提示，不监听视区", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const observe = vi.fn();
+  vi.stubGlobal("IntersectionObserver", observe);
+  const view = render(
+    <EmptyState
+      scene="skill-import-zip"
+      density="compact"
+      title="等待扫描"
+      description="选择来源"
+    />,
+  );
+  const art = view.container.querySelector('[data-art="skill-import"]');
+  expect(art).toHaveTextContent("SKILL.md");
+  expect(art?.querySelector(".ui-ec-front")).toHaveTextContent("ZIP");
+  expect(art).not.toHaveTextContent("GitHub");
+  expect(art).not.toHaveAttribute("data-playing");
+  expect(screen.getByText("选择来源")).toBeVisible();
+  expect(observe).not.toHaveBeenCalled();
+});
+
 it("资源聚焦按字段顺序走一遍，离屏后取消计时，同一资源的重绘不重播", () => {
   vi.useFakeTimers();
   const observe = vi.fn();

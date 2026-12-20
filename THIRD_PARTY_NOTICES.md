@@ -22,7 +22,7 @@ NeuxBot 自有代码与文档采用根目录 [MIT License](LICENSE)。以下版�
 
 共享控件使用并适配 affectUI Clean 的 Breadcrumb、Button、Text Field、Text Area、Card、Pagination、Empty State 和 Badge。Switch、Checkbox、Segmented Control 复用对应组件的轨道、标记、选项或键盘逻辑。Select、Dropdown Menu、Dialog、Popover 与 Tooltip 的表面、图标和动效按宿主需要提取到 `overlay-clean.css` 与 `overlay-clean.tsx`，交互由 Radix 管理。搜索与多选列表适配 [Combobox Clean](https://www.affectui.com/components/combobox) 的匹配高亮、选项和列表高度过渡。单选行复用 Select 的勾号和 [Model Picker Clean](https://www.affectui.com/components/model-picker) 的选中动效，多选行复用 Checkbox 的标记。
 
-技能导入使用 [Dropzone Clean](https://www.affectui.com/components/dropzone) 的拖放区、文件叠页及动效，适配单个 ZIP 文件、宿主文件选择与暂存流程。
+技能导入使用 affectUI [Dropzone Clean](https://www.affectui.com/components/dropzone) 的拖放区，适配单个 ZIP 文件、宿主文件选择与暂存流程。等待扫描时使用 [Empty Calendar](https://www.affectui.com/illustrations/empty-calendar) 的卡片插画与动效，适配技能来源、本地化文案和视区可见性。
 
 Tool Calls Network、Decision Card、Permission Request、面包屑、表单、分页和浮层中的部分图标来自 Hugeicons Free（MIT）。
 

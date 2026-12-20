@@ -43,6 +43,18 @@
   transform-origin: top left;
   transform: scale(tan(atan2(100cqi, 512px)));
 }
+/* 原图两侧各留约 1/6 画幅供悬停展开，静止时三张卡片合计约 200px。 */
+.empty-panel > .empty-art.empty-skill-import {
+  display: grid;
+  width: min(100%, 300px);
+}
+.empty-skill-import > [data-art] {
+  margin-block: -11% -10%;
+}
+/* 仅暂停离屏插画，卡片命中区域、悬停与减少动态效果由 Empty Calendar 管理。 */
+[data-art="skill-import"]:not([data-playing]) :is(.ui-ec-bar, .ui-ec-blob) {
+  animation-play-state: paused;
+}
 /* 复用设置里的 Model Wheel。次要分区只画出字段轮廓，不填入虚构的值。 */
 .empty-fields {
   display: grid;

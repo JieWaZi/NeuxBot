@@ -1,4 +1,7 @@
-import { TextField } from "#affectui/text-field-clean";
+import {
+  TextField,
+  type PasswordToggleLabels,
+} from "#affectui/text-field-clean";
 import { cva, type VariantProps } from "class-variance-authority";
 import type { ComponentPropsWithRef } from "react";
 
@@ -35,11 +38,15 @@ const inputVariants = cva(
 );
 
 type InputProps = Omit<ComponentPropsWithRef<"input">, "size"> &
-  VariantProps<typeof inputVariants>;
+  VariantProps<typeof inputVariants> & {
+    /** 仅在调用方提供本地化标签时允许切换当前输入的可见性。 */
+    revealPassword?: PasswordToggleLabels;
+  };
 
 export function Input({
   appearance,
   className,
+  revealPassword,
   shape,
   size,
   ...props
@@ -58,7 +65,7 @@ export function Input({
     return (
       <TextField
         {...props}
-        revealPassword={false}
+        revealPassword={revealPassword ?? false}
         className={cn("w-full min-w-0", className)}
         inputClassName={cn(
           "rounded-md",

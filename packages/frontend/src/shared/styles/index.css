@@ -146,7 +146,7 @@
   --color-status-danger-border: var(--status-danger-border);
   --color-field: var(--field-background);
   --color-field-hover: var(--field-background-hover);
-  --color-choice-border: var(--aui-placeholder);
+  --color-choice-border: var(--field-placeholder);
   --color-field-border: var(--field-border);
   --color-field-border-hover: var(--field-border-hover);
   --color-field-border-focus: var(--field-border-focus);

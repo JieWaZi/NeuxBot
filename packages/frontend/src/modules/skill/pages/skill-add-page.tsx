@@ -1,5 +1,4 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ScanSearch } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -14,6 +13,8 @@ import {
   SettingsCard,
   SettingsFieldGroup,
   SettingsFormField as FormField,
+  SettingsGroup,
+  SettingsRow,
 } from "@/modules/settings";
 import { WakerDetailLayout } from "@/modules/waker";
 import {
@@ -42,22 +43,10 @@ import { Button } from "@/shared/ui/button";
 import { Checkbox } from "@/shared/ui/checkbox";
 import { Input } from "@/shared/ui/input";
 import { Textarea } from "@/shared/ui/textarea";
-import { ResourceFormBody } from "@/shared/ui/resource-form";
+import { EmptyState } from "@/shared/ui/empty-state";
+import { ResourceForm, ResourceFormPage } from "@/shared/ui/resource-form";
 import { FileDropZone } from "@/shared/ui/file-drop-zone";
 import { Skeleton } from "@/shared/ui/skeleton";
-import { PageHeader } from "@/shared/ui/page-header";
-import {
-  ResourcePageFooter,
-  ResourcePageSurface,
-} from "@/shared/ui/resource-page";
-import {
-  ResourceCatalogRow,
-  ResourceCatalogRows,
-} from "@/shared/ui/resource-catalog";
-import {
-  SettingsPaneFooter,
-  SettingsPaneHeader,
-} from "@/shared/ui/settings-pane";
 import { SceneBreadcrumbs } from "@/shared/ui/scene-breadcrumbs";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
 import { invalidateVisibleSkillQueries } from "../api/skill-queries";
@@ -99,7 +88,6 @@ function SkillImportForm({
 }) {
   const { t } = useTranslation("skill");
   const formId = useId();
-  const resultsId = useId();
   const routeLocation = useLocation();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -267,6 +255,11 @@ function SkillImportForm({
   const selected = candidates.filter((candidate) => candidate.selected);
   const displayedCandidates = packaging ? selected : candidates;
   const sourceReady = Boolean(location.trim());
+  const scanHint = sourceReady
+    ? "import.readyScanHint"
+    : source === "zip"
+      ? "import.zipScanHint"
+      : "import.gitScanHint";
   const installReady = Boolean(token) && selected.length > 0;
   const pluginNameTooLong = Array.from(pluginName.trim()).length > 120;
   const pluginSelectionTooLarge = selected.length > 100;
@@ -419,10 +412,10 @@ function SkillImportForm({
   );
   const sourceLocked = pending || Boolean(token);
   const cancel = packaging ? () => setPackaging(false) : goBack;
-  const Footer = onBack ? SettingsPaneFooter : ResourcePageFooter;
-  const sourceControl = !packaging && (
+  const appearance = onBack ? "pane" : "page";
+  const sourceControl = (
     <SegmentedControl
-      appearance="catalog-form"
+      appearance="settings"
       size="sm"
       ariaLabel={t("import.source")}
       value={source}
@@ -447,7 +440,6 @@ function SkillImportForm({
             }
           >
             <Input
-              appearance="catalog"
               value={pluginName}
               autoFocus
               onChange={(event) => setPluginName(event.target.value)}
@@ -458,7 +450,7 @@ function SkillImportForm({
           </FormField>
           <FormField label={t("import.pluginDescription")}>
             <Textarea
-              appearance="catalog"
+              size="compact"
               value={pluginDescription}
               onChange={(event) => setPluginDescription(event.target.value)}
               placeholder={t("import.pluginDescriptionPlaceholder")}
@@ -467,16 +459,16 @@ function SkillImportForm({
           </FormField>
         </SettingsFieldGroup>
       ) : (
-        <SettingsFieldGroup title={t("import.source")}>
+        <SettingsFieldGroup title={t("import.source")} trailing={sourceControl}>
           {source === "git" ? (
             <FormField
               label={t("import.gitUrl")}
+              layout="stack"
               help={t("import.gitHelp")}
               error={sourceError}
               required
             >
               <Input
-                appearance="catalog"
                 value={location}
                 placeholder={t("import.gitPlaceholder")}
                 type="url"
@@ -496,12 +488,12 @@ function SkillImportForm({
           ) : (
             <FormField
               label={t("import.zipFile")}
+              layout="stack"
               help={t("import.zipHelp")}
               required
               error={sourceError}
             >
               <FileDropZone
-                badges={["MD", "ZIP"]}
                 label={t("import.chooseZip")}
                 releaseLabel={t("import.zipRelease")}
                 description={
@@ -520,16 +512,14 @@ function SkillImportForm({
           )}
         </SettingsFieldGroup>
       )}
-      <section
+      <SettingsGroup
         className="min-w-0"
-        aria-labelledby={resultsId}
+        title={resultsTitle}
+        aria-label={resultsTitle}
         aria-busy={scan.isPending}
-      >
-        <header className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <h2 id={resultsId} className="settings-field-title">
-            {resultsTitle}
-          </h2>
-          {!registered && token && (
+        trailing={
+          !registered &&
+          token && (
             <div className="flex flex-wrap items-center gap-2">
               {displayedCandidates.length > 0 && (
                 <span className="text-resource-secondary type-caption">
@@ -541,8 +531,8 @@ function SkillImportForm({
               {!packaging && (
                 <Button
                   type="button"
-                  size="catalog-form"
-                  variant="catalog-ghost"
+                  size="settings"
+                  variant="ghost"
                   disabled={pending}
                   onClick={changeSource}
                 >
@@ -550,26 +540,29 @@ function SkillImportForm({
                 </Button>
               )}
             </div>
-          )}
-        </header>
+          )
+        }
+      >
         <SettingsCard>
           {registered ? (
             <>
               <p className="text-resource-secondary type-ui px-4 pt-3">
                 {t("import.savedDescription")}
               </p>
-              <ResourceCatalogRows>
-                {savedResources.map((resource) => (
-                  <ResourceCatalogRow key={resource.id}>
+              {savedResources.map((resource) => (
+                <SettingsRow
+                  grouped
+                  key={resource.id}
+                  title={
                     <Link
-                      className="type-resource-body text-resource-content hover:underline"
+                      className="hover:underline"
                       to={`/resources/skills/${resource.id}`}
                     >
                       {resource.name}
                     </Link>
-                  </ResourceCatalogRow>
-                ))}
-              </ResourceCatalogRows>
+                  }
+                />
+              ))}
             </>
           ) : scan.isPending ? (
             <div
@@ -577,17 +570,19 @@ function SkillImportForm({
               aria-busy="true"
               aria-label={t("import.scanning")}
             >
-              <ResourceCatalogRows aria-hidden="true">
-                {Array.from({ length: 3 }, (_, index) => (
-                  <ResourceCatalogRow key={index}>
-                    <Skeleton className="size-4 shrink-0" />
-                    <div className="grid min-w-0 flex-1 gap-2">
-                      <Skeleton className="h-4 w-1/3" />
-                      <Skeleton className="h-4 w-2/3" />
-                    </div>
-                  </ResourceCatalogRow>
-                ))}
-              </ResourceCatalogRows>
+              {Array.from({ length: 3 }, (_, index) => (
+                <SettingsRow
+                  grouped
+                  aria-hidden="true"
+                  key={index}
+                  title={<Skeleton className="h-4 w-28" />}
+                  description={
+                    <Skeleton className="mt-1 h-3 w-44 max-w-full" />
+                  }
+                >
+                  <Skeleton className="size-4" />
+                </SettingsRow>
+              ))}
             </div>
           ) : scan.isError && !sourceError ? (
             <p
@@ -597,73 +592,70 @@ function SkillImportForm({
               {localApiErrorMessage(scan.error, t("import.scanFailed"))}
             </p>
           ) : !token || candidates.length === 0 ? (
-            <ResourceCatalogRow role="status" className="gap-3">
-              <ScanSearch
-                aria-hidden
-                className="text-resource-muted size-icon-lg shrink-0"
-              />
-              <div className="grid min-w-0 gap-1">
-                <p className="type-body text-resource-secondary">
-                  {t(token ? "import.noCandidates" : "import.awaitingScan")}
-                </p>
-                {token && (
-                  <p className="text-resource-secondary type-ui">
-                    {t("import.noCandidatesDescription")}
-                  </p>
-                )}
-              </div>
-            </ResourceCatalogRow>
+            <EmptyState
+              role="status"
+              scene={token ? "search" : `skill-import-${source}`}
+              density="compact"
+              title={t(token ? "import.noCandidates" : "import.awaitingScan")}
+              description={
+                token
+                  ? t("import.noCandidatesDescription")
+                  : sourceError || uploadingZip
+                    ? undefined
+                    : t(scanHint)
+              }
+            />
           ) : (
-            <ResourceCatalogRows>
-              {displayedCandidates.map((candidate) => (
-                <ResourceCatalogRow key={candidate.id}>
-                  {!packaging && (
-                    <Checkbox
-                      checked={candidate.selected}
-                      disabled={candidate.installed || pending}
-                      aria-label={t("import.selectCandidate", {
-                        name: candidate.name,
-                      })}
-                      onCheckedChange={(checked) =>
-                        updateCandidate(candidate.id, {
-                          selected: checked === true,
-                        })
-                      }
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <h3
-                      className="type-resource-body truncate font-medium"
-                      title={candidate.name}
-                    >
-                      {candidate.name}
-                    </h3>
-                    <p
-                      className="text-resource-muted type-resource-caption truncate"
-                      title={candidate.description}
-                    >
-                      {candidate.description}
-                    </p>
-                  </div>
-                  {!packaging &&
-                    candidate.installed &&
-                    (candidate.installedSkillId ? (
-                      <Button asChild size="catalog" variant="catalog-ghost">
-                        <Link
-                          to={`/resources/skills/${candidate.installedSkillId}`}
-                          state={{ resourceBack: back }}
-                        >
-                          {t("import.viewInstalled")}
-                        </Link>
-                      </Button>
-                    ) : (
-                      <span className="text-resource-muted type-caption">
-                        {t("import.installed")}
-                      </span>
-                    ))}
-                </ResourceCatalogRow>
-              ))}
-            </ResourceCatalogRows>
+            displayedCandidates.map((candidate) => (
+              <SettingsRow
+                grouped
+                key={candidate.id}
+                title={
+                  <span className="block truncate" title={candidate.name}>
+                    {candidate.name}
+                  </span>
+                }
+                description={
+                  <span
+                    className="block truncate"
+                    title={candidate.description}
+                  >
+                    {candidate.description}
+                  </span>
+                }
+              >
+                {!packaging && (
+                  <Checkbox
+                    checked={candidate.selected}
+                    disabled={candidate.installed || pending}
+                    aria-label={t("import.selectCandidate", {
+                      name: candidate.name,
+                    })}
+                    onCheckedChange={(checked) =>
+                      updateCandidate(candidate.id, {
+                        selected: checked === true,
+                      })
+                    }
+                  />
+                )}
+                {!packaging &&
+                  candidate.installed &&
+                  (candidate.installedSkillId ? (
+                    <Button asChild size="settings" variant="ghost">
+                      <Link
+                        to={`/resources/skills/${candidate.installedSkillId}`}
+                        state={{ resourceBack: back }}
+                      >
+                        {t("import.viewInstalled")}
+                      </Link>
+                    </Button>
+                  ) : (
+                    <span className="text-resource-muted type-caption">
+                      {t("import.installed")}
+                    </span>
+                  ))}
+              </SettingsRow>
+            ))
           )}
           {packaging && pluginSelectionTooLarge && (
             <p role="alert" className="text-destructive type-caption px-4 pb-3">
@@ -671,13 +663,113 @@ function SkillImportForm({
             </p>
           )}
         </SettingsCard>
-      </section>
+      </SettingsGroup>
+    </>
+  );
+  const footer = (onBack || dirty) && (
+    <>
+      {dirty && !sourceError && !scan.isError && (
+        <p
+          role={error ? "alert" : "status"}
+          className={
+            error
+              ? "text-destructive type-caption min-w-0 [overflow-wrap:anywhere]"
+              : "text-resource-muted type-caption"
+          }
+        >
+          {error
+            ? localApiErrorMessage(
+                error,
+                t(
+                  registered
+                    ? "import.partnerInstallFailed"
+                    : packaging
+                      ? "import.pluginCreateFailed"
+                      : "import.installFailed",
+                ),
+              )
+            : t(
+                registered
+                  ? "import.savedTitle"
+                  : createPlugin.data
+                    ? "import.pluginCreated"
+                    : "import.unsaved",
+              )}
+        </p>
+      )}
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant={onBack ? "secondary" : "ghost"}
+          size={onBack ? "md" : "settings"}
+          disabled={pending || (!onBack && registered)}
+          onClick={
+            onBack ? cancel : packaging ? () => setPackaging(false) : reset
+          }
+        >
+          {onBack
+            ? t("common:cancel")
+            : t(packaging ? "import.cancelPlugin" : "import.reset")}
+        </Button>
+        {!packaging && !registered && token && selected.length >= 2 && (
+          <Button
+            type="button"
+            variant="settings-outline"
+            size={onBack ? "md" : "settings"}
+            disabled={pending}
+            onClick={() => setPackaging(true)}
+          >
+            {t("import.addAsPlugin")}
+          </Button>
+        )}
+        <Button
+          type="submit"
+          form={formId}
+          size={onBack ? "md" : "settings"}
+          loading={pending}
+          disabled={
+            pending ||
+            (!registered &&
+              (packaging
+                ? !pluginReady || Boolean(createPlugin.data)
+                : token
+                  ? !installReady
+                  : !sourceReady))
+          }
+        >
+          {packaging
+            ? createPlugin.isPending
+              ? t("import.pluginCreating")
+              : t("import.createPlugin")
+            : registered
+              ? installingPartners
+                ? t("import.partnerInstalling")
+                : t("import.retryPartnerInstall")
+              : token
+                ? install.isPending
+                  ? t("import.installing")
+                  : t("import.installSelected", {
+                      count: selected.length,
+                    })
+                : scan.isPending
+                  ? t("import.scanning")
+                  : t("import.scan")}
+        </Button>
+      </div>
     </>
   );
   const form = (
-    <form
+    <ResourceForm
       id={formId}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      slot="skill-form"
+      appearance={appearance}
+      paneHeader={{
+        title: t("import.title"),
+        onBack: cancel,
+        backDisabled: pending,
+      }}
+      footerLabel={t("import.saveStatus")}
+      footer={footer}
       onSubmit={(event) => {
         event.preventDefault();
         if (pending) return;
@@ -687,114 +779,8 @@ function SkillImportForm({
         else scanSource();
       }}
     >
-      {onBack && (
-        <SettingsPaneHeader
-          title={t("import.title")}
-          onBack={cancel}
-          backDisabled={pending}
-        />
-      )}
-      <ResourceFormBody
-        appearance={onBack ? "pane" : "page"}
-        slot="skill-form-content"
-        control={onBack && sourceControl}
-      >
-        {fields}
-      </ResourceFormBody>
-      {(onBack || dirty) && (
-        <Footer aria-label={t("import.saveStatus")}>
-          {dirty && !sourceError && !scan.isError && (
-            <p
-              role={error ? "alert" : "status"}
-              className={
-                error
-                  ? "text-destructive type-caption min-w-0 [overflow-wrap:anywhere]"
-                  : "text-resource-muted type-caption"
-              }
-            >
-              {error
-                ? localApiErrorMessage(
-                    error,
-                    t(
-                      registered
-                        ? "import.partnerInstallFailed"
-                        : packaging
-                          ? "import.pluginCreateFailed"
-                          : "import.installFailed",
-                    ),
-                  )
-                : t(
-                    registered
-                      ? "import.savedTitle"
-                      : createPlugin.data
-                        ? "import.pluginCreated"
-                        : "import.unsaved",
-                  )}
-            </p>
-          )}
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant={onBack ? "secondary" : "catalog-ghost"}
-              size={onBack ? "md" : "catalog-form"}
-              disabled={pending || (!onBack && registered)}
-              onClick={
-                onBack ? cancel : packaging ? () => setPackaging(false) : reset
-              }
-            >
-              {onBack
-                ? t("common:cancel")
-                : t(packaging ? "import.cancelPlugin" : "import.reset")}
-            </Button>
-            {!packaging && !registered && token && selected.length >= 2 && (
-              <Button
-                type="button"
-                variant="catalog-outline"
-                size="catalog-form"
-                disabled={pending}
-                onClick={() => setPackaging(true)}
-              >
-                {t("import.addAsPlugin")}
-              </Button>
-            )}
-            <Button
-              type="submit"
-              form={formId}
-              size={onBack ? "md" : "catalog-form"}
-              variant={onBack ? "primary" : "catalog-primary"}
-              loading={pending}
-              disabled={
-                pending ||
-                (!registered &&
-                  (packaging
-                    ? !pluginReady || Boolean(createPlugin.data)
-                    : token
-                      ? !installReady
-                      : !sourceReady))
-              }
-            >
-              {packaging
-                ? createPlugin.isPending
-                  ? t("import.pluginCreating")
-                  : t("import.createPlugin")
-                : registered
-                  ? installingPartners
-                    ? t("import.partnerInstalling")
-                    : t("import.retryPartnerInstall")
-                  : token
-                    ? install.isPending
-                      ? t("import.installing")
-                      : t("import.installSelected", {
-                          count: selected.length,
-                        })
-                    : scan.isPending
-                      ? t("import.scanning")
-                      : t("import.scan")}
-            </Button>
-          </div>
-        </Footer>
-      )}
-    </form>
+      {fields}
+    </ResourceForm>
   );
   const installPlugin = installingCreatedPlugin && createPlugin.data && (
     <PluginInstallDialog
@@ -822,21 +808,16 @@ function SkillImportForm({
           { label: t("import.title") },
         ]}
       />
-      <ResourcePageSurface appearance="catalog" contentLayout="pane">
-        <PageHeader
-          appearance="compact"
-          layout="form"
-          title={t("import.title")}
-          backAction={{
-            label: t("detail.backToList"),
-            onClick: goBack,
-          }}
-          actions={sourceControl}
-          className="mb-6 shrink-0"
-        />
+      <ResourceFormPage
+        title={t("import.title")}
+        backAction={{
+          label: t("detail.backToList"),
+          onClick: goBack,
+        }}
+      >
         {form}
         {installPlugin}
-      </ResourcePageSurface>
+      </ResourceFormPage>
     </WakerDetailLayout>
   );
 }

@@ -219,7 +219,8 @@ export function SettingsGroup({
   description,
   title,
   trailing,
-}: {
+  ...props
+}: Omit<ComponentProps<"section">, "title"> & {
   children: ReactNode;
   className?: string;
   description?: ReactNode;
@@ -228,7 +229,7 @@ export function SettingsGroup({
 }) {
   if (useContext(SettingsLayout)) {
     return (
-      <section className={cn("settings-group", className)}>
+      <section {...props} className={cn("settings-group", className)}>
         <header className={cn("ui-sg-head", trailing && "ui-ss-head")}>
           <div>
             <h2>{title}</h2>
@@ -241,7 +242,10 @@ export function SettingsGroup({
     );
   }
   return (
-    <section className={cn("flex min-w-0 flex-col gap-2", className)}>
+    <section
+      {...props}
+      className={cn("flex min-w-0 flex-col gap-2", className)}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-auto">
           <h3 className="text-content-secondary type-resource-body font-normal">

@@ -2,6 +2,7 @@
 export const commonZh = {
   emptyPreview: {
     skillFile: "技能文件",
+    addToLibrary: "添加到技能库",
     source: "来源",
     instructions: "指令",
     fields: "基本信息",
@@ -619,6 +620,7 @@ export const commonZh = {
 export const commonEn = {
   emptyPreview: {
     skillFile: "Skill file",
+    addToLibrary: "Add to library",
     source: "Source",
     instructions: "Instructions",
     fields: "Details",
