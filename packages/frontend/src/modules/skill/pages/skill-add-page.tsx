@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ScanSearch } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -9,6 +10,11 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { uploadFileBytesLimit } from "@neuxbot/platform-contracts/upload-byte-limits";
+import {
+  SettingsCard,
+  SettingsFieldGroup,
+  SettingsFormField as FormField,
+} from "@/modules/settings";
 import { WakerDetailLayout } from "@/modules/waker";
 import {
   PluginInstallDialog,
@@ -36,7 +42,7 @@ import { Button } from "@/shared/ui/button";
 import { Checkbox } from "@/shared/ui/checkbox";
 import { Input } from "@/shared/ui/input";
 import { Textarea } from "@/shared/ui/textarea";
-import { DetailSection } from "@/shared/ui/detail-section";
+import { ResourceFormBody } from "@/shared/ui/resource-form";
 import { FileDropZone } from "@/shared/ui/file-drop-zone";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { PageHeader } from "@/shared/ui/page-header";
@@ -49,7 +55,6 @@ import {
   ResourceCatalogRows,
 } from "@/shared/ui/resource-catalog";
 import {
-  SettingsPaneBody,
   SettingsPaneFooter,
   SettingsPaneHeader,
 } from "@/shared/ui/settings-pane";
@@ -94,8 +99,7 @@ function SkillImportForm({
 }) {
   const { t } = useTranslation("skill");
   const formId = useId();
-  const gitHelpId = useId();
-  const pluginHelpId = useId();
+  const resultsId = useId();
   const routeLocation = useLocation();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -132,10 +136,11 @@ function SkillImportForm({
     setLocation("");
     resetCandidates();
     scan.reset();
-    setFileError(null);
+    setSourceError(undefined);
     setZipName("");
   };
   const [location, setLocation] = useState("");
+  const [sourceError, setSourceError] = useState<string>();
   const [zipName, setZipName] = useState("");
   const [uploadingZip, setUploadingZip] = useState(false);
   const ownedZip = useRef("");
@@ -278,7 +283,6 @@ function SkillImportForm({
     installingPartners;
   const registered = savedResources.length > 0 || installingPartners;
 
-  const [fileError, setFileError] = useState<unknown>(null);
   const resetCandidates = () => {
     setToken("");
     setCandidates([]);
@@ -293,7 +297,7 @@ function SkillImportForm({
     setLocation("");
     resetCandidates();
     scan.reset();
-    setFileError(null);
+    setSourceError(undefined);
     setZipName("");
     partnerInstall.reset();
   };
@@ -325,27 +329,27 @@ function SkillImportForm({
             : file.split(/[\\/]/).pop() || "",
         );
       }
-      setFileError(null);
+      setSourceError(undefined);
     } catch (error) {
-      setFileError(error);
+      setSourceError(localApiErrorMessage(error, t("import.zipFailed")));
     } finally {
       if (alive.current) setUploadingZip(false);
     }
   };
   const dropZip = async (files: File[]) => {
     if (!files.length || pending || token) return;
-    setFileError(null);
+    setSourceError(undefined);
     if (files.length !== 1) {
-      setFileError(new ApiError(t("import.zipSingle")));
+      setSourceError(t("import.zipSingle"));
       return;
     }
     const file = files[0];
     if (!file || !/\.zip$/i.test(file.name)) {
-      setFileError(new ApiError(t("import.zipOnly")));
+      setSourceError(t("import.zipOnly"));
       return;
     }
     if (file.size > uploadFileBytesLimit) {
-      setFileError(new ApiError(t("import.zipTooLarge")));
+      setSourceError(t("import.zipTooLarge"));
       return;
     }
     setUploadingZip(true);
@@ -353,7 +357,7 @@ function SkillImportForm({
       const path = await stageAttachment(file);
       await acceptZip(path, file.name);
     } catch (error) {
-      setFileError(error);
+      setSourceError(localApiErrorMessage(error, t("import.zipFailed")));
     } finally {
       if (alive.current) setUploadingZip(false);
     }
@@ -367,6 +371,7 @@ function SkillImportForm({
   };
   const scanSource = () => {
     if (!sourceReady) return;
+    setSourceError(undefined);
     scan.mutate({
       body: { kind: source, location: location.trim() },
     });
@@ -397,16 +402,22 @@ function SkillImportForm({
     });
   };
 
-  const error =
-    fileError ??
-    (registered
-      ? partnerError
+  const error = registered
+    ? partnerError
+    : packaging
+      ? createPlugin.error
+      : install.error;
+  const dirty = Boolean(
+    location || token || sourceError || error || uploadingZip,
+  );
+  const resultsTitle = t(
+    registered
+      ? "import.savedTitle"
       : packaging
-        ? createPlugin.error
-        : scan.isError
-          ? scan.error
-          : install.error);
-  const dirty = Boolean(location || token || error || uploadingZip);
+        ? "import.pluginSkills"
+        : "import.detectedTitle",
+  );
+  const sourceLocked = pending || Boolean(token);
   const cancel = packaging ? () => setPackaging(false) : goBack;
   const Footer = onBack ? SettingsPaneFooter : ResourcePageFooter;
   const sourceControl = !packaging && (
@@ -426,39 +437,26 @@ function SkillImportForm({
   const fields = (
     <>
       {packaging ? (
-        <div className="grid min-w-0 gap-4">
-          <label className="grid gap-2">
-            <span className="type-body font-medium">
-              {t("import.pluginName")}
-            </span>
+        <SettingsFieldGroup title={t("import.addAsPlugin")}>
+          <FormField
+            label={t("import.pluginName")}
+            required
+            help={t("import.pluginNameHelp")}
+            error={
+              pluginNameTooLong ? t("import.pluginNameTooLong") : undefined
+            }
+          >
             <Input
               appearance="catalog"
               value={pluginName}
-              aria-label={t("import.pluginName")}
-              aria-describedby={pluginHelpId}
-              aria-invalid={pluginNameTooLong || undefined}
               autoFocus
               onChange={(event) => setPluginName(event.target.value)}
               placeholder={t("import.pluginNamePlaceholder")}
               required
               disabled={pending || Boolean(createPlugin.data)}
             />
-            <span
-              id={pluginHelpId}
-              className="text-resource-muted type-caption"
-            >
-              {t("import.pluginNameHelp")}
-            </span>
-            {pluginNameTooLong && (
-              <p role="alert" className="text-destructive type-caption">
-                {t("import.pluginNameTooLong")}
-              </p>
-            )}
-          </label>
-          <label className="grid gap-2">
-            <span className="type-body font-medium">
-              {t("import.pluginDescription")}
-            </span>
+          </FormField>
+          <FormField label={t("import.pluginDescription")}>
             <Textarea
               appearance="catalog"
               value={pluginDescription}
@@ -466,94 +464,114 @@ function SkillImportForm({
               placeholder={t("import.pluginDescriptionPlaceholder")}
               disabled={pending || Boolean(createPlugin.data)}
             />
-          </label>
-        </div>
-      ) : source === "git" ? (
-        <label className="grid min-w-0 gap-2">
-          <span className="type-body font-medium">{t("import.gitUrl")}</span>
-          <Input
-            appearance="catalog"
-            value={location}
-            placeholder={t("import.gitPlaceholder")}
-            type="url"
-            disabled={pending || Boolean(token)}
-            aria-label={t("import.gitUrl")}
-            aria-describedby={gitHelpId}
-            onChange={(event) => setLocation(event.target.value)}
-          />
-          <span id={gitHelpId} className="text-resource-muted type-caption">
-            {t("import.gitHelp")}
-          </span>
-        </label>
+          </FormField>
+        </SettingsFieldGroup>
       ) : (
-        <div className="grid min-w-0 gap-2">
-          <span className="type-body font-medium">{t("import.zipFile")}</span>
-          <FileDropZone
-            label={t("import.chooseZip")}
-            description={t(
-              uploadingZip ? "import.zipUploading" : "import.zipDropHelp",
-            )}
-            fileName={zipName}
-            disabled={pending || Boolean(token)}
-            onChoose={() => void chooseZip()}
-            onFiles={(files) => void dropZip(files)}
-          />
-          <p className="text-resource-muted type-caption">
-            {t("import.zipHelp")}
-          </p>
-        </div>
-      )}
-      {registered && (
-        <section className="grid gap-3" aria-label={t("import.savedTitle")}>
-          <p className="text-resource-muted type-body">
-            {t("import.savedDescription")}
-          </p>
-          <ResourceCatalogRows>
-            {savedResources.map((resource) => (
-              <ResourceCatalogRow key={resource.id}>
-                <Link
-                  className="type-resource-body text-resource-content hover:underline"
-                  to={`/resources/skills/${resource.id}`}
-                >
-                  {resource.name}
-                </Link>
-              </ResourceCatalogRow>
-            ))}
-          </ResourceCatalogRows>
-        </section>
-      )}
-      {!registered && (
-        <DetailSection
-          appearance="catalog"
-          title={t(packaging ? "import.pluginSkills" : "import.detectedTitle")}
-          aria-label={t(
-            packaging ? "import.pluginSkills" : "import.detectedTitle",
+        <SettingsFieldGroup title={t("import.source")}>
+          {source === "git" ? (
+            <FormField
+              label={t("import.gitUrl")}
+              help={t("import.gitHelp")}
+              error={sourceError}
+              required
+            >
+              <Input
+                appearance="catalog"
+                value={location}
+                placeholder={t("import.gitPlaceholder")}
+                type="url"
+                disabled={sourceLocked}
+                onInvalid={(event) => {
+                  event.preventDefault();
+                  setSourceError(t("import.gitInvalid"));
+                  event.currentTarget.focus();
+                }}
+                onChange={(event) => {
+                  setLocation(event.target.value);
+                  setSourceError(undefined);
+                  if (scan.isError) scan.reset();
+                }}
+              />
+            </FormField>
+          ) : (
+            <FormField
+              label={t("import.zipFile")}
+              help={t("import.zipHelp")}
+              required
+              error={sourceError}
+            >
+              <FileDropZone
+                badges={["MD", "ZIP"]}
+                label={t("import.chooseZip")}
+                releaseLabel={t("import.zipRelease")}
+                description={
+                  uploadingZip
+                    ? t("import.zipUploading")
+                    : token
+                      ? undefined
+                      : t(zipName ? "import.zipReplace" : "import.zipDropHelp")
+                }
+                fileName={zipName}
+                disabled={sourceLocked}
+                onChoose={() => void chooseZip()}
+                onFiles={(files) => void dropZip(files)}
+              />
+            </FormField>
           )}
-          aria-busy={scan.isPending}
-          actions={
-            token ? (
-              <>
-                <span className="text-resource-muted type-caption">
+        </SettingsFieldGroup>
+      )}
+      <section
+        className="min-w-0"
+        aria-labelledby={resultsId}
+        aria-busy={scan.isPending}
+      >
+        <header className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <h2 id={resultsId} className="settings-field-title">
+            {resultsTitle}
+          </h2>
+          {!registered && token && (
+            <div className="flex flex-wrap items-center gap-2">
+              {displayedCandidates.length > 0 && (
+                <span className="text-resource-secondary type-caption">
                   {t("import.candidateCount", {
                     count: displayedCandidates.length,
                   })}
                 </span>
-                {!packaging && (
-                  <Button
-                    type="button"
-                    size="catalog-form"
-                    variant="catalog-ghost"
-                    disabled={pending || registered}
-                    onClick={changeSource}
-                  >
-                    {t("import.changeSource")}
-                  </Button>
-                )}
-              </>
-            ) : undefined
-          }
-        >
-          {scan.isPending ? (
+              )}
+              {!packaging && (
+                <Button
+                  type="button"
+                  size="catalog-form"
+                  variant="catalog-ghost"
+                  disabled={pending}
+                  onClick={changeSource}
+                >
+                  {t("import.changeSource")}
+                </Button>
+              )}
+            </div>
+          )}
+        </header>
+        <SettingsCard>
+          {registered ? (
+            <>
+              <p className="text-resource-secondary type-ui px-4 pt-3">
+                {t("import.savedDescription")}
+              </p>
+              <ResourceCatalogRows>
+                {savedResources.map((resource) => (
+                  <ResourceCatalogRow key={resource.id}>
+                    <Link
+                      className="type-resource-body text-resource-content hover:underline"
+                      to={`/resources/skills/${resource.id}`}
+                    >
+                      {resource.name}
+                    </Link>
+                  </ResourceCatalogRow>
+                ))}
+              </ResourceCatalogRows>
+            </>
+          ) : scan.isPending ? (
             <div
               role="status"
               aria-busy="true"
@@ -571,29 +589,30 @@ function SkillImportForm({
                 ))}
               </ResourceCatalogRows>
             </div>
-          ) : !token || candidates.length === 0 ? (
-            <div
-              className="grid min-h-36 content-center gap-1 px-4 py-6 text-center"
-              role="status"
-              aria-live="polite"
+          ) : scan.isError && !sourceError ? (
+            <p
+              role="alert"
+              className="text-destructive type-ui px-4 py-4 [overflow-wrap:anywhere]"
             >
-              <p className="type-body font-medium">
-                {t(
-                  scan.isError
-                    ? "import.scanFailed"
-                    : token
-                      ? "import.noCandidates"
-                      : "import.awaitingScan",
+              {localApiErrorMessage(scan.error, t("import.scanFailed"))}
+            </p>
+          ) : !token || candidates.length === 0 ? (
+            <ResourceCatalogRow role="status" className="gap-3">
+              <ScanSearch
+                aria-hidden
+                className="text-resource-muted size-icon-lg shrink-0"
+              />
+              <div className="grid min-w-0 gap-1">
+                <p className="type-body text-resource-secondary">
+                  {t(token ? "import.noCandidates" : "import.awaitingScan")}
+                </p>
+                {token && (
+                  <p className="text-resource-secondary type-ui">
+                    {t("import.noCandidatesDescription")}
+                  </p>
                 )}
-              </p>
-              <p className="text-resource-muted type-caption">
-                {t(
-                  token || scan.isError
-                    ? "import.noCandidatesDescription"
-                    : "import.awaitingScanHelp",
-                )}
-              </p>
-            </div>
+              </div>
+            </ResourceCatalogRow>
           ) : (
             <ResourceCatalogRows>
               {displayedCandidates.map((candidate) => (
@@ -651,18 +670,14 @@ function SkillImportForm({
               {t("import.pluginSelectionTooLarge")}
             </p>
           )}
-        </DetailSection>
-      )}
+        </SettingsCard>
+      </section>
     </>
   );
   const form = (
     <form
       id={formId}
-      className={
-        onBack
-          ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-          : "flex min-w-0 flex-1 flex-col gap-6"
-      }
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onSubmit={(event) => {
         event.preventDefault();
         if (pending) return;
@@ -672,29 +687,28 @@ function SkillImportForm({
         else scanSource();
       }}
     >
-      {onBack ? (
-        <>
-          <SettingsPaneHeader
-            title={t("import.title")}
-            onBack={cancel}
-            backDisabled={pending}
-          />
-          <SettingsPaneBody className="flex flex-col gap-4">
-            {sourceControl ? <div>{sourceControl}</div> : null}
-            {fields}
-          </SettingsPaneBody>
-        </>
-      ) : (
-        fields
+      {onBack && (
+        <SettingsPaneHeader
+          title={t("import.title")}
+          onBack={cancel}
+          backDisabled={pending}
+        />
       )}
+      <ResourceFormBody
+        appearance={onBack ? "pane" : "page"}
+        slot="skill-form-content"
+        control={onBack && sourceControl}
+      >
+        {fields}
+      </ResourceFormBody>
       {(onBack || dirty) && (
         <Footer aria-label={t("import.saveStatus")}>
-          {dirty && (
+          {dirty && !sourceError && !scan.isError && (
             <p
               role={error ? "alert" : "status"}
               className={
                 error
-                  ? "text-destructive type-caption"
+                  ? "text-destructive type-caption min-w-0 [overflow-wrap:anywhere]"
                   : "text-resource-muted type-caption"
               }
             >
@@ -706,11 +720,7 @@ function SkillImportForm({
                         ? "import.partnerInstallFailed"
                         : packaging
                           ? "import.pluginCreateFailed"
-                          : fileError
-                            ? "import.zipFailed"
-                            : scan.isError
-                              ? "import.scanFailed"
-                              : "import.installFailed",
+                          : "import.installFailed",
                     ),
                   )
                 : t(
@@ -812,7 +822,7 @@ function SkillImportForm({
           { label: t("import.title") },
         ]}
       />
-      <ResourcePageSurface appearance="catalog" contentLayout="form">
+      <ResourcePageSurface appearance="catalog" contentLayout="pane">
         <PageHeader
           appearance="compact"
           layout="form"
@@ -822,7 +832,7 @@ function SkillImportForm({
             onClick: goBack,
           }}
           actions={sourceControl}
-          className="mb-6"
+          className="mb-6 shrink-0"
         />
         {form}
         {installPlugin}

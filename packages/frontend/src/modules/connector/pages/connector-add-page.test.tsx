@@ -27,7 +27,8 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as GeneratedQueries from "@/shared/api/generated/@tanstack/react-query.gen";
 import "@/shared/i18n";
-import { ConnectorAddPage } from "./connector-add-page";
+import { ConnectorAddPage, ConnectorAddPane } from "./connector-add-page";
+import { TooltipProvider } from "@/shared/ui/tooltip";
 import { ConnectorFormDialog } from "../components/connector-form-dialog";
 const { create, update } = vi.hoisted(() => ({
   create: vi.fn<(input: unknown) => Promise<{ connector: { id: string } }>>(),
@@ -98,6 +99,73 @@ function mount(entry: string) {
     </QueryClientProvider>,
   );
 }
+it("基本信息与连接配置分组，切换协议只替换连接字段", async () => {
+  const user = userEvent.setup();
+  mount("/resources/connectors/new");
+  const basic = screen.getByRole("group", { name: "基本信息" });
+  const connection = screen.getByRole("group", { name: "连接配置" });
+  const name = within(basic).getByRole("textbox", { name: "名称" });
+  expect(name).toBeRequired();
+  expect(name).not.toHaveAccessibleDescription();
+  expect(within(basic).getByRole("textbox", { name: "说明" })).toBeVisible();
+  const categories = within(basic).getByRole("combobox", { name: "分类" });
+  await user.click(within(basic).getByText("分类"));
+  expect(categories).toHaveFocus();
+  await user.type(categories, "项目{Enter}");
+  await user.keyboard("{Escape}");
+  expect(
+    within(connection).getByRole("textbox", { name: "命令" }),
+  ).toBeRequired();
+  expect(
+    within(connection).getByRole("textbox", { name: "参数" }),
+  ).toHaveAccessibleDescription(/Shell/);
+  expect(within(connection).getByText("环境变量")).toBeVisible();
+  expect(screen.queryByText("没有配置项")).not.toBeInTheDocument();
+  const trust = screen.getByRole("checkbox", {
+    name: "我信任此连接器，并允许伙伴直接使用",
+  });
+  expect(trust).toHaveAccessibleDescription(/不会逐次询问/);
+  await user.click(screen.getByRole("radio", { name: "HTTP" }));
+  expect(
+    within(connection).getByRole("textbox", { name: "服务地址" }),
+  ).toBeRequired();
+  expect(within(connection).getByText("请求头")).toBeVisible();
+  expect(within(connection).queryByText("环境变量")).not.toBeInTheDocument();
+  expect(within(basic).getByText("项目")).toBeVisible();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("伙伴右栏沿用同一分组，传输方式在正文首行，底部取消返回原面板", async () => {
+  const user = userEvent.setup();
+  const onBack = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <TooltipProvider>
+          <ConnectorAddPane wakerId="w1" onBack={onBack} />
+        </TooltipProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const header = screen
+    .getByRole("heading", { name: "添加连接器" })
+    .closest("header");
+  const transport = screen.getByRole("radiogroup", { name: "传输方式" });
+  expect(header).not.toContainElement(transport);
+  const content = transport.closest('[data-slot="connector-form-content"]');
+  expect(content).toContainElement(
+    screen.getByRole("group", { name: "基本信息" }),
+  );
+  expect(content).toContainElement(
+    screen.getByRole("group", { name: "连接配置" }),
+  );
+  expect(content).not.toContainElement(screen.getByLabelText("连接器保存状态"));
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  expect(onBack).toHaveBeenCalledOnce();
+  expect(create).not.toHaveBeenCalled();
+});
+
 it("页面内新建 STDIO，保留参数、敏感字段及安全返回上下文", async () => {
   const user = userEvent.setup();
   mount(
@@ -233,7 +301,15 @@ it("修复校验后显示本次 API 失败，保留输入以便重试", async ()
   await user.type(screen.getByRole("textbox", { name: /命令/ }), "npx");
   await user.click(screen.getByRole("button", { name: "保存" }));
   expect(screen.getByRole("alert")).toHaveTextContent("请输入连接器名称。");
+  const name = screen.getByRole("textbox", { name: "名称" });
+  expect(name).toHaveFocus();
+  expect(name).toBeInvalid();
+  expect(name).toHaveAccessibleDescription("请输入连接器名称。");
+  expect(screen.getByLabelText("连接器保存状态")).not.toContainElement(
+    screen.getByRole("alert"),
+  );
   await user.type(screen.getByRole("textbox", { name: /名称/ }), "项目工具");
+  expect(name).not.toBeInvalid();
   await user.click(screen.getByRole("checkbox"));
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(create).toHaveBeenCalledOnce());
@@ -307,6 +383,8 @@ it("复用编辑表单保留内置限制与敏感值局部更新", async () => {
     </QueryClientProvider>,
   );
   const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("group", { name: "基本信息" })).toBeVisible();
+  expect(within(dialog).getByRole("group", { name: "连接配置" })).toBeVisible();
   const form = dialog.querySelector('[data-slot="connector-form"]');
   const content = dialog.querySelector('[data-slot="connector-form-content"]');
   const footer = screen.getByLabelText("连接器保存状态");
@@ -320,7 +398,22 @@ it("复用编辑表单保留内置限制与敏感值局部更新", async () => {
   expect(screen.getByRole("textbox", { name: "名称" })).toBeDisabled();
   expect(screen.getByRole("textbox", { name: "命令" })).toBeDisabled();
   expect(screen.getByRole("spinbutton")).toBeDisabled();
+  expect(screen.getByRole("combobox", { name: "分类" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "添加" }),
+  ).not.toBeInTheDocument();
   expect(screen.getByLabelText("敏感值")).toHaveValue("");
+  expect(screen.getByLabelText("敏感值")).toHaveAttribute(
+    "placeholder",
+    "留空以保留已有值",
+  );
+  await user.click(screen.getByRole("button", { name: "清除" }));
+  expect(screen.getByLabelText("敏感值")).toHaveAttribute(
+    "placeholder",
+    "保存后清除已有值",
+  );
+  await user.click(screen.getByRole("button", { name: "撤销清除" }));
+  expect(screen.queryByText("有未保存的更改")).not.toBeInTheDocument();
   expect(screen.getByLabelText("敏感值")).toHaveAttribute(
     "placeholder",
     "留空以保留已有值",
@@ -363,6 +456,87 @@ it("顶部传输切换共享同一草稿，并由重置恢复默认状态", asyn
     screen.queryByRole("button", { name: "保存" }),
   ).not.toBeInTheDocument();
   expect(create).not.toHaveBeenCalled();
+});
+
+it("远程地址格式错误时保留字段说明，在原位置提示并可继续编辑", async () => {
+  const user = userEvent.setup();
+  mount("/resources/connectors/new");
+  await user.click(screen.getByRole("radio", { name: "HTTP" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "名称" }), {
+    target: { value: "远程工具" },
+  });
+  const url = screen.getByRole("textbox", { name: "服务地址" });
+  for (const value of ["missing-scheme", "ftp://example.com"]) {
+    fireEvent.change(url, { target: { value } });
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(url).toHaveFocus();
+    expect(url).toHaveAccessibleDescription(
+      /需要认证时，可在下方添加请求头。 远程连接器必须填写/,
+    );
+    expect(url).toHaveValue(value);
+  }
+  fireEvent.change(url, { target: { value: "https://example.com/mcp" } });
+  expect(url).toHaveAccessibleDescription("需要认证时，可在下方添加请求头。");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("请求头增删保留同行敏感值，错误聚焦空名称和信任确认", async () => {
+  const user = userEvent.setup();
+  mount("/resources/connectors/new");
+  await user.click(screen.getByRole("radio", { name: "HTTP" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "名称" }), {
+    target: { value: "文档" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "服务地址" }), {
+    target: { value: "https://example.com/mcp" },
+  });
+  const headers = within(screen.getByRole("region", { name: "请求头" }));
+  const add = headers.getByRole("button", { name: "添加" });
+  await user.click(add);
+  expect(headers.getByRole("textbox", { name: "配置项名称" })).toHaveFocus();
+  await user.click(add);
+  const [, secondName] = headers.getAllByRole("textbox", {
+    name: "配置项名称",
+  });
+  const [, secondValue] = headers.getAllByLabelText("敏感值");
+  expect(secondName).toHaveFocus();
+  await user.keyboard("X-Token{Tab}second");
+  expect(secondValue).toHaveValue("second");
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  const invalid = headers.getByRole("textbox", {
+    name: "配置项名称",
+    description: "配置项名称不能为空。",
+  });
+  expect(invalid).toHaveFocus();
+  expect(invalid).toBeInvalid();
+  expect(
+    headers.getByRole("button", { name: "移除配置项 X-Token" }),
+  ).toBeVisible();
+  await user.click(headers.getByRole("button", { name: "移除配置项" }));
+  expect(add).toHaveFocus();
+  expect(headers.getByLabelText("敏感值")).toBe(secondValue);
+  expect(secondValue).toHaveValue("second");
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  const trust = screen.getByRole("checkbox");
+  expect(trust).toHaveFocus();
+  expect(trust).toHaveAccessibleDescription(/请先确认你信任当前连接器配置/);
+  expect(create).not.toHaveBeenCalled();
+  await user.keyboard(" ");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  expect(create.mock.calls[0]?.[0]).toMatchObject({
+    body: {
+      transport: "streamable_http",
+      environment: [],
+      headers: [{ name: "X-Token", value: "second", clear: false }],
+      trustConfirmed: true,
+    },
+  });
+  expect(create.mock.calls[0]?.[0]).not.toHaveProperty(
+    "body.headers.0.draftId",
+  );
 });
 
 it("顶部返回保留列表搜索且不会提交未保存草稿", async () => {

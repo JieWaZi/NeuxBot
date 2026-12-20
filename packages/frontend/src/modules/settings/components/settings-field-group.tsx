@@ -1,4 +1,5 @@
-import { useId, type ReactNode } from "react";
+import { cloneElement, useId, type ReactElement, type ReactNode } from "react";
+import { FieldLabel } from "@/shared/ui/field-label";
 
 /** 字段共用设置语义表面；已在Card内时使用plain，避免嵌套表面。 */
 export function SettingsFieldGroup({
@@ -15,12 +16,10 @@ export function SettingsFieldGroup({
   const descriptionId = useId();
   return (
     <fieldset
-      className="@container min-w-0"
+      className="settings-field-group @container min-w-0"
       aria-describedby={description ? descriptionId : undefined}
     >
-      {title ? (
-        <legend className="type-body mb-2 font-medium">{title}</legend>
-      ) : null}
+      {title ? <legend className="settings-field-title">{title}</legend> : null}
       {description ? (
         <p id={descriptionId} className="type-ui text-content-secondary mb-3">
           {description}
@@ -28,11 +27,7 @@ export function SettingsFieldGroup({
       ) : null}
       <div
         data-slot={surface === "card" ? "settings-card" : undefined}
-        className={
-          surface === "card"
-            ? "bg-resource-surface overflow-hidden rounded-lg"
-            : "min-w-0"
-        }
+        className={surface === "card" ? "ui-sg-card" : "min-w-0"}
       >
         {children}
       </div>
@@ -51,7 +46,7 @@ export function SettingsFieldRow({
   children: ReactNode;
 }) {
   return (
-    <div className="before:bg-border-subtle min-h-row-detail relative grid min-w-0 grid-cols-1 items-center gap-2 px-4 py-3 before:absolute before:inset-x-4 before:top-0 before:h-px first:before:hidden @lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] @lg:gap-4">
+    <div className="settings-field-row">
       {htmlFor ? (
         <label
           htmlFor={htmlFor}
@@ -66,5 +61,58 @@ export function SettingsFieldRow({
       )}
       <div className="min-w-0">{children}</div>
     </div>
+  );
+}
+
+/** 为单个控件关联可见标签、必填标记、格式提示与校验错误。 */
+export function SettingsFormField({
+  children,
+  error,
+  help,
+  label,
+  required,
+}: {
+  children: ReactElement<{
+    id?: string;
+    "aria-describedby"?: string;
+    "aria-required"?: boolean;
+    "aria-invalid"?: boolean;
+  }>;
+  error?: string;
+  help?: string;
+  label: string;
+  required?: boolean;
+}) {
+  const id = useId();
+  const helpId = help ? `${id}-help` : undefined;
+  const errorId = error ? `${id}-error` : undefined;
+  return (
+    <SettingsFieldRow
+      label={
+        <FieldLabel htmlFor={id} required={required}>
+          {label}
+        </FieldLabel>
+      }
+    >
+      <div className="grid min-w-0 gap-1.5">
+        {cloneElement(children, {
+          id,
+          "aria-required": required,
+          "aria-invalid": error ? true : undefined,
+          "aria-describedby":
+            [helpId, errorId].filter(Boolean).join(" ") || undefined,
+        })}
+        {help && (
+          <p id={helpId} className="text-resource-secondary type-ui">
+            {help}
+          </p>
+        )}
+        {error && (
+          <p role="alert" id={errorId} className="text-destructive type-ui">
+            {error}
+          </p>
+        )}
+      </div>
+    </SettingsFieldRow>
   );
 }

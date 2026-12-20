@@ -6,23 +6,16 @@ import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { listResourceCategoriesOptions } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { QueryRefreshError } from "./query-state";
 
-/** 资源共用词库查询与标签输入；创建随所属表单保存，不在编辑草稿时写库。 */
-export function ResourceCategoryField({
-  type,
-  value,
-  onValueChange,
-  disabled,
-}: {
+type ResourceCategoryProps = {
   type: "plugin" | "skill" | "connector" | "workflow";
   value: readonly string[];
   onValueChange: (value: string[]) => void;
   disabled?: boolean;
-}) {
+};
+
+export function ResourceCategoryField(props: ResourceCategoryProps) {
   const { t } = useTranslation("common");
   const id = useId();
-  const query = useQuery(
-    listResourceCategoriesOptions(withLocalErrorSurface({ query: { type } })),
-  );
   return (
     <div className="grid min-w-0 gap-1.5">
       <label
@@ -31,6 +24,25 @@ export function ResourceCategoryField({
       >
         {t("resourceCategory.label")}
       </label>
+      <ResourceCategoryInput id={id} {...props} />
+    </div>
+  );
+}
+
+/** 堆叠字段与设置行共用词库及标签草稿，分类随所属表单保存。 */
+export function ResourceCategoryInput({
+  id,
+  type,
+  value,
+  onValueChange,
+  disabled,
+}: ResourceCategoryProps & { id?: string }) {
+  const { t } = useTranslation("common");
+  const query = useQuery(
+    listResourceCategoriesOptions(withLocalErrorSurface({ query: { type } })),
+  );
+  return (
+    <>
       <MultiSelect
         variant="tags"
         appearance="catalog"
@@ -56,6 +68,6 @@ export function ResourceCategoryField({
           onRetry={() => void query.refetch()}
         />
       )}
-    </div>
+    </>
   );
 }

@@ -11,6 +11,7 @@ export {
 export {
   SettingsFieldGroup,
   SettingsFieldRow,
+  SettingsFormField,
 } from "./components/settings-field-group";
 export {
   settingsNavigation,

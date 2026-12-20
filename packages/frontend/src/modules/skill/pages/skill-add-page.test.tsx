@@ -12,7 +12,8 @@ import { uploadFileBytesLimit } from "@neuxbot/platform-contracts/upload-byte-li
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/shared/i18n";
-import { SkillAddPage } from "./skill-add-page";
+import { TooltipProvider } from "@/shared/ui/tooltip";
+import { SkillAddPage, SkillAddPane } from "./skill-add-page";
 
 const fixture = vi.hoisted(() => ({
   scan: vi.fn<(input: unknown) => Promise<unknown>>(),
@@ -114,16 +115,85 @@ beforeEach(() => {
 });
 
 describe("SkillAddPage", () => {
+  it("keeps the source and scan results in matching groups under a fixed page header", () => {
+    renderPage();
+    const source = screen.getByRole("group", { name: "技能来源" });
+    const url = within(source).getByRole("textbox", { name: "GitHub 地址" });
+    expect(url).toBeRequired();
+    expect(url).toHaveAccessibleDescription(/根目录和两级子目录中的 SKILL\.md/);
+    const results = screen.getByRole("region", { name: "识别到的技能" });
+    const content = source.closest('[data-slot="skill-form-content"]');
+    expect(content).toHaveClass("min-h-0", "flex-1", "overflow-y-auto");
+    expect(content).not.toContainElement(screen.getByRole("radiogroup"));
+    expect(content).toContainElement(results);
+    expect(
+      source.querySelector('[data-slot="settings-card"]'),
+    ).toContainElement(url);
+    expect(
+      results.querySelector('[data-slot="settings-card"]'),
+    ).toContainElement(within(results).getByText("等待扫描"));
+    expect(
+      screen.queryByRole("button", { name: "扫描并继续" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows malformed URL errors at the GitHub field and clears them when corrected", async () => {
+    renderPage();
+    const url = screen.getByRole("textbox", { name: "GitHub 地址" });
+    fireEvent.change(url, { target: { value: "example/skills" } });
+    fireEvent.click(screen.getByRole("button", { name: "扫描并继续" }));
+    expect(url).toHaveFocus();
+    expect(url).toHaveAttribute("aria-invalid", "true");
+    expect(url).toHaveAccessibleDescription(/请输入完整的 GitHub 仓库地址/);
+    expect(fixture.scan).not.toHaveBeenCalled();
+    await scanGit();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(url).not.toHaveAttribute("aria-invalid");
+    expect(fixture.scan).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the source switch in the partner pane and the actions outside its scrolling content", () => {
+    const onBack = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <TooltipProvider>
+            <SkillAddPane wakerId="waker-1" onBack={onBack} />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const control = screen.getByRole("radiogroup", { name: "技能来源" });
+    const content = control.closest('[data-slot="skill-form-content"]');
+    expect(content).not.toContainElement(
+      screen.getByRole("heading", { name: "添加技能" }),
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "ZIP" }));
+    expect(content).toContainElement(
+      screen.getByRole("button", { name: "选择 ZIP 压缩包" }),
+    );
+    expect(content).not.toContainElement(screen.getByLabelText("添加状态"));
+    expect(screen.getByRole("button", { name: "扫描并继续" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(fixture.scan).not.toHaveBeenCalled();
+  });
+
   it("uses the plugin name limit in Unicode characters and blocks an oversized name before submitting", async () => {
     renderPage();
     await scanGit();
     fireEvent.click(screen.getByRole("button", { name: "添加为插件" }));
     const name = screen.getByRole("textbox", { name: "插件名称" });
+    expect(screen.getByRole("group", { name: "添加为插件" })).toContainElement(
+      name,
+    );
+    expect(name).toBeRequired();
     fireEvent.change(name, { target: { value: "😀".repeat(120) } });
     expect(screen.getByRole("button", { name: "创建插件" })).toBeEnabled();
     fireEvent.change(name, { target: { value: "😀".repeat(121) } });
     expect(screen.getByRole("button", { name: "创建插件" })).toBeDisabled();
     expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription(/插件名称不能超过 120 个字符/);
     expect(screen.getByRole("alert")).toHaveTextContent(
       "插件名称不能超过 120 个字符。",
     );
@@ -363,11 +433,15 @@ describe("SkillAddPage", () => {
     fixture.scan.mockRejectedValueOnce(new Error("unavailable"));
     fixture.scan.mockResolvedValueOnce({ token: "empty-scan", candidates: [] });
     renderPage();
+    const results = screen.getByRole("region", { name: "识别到的技能" });
     fireEvent.change(screen.getByRole("textbox", { name: "GitHub 地址" }), {
       target: { value: "https://github.com/example/empty.git" },
     });
     fireEvent.click(screen.getByRole("button", { name: "扫描并继续" }));
-    await screen.findByRole("alert");
+    expect(await within(results).findByRole("alert")).toHaveTextContent(
+      "扫描失败",
+    );
+    expect(within(results).queryByText("没有发现技能")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "GitHub 地址" })).toHaveValue(
       "https://github.com/example/empty.git",
     );
@@ -449,11 +523,17 @@ describe("SkillAddPage", () => {
       type: "application/zip",
     });
     const target = screen.getByRole("button", { name: "选择 ZIP 压缩包" });
+    expect(target).toHaveAccessibleDescription(/64 MiB.*500 MiB/);
+    expect(target.querySelectorAll(".ui-dzc__sheet")).toHaveLength(3);
     fireEvent.dragOver(target, {
       dataTransfer: { types: ["Files"], dropEffect: "none" },
     });
+    expect(target).toHaveAttribute("data-dragging", "true");
+    expect(within(target).getByText("松开以上传压缩包")).toBeVisible();
     fireEvent.drop(target, { dataTransfer: { files: [file] } });
     expect(await screen.findByText("browser-skills.zip")).toBeVisible();
+    expect(target).not.toHaveAttribute("data-dragging");
+    expect(target).toHaveAccessibleDescription(/browser-skills\.zip.*更换/);
     expect(fixture.stageAttachment).toHaveBeenCalledWith(file);
     expect(fixture.selectFiles).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "扫描并继续" }));
@@ -461,8 +541,46 @@ describe("SkillAddPage", () => {
     expect(fixture.scan.mock.calls[0]?.[0]).toMatchObject({
       body: { kind: "zip", location: "upload:dropped-skills" },
     });
+    expect(target).toBeDisabled();
+    expect(target).not.toHaveAccessibleDescription(/更换/);
     cleanup();
     expect(fixture.discardAttachment).not.toHaveBeenCalled();
+  });
+
+  it("keeps one staged archive and releases it on replacement and reset", async () => {
+    fixture.stageAttachment
+      .mockResolvedValueOnce("upload:first")
+      .mockResolvedValueOnce("upload:second");
+    renderPage("/resources/skills/new?source=zip");
+    const target = screen.getByRole("button", { name: "选择 ZIP 压缩包" });
+    const drop = (name: string) =>
+      fireEvent.drop(target, {
+        dataTransfer: { files: [new File(["bytes"], name)] },
+      });
+    drop("first.zip");
+    await screen.findByText("first.zip");
+    drop("invalid.txt");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "请选择 ZIP 格式的压缩包",
+    );
+    expect(fixture.discardAttachment).not.toHaveBeenCalled();
+    drop("second.ZIP");
+    expect(await screen.findByText("second.ZIP")).toBeVisible();
+    expect(screen.queryByText("first.zip")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(target).not.toHaveAttribute("aria-invalid");
+    expect(fixture.discardAttachment).toHaveBeenCalledExactlyOnceWith(
+      "upload:first",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "重置" }));
+    expect(fixture.discardAttachment).toHaveBeenNthCalledWith(
+      2,
+      "upload:second",
+    );
+    expect(screen.queryByLabelText("添加状态")).not.toBeInTheDocument();
+    expect(fixture.scan).not.toHaveBeenCalled();
+    cleanup();
+    expect(fixture.discardAttachment).toHaveBeenCalledTimes(2);
   });
 
   it("requires a fresh ZIP after changing a source whose upload was consumed by scanning", async () => {
@@ -499,12 +617,21 @@ describe("SkillAddPage", () => {
       fireEvent.drop(screen.getByRole("button", { name: "选择 ZIP 压缩包" }), {
         dataTransfer: { files: reason === "multiple" ? [file, file] : [file] },
       });
-      expect(await screen.findByRole("alert")).toHaveTextContent(
+      const source = screen.getByRole("group", { name: "技能来源" });
+      const error = await within(source).findByRole("alert");
+      expect(error).toHaveTextContent(
         reason === "format"
           ? "请选择 ZIP 格式的压缩包。"
           : reason === "size"
             ? "上传的压缩包不能超过 64 MiB。"
             : "请一次选择一个 ZIP 压缩包。",
+      );
+      const target = within(source).getByRole("button", {
+        name: "选择 ZIP 压缩包",
+      });
+      expect(target).toHaveAttribute("aria-invalid", "true");
+      expect(target.getAttribute("aria-describedby")?.split(" ")).toContain(
+        error.id,
       );
       expect(fixture.stageAttachment).not.toHaveBeenCalled();
       expect(fixture.scan).not.toHaveBeenCalled();

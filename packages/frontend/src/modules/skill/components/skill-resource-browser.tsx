@@ -20,6 +20,7 @@ import type {
 } from "@/shared/api/generated/types.gen";
 import { saveBlob } from "@/shared/platform";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { ResourcePageFooter } from "@/shared/ui/resource-page";
 import { Input } from "@/shared/ui/input";
 import { ResourceLoadingState } from "@/shared/ui/resource-loading-state";
@@ -441,10 +442,12 @@ export function SkillResourceBrowser({
           {t("detail.uploadTooLarge")}
         </p>
       ) : null}
-      <div className="grid min-h-96 grid-cols-1 @[32rem]/skill-files:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]">
-        <div className="border-resource-border border-b p-2 @[32rem]/skill-files:border-r @[32rem]/skill-files:border-b-0">
-          {tree.length ? (
-            tree.map((resource) => (
+      {!tree.length ? (
+        <EmptyState scene="files" title={t("detail.resourceEmpty")} />
+      ) : (
+        <div className="grid min-h-96 grid-cols-1 @[32rem]/skill-files:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]">
+          <div className="border-resource-border border-b p-2 @[32rem]/skill-files:border-r @[32rem]/skill-files:border-b-0">
+            {tree.map((resource) => (
               <SkillResourceRow
                 key={resource.path}
                 resource={resource}
@@ -455,152 +458,148 @@ export function SkillResourceBrowser({
                   setEditing(false);
                 }}
               />
-            ))
-          ) : (
-            <div className="grid min-h-80 place-items-center px-3 text-center">
-              <p className="text-muted-foreground type-caption">
-                {t("detail.resourceEmpty")}
-              </p>
-            </div>
-          )}
-        </div>
-        <div className="min-w-0 p-4">
-          {!selectedEntry ? (
-            <div className="text-muted-foreground type-body grid min-h-80 place-items-center text-center">
-              {t("detail.selectResource")}
-            </div>
-          ) : (
-            <div className="grid gap-3">
-              <header className="min-h-control-md flex min-w-0 items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <h3 className="type-label truncate font-medium">
-                    {selectedEntry.path}
-                  </h3>
-                  <p className="text-muted-foreground type-caption">
-                    {selectedEntry.type === "directory"
-                      ? t("detail.directory")
-                      : `${fileQuery.data?.size ?? selectedEntry.size ?? 0} B`}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1">
-                  {selectedEntry.type === "file" && fileReady ? (
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title={t("detail.downloadResource")}
-                      aria-label={t("detail.downloadResource")}
-                      onClick={() => void downloadSelected()}
-                    >
-                      <Download />
-                    </Button>
-                  ) : null}
-                  {selectedEntry.type === "file" && fileReady && !fileBinary ? (
-                    editing ? (
-                      <>
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          title={t("detail.cancel")}
-                          aria-label={t("detail.cancel")}
-                          onClick={() => setEditing(false)}
-                        >
-                          <X />
-                        </Button>
-                        <Button
-                          size="sm"
-                          disabled={pending}
-                          onClick={writeSelectedText}
-                        >
-                          <Save />
-                          {t("detail.applyFileChange")}
-                        </Button>
-                      </>
-                    ) : (
+            ))}
+          </div>
+          <div className="min-w-0 p-4">
+            {!selectedEntry ? (
+              <div className="text-muted-foreground type-body grid min-h-80 place-items-center text-center">
+                {t("detail.selectResource")}
+              </div>
+            ) : (
+              <div className="grid gap-3">
+                <header className="min-h-control-md flex min-w-0 items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="type-label truncate font-medium">
+                      {selectedEntry.path}
+                    </h3>
+                    <p className="text-muted-foreground type-caption">
+                      {selectedEntry.type === "directory"
+                        ? t("detail.directory")
+                        : `${fileQuery.data?.size ?? selectedEntry.size ?? 0} B`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {selectedEntry.type === "file" && fileReady ? (
                       <Button
                         size="icon-sm"
                         variant="ghost"
-                        aria-label={t("detail.editResource", {
-                          path: selectedEntry.path,
-                        })}
+                        title={t("detail.downloadResource")}
+                        aria-label={t("detail.downloadResource")}
+                        onClick={() => void downloadSelected()}
+                      >
+                        <Download />
+                      </Button>
+                    ) : null}
+                    {selectedEntry.type === "file" &&
+                    fileReady &&
+                    !fileBinary ? (
+                      editing ? (
+                        <>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            title={t("detail.cancel")}
+                            aria-label={t("detail.cancel")}
+                            onClick={() => setEditing(false)}
+                          >
+                            <X />
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={pending}
+                            onClick={writeSelectedText}
+                          >
+                            <Save />
+                            {t("detail.applyFileChange")}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={t("detail.editResource", {
+                            path: selectedEntry.path,
+                          })}
+                          onClick={() => {
+                            setEditedContent(fileContent);
+                            setEditing(true);
+                          }}
+                        >
+                          <Pencil />
+                        </Button>
+                      )
+                    ) : null}
+                    {!selectedInstructions ? (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        title={t("detail.renameMove")}
+                        aria-label={t("detail.renameMove")}
                         onClick={() => {
-                          setEditedContent(fileContent);
-                          setEditing(true);
+                          setPendingPath(selectedEntry.path);
+                          setPathAction("move");
                         }}
                       >
-                        <Pencil />
+                        <Move />
                       </Button>
-                    )
-                  ) : null}
-                  {!selectedInstructions ? (
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title={t("detail.renameMove")}
-                      aria-label={t("detail.renameMove")}
-                      onClick={() => {
-                        setPendingPath(selectedEntry.path);
-                        setPathAction("move");
-                      }}
-                    >
-                      <Move />
-                    </Button>
-                  ) : null}
-                  {!selectedInstructions ? (
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title={t("detail.deleteResource")}
-                      aria-label={t("detail.deleteResource")}
-                      onClick={() => setDeleteOpen(true)}
-                    >
-                      <Trash2 />
-                    </Button>
-                  ) : null}
-                </div>
-              </header>
-              {selectedEntry.type === "file" &&
-              !fileReady &&
-              fileQuery.isPending ? (
-                <ResourceLoadingState className="min-h-80" />
-              ) : null}
-              {fileQuery.isError ? (
-                <p
-                  role="alert"
-                  className="text-destructive type-body py-6 text-center"
-                >
-                  {t("detail.resourceLoadFailed")}
-                </p>
-              ) : null}
-              {selectedEntry.type === "directory" ? (
-                <div className="text-muted-foreground type-body grid min-h-72 place-items-center text-center">
-                  {t("detail.directorySelected")}
-                </div>
-              ) : null}
-              {selectedEntry.type === "file" && fileBinary && fileReady ? (
-                <p className="text-muted-foreground type-body py-6 text-center">
-                  {t("detail.binaryResource")}
-                </p>
-              ) : null}
-              {selectedEntry.type === "file" && fileReady && !fileBinary ? (
-                editing ? (
-                  <Textarea
-                    value={editedContent}
-                    className="min-h-96 font-mono"
-                    aria-label={t("detail.editResource", {
-                      path: selectedEntry.path,
-                    })}
-                    onChange={(event) => setEditedContent(event.target.value)}
-                  />
-                ) : (
-                  <pre className="border-border bg-muted/40 text-foreground type-body max-h-[min(680px,calc(100dvh-320px))] overflow-auto rounded-md border p-4 font-mono whitespace-pre-wrap">
-                    {fileContent}
-                  </pre>
-                )
-              ) : null}
-            </div>
-          )}
+                    ) : null}
+                    {!selectedInstructions ? (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        title={t("detail.deleteResource")}
+                        aria-label={t("detail.deleteResource")}
+                        onClick={() => setDeleteOpen(true)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    ) : null}
+                  </div>
+                </header>
+                {selectedEntry.type === "file" &&
+                !fileReady &&
+                fileQuery.isPending ? (
+                  <ResourceLoadingState className="min-h-80" />
+                ) : null}
+                {fileQuery.isError ? (
+                  <p
+                    role="alert"
+                    className="text-destructive type-body py-6 text-center"
+                  >
+                    {t("detail.resourceLoadFailed")}
+                  </p>
+                ) : null}
+                {selectedEntry.type === "directory" ? (
+                  <div className="text-muted-foreground type-body grid min-h-72 place-items-center text-center">
+                    {t("detail.directorySelected")}
+                  </div>
+                ) : null}
+                {selectedEntry.type === "file" && fileBinary && fileReady ? (
+                  <p className="text-muted-foreground type-body py-6 text-center">
+                    {t("detail.binaryResource")}
+                  </p>
+                ) : null}
+                {selectedEntry.type === "file" && fileReady && !fileBinary ? (
+                  editing ? (
+                    <Textarea
+                      value={editedContent}
+                      className="min-h-96 font-mono"
+                      aria-label={t("detail.editResource", {
+                        path: selectedEntry.path,
+                      })}
+                      onChange={(event) => setEditedContent(event.target.value)}
+                    />
+                  ) : (
+                    <pre className="border-border bg-muted/40 text-foreground type-body max-h-[min(680px,calc(100dvh-320px))] overflow-auto rounded-md border p-4 font-mono whitespace-pre-wrap">
+                      {fileContent}
+                    </pre>
+                  )
+                ) : null}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
       {active && changeCount ? (
         <ResourcePageFooter aria-label={t("detail.resourceSaveStatus")}>
           <div className="grid w-full min-w-0 gap-3">

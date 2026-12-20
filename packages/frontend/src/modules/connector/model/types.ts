@@ -20,6 +20,8 @@ export type ConnectorCompatibility =
 
 export type SecretField = GithubComJieWaZiNeuxBotServerApisMcpSecretInput & {
   configured?: boolean;
+  /** 新增行在提交前没有服务端 ID，编辑名称和移除相邻行时保留原输入控件。 */
+  draftId?: string;
 };
 
 export type ConnectorFormValue = {

@@ -3,16 +3,13 @@ import {
   localApiErrorMessage,
   withLocalErrorMutation,
 } from "@/shared/api/local-error-surface";
-import { Plus, Trash2 } from "lucide-react";
-import {
-  cloneElement,
-  useId,
-  useState,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import {
+  SettingsFieldGroup,
+  SettingsFormField as FormField,
+} from "@/modules/settings";
 import {
   createWakerConnectorMutation,
   invalidateVisibleConnectorQueries,
@@ -36,14 +33,27 @@ import { SegmentedControl } from "@/shared/ui/segmented-control";
 import { Input } from "@/shared/ui/input";
 import { cn } from "@/shared/lib/cn";
 import {
-  SettingsPaneBody,
   SettingsPaneFooter,
   SettingsPaneHeader,
 } from "@/shared/ui/settings-pane";
 import { ResourcePageFooter } from "@/shared/ui/resource-page";
-import { useScrollFadeRef } from "@/shared/hooks/use-scroll-fade";
-import { ResourceCategoryField } from "@/shared/ui/resource-category-field";
+import { ResourceFormBody } from "@/shared/ui/resource-form";
+import { ResourceCategoryInput } from "@/shared/ui/resource-category-field";
 import { Textarea } from "@/shared/ui/textarea";
+import { ConnectorSecretFields } from "./connector-secret-fields";
+
+const validationMessages = {
+  name: "form.nameRequired",
+  command: "form.commandRequired",
+  argumentsText: "form.argumentsInvalid",
+  url: "form.urlRequired",
+  timeoutSeconds: "form.timeoutInvalid",
+  environment: "form.secretNameRequired",
+  headers: "form.secretNameRequired",
+  trust: "form.trustRequired",
+} as const;
+
+type InvalidField = keyof typeof validationMessages;
 
 type Props = {
   connector?: ConnectorRecord;
@@ -96,11 +106,24 @@ export function ConnectorForm({
   const { t } = useTranslation("connector");
   const queryClient = useQueryClient();
   const formId = useId();
+  const formRef = useRef<HTMLFormElement>(null);
   const pane = appearance === "pane";
   const initialValue = toConnectorFormValue(connector);
   const [form, setForm] = useState<ConnectorFormValue>(initialValue);
   const [trustConfirmed, setTrustConfirmed] = useState(false);
-  const [localError, setLocalError] = useState("");
+  const [issue, setIssue] = useState<{ field: InvalidField }>();
+  useEffect(() => {
+    if (issue)
+      formRef.current
+        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+        ?.focus();
+  }, [issue]);
+  const fieldError = (field: InvalidField) =>
+    issue?.field === field ? t(validationMessages[field]) : undefined;
+  const change = (patch: Partial<ConnectorFormValue>) => {
+    setForm((current) => ({ ...current, ...patch }));
+    if (issue && (issue.field in patch || patch.transport)) setIssue(undefined);
+  };
   const createConnector = useMutation(
     withLocalErrorMutation(createWakerConnectorMutation()),
   );
@@ -112,59 +135,58 @@ export function ConnectorForm({
     !builtIn &&
     connectorTrustFieldsChanged(connector ? initialValue : undefined, form);
   const pending = createConnector.isPending || updateConnector.isPending;
+  const stdio = form.transport === "stdio";
+  const secretField = stdio ? "environment" : "headers";
+  const trustError = fieldError("trust");
 
   const save = async () => {
-    setLocalError("");
     const normalizedName = form.name.trim();
     const timeoutMs = connectorTimeoutMsFromSeconds(form.timeoutSeconds);
     if (!normalizedName) {
-      setLocalError(t("form.nameRequired"));
+      setIssue({ field: "name" });
       return;
     }
-    if (timeoutMs === null) {
-      setLocalError(t("form.timeoutInvalid"));
+    if (stdio && !form.command.trim()) {
+      setIssue({ field: "command" });
       return;
     }
-    if (form.transport === "stdio" && !form.command.trim()) {
-      setLocalError(t("form.commandRequired"));
-      return;
-    }
-    if (form.transport !== "stdio" && !form.url.trim()) {
-      setLocalError(t("form.urlRequired"));
-      return;
-    }
-    const secrets =
-      form.transport === "stdio" ? form.environment : form.headers;
-    if (secrets.some((item) => !item.name?.trim())) {
-      setLocalError(t("form.secretNameRequired"));
+    if (!stdio && !/^https?:\/\//i.test(form.url.trim())) {
+      setIssue({ field: "url" });
       return;
     }
     let commandArguments: string[];
     try {
-      commandArguments =
-        form.transport === "stdio" ? parseArguments(form.argumentsText) : [];
+      commandArguments = stdio ? parseArguments(form.argumentsText) : [];
     } catch {
-      setLocalError(t("form.argumentsInvalid"));
+      setIssue({ field: "argumentsText" });
+      return;
+    }
+    if (timeoutMs === null) {
+      setIssue({ field: "timeoutSeconds" });
+      return;
+    }
+    if (form[secretField].some((item) => !item.name?.trim())) {
+      setIssue({ field: secretField });
       return;
     }
     if (trustChanged && !trustConfirmed) {
-      setLocalError(t("form.trustRequired"));
+      setIssue({ field: "trust" });
       return;
     }
 
+    setIssue(undefined);
     const body = {
       arguments: commandArguments,
-      command: form.transport === "stdio" ? form.command.trim() : "",
+      command: stdio ? form.command.trim() : "",
       description: form.description.trim(),
       categories: form.categories,
-      environment:
-        form.transport === "stdio" ? toSecretInputs(form.environment) : [],
-      headers: form.transport === "stdio" ? [] : toSecretInputs(form.headers),
+      environment: stdio ? toSecretInputs(form.environment) : [],
+      headers: stdio ? [] : toSecretInputs(form.headers),
       name: normalizedName,
       timeoutMs,
       transport: form.transport,
       trustConfirmed: trustChanged ? trustConfirmed : false,
-      url: form.transport === "stdio" ? "" : form.url.trim(),
+      url: stdio ? "" : form.url.trim(),
     };
     try {
       const result = connector?.id
@@ -181,19 +203,18 @@ export function ConnectorForm({
   };
 
   const error =
-    localError ||
-    (createConnector.error || updateConnector.error
+    !issue && (createConnector.error || updateConnector.error)
       ? localApiErrorMessage(
           createConnector.error ?? updateConnector.error,
           t("form.saveFailed"),
         )
-      : "");
+      : "";
   const dirty =
     JSON.stringify(form) !== JSON.stringify(initialValue) || trustConfirmed;
   const reset = () => {
     setForm(toConnectorFormValue(connector));
     setTrustConfirmed(false);
-    setLocalError("");
+    setIssue(undefined);
     createConnector.reset();
     updateConnector.reset();
   };
@@ -214,13 +235,9 @@ export function ConnectorForm({
           { value: "sse", label: t("transport.sse") },
         ] as const
       }
-      onValueChange={(transport) =>
-        setForm((current) => ({ ...current, transport }))
-      }
+      onValueChange={(transport) => change({ transport })}
     />
   );
-  const viewportRef = useScrollFadeRef();
-  const Body = pane ? SettingsPaneBody : "div";
   const footerContent = (
     <>
       {(dirty || error) && (
@@ -228,7 +245,7 @@ export function ConnectorForm({
           role={error ? "alert" : "status"}
           className={
             error
-              ? "text-destructive type-caption"
+              ? "text-destructive type-caption min-w-0 [overflow-wrap:anywhere]"
               : "text-resource-muted type-caption"
           }
         >
@@ -261,6 +278,7 @@ export function ConnectorForm({
   return (
     <form
       data-slot="connector-form"
+      ref={formRef}
       id={formId}
       className={cn(
         "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
@@ -280,61 +298,105 @@ export function ConnectorForm({
       ) : (
         renderHeader?.(transportControl)
       )}
-      <Body
-        ref={appearance === "page" ? viewportRef : undefined}
-        data-slot="connector-form-content"
-        className={
-          appearance === "dialog"
-            ? "scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-6 py-2"
-            : pane
-              ? undefined
-              : "scrollbar-hidden scroll-pb-scene-bottom min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-8"
-        }
+      <ResourceFormBody
+        appearance={appearance}
+        slot="connector-form-content"
+        control={!renderHeader && transportControl}
       >
-        <div className="grid min-w-0 gap-5">
-          {!renderHeader && transportControl}
-          <FormField label={t("form.name")} help={t("form.nameHelp")}>
+        <SettingsFieldGroup title={t("form.basicInfo")}>
+          <FormField
+            label={t("form.name")}
+            required={!builtIn}
+            error={fieldError("name")}
+          >
             <Input
               appearance="catalog"
               value={form.name}
               disabled={builtIn || pending}
               placeholder={t("form.namePlaceholder")}
               maxLength={120}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  name: event.target.value,
-                }))
-              }
+              onChange={(event) => change({ name: event.target.value })}
             />
           </FormField>
-          <FormField
-            label={t("form.connectorDescription")}
-            help={t("form.descriptionHelp")}
-          >
+          <FormField label={t("form.connectorDescription")}>
             <Textarea
               appearance="catalog"
               value={form.description}
               placeholder={t("form.descriptionPlaceholder")}
               disabled={builtIn || pending}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  description: event.target.value,
-                }))
-              }
+              onChange={(event) => change({ description: event.target.value })}
             />
           </FormField>
-          <ResourceCategoryField
-            type="connector"
-            value={form.categories}
-            onValueChange={(categories) =>
-              setForm((current) => ({ ...current, categories }))
-            }
-            disabled={pending}
-          />
+          <FormField label={t("common:resourceCategory.label")}>
+            <ResourceCategoryInput
+              type="connector"
+              value={form.categories}
+              onValueChange={(categories) => change({ categories })}
+              disabled={pending}
+            />
+          </FormField>
+        </SettingsFieldGroup>
+
+        <SettingsFieldGroup title={t("detail.configuration")}>
+          {stdio ? (
+            <>
+              <FormField
+                label={t("form.command")}
+                required={!builtIn}
+                error={fieldError("command")}
+              >
+                <Input
+                  appearance="catalog"
+                  value={form.command}
+                  disabled={builtIn || pending}
+                  placeholder="npx"
+                  onChange={(event) => change({ command: event.target.value })}
+                />
+              </FormField>
+              <FormField
+                label={t("form.arguments")}
+                help={builtIn ? undefined : t("form.argumentsHelp")}
+                error={fieldError("argumentsText")}
+              >
+                <Input
+                  appearance="catalog"
+                  value={form.argumentsText}
+                  disabled={builtIn || pending}
+                  placeholder="-y @modelcontextprotocol/server-example"
+                  onChange={(event) =>
+                    change({ argumentsText: event.target.value })
+                  }
+                />
+              </FormField>
+            </>
+          ) : (
+            <FormField
+              label={t("form.url")}
+              required={!builtIn}
+              help={builtIn ? undefined : t("form.urlHelp")}
+              error={fieldError("url")}
+            >
+              <Input
+                appearance="catalog"
+                type="url"
+                value={form.url}
+                disabled={builtIn || pending}
+                placeholder="https://example.com/mcp"
+                onInvalid={(event) => {
+                  event.preventDefault();
+                  setIssue({ field: "url" });
+                }}
+                onChange={(event) => change({ url: event.target.value })}
+              />
+            </FormField>
+          )}
           {connector && (
-            <FormField label={t("form.timeout")} help={t("form.timeoutHelp")}>
+            <FormField
+              label={t("form.timeout")}
+              required={!builtIn}
+              help={builtIn ? undefined : t("form.timeoutHelp")}
+              error={fieldError("timeoutSeconds")}
+            >
               <Input
                 appearance="catalog"
                 type="number"
@@ -344,116 +406,73 @@ export function ConnectorForm({
                 step={0.001}
                 value={form.timeoutSeconds}
                 disabled={builtIn || pending}
+                onInvalid={(event) => {
+                  event.preventDefault();
+                  setIssue({ field: "timeoutSeconds" });
+                }}
                 onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    timeoutSeconds: event.target.value,
-                  }))
+                  change({ timeoutSeconds: event.target.value })
                 }
               />
             </FormField>
           )}
+          <ConnectorSecretFields
+            key={secretField}
+            builtIn={builtIn}
+            pending={pending}
+            fields={form[secretField]}
+            label={t(`form.${secretField}`)}
+            namePlaceholder={stdio ? "API_TOKEN" : "Authorization"}
+            error={fieldError(secretField)}
+            onChange={(fields) => change({ [secretField]: fields })}
+          />
+        </SettingsFieldGroup>
 
-          {form.transport === "stdio" ? (
-            <>
-              <FormField label={t("form.command")} help={t("form.commandHelp")}>
-                <Input
-                  appearance="catalog"
-                  value={form.command}
-                  disabled={builtIn || pending}
-                  placeholder="npx"
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      command: event.target.value,
-                    }))
-                  }
-                />
-              </FormField>
-              <FormField
-                label={t("form.arguments")}
-                help={t("form.argumentsHelp")}
+        {trustChanged && (
+          <label className="bg-resource-surface flex min-w-0 cursor-pointer items-start gap-3 rounded-lg p-4">
+            <Checkbox
+              disabled={pending}
+              checked={trustConfirmed}
+              aria-labelledby={`${formId}-trust`}
+              aria-describedby={`${formId}-trust-help${trustError ? ` ${formId}-trust-error` : ""}`}
+              aria-required
+              aria-invalid={Boolean(trustError)}
+              onCheckedChange={(checked) => {
+                setTrustConfirmed(checked === true);
+                if (issue?.field === "trust") setIssue(undefined);
+              }}
+            />
+            <span className="grid min-w-0 gap-1">
+              <span
+                id={`${formId}-trust`}
+                className="type-body text-resource-content font-medium"
               >
-                <Input
-                  appearance="catalog"
-                  value={form.argumentsText}
-                  disabled={builtIn || pending}
-                  placeholder="-y @modelcontextprotocol/server-example"
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      argumentsText: event.target.value,
-                    }))
-                  }
-                />
-              </FormField>
-              <SecretFields
-                builtIn={builtIn}
-                pending={pending}
-                fields={form.environment}
-                label={t("form.environment")}
-                namePlaceholder="API_TOKEN"
-                onChange={(environment) =>
-                  setForm((current) => ({ ...current, environment }))
-                }
-              />
-            </>
-          ) : (
-            <>
-              <FormField label={t("form.url")} help={t("form.urlHelp")}>
-                <Input
-                  appearance="catalog"
-                  type="url"
-                  value={form.url}
-                  disabled={builtIn || pending}
-                  placeholder="https://example.com/mcp"
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      url: event.target.value,
-                    }))
-                  }
-                />
-              </FormField>
-              <SecretFields
-                builtIn={builtIn}
-                pending={pending}
-                fields={form.headers}
-                label={t("form.headers")}
-                namePlaceholder="Authorization"
-                onChange={(headers) =>
-                  setForm((current) => ({ ...current, headers }))
-                }
-              />
-            </>
-          )}
-
-          {trustChanged ? (
-            <label className="bg-resource-surface flex cursor-pointer gap-3 rounded-lg p-4">
-              <Checkbox
-                disabled={pending}
-                checked={trustConfirmed}
-                onCheckedChange={(checked) =>
-                  setTrustConfirmed(checked === true)
-                }
-              />
-              <span>
-                <span className="type-label block font-medium">
-                  {t("form.trustTitle")}
-                </span>
-                <span className="text-muted-foreground type-body mt-1 block">
-                  {t("form.trustDescription")}
-                </span>
+                {t("form.trustTitle")}
               </span>
-            </label>
-          ) : null}
-          {builtIn ? (
-            <p className="bg-muted text-muted-foreground type-body rounded-md p-3">
-              {t("form.builtInHelp")}
-            </p>
-          ) : null}
-        </div>
-      </Body>
+              <span
+                id={`${formId}-trust-help`}
+                className="text-resource-secondary type-ui"
+              >
+                {t("form.trustDescription")}
+              </span>
+              {trustError && (
+                <span
+                  role="alert"
+                  id={`${formId}-trust-error`}
+                  className="text-destructive type-ui"
+                >
+                  {trustError}
+                </span>
+              )}
+            </span>
+          </label>
+        )}
+        {builtIn && (
+          <p className="bg-resource-surface text-resource-secondary type-body rounded-lg p-4">
+            {t("form.builtInHelp")}
+          </p>
+        )}
+      </ResourceFormBody>
       {appearance === "pane" ? (
         <SettingsPaneFooter
           data-slot="connector-form-footer"
@@ -471,152 +490,6 @@ export function ConnectorForm({
         </ResourcePageFooter>
       ) : null}
     </form>
-  );
-}
-
-function SecretFields({
-  builtIn,
-  pending,
-  fields,
-  label,
-  namePlaceholder,
-  onChange,
-}: {
-  builtIn: boolean;
-  pending: boolean;
-  fields: SecretField[];
-  label: string;
-  namePlaceholder: string;
-  onChange: (fields: SecretField[]) => void;
-}) {
-  const { t } = useTranslation("connector");
-  const update = (index: number, patch: Partial<SecretField>) => {
-    onChange(
-      fields.map((field, current) =>
-        current === index ? { ...field, ...patch } : field,
-      ),
-    );
-  };
-  return (
-    <section>
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <h3 className="type-resource-caption text-resource-secondary font-medium">
-          {label}
-        </h3>
-        {!builtIn ? (
-          <Button
-            type="button"
-            size="catalog-form"
-            variant="catalog-outline"
-            disabled={pending}
-            onClick={() => onChange([...fields, { name: "", value: "" }])}
-          >
-            <Plus />
-            {t("form.addSecret")}
-          </Button>
-        ) : null}
-      </div>
-      <div className="grid gap-2">
-        {fields.length === 0 ? (
-          <p className="bg-resource-surface text-resource-muted type-body rounded-lg p-3">
-            {t("form.noSecrets")}
-          </p>
-        ) : (
-          fields.map((field, index) => (
-            <div
-              key={field.id ?? index}
-              className="bg-resource-surface grid min-w-0 gap-2 rounded-lg p-3 @min-[32rem]/resource-page:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto]"
-            >
-              <Input
-                appearance="catalog"
-                aria-label={t("form.secretName")}
-                value={field.name ?? ""}
-                disabled={builtIn || pending}
-                placeholder={namePlaceholder}
-                onChange={(event) =>
-                  update(index, { name: event.target.value })
-                }
-              />
-              <Input
-                appearance="catalog"
-                aria-label={t("form.secretValue")}
-                type="password"
-                disabled={pending}
-                value={field.value ?? ""}
-                placeholder={
-                  field.clear
-                    ? t("form.secretWillClear")
-                    : field.configured
-                      ? t("form.secretKeep")
-                      : t("form.secretValuePlaceholder")
-                }
-                onChange={(event) =>
-                  update(index, { clear: false, value: event.target.value })
-                }
-              />
-              <div className="flex items-center gap-1">
-                {field.configured ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={pending}
-                    onClick={() =>
-                      update(index, { clear: !field.clear, value: "" })
-                    }
-                  >
-                    {field.clear ? t("form.undoClear") : t("form.clearSecret")}
-                  </Button>
-                ) : null}
-                {!builtIn ? (
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    disabled={pending}
-                    aria-label={t("form.removeSecret")}
-                    onClick={() =>
-                      onChange(fields.filter((_, current) => current !== index))
-                    }
-                  >
-                    <Trash2 />
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-    </section>
-  );
-}
-
-function FormField({
-  children,
-  help,
-  label,
-}: {
-  children: ReactElement<{ id?: string; "aria-describedby"?: string }>;
-  help?: string;
-  label: string;
-}) {
-  const id = useId();
-  const helpId = help ? `${id}-help` : undefined;
-  return (
-    <div className="grid gap-1.5">
-      <label
-        htmlFor={id}
-        className="type-resource-caption text-resource-secondary font-medium"
-      >
-        {label}
-      </label>
-      {cloneElement(children, { id, "aria-describedby": helpId })}
-      {help && (
-        <p id={helpId} className="text-resource-muted type-resource-caption">
-          {help}
-        </p>
-      )}
-    </div>
   );
 }
 
