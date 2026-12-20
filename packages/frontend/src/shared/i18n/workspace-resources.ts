@@ -1,3 +1,4 @@
+import { runtimeSettingsZh } from "./runtime-settings";
 import { mainConversationZh } from "./main-conversation";
 import { storageZh, storageEn } from "./storage";
 import { baseEn } from "./base-en";
@@ -614,7 +615,6 @@ export const workspaceResources = {
           "记忆与学习使用的智能体、账号或模型不可用。请检查「使用的智能体」或伙伴的默认配置。",
         runtimeUnsupported:
           "当前智能体不支持后台整理。请在「使用的智能体」中选择其他配置。",
-        partner: "配置伙伴",
         noPartner: "暂无伙伴",
         noMatches: "没有匹配的伙伴。",
         memory: "自动记忆",
@@ -707,6 +707,7 @@ export const workspaceResources = {
         copyFailed: "无法复制，请手动选择授权码。",
       },
       agents: {
+        ...runtimeSettingsZh,
         removal: {
           danger: "危险操作",
           title: "删除 {{name}}",
@@ -968,41 +969,57 @@ export const workspaceResources = {
       clearSearch: "清除设置搜索",
       noResults: "没有匹配的设置",
       loading: "正在加载设置",
-      groups: {
-        app: "应用",
-        ai: "AI",
-        integration: "集成",
-      },
+      groups: { personal: "个人", workspace: "工作区" },
       sections: {
-        general: "通用",
-        storage: "存储",
+        general: "偏好设置",
         notifications: "通知",
-        runtimeEnvironments: "智能体",
-        integrations: "集成",
+        runtimeEnvironments: "智能体与模型",
+        memory: "记忆与学习",
+        integrations: "消息接入",
+        services: "API 与 MCP",
+        storage: "存储空间",
         integrationAPI: "API 集成",
         integrationIM: "IM 集成",
       },
+      introductions: {
+        general: "选择这台设备上使用的语言和外观。",
+        notifications: "选择什么时候收到提醒，以及通知里显示的内容。",
+        agents: "选择新对话使用的智能体，管理它们的账号和模型。",
+        memory: "为伙伴选择整理记忆和学习技能的方式。",
+        integrations: "让伙伴在你授权的外部聊天中接收和回复消息。",
+        services: "管理本机对外提供的服务和访问凭据。",
+        storage: "查看 NeuxBot 在这台设备上的空间占用，管理文件和会话。",
+      },
+      keywords: {
+        general: "语言 界面大小 透明窗口 主题 外观 缩放",
+        notifications: "桌面 消息 预览 提醒",
+        agents: "账号 登录 默认 版本 Codex Claude Gemini",
+        memory: "自动记忆 整理 伙伴 技能 语义检索",
+        integrations: "IM 微信 企业微信 飞书 授权",
+        services: "服务 密钥 端口 接口",
+        storage: "占用 清理 文件 会话 伙伴 保留",
+      },
       general: {
-        title: "通用",
-        description: "管理当前设备上的通用界面偏好。",
         appearance: {
-          title: "外观",
-          theme: "主题",
-          description: "浅色或深色。跟随系统会使用设备的设置。",
+          title: "语言与外观",
+          window: "桌面窗口",
+          theme: "外观",
+          description: "选择「系统」会跟随设备的显示设置。",
           transparent: "透明窗口",
           transparentHelp:
             "在窗口后显示模糊的桌面；网页和原生菜单随应用主题显示。",
           transparentUnavailable: "当前系统或浏览器不支持透明窗口。",
-          language: "语言",
+          language: "界面语言",
           scale: "界面大小",
           failed: "未能应用窗口外观，请重新选择后重试。",
         },
       },
       theme: {
         pickerAria: "界面主题",
-        system: "跟随系统",
+        system: "系统",
+        languageDefault: "跟随系统",
         light: "浅色",
-        dark: "暗色",
+        dark: "深色",
       },
     },
     skill: {

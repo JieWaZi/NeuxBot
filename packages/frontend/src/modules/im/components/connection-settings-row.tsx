@@ -1,34 +1,55 @@
 import { useTranslation } from "react-i18next";
-import { SettingsNavigationRow } from "@/modules/settings";
+import { SettingsRow } from "@/modules/settings";
+import { Button } from "@/shared/ui/button";
+import { StatusPill } from "@/shared/ui/status-pill";
 import type { IMConnection } from "../types";
 import { ConnectionStatus } from "./connection-status";
 
 export function ConnectionSettingsRow({
   connection,
   pendingAuthorization,
+  stale,
   onView,
 }: {
   connection: IMConnection;
   pendingAuthorization: boolean;
+  stale: boolean;
   onView: () => void;
 }) {
   const { t } = useTranslation("im");
+  const name = connection.name || connection.appId || t("connectionDetail");
   return (
-    <SettingsNavigationRow
-      title={connection.name}
-      ariaLabel={connection.name}
-      description={connection.appId || t("notConnected")}
-      onClick={onView}
-      trailing={
-        <div className="flex flex-wrap items-center gap-2">
-          <ConnectionStatus connection={connection} appearance="inline" />
-          {pendingAuthorization ? (
-            <span className="type-caption text-warning">
-              {t("pendingAuthorization")}
+    <SettingsRow
+      grouped
+      className="ui-sm-model"
+      title={name}
+      description={
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {connection.name ? (
+            <span className="break-all select-text">
+              {connection.appId || t("notConnected")}
             </span>
           ) : null}
-        </div>
+          <ConnectionStatus
+            connection={connection}
+            stale={stale}
+            appearance="inline"
+          />
+        </span>
       }
-    />
+    >
+      {pendingAuthorization ? (
+        <StatusPill tone="attention">{t("pendingAuthorization")}</StatusPill>
+      ) : null}
+      <Button
+        type="button"
+        size="settings"
+        variant="settings-outline"
+        aria-label={t("manageNamedConnection", { name })}
+        onClick={onView}
+      >
+        {t("manageConnection")}
+      </Button>
+    </SettingsRow>
   );
 }

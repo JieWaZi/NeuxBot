@@ -1,24 +1,17 @@
-import { useDialogFocusRestore } from "@/shared/ui/use-dialog-focus-restore";
+import { StorageConfirmation } from "./storage-confirmation";
 import {
   useQuery,
   useQueries,
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { GetStorageMaintenanceResponse } from "@/shared/api/generated/types.gen";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { platform } from "@/shared/platform/provider";
-import { Button } from "@/shared/ui/button";
-import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/shared/ui/tooltip";
+import { SettingsDangerButton } from "@/shared/ui/settings-danger-button";
 import {
   cleanupCategories,
   storageKeys,
@@ -37,6 +30,7 @@ import {
   type StorageCleanupCategory,
 } from "../api/storage-cleanup";
 import { storageSize, StorageError, StorageLoading } from "./storage-feedback";
+import { SettingsEmptyState } from "./settings-empty-state";
 import {
   SettingsGroup,
   SettingsCard,
@@ -103,59 +97,32 @@ function CleanupConfirmation({
   returnFocusTo: () => HTMLElement | null;
 }) {
   const { t, i18n } = useTranslation("storage");
-  const focus = useDialogFocusRestore(returnFocusTo);
   const { categories, retry } = selection;
   const submit = useMutation({
     mutationFn: () => confirmStorageCleanup(categories),
     onSuccess: onDone,
   });
   return (
-    <Dialog
-      open
-      onOpenChange={(next) => {
-        if (!next && !submit.isPending) onClose();
-      }}
-    >
-      <DialogContent
-        {...focus}
-        title={t("confirmResources")}
-        description={t(retry ? "resourceRetryImpact" : "resourceImpact", {
-          resources: new Intl.ListFormat(i18n.resolvedLanguage).format(
-            Array.from(
-              new Set(
-                categories.map((category) => resourceGroupByCategory[category]),
-              ),
-              (group) => t(`resources.${group}`),
+    <StorageConfirmation
+      confirm={t("clear")}
+      pending={submit.isPending}
+      disabled={disabled}
+      error={submit.error}
+      onConfirm={() => submit.mutate()}
+      onClose={onClose}
+      returnFocusTo={returnFocusTo}
+      title={t("confirmResources")}
+      description={t(retry ? "resourceRetryImpact" : "resourceImpact", {
+        resources: new Intl.ListFormat(i18n.resolvedLanguage).format(
+          Array.from(
+            new Set(
+              categories.map((category) => resourceGroupByCategory[category]),
             ),
+            (group) => t(`resources.${group}`),
           ),
-        })}
-      >
-        {submit.isError ? (
-          <div className="px-6 pb-4">
-            <StorageError error={submit.error} />
-          </div>
-        ) : null}
-        <DialogFooter>
-          <Button
-            size="settings"
-            variant="settings-outline"
-            disabled={submit.isPending}
-            onClick={onClose}
-          >
-            {t("cancel")}
-          </Button>
-          <Button
-            size="settings"
-            variant="danger"
-            disabled={disabled}
-            loading={submit.isPending}
-            onClick={() => submit.mutate()}
-          >
-            {t("clear")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        ),
+      })}
+    />
   );
 }
 
@@ -326,16 +293,14 @@ export function StorageCleanup({
                 },
               )}
             </span>
-            <Button
-              size="settings"
-              variant="settings-outline"
-              disabled={blocked(candidateCategories)}
+            <SettingsDangerButton
+              disabled={Boolean(selection) || blocked(candidateCategories)}
               onClick={(event) =>
                 open(event.currentTarget, candidateCategories)
               }
             >
               {t("resourceAll")}
-            </Button>
+            </SettingsDangerButton>
           </div>
         ) : null
       }
@@ -371,48 +336,60 @@ export function StorageCleanup({
             ) : null,
           )
         : null}
-      {rows.length ? (
-        <TooltipProvider>
-          <SettingsCard>
-            {rows.map((row) => {
-              const title = t(`resources.${row.group}`);
-              const label = t("clearItemLabel", { name: title });
-              return (
-                <SettingsRow
-                  grouped
-                  key={row.group}
-                  title={title}
-                  description={t(`resourceDescription.${row.group}`)}
+      {rows.length || selection ? (
+        <SettingsCard>
+          {rows.map((row) => {
+            const title = t(`resources.${row.group}`);
+            const label = t("clearItemLabel", { name: title });
+            return (
+              <SettingsRow
+                grouped
+                key={row.group}
+                title={title}
+                description={
+                  <>
+                    {storageSize(row.bytes)} ·{" "}
+                    {t(`resourceDescription.${row.group}`)}
+                  </>
+                }
+              >
+                <SettingsDangerButton
+                  disabled={Boolean(selection) || blocked(row.categories)}
+                  onClick={(event) => open(event.currentTarget, row.categories)}
                 >
-                  <span className="type-body text-content-secondary tabular-nums">
-                    {storageSize(row.bytes)}
-                  </span>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="danger-quiet"
-                        aria-label={label}
-                        disabled={blocked(row.categories)}
-                        onClick={(event) =>
-                          open(event.currentTarget, row.categories)
-                        }
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{label}</TooltipContent>
-                  </Tooltip>
-                </SettingsRow>
-              );
-            })}
-          </SettingsCard>
-        </TooltipProvider>
+                  {label}
+                </SettingsDangerButton>
+              </SettingsRow>
+            );
+          })}
+          {selection ? (
+            <CleanupConfirmation
+              selection={selection}
+              disabled={blocked(selection.categories)}
+              onClose={() => setSelection(undefined)}
+              onDone={done}
+              returnFocusTo={() => {
+                if (selection.opener.isConnected && !selection.opener.disabled)
+                  return selection.opener;
+                return (
+                  all.current?.querySelector<HTMLElement>(
+                    "button:not(:disabled)",
+                  ) ?? heading.current
+                );
+              }}
+            />
+          ) : null}
+        </SettingsCard>
       ) : !loading && !previewError && available.data ? (
-        <p className="type-body text-content-secondary">
-          {t(incomplete ? "cleanupIncomplete" : "noCleanup")}
-        </p>
+        incomplete ? (
+          <p className="type-body text-content-secondary">
+            {t("cleanupIncomplete")}
+          </p>
+        ) : maintenance.isSuccess && !coreBusy && !failures.size ? (
+          <SettingsCard>
+            <SettingsEmptyState kind="files" title={t("noCleanup")} />
+          </SettingsCard>
+        ) : null
       ) : null}
       {resourceGroups.map((group) => {
         const messages = new Set<string>();
@@ -438,34 +415,16 @@ export function StorageCleanup({
       })}
       {failures.size ? (
         <div>
-          <Button
-            size="settings"
-            variant="settings-outline"
-            disabled={blocked(failedCategories)}
+          <SettingsDangerButton
+            icon={RotateCw}
+            disabled={Boolean(selection) || blocked(failedCategories)}
             onClick={(event) =>
               open(event.currentTarget, failedCategories, true)
             }
           >
             {t("retryCategories")}
-          </Button>
+          </SettingsDangerButton>
         </div>
-      ) : null}
-      {selection ? (
-        <CleanupConfirmation
-          selection={selection}
-          disabled={blocked(selection.categories)}
-          onClose={() => setSelection(undefined)}
-          onDone={done}
-          returnFocusTo={() => {
-            if (selection.opener.isConnected && !selection.opener.disabled)
-              return selection.opener;
-            return (
-              all.current?.querySelector<HTMLElement>(
-                "button:not(:disabled)",
-              ) ?? heading.current
-            );
-          }}
-        />
       ) : null}
     </SettingsGroup>
   );

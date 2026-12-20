@@ -16,12 +16,10 @@ import {
   storageEntitiesOptions,
   storageKeys,
 } from "../api/storage";
-import {
-  SettingsCard,
-  SettingsGroup,
-  SettingsNavigationRow,
-} from "./settings-section-layout";
-import { StorageError, StorageLoading, storageSize } from "./storage-feedback";
+import { SettingsEmptyState } from "./settings-empty-state";
+import { SettingsCard } from "./settings-section-layout";
+import { StorageHistory, StorageHistoryRow } from "./storage-history";
+import { StorageError, StorageLoading } from "./storage-feedback";
 import { useStorageDeleteFocus } from "./storage-delete-focus";
 
 const ChatTaskDialog = lazy(() =>
@@ -34,22 +32,21 @@ export function StorageChatList({
   active,
   disabled,
   wakerId,
+  wakerName,
   fallbackFocus,
 }: {
   active: boolean;
   disabled: boolean;
   wakerId?: string;
-  fallbackFocus?: () => HTMLElement | null;
+  wakerName?: string;
+  fallbackFocus: () => HTMLElement | null;
 }) {
-  const { t } = useTranslation(["storage", "chat"]);
+  const { t } = useTranslation(["storage", "chat", "common"]);
   const navigate = useNavigate();
   const client = useQueryClient();
   const [selected, setSelected] = useState<{ id: string; title: string }>();
-  const chatList = useRef<HTMLUListElement>(null);
-  const heading = useRef<HTMLSpanElement>(null);
-  const deleteFocus = useStorageDeleteFocus(
-    () => fallbackFocus?.() ?? heading.current,
-  );
+  const chatList = useRef<HTMLDivElement>(null);
+  const deleteFocus = useStorageDeleteFocus(fallbackFocus);
   const options = storageEntitiesOptions("chats", wakerId);
   const list = useInfiniteQuery({
     ...options,
@@ -63,9 +60,9 @@ export function StorageChatList({
     Boolean(row.id),
   );
 
-  const content = (
+  return (
     <>
-      {list.isPending ? <StorageLoading /> : null}
+      {list.isPending ? <StorageLoading history /> : null}
       {list.isError ? (
         <StorageError
           error={list.error}
@@ -75,50 +72,37 @@ export function StorageChatList({
       ) : null}
       {rows.length ? (
         <TooltipProvider>
-          <SettingsCard navigation={rows.length > 1}>
-            <ul ref={chatList}>
-              {rows.map((row) => {
-                const id = row.id;
-                const title = row.title || t("chatFallback");
-                const attachments = t("attachmentCount", {
-                  count: row.fileCount ?? 0,
-                });
-                const description =
-                  !wakerId && row.wakerName
-                    ? [row.wakerName, attachments].join(" · ")
-                    : attachments;
-                return (
-                  <li
-                    key={id}
-                    className="before:bg-border-subtle relative flex items-center before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:z-10 before:h-px first:before:hidden"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <SettingsNavigationRow
-                        showChevron={false}
-                        title={<span className="block truncate">{title}</span>}
-                        description={
-                          <span className="block truncate">{description}</span>
-                        }
-                        onClick={() =>
-                          navigate(chatHref(id, row.wakerId ?? wakerId ?? ""))
-                        }
-                        trailing={
-                          <span
-                            className="type-body shrink-0 tabular-nums"
-                            title={t("chatSizeScope")}
-                          >
-                            {storageSize(row.bytes ?? 0)}
-                          </span>
-                        }
-                      />
-                    </div>
+          <StorageHistory
+            ref={chatList}
+            label={t(wakerId ? "chatTab" : "chats")}
+            columns={[t("chatTab"), t("attachments"), t("wakers")]}
+          >
+            {rows.map((row) => {
+              const id = row.id;
+              const title = row.title || t("chatFallback");
+              const attachments = t("attachmentCount", {
+                count: row.fileCount ?? 0,
+              });
+              const ownerId = row.wakerId || wakerId || "";
+              const ownerName = ownerId
+                ? row.wakerName || wakerName
+                : t("common:partnerNavigation.nativeChat");
+              return (
+                <StorageHistoryRow
+                  key={id}
+                  title={title}
+                  second={attachments}
+                  third={ownerName || t("wakerFallback")}
+                  bytes={row.bytes ?? 0}
+                  sizeHint={t("chatSizeScope")}
+                  onOpen={() => navigate(chatHref(id, ownerId))}
+                  action={
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button
                           type="button"
-                          size="icon"
+                          size="icon-sm"
                           variant="danger-quiet"
-                          className="mr-4 shrink-0"
                           disabled={disabled}
                           aria-label={t("deleteChat", { title })}
                           data-storage-delete-action={id}
@@ -127,22 +111,24 @@ export function StorageChatList({
                             setSelected({ id, title });
                           }}
                         >
-                          <Trash2 aria-hidden="true" />
+                          <Trash2 strokeWidth={1.5} aria-hidden />
                         </Button>
                       </TooltipTrigger>
                       <TooltipContent>{t("chat:deleteTask")}</TooltipContent>
                     </Tooltip>
-                  </li>
-                );
-              })}
-            </ul>
-          </SettingsCard>
+                  }
+                />
+              );
+            })}
+          </StorageHistory>
         </TooltipProvider>
-      ) : list.isSuccess ? (
-        <p className="type-body text-content-secondary">{t("noChats")}</p>
+      ) : list.isSuccess && !list.hasNextPage ? (
+        <SettingsCard>
+          <SettingsEmptyState kind="history" title={t("noChats")} />
+        </SettingsCard>
       ) : null}
       {wakerId && list.hasNextPage ? (
-        <div>
+        <div className="mt-3">
           <Button
             type="button"
             size="settings"
@@ -181,19 +167,5 @@ export function StorageChatList({
         </Suspense>
       ) : null}
     </>
-  );
-
-  return wakerId ? (
-    <div className="grid min-w-0 gap-2">{content}</div>
-  ) : (
-    <SettingsGroup
-      title={
-        <span ref={heading} tabIndex={-1} className="outline-none">
-          {t("chats")}
-        </span>
-      }
-    >
-      {content}
-    </SettingsGroup>
   );
 }

@@ -15,7 +15,7 @@ vi.mock("@/modules/im", () => ({
     initialBindingId?: string;
     onBack: (platform: "feishu") => void;
   }) => (
-    <section aria-label="三级连接">
+    <section aria-label="连接详情">
       <h1>飞书连接</h1>
       <p>
         {connectionId}/{initialBindingId}
@@ -36,7 +36,7 @@ function LocationProbe() {
 }
 
 it.each(["binding", "chat"])(
-  "旧%s深链直接挂三级页面，返回只移除连接定位并保留父平台",
+  "旧%s深链直接打开连接详情，返回只移除连接定位并保留父平台",
   async (bindingKey) => {
     const user = userEvent.setup();
     render(
@@ -49,7 +49,7 @@ it.each(["binding", "chat"])(
         <LocationProbe />
       </MemoryRouter>,
     );
-    expect(screen.getByRole("region", { name: "三级连接" })).toHaveTextContent(
+    expect(screen.getByRole("region", { name: "连接详情" })).toHaveTextContent(
       "one/chat-one",
     );
     expect(

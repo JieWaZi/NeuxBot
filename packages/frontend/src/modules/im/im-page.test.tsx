@@ -173,67 +173,94 @@ function LocationProbe() {
     </output>
   );
 }
+function disclosure(platform: string) {
+  return screen.getByRole("button", {
+    name: new RegExp("^" + platform + "(?!连接)"),
+  });
+}
 async function openPlatform(platform = "微信") {
-  await userEvent.click(
-    await screen.findByRole("button", { name: `${platform}连接` }),
-  );
+  const toggle = disclosure(platform);
+  if (toggle.getAttribute("aria-expanded") === "false")
+    await userEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
 it.each([
   ["weixin", "微信"],
   ["feishu", "飞书"],
   ["wecom", "企业微信"],
-])(
-  "%s 二级标题的悬停返回恢复集成总览并保留读取条件",
-  async (platform, name) => {
-    const user = userEvent.setup();
-    show(`/settings/integrations?tab=im&platform=${platform}&keep=value`);
-    await user.hover(await screen.findByRole("heading", { name }));
-    await user.click(screen.getByRole("button", { name: "返回集成" }));
-    expect(screen.getByTestId("current-path")).toHaveTextContent(
-      "/settings/integrations?keep=value",
-    );
-    for (const label of ["微信连接", "飞书连接", "企业微信连接"])
-      expect(screen.getByRole("button", { name: label })).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "返回集成" }),
-    ).not.toBeInTheDocument();
-  },
-);
-
-it("平台列表整行进入 URL 二级配置，返回恢复三项列表", async () => {
-  show();
-  for (const platform of ["微信", "飞书", "企业微信"]) {
-    expect(
-      screen.getByRole("button", { name: `${platform}连接` }),
-    ).not.toHaveAttribute("aria-expanded");
-    expect(
-      screen.queryByRole("button", { name: `添加${platform}机器人` }),
-    ).not.toBeInTheDocument();
-  }
-  await openPlatform();
-  expect(await screen.findByText("我的微信")).toBeVisible();
-  expect(screen.getByRole("heading", { name: "微信" })).toBeVisible();
-  await userEvent.click(screen.getByRole("link", { name: "集成" }));
-  expect(screen.queryByText("我的微信")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "飞书连接" })).toBeVisible();
+])("%s 平台深链在总览预展开，收起时保留筛选条件", async (platform, name) => {
+  const user = userEvent.setup();
+  show(`/settings/integrations?tab=im&platform=${platform}&keep=value`);
+  expect(disclosure(name)).toHaveAttribute("aria-expanded", "true");
+  expect(
+    screen.queryByRole("button", { name: `${name}连接` }),
+  ).not.toBeInTheDocument();
+  await user.click(disclosure(name));
+  expect(disclosure(name)).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByTestId("current-path")).toHaveTextContent(
+    "/settings/integrations?tab=im&keep=value",
+  );
+  for (const label of ["微信", "飞书", "企业微信"])
+    expect(disclosure(label)).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "返回消息接入" }),
+  ).not.toBeInTheDocument();
 });
 
-it("平台直接添加机器人，保持现有扫码流程", async () => {
+it("平台单项展开，支持从总览直接管理连接并返回所属平台", async () => {
   show();
-  await openPlatform("飞书");
+  expect(disclosure("飞书")).toHaveAttribute("aria-expanded", "true");
+  expect(await screen.findByText("1 个连接")).toBeVisible();
+  const weixin = screen.getByRole("button", {
+    name: /^微信/,
+    expanded: false,
+  });
+  await userEvent.click(weixin);
+  expect(weixin).toHaveAttribute("aria-expanded", "true");
+  expect(
+    screen.getByRole("button", { name: /^飞书/, expanded: false }),
+  ).toBeVisible();
+  await userEvent.click(
+    screen.getByRole("button", { name: "管理连接 · 我的微信" }),
+  );
+  expect(
+    await screen.findByRole("heading", { name: "我的微信" }),
+  ).toBeVisible();
+  expect(screen.getByTestId("current-path")).toHaveTextContent(
+    "platform=weixin",
+  );
+  expect(screen.getByTestId("current-path")).toHaveTextContent(
+    "connection=connection",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "返回消息接入" }));
+  expect(disclosure("微信")).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("heading", { name: "消息平台" })).toBeVisible();
+});
+
+it("平台总览直接添加机器人，保持现有扫码流程", async () => {
+  show();
+  expect(disclosure("飞书")).toHaveAttribute("aria-expanded", "true");
   await userEvent.click(screen.getByRole("button", { name: "添加飞书机器人" }));
   expect(await screen.findByTitle("扫码连接")).toBeInTheDocument();
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(screen.getByTestId("current-path")).toHaveTextContent("/im");
 });
 
-it("没有连接仍展示全部平台，空平台可进入和添加", async () => {
+it("没有连接仍展示全部平台，空平台可展开和添加", async () => {
   api.connections.mockResolvedValue({ data: { resources: [] } });
   show();
   await openPlatform("企业微信");
+  await waitFor(() =>
+    expect(disclosure("企业微信")).toHaveTextContent("暂无连接"),
+  );
+  const empty = screen
+    .getByText("扫码创建或授权企业微信智能机器人")
+    .closest('[data-slot="settings-empty"]');
+  expect(empty).toHaveAttribute("data-kind", "connection");
   expect(
-    await screen.findByText("尚未添加企业微信连接，点击「添加」开始连接。"),
-  ).toBeInTheDocument();
+    screen.getAllByRole("button", { name: "添加企业微信机器人" }),
+  ).toHaveLength(1);
+  expect(api.bindings).not.toHaveBeenCalled();
   await userEvent.click(
     screen.getByRole("button", { name: "添加企业微信机器人" }),
   );
@@ -246,14 +273,32 @@ it("没有连接仍展示全部平台，空平台可进入和添加", async () =
 it("读取连接期间平台和添加操作立即可用，进入后展示加载骨架", async () => {
   api.connections.mockImplementation(() => new Promise(() => {}));
   show();
-  expect(screen.getByRole("button", { name: "飞书连接" })).toBeEnabled();
+  expect(disclosure("飞书")).toBeEnabled();
   await openPlatform();
   expect(screen.getByRole("button", { name: "添加微信机器人" })).toBeEnabled();
   expect(screen.getByRole("status", { name: "正在读取…" })).toHaveAttribute(
     "aria-busy",
     "true",
   );
-  expect(screen.queryByText(/尚未添加.*连接/)).not.toBeInTheDocument();
+  expect(screen.queryByText("暂无连接")).not.toBeInTheDocument();
+});
+
+it("连接读取结束后保留添加按钮和键盘焦点", async () => {
+  let resolve: (result: { data: object }) => void = () => undefined;
+  api.connections.mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  show();
+  const add = screen.getByRole("button", { name: "添加飞书机器人" });
+  add.focus();
+  expect(add).toHaveFocus();
+  await act(async () => resolve({ data: { resources: [] } }));
+  await waitFor(() => expect(disclosure("飞书")).toHaveTextContent("暂无连接"));
+  expect(screen.getByRole("button", { name: "添加飞书机器人" })).toBe(add);
+  expect(add).toHaveFocus();
 });
 
 it("连接读取失败保留平台，重试后才展示真实空状态", async () => {
@@ -262,12 +307,10 @@ it("连接读取失败保留平台，重试后才展示真实空状态", async (
   await screen.findByRole("alert");
   await openPlatform();
   expect(screen.getByRole("button", { name: "添加微信机器人" })).toBeEnabled();
-  expect(screen.queryByText(/尚未添加.*连接/)).not.toBeInTheDocument();
+  expect(screen.queryByText("暂无连接")).not.toBeInTheDocument();
   api.connections.mockResolvedValue({ data: { resources: [] } });
   await userEvent.click(screen.getByRole("button", { name: "重试读取" }));
-  expect(
-    await screen.findByText("尚未添加微信连接，点击「添加」开始连接。"),
-  ).toBeInTheDocument();
+  await waitFor(() => expect(disclosure("微信")).toHaveTextContent("暂无连接"));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -294,13 +337,16 @@ it("同平台连接按行展示，进入其他平台不会混入这些连接", a
   });
   show();
   await openPlatform();
-  expect(screen.queryByText("研发机器人")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("link", { name: "集成" }));
+  expect(
+    (await screen.findByText("研发机器人")).closest("[inert]"),
+  ).not.toBeNull();
   await openPlatform("飞书");
   expect(
-    await screen.findByRole("button", { name: "研发机器人" }),
+    await screen.findByRole("button", { name: "管理连接 · 研发机器人" }),
   ).toBeEnabled();
-  expect(screen.getByRole("button", { name: "客服机器人" })).toBeEnabled();
+  expect(
+    screen.getByRole("button", { name: "管理连接 · 客服机器人" }),
+  ).toBeEnabled();
   expect(screen.getByText("cli_first")).toBeInTheDocument();
   expect(screen.getByText("cli_second")).toBeInTheDocument();
 });
@@ -323,7 +369,9 @@ it("待接入聊天在原卡片配置后才能授权，取消不批准聊天", a
   show();
   await openPlatform();
   expect(await screen.findByText("待授权")).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "我的微信" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "管理连接 · 我的微信" }),
+  );
   const edit = await screen.findByRole("button", { name: "编辑待接入私聊" });
   await userEvent.click(edit);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -369,19 +417,19 @@ it("原卡片授权与撤销会刷新平台列表的授权状态", async () => {
   show("/settings/integrations?tab=im&platform=weixin");
   const user = userEvent.setup();
   expect(await screen.findByText("待授权")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "我的微信" }));
+  await user.click(screen.getByRole("button", { name: "管理连接 · 我的微信" }));
   await user.click(await screen.findByRole("button", { name: "授权" }));
   expect(await screen.findByText("已授权")).toBeVisible();
-  await user.click(screen.getByRole("link", { name: "微信" }));
+  await user.click(screen.getByRole("link", { name: "消息接入" }));
   await waitFor(() =>
     expect(screen.queryByText("待授权")).not.toBeInTheDocument(),
   );
 
-  await user.click(screen.getByRole("button", { name: "我的微信" }));
+  await user.click(screen.getByRole("button", { name: "管理连接 · 我的微信" }));
   await user.click(await screen.findByRole("button", { name: "撤销授权" }));
   await user.click(screen.getByRole("button", { name: "确认撤销" }));
   expect(await screen.findByText("已撤销")).toBeVisible();
-  await user.click(screen.getByRole("link", { name: "微信" }));
+  await user.click(screen.getByRole("link", { name: "消息接入" }));
   expect(await screen.findByText("待授权")).toBeVisible();
 });
 
@@ -517,7 +565,7 @@ it("只读详情请求失败保留分区并提供重试，不伪装成空记录"
   });
   show("/im/connection");
   await screen.findByRole("alert");
-  expect(screen.queryByText("暂无对话记录")).not.toBeInTheDocument();
+  expect(screen.queryByText("尚无实际对话")).not.toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "对话记录" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "重试读取" })).toBeEnabled();
   expect(api.selectConversation).not.toHaveBeenCalled();
@@ -546,11 +594,13 @@ it("企业微信平台入口直接打开扫码弹窗，详情使用 Bot ID 标�
   const user = userEvent.setup();
   show();
   await openPlatform("企业微信");
-  await user.click(await screen.findByRole("button", { name: "研发企微" }));
+  await user.click(
+    await screen.findByRole("button", { name: "管理连接 · 研发企微" }),
+  );
   expect(await screen.findByText("Bot ID")).toBeInTheDocument();
   expect(screen.getByText("aibot_example")).toBeInTheDocument();
   expect(screen.queryByText("应用 ID")).not.toBeInTheDocument();
-  await user.click(screen.getByRole("link", { name: "企业微信" }));
+  await user.click(screen.getByRole("link", { name: "消息接入" }));
   expect(
     screen.getByText("扫码创建或授权企业微信智能机器人"),
   ).toBeInTheDocument();
@@ -563,7 +613,9 @@ it("企业微信平台入口直接打开扫码弹窗，详情使用 Bot ID 标�
 
 it("旧连接深链用真实平台归一 URL，保留聊天授权定位", async () => {
   show("/im?connection=connection&binding=chat-one&keep=value");
-  expect(await screen.findByText("我的微信", { exact: true })).toBeVisible();
+  expect(
+    await screen.findByRole("heading", { name: "我的微信" }),
+  ).toBeVisible();
   await waitFor(() =>
     expect(screen.getByTestId("current-path")).toHaveTextContent(
       "platform=weixin",
@@ -582,25 +634,29 @@ it("旧连接深链首次读取保留顶栏父级路径和详情骨架，不闪�
   api.connections.mockImplementation(() => new Promise(() => {}));
   show("/im?connection=connection&binding=one");
   expect(screen.getByText("连接详情", { exact: true })).toBeVisible();
-  expect(screen.getByRole("link", { name: "集成" })).toHaveAttribute("href");
+  expect(screen.getByRole("link", { name: "消息接入" })).toHaveAttribute(
+    "href",
+  );
   expect(screen.getByRole("status", { name: "正在读取…" })).toHaveAttribute(
     "aria-busy",
     "true",
   );
   expect(
-    screen.queryByRole("button", { name: "微信连接" }),
+    screen.queryByRole("heading", { name: "消息平台" }),
   ).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("link", { name: "集成" }));
-  expect(screen.getByRole("button", { name: "微信连接" })).toBeVisible();
+  await userEvent.click(screen.getByRole("link", { name: "消息接入" }));
+  expect(screen.getByRole("heading", { name: "消息平台" })).toBeVisible();
 });
 it("旧连接深链读取失败保留顶栏父级路径，错误可重试", async () => {
   api.connections.mockRejectedValue(new Error("连接读取失败"));
   show("/im?connection=connection");
   expect(await screen.findByRole("alert")).toBeVisible();
   expect(screen.getByText("连接详情", { exact: true })).toBeVisible();
-  expect(screen.getByRole("link", { name: "集成" })).toHaveAttribute("href");
+  expect(screen.getByRole("link", { name: "消息接入" })).toHaveAttribute(
+    "href",
+  );
   expect(
-    screen.queryByRole("button", { name: "微信连接" }),
+    screen.queryByRole("heading", { name: "消息平台" }),
   ).not.toBeInTheDocument();
   api.connections.mockResolvedValue({
     data: {
@@ -608,19 +664,25 @@ it("旧连接深链读取失败保留顶栏父级路径，错误可重试", asyn
     },
   });
   await userEvent.click(screen.getByRole("button", { name: "重试" }));
-  expect(await screen.findByText("飞书机器人", { exact: true })).toBeVisible();
+  expect(
+    await screen.findByRole("heading", { name: "飞书机器人" }),
+  ).toBeVisible();
 });
 
-it("平台连接整行进入 URL 三级页面，查看与页内编辑不创建 Dialog", async () => {
+it("管理连接直接进入连接详情，查看与页内编辑不创建 Dialog", async () => {
   const user = userEvent.setup();
   show();
   await openPlatform();
-  const row = await screen.findByRole("button", { name: "我的微信" });
+  const row = await screen.findByRole("button", {
+    name: "管理连接 · 我的微信",
+  });
   expect(
     screen.queryByRole("button", { name: "编辑我的微信连接" }),
   ).not.toBeInTheDocument();
   await user.click(row);
-  expect(await screen.findByText("我的微信", { exact: true })).toBeVisible();
+  expect(
+    await screen.findByRole("heading", { name: "我的微信" }),
+  ).toBeVisible();
   expect(screen.getByTestId("current-path")).toHaveTextContent(
     "connection=connection",
   );
@@ -645,29 +707,33 @@ it("平台连接整行进入 URL 三级页面，查看与页内编辑不创建 D
     return { data: connection };
   });
   await user.click(screen.getByRole("button", { name: "保存" }));
-  expect(await screen.findByText("工作微信", { exact: true })).toBeVisible();
+  expect(
+    await screen.findByRole("heading", { name: "工作微信" }),
+  ).toBeVisible();
   expect(
     screen.queryByRole("textbox", { name: "名称" }),
   ).not.toBeInTheDocument();
   expect(screen.getByTestId("current-path")).toHaveTextContent(
     "connection=connection",
   );
-  await user.click(screen.getByRole("link", { name: "微信" }));
-  expect(await screen.findByRole("heading", { name: "微信" })).toBeVisible();
+  await user.click(screen.getByRole("link", { name: "消息接入" }));
+  expect(disclosure("微信")).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByTestId("current-path")).not.toHaveTextContent(
     "connection=",
   );
 });
-it("旧连接授权深链直接进入三级，只读进入不自动登录且取消编辑仍留三级", async () => {
+it("旧连接授权深链直接进入连接详情，只读进入不自动登录且取消编辑仍保留详情", async () => {
   const user = userEvent.setup();
   show("/im?connection=connection&binding=chat-one&platform=weixin");
-  expect(await screen.findByText("我的微信", { exact: true })).toBeVisible();
+  expect(
+    await screen.findByRole("heading", { name: "我的微信" }),
+  ).toBeVisible();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "编辑" }));
   await user.clear(screen.getByRole("textbox", { name: "名称" }));
   await user.type(screen.getByRole("textbox", { name: "名称" }), "未保存名称");
   await user.click(screen.getByRole("button", { name: "取消" }));
-  expect(screen.getByText("我的微信", { exact: true })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "我的微信" })).toBeVisible();
   expect(
     screen.queryByRole("textbox", { name: "名称" }),
   ).not.toBeInTheDocument();

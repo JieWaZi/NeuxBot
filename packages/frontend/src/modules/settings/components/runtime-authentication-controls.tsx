@@ -310,8 +310,12 @@ export function RuntimeSystemAccountActions({
           if (!value) close();
         }}
       >
-        <DialogContent title={t(operationTitle)} size="sm">
-          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-6">
+        <DialogContent
+          className="settings-surface"
+          title={t(operationTitle)}
+          size="sm"
+        >
+          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-6 pb-3">
             <LoginStatusPanel
               state={
                 succeeded
@@ -395,7 +399,7 @@ export function RuntimeSystemAccountActions({
               </p>
             ) : null}
           </div>
-          <DialogFooter>
+          <DialogFooter variant="compact">
             <Button
               size="settings"
               variant={succeeded ? "primary" : "settings-outline"}

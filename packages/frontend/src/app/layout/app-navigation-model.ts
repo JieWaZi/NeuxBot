@@ -1,8 +1,7 @@
 import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 import { mainConversationOwner } from "../scenes/main-conversation-route";
 import {
-  legacyIMSettingsHref,
-  integrationSettingsHref,
+  legacySettingsHref,
   settingsSectionFromPath,
 } from "../scenes/settings-route";
 
@@ -89,7 +88,7 @@ export function resolveAppNavigation({
     return route("partners", "partners");
   }
 
-  const settingsSection = settingsSectionFromPath(pathname);
+  const settingsSection = settingsSectionFromPath(pathname, search);
   if (settingsSection)
     return route("settings", "settings", `/settings/${settingsSection}`);
   if (/^\/knowledge(?:\/[^/]+)?$/.test(pathname))
@@ -151,11 +150,13 @@ export function resolveAppModuleHref(
   if (moduleId === "settings") {
     const location = localLocation(targets.settingsHref);
     if (location) {
-      const section = settingsSectionFromPath(location.pathname);
+      const section = settingsSectionFromPath(
+        location.pathname,
+        location.search,
+      );
       if (section)
         return (
-          legacyIMSettingsHref(location.pathname, location.search) ??
-          integrationSettingsHref(location.pathname, location.search) ??
+          legacySettingsHref(location.pathname, location.search) ??
           `/settings/${section}${location.search}`
         );
     }

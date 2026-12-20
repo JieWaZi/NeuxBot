@@ -10,8 +10,9 @@ import {
 } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
+import { SettingsDangerButton } from "@/shared/ui/settings-danger-button";
 import { runtimeInstallationOptions } from "./runtime-installation-controls";
-import { SettingsGroup, SettingsRow } from "./settings-section-layout";
+import { SettingsDangerZone } from "./settings-section-layout";
 
 /** 只移除后端确认归属的 CLI 程序，账号与业务配置仍由原领域保留。 */
 export function RuntimeProgramRemoval({
@@ -40,28 +41,26 @@ export function RuntimeProgramRemoval({
   });
   return (
     <>
-      <SettingsGroup title={t("agents.removal.danger")}>
-        <SettingsRow
-          title={t("agents.removal.title", { name })}
-          description={
-            <>
-              {t("agents.removal.description", { name })}
-              {installation?.maintenanceReason === "cleanup_pending" ? (
-                <span className="mt-1 block">
-                  {t("agents.removal.cleanupPending")}
-                </span>
-              ) : null}
-              {installation && !installation.canUninstall ? (
-                <span className="mt-1 block">
-                  {t("agents.removal.manualOnly")}
-                </span>
-              ) : null}
-            </>
-          }
-        >
-          <Button
-            size="settings"
-            variant="danger-quiet"
+      <SettingsDangerZone
+        title={t("agents.removal.danger")}
+        actionTitle={t("agents.removal.title", { name })}
+        description={
+          <>
+            {t("agents.removal.description", { name })}
+            {installation?.maintenanceReason === "cleanup_pending" ? (
+              <span className="mt-1 block">
+                {t("agents.removal.cleanupPending")}
+              </span>
+            ) : null}
+            {installation && !installation.canUninstall ? (
+              <span className="mt-1 block">
+                {t("agents.removal.manualOnly")}
+              </span>
+            ) : null}
+          </>
+        }
+        action={
+          <SettingsDangerButton
             disabled={
               disabled || remove.isPending || !installation?.canUninstall
             }
@@ -71,9 +70,9 @@ export function RuntimeProgramRemoval({
             }}
           >
             {t("common:delete")}
-          </Button>
-        </SettingsRow>
-      </SettingsGroup>
+          </SettingsDangerButton>
+        }
+      />
       <Dialog
         open={open}
         onOpenChange={(value) => {
@@ -81,6 +80,7 @@ export function RuntimeProgramRemoval({
         }}
       >
         <DialogContent
+          className="settings-surface"
           title={t("agents.removal.title", { name })}
           description={t("agents.removal.description", { name })}
         >
@@ -94,7 +94,7 @@ export function RuntimeProgramRemoval({
               {localApiErrorMessage(remove.error, t("agents.removal.failed"))}
             </p>
           ) : null}
-          <DialogFooter>
+          <DialogFooter variant="compact">
             <Button
               size="settings"
               variant="settings-outline"

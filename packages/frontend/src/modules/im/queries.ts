@@ -8,11 +8,12 @@ import {
 } from "@/shared/api/generated/sdk.gen";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
+import { imConnectionsQueryKey } from "./connection-cache";
 import type { IMBinding } from "./types";
 
 export const imQueryKeys = {
   all: ["im"] as const,
-  connections: ["im", "connections"] as const,
+  connections: imConnectionsQueryKey,
   bindings: (connectionId: string) =>
     ["im", "connection-bindings", connectionId] as const,
   conversations: (connectionId: string, bindingIds: string[]) =>

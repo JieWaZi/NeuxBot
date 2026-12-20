@@ -33,6 +33,8 @@ function Editor() {
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
       />
+      <Link to="/settings/memory?semanticSearch=1&tab=skill">切换技能学习</Link>
+      <Link to="/settings/memory?tab=skill">关闭语义检索</Link>
       <Link to="/settings?keysPage=2">密钥下一页</Link>
       <Link to="/other">面包屑离开</Link>
       <button onClick={() => leave(() => setScene("伙伴"))}>切换Scene</button>
@@ -40,7 +42,7 @@ function Editor() {
     </>
   );
 }
-function show() {
+function show(href = "/settings") {
   const router = createMemoryRouter(
     [
       {
@@ -52,7 +54,7 @@ function show() {
         ),
       },
     ],
-    { initialEntries: ["/other", "/settings"], initialIndex: 1 },
+    { initialEntries: ["/other", href], initialIndex: 1 },
   );
   render(<RouterProvider router={router} />);
   return router;
@@ -109,5 +111,17 @@ it("同一编辑作用域的密钥分页不询问，保留dirty草稿", async ()
   await user.click(screen.getByRole("link", { name: "密钥下一页" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(router.state.location.search).toBe("?keysPage=2");
+  expect(screen.getByRole("textbox")).toHaveValue("修改");
+});
+
+it("切换伙伴列表保留语义草稿，移除语义检索参数前必须确认", async () => {
+  const router = show("/settings/memory?semanticSearch=1");
+  const user = userEvent.setup();
+  await user.type(screen.getByRole("textbox"), "修改");
+  await user.click(screen.getByRole("link", { name: "切换技能学习" }));
+  expect(router.state.location.search).toBe("?semanticSearch=1&tab=skill");
+  await user.click(screen.getByRole("link", { name: "关闭语义检索" }));
+  await user.click(await screen.findByRole("button", { name: "继续编辑" }));
+  expect(router.state.location.search).toBe("?semanticSearch=1&tab=skill");
   expect(screen.getByRole("textbox")).toHaveValue("修改");
 });

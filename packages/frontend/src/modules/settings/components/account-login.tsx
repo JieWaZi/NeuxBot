@@ -151,8 +151,8 @@ export function AccountLogin({
         if (!open) close();
       }}
     >
-      <DialogContent title={t("login")} size="sm">
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-6">
+      <DialogContent className="settings-surface" title={t("login")} size="sm">
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-6 pb-3">
           <LoginStatusPanel
             state={phase}
             title={statusTitle}
@@ -225,7 +225,7 @@ export function AccountLogin({
             </p>
           ) : null}
         </div>
-        <DialogFooter>
+        <DialogFooter variant="compact">
           <Button
             size="settings"
             variant={login?.complete ? "primary" : "settings-outline"}

@@ -72,6 +72,32 @@ it("连接配置先只读，编辑原Card且保存条由pane承载，取消恢�
   await user.click(screen.getByRole("button", { name: "编辑连接配置" }));
   expect(screen.getByLabelText("端口")).toHaveValue(8431);
 });
+it.each([
+  ["127.0.0.1", 8431, "http://127.0.0.1:8431/api/v1"],
+  ["::1", 443, "https://[::1]/api/v1"],
+] as const)(
+  "公开地址和监听 %s 一致时不重复展示 IP 与端口，编辑仍读取原值",
+  async (ip, port, publicBaseUrl) => {
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({ ...settings, ip, port, publicBaseUrl }),
+      ),
+    );
+    const user = userEvent.setup();
+    show();
+    const address = await screen.findByText(publicBaseUrl);
+    expect(address).toBeVisible();
+    expect(screen.queryByText(ip)).not.toBeInTheDocument();
+    expect(screen.queryByText(String(port))).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "复制访问地址" }));
+    expect(await navigator.clipboard.readText()).toBe(publicBaseUrl);
+    expect(screen.getByRole("button", { name: "地址已复制" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "编辑连接配置" }));
+    expect(screen.getByLabelText("监听 IP")).toHaveValue(ip);
+    expect(screen.getByLabelText("端口")).toHaveValue(port);
+  },
+);
+
 it("复制只用已保存地址，保存整体草稿且保留MCP偏好", async () => {
   let saved = settings;
   server.use(

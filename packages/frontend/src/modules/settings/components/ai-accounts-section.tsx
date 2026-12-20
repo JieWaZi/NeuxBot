@@ -6,7 +6,7 @@ import {
   withLocalErrorSurface,
 } from "@/shared/api/local-error-surface";
 import {
-  ChevronRight,
+  SlidersHorizontal,
   Plus,
   Eye,
   EyeOff,
@@ -41,11 +41,7 @@ import {
 import { openExternalURL } from "@/shared/platform";
 import { AccountLogin } from "./account-login";
 import { RuntimeSystemAccountActions } from "./runtime-authentication-controls";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/shared/ui/collapsible";
+import { StatusPill } from "@/shared/ui/status-pill";
 import { Button } from "@/shared/ui/button";
 import {
   Tooltip,
@@ -55,13 +51,8 @@ import {
 } from "@/shared/ui/tooltip";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/select";
+import { SettingsSelect } from "@/shared/ui/settings-select";
+import { SettingsEmptyState } from "./settings-empty-state";
 import {
   accountProviderIDs,
   accountPresets,
@@ -76,7 +67,12 @@ import {
   claudeRoleDefaultsFor,
   modelDefaultsFor,
 } from "../lib/account-model-defaults";
-import { SettingsGroup, SettingsRow } from "./settings-section-layout";
+import {
+  SettingsCard,
+  SettingsDisclosure,
+  SettingsGroup,
+  SettingsRow,
+} from "./settings-section-layout";
 import { accountSupportsRuntime } from "@/shared/lib/account-runtime-compatibility";
 import { Skeleton } from "@/shared/ui/skeleton";
 import {
@@ -475,6 +471,7 @@ function AccountForm({
   };
   return (
     <DialogContent
+      className="settings-surface"
       title={t(account ? "edit" : "add")}
       size="lg"
       layout="form"
@@ -524,14 +521,18 @@ function AccountForm({
                 htmlFor={`${formId}-preset`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <Select
+                  <SettingsSelect
+                    id={`${formId}-preset`}
+                    size="sm"
+                    className="min-w-0 flex-1"
+                    aria-label={t("preset")}
                     value={provider}
                     disabled={
                       pending ||
                       refreshModels.isPending ||
                       previewModels.isPending
                     }
-                    onValueChange={(value) => {
+                    onChange={(value) => {
                       const nextProvider = accountProviderIDs.find(
                         (id) => id === value,
                       );
@@ -542,30 +543,19 @@ function AccountForm({
                       chooseKeyPreset(nextPreset);
                       if (!nameEdited) setName(t(`presets.${nextProvider}`));
                     }}
-                  >
-                    <SelectTrigger
-                      id={`${formId}-preset`}
-                      size="sm"
-                      className="min-w-0 flex-1"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {accountProviderIDs
-                        .filter(
-                          (id) =>
-                            id === "custom" ||
-                            accountPresets[id].some((item) =>
-                              supported(item.protocol),
-                            ),
-                        )
-                        .map((id) => (
-                          <SelectItem key={id} value={id}>
-                            {t(`presets.${id}`)}
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
+                    options={accountProviderIDs
+                      .filter(
+                        (id) =>
+                          id === "custom" ||
+                          accountPresets[id].some((item) =>
+                            supported(item.protocol),
+                          ),
+                      )
+                      .map((id) => ({
+                        value: id,
+                        label: t(`presets.${id}`),
+                      }))}
+                  />
                   {providerWebsite ? (
                     <Button
                       type="button"
@@ -591,14 +581,17 @@ function AccountForm({
                 label={t("planType")}
                 htmlFor={`${formId}-plan`}
               >
-                <Select
+                <SettingsSelect
+                  id={`${formId}-plan`}
+                  size="sm"
+                  aria-label={t("planType")}
                   value={preset}
                   disabled={
                     pending ||
                     refreshModels.isPending ||
                     previewModels.isPending
                   }
-                  onValueChange={(value) => {
+                  onChange={(value) => {
                     const next = accountProviderIDs.find((id) => id === value);
                     if (value === "moonshot") chooseKeyPreset("moonshot");
                     else if (value === "volcengineCoding")
@@ -607,35 +600,25 @@ function AccountForm({
                       chooseKeyPreset("volcengineAgent");
                     else if (next) chooseKeyPreset(next);
                   }}
-                >
-                  <SelectTrigger id={`${formId}-plan`} size="sm">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {provider === "kimi" ? (
-                      <>
-                        <SelectItem value="moonshot">
-                          {t("apiKeyMode")}
-                        </SelectItem>
-                        <SelectItem value="kimi">
-                          {t("keySubscriptionMode")}
-                        </SelectItem>
-                      </>
-                    ) : (
-                      <>
-                        <SelectItem value="volcengine">
-                          {t("apiKeyMode")}
-                        </SelectItem>
-                        <SelectItem value="volcengineCoding">
-                          {t("volcengineCodingPlan")}
-                        </SelectItem>
-                        <SelectItem value="volcengineAgent">
-                          {t("volcengineAgentPlan")}
-                        </SelectItem>
-                      </>
-                    )}
-                  </SelectContent>
-                </Select>
+                  options={
+                    provider === "kimi"
+                      ? [
+                          { value: "moonshot", label: t("apiKeyMode") },
+                          { value: "kimi", label: t("keySubscriptionMode") },
+                        ]
+                      : [
+                          { value: "volcengine", label: t("apiKeyMode") },
+                          {
+                            value: "volcengineCoding",
+                            label: t("volcengineCodingPlan"),
+                          },
+                          {
+                            value: "volcengineAgent",
+                            label: t("volcengineAgentPlan"),
+                          },
+                        ]
+                  }
+                />
               </SettingsFieldRow>
             ) : null}
             {authMode === "api-key" ? (
@@ -691,14 +674,17 @@ function AccountForm({
                 label={t("requestProtocol")}
                 htmlFor={`${formId}-protocol`}
               >
-                <Select
+                <SettingsSelect
+                  id={`${formId}-protocol`}
+                  size="sm"
+                  aria-label={t("requestProtocol")}
                   value={endpoint.protocol}
                   disabled={
                     pending ||
                     refreshModels.isPending ||
                     previewModels.isPending
                   }
-                  onValueChange={(value) => {
+                  onChange={(value) => {
                     const protocol = protocols.find((item) => item === value);
                     if (!protocol) return;
                     const presetEndpoint = accountPresets[preset].find(
@@ -715,23 +701,16 @@ function AccountForm({
                     setSelectedModels([]);
                     setCustomModels([]);
                   }}
-                >
-                  <SelectTrigger id={`${formId}-protocol`} size="sm">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(preset === "custom"
-                      ? protocols
-                      : accountPresets[preset].map((item) => item.protocol)
-                    )
-                      .filter(supported)
-                      .map((protocol) => (
-                        <SelectItem key={protocol} value={protocol}>
-                          {t(`protocol.${protocol}`)}
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
+                  options={(preset === "custom"
+                    ? protocols
+                    : accountPresets[preset].map((item) => item.protocol)
+                  )
+                    .filter(supported)
+                    .map((protocol) => ({
+                      value: protocol,
+                      label: t(`protocol.${protocol}`),
+                    }))}
+                />
               </SettingsFieldRow>
             ) : null}
             {authMode === "api-key" ? (
@@ -760,7 +739,7 @@ function AccountForm({
                     }
                   />
                 </SettingsFieldRow>
-                <div className="flex min-w-0 flex-col gap-3 px-4 py-3">
+                <div className="ui-spf-fields">
                   <p className="type-ui text-content-primary font-medium">
                     {t("modelList")}
                   </p>
@@ -786,8 +765,7 @@ function AccountForm({
                     <Button
                       type="button"
                       size="settings"
-                      variant="ghost"
-                      className="w-full justify-start"
+                      variant="settings-outline"
                       disabled={
                         refreshModels.isPending ||
                         previewModels.isPending ||
@@ -839,8 +817,7 @@ function AccountForm({
                     <Button
                       type="button"
                       size="settings"
-                      variant="ghost"
-                      className="w-full justify-start"
+                      variant="settings-outline"
                       disabled={!customModelInput.trim()}
                       onClick={addCustomModel}
                     >
@@ -858,7 +835,7 @@ function AccountForm({
                       {selectedModels.map((modelID) => (
                         <div
                           key={modelID}
-                          className="type-ui border-border-subtle bg-surface-elevated flex min-w-0 items-center gap-2 rounded-md border px-3 py-1.5"
+                          className="ui-ss-rise type-ui bg-surface-tertiary flex min-w-0 items-center gap-2 rounded-md px-3 py-1.5"
                         >
                           <span
                             className="min-w-0 flex-1 truncate"
@@ -897,19 +874,13 @@ function AccountForm({
             ) : null}
           </SettingsFieldGroup>
           {authMode === "api-key" && selectedModels.length ? (
-            <Collapsible
-              className="bg-resource-surface @container min-w-0 overflow-hidden rounded-lg"
+            <SettingsDisclosure
+              title={t("advanced")}
+              visual={<SlidersHorizontal aria-hidden size={15} />}
               open={advancedOpen}
               onOpenChange={setAdvancedOpen}
             >
-              <CollapsibleTrigger className="group type-ui text-content-secondary hover:text-content-primary flex w-full items-center gap-1 px-4 py-3 text-left">
-                <ChevronRight
-                  aria-hidden="true"
-                  className="size-icon-sm group-data-[state=open]:rotate-90"
-                />
-                {t("advanced")}
-              </CollapsibleTrigger>
-              <CollapsibleContent className="flex flex-col gap-3 px-4 pb-4">
+              <div className="ui-spf-fields @container min-w-0">
                 {endpoint.protocol === "anthropic-messages" ? (
                   <>
                     <div className="flex items-center justify-between gap-2">
@@ -972,35 +943,30 @@ function AccountForm({
                               }))
                             }
                           />
-                          <Select
+                          <SettingsSelect
+                            size="sm"
+                            className="min-w-0"
+                            aria-label={t("claudeRoleModelFor", {
+                              role: t(`claudeRole.${role}`),
+                            })}
                             value={actualModel || followChatModelValue}
-                            onValueChange={(value) =>
+                            onChange={(value) =>
                               setClaudeModelRoles((current) => ({
                                 ...current,
                                 [role]: value,
                               }))
                             }
-                          >
-                            <SelectTrigger
-                              size="sm"
-                              className="min-w-0"
-                              aria-label={t("claudeRoleModelFor", {
-                                role: t(`claudeRole.${role}`),
-                              })}
-                            >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value={followChatModelValue}>
-                                {t("followChatModel")}
-                              </SelectItem>
-                              {selectedModels.map((id) => (
-                                <SelectItem key={id} value={id}>
-                                  {id}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                            options={[
+                              {
+                                value: followChatModelValue,
+                                label: t("followChatModel"),
+                              },
+                              ...selectedModels.map((id) => ({
+                                value: id,
+                                label: id,
+                              })),
+                            ]}
+                          />
                         </div>
                       );
                     })}
@@ -1036,7 +1002,7 @@ function AccountForm({
                     {selectedModels.map((modelID) => (
                       <div
                         key={modelID}
-                        className="border-border-subtle bg-surface-elevated flex min-w-0 flex-col gap-2 rounded-md border p-3"
+                        className="ui-ss-rise bg-surface-tertiary flex min-w-0 flex-col gap-2 rounded-lg p-3"
                       >
                         <div className="type-ui flex min-w-0 flex-wrap gap-x-2">
                           <span className="text-content-secondary">
@@ -1094,8 +1060,8 @@ function AccountForm({
                     ))}
                   </>
                 )}
-              </CollapsibleContent>
-            </Collapsible>
+              </div>
+            </SettingsDisclosure>
           ) : null}
           {authMode === "subscription" ? (
             <p className="type-ui text-content-secondary">
@@ -1110,7 +1076,7 @@ function AccountForm({
             </p>
           ) : null}
         </div>
-        <DialogFooter>
+        <DialogFooter variant="compact">
           <Button
             size="settings"
             type="button"
@@ -1171,6 +1137,9 @@ export function AIAccountsSection({
   const isLogout = confirming?.action === "logout";
   const confirmMutation = isLogout ? logout : remove;
   const resources = accounts.data?.resources ?? [];
+  const apiAccounts = resources.filter(
+    (account) => account.authMode === "api-key",
+  );
   const subscriptionSupported = ["codex", "claude", "kimi"].includes(
     runtime.baseRuntimeId || runtime.id || "",
   );
@@ -1267,7 +1236,7 @@ export function AIAccountsSection({
       description={`${account.authMode === "subscription" ? t("subscriptionAccount") : (account.endpoint?.baseUrl ?? t("apiKeyMode"))} · ${t(account.hasCredential ? "configured" : "needsLogin")}`}
     >
       {runtime.defaultAccountId === account.id ? (
-        <span className="type-ui text-content-secondary">{t("current")}</span>
+        <StatusPill tone="idle">{t("current")}</StatusPill>
       ) : (
         <Button
           size="settings"
@@ -1313,6 +1282,7 @@ export function AIAccountsSection({
               </DropdownMenuItem>
               {account.hasCredential ? (
                 <DropdownMenuItem
+                  variant="destructive"
                   onSelect={() => {
                     logout.reset();
                     setConfirming({ account, action: "logout" });
@@ -1366,7 +1336,7 @@ export function AIAccountsSection({
           ) : undefined
         }
       >
-        <div className="bg-resource-surface overflow-hidden rounded-lg">
+        <SettingsCard>
           <SettingsRow
             grouped
             title={t("system")}
@@ -1388,9 +1358,7 @@ export function AIAccountsSection({
             }
           >
             {!runtime.defaultAccountId ? (
-              <span className="type-ui text-content-secondary">
-                {t("current")}
-              </span>
+              <StatusPill tone="idle">{t("current")}</StatusPill>
             ) : (
               <Button
                 size="settings"
@@ -1420,7 +1388,7 @@ export function AIAccountsSection({
           {resources
             .filter((account) => account.authMode === "subscription")
             .map(accountRow)}
-        </div>
+        </SettingsCard>
         {accounts.isError ? (
           <div role="alert" className="flex flex-wrap items-center gap-2">
             <span className="type-body text-destructive">
@@ -1463,19 +1431,23 @@ export function AIAccountsSection({
             </TooltipProvider>
           }
         >
-          <div className="bg-resource-surface overflow-hidden rounded-lg">
-            {resources.some((account) => account.authMode === "api-key") ? (
-              resources
-                .filter((account) => account.authMode === "api-key")
-                .map(accountRow)
-            ) : (
+          {apiAccounts.length ? (
+            <SettingsCard>{apiAccounts.map(accountRow)}</SettingsCard>
+          ) : accounts.isSuccess ? (
+            <SettingsCard>
+              <SettingsEmptyState
+                kind="credential"
+                title={t("apiEmpty")}
+                description={t("agents.apiKeyPurpose")}
+              />
+            </SettingsCard>
+          ) : accounts.isPending ? (
+            <SettingsCard aria-hidden="true">
               <div className="px-4 py-3">
-                <p className="text-content-secondary type-ui min-h-row-default flex items-center">
-                  {t("apiEmpty")}
-                </p>
+                <Skeleton className="h-4 w-40" />
               </div>
-            )}
-          </div>
+            </SettingsCard>
+          ) : null}
         </SettingsGroup>
       ) : null}
       <Dialog
@@ -1506,6 +1478,7 @@ export function AIAccountsSection({
       >
         {confirming ? (
           <DialogContent
+            className="settings-surface"
             title={t(isLogout ? "logoutNamed" : "deleteNamed", {
               name: confirming.account.name,
             })}
@@ -1518,7 +1491,7 @@ export function AIAccountsSection({
                 {confirmMutation.error.message}
               </p>
             ) : null}
-            <DialogFooter>
+            <DialogFooter variant="compact">
               <Button
                 size="settings"
                 variant="settings-outline"

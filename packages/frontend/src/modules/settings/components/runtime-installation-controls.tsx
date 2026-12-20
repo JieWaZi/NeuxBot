@@ -43,6 +43,8 @@ export type RuntimeInstallationControlsProps = {
   disabled?: boolean;
   version?: string;
   snapshot?: UseQueryResult<GetRuntimeInstallationResponse>;
+  /** 已安装的默认智能体在首屏只展示版本，手动检查时再订阅安装进度。 */
+  onRequestSnapshot?: () => void;
   onRuntimeChanged?: () => Promise<void>;
 };
 
@@ -70,6 +72,7 @@ export function RuntimeInstallationControls({
   baseRuntimeId,
   installed,
   snapshot: sharedSnapshot,
+  onRequestSnapshot,
   disabled = false,
   onRuntimeChanged,
 }: RuntimeInstallationControlsProps) {
@@ -197,6 +200,7 @@ export function RuntimeInstallationControls({
               fallback: t("agents.installation.failed"),
             });
   const start = () => {
+    onRequestSnapshot?.();
     cancel.reset();
     check.reset();
     install.mutate({
@@ -205,9 +209,30 @@ export function RuntimeInstallationControls({
     });
   };
   const stop = () => {
+    onRequestSnapshot?.();
     install.reset();
     cancel.mutate({ path: { runtimeId } });
   };
+
+  const checkUpdates = () => {
+    install.reset();
+    cancel.reset();
+    onRequestSnapshot?.();
+    check.mutate({ path: { runtimeId } });
+  };
+
+  if (installed && onRequestSnapshot && !data) {
+    return (
+      <Button
+        size="settings"
+        variant="settings-outline"
+        disabled={pending}
+        onClick={checkUpdates}
+      >
+        {t("agents.installation.check")}
+      </Button>
+    );
+  }
 
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
@@ -318,9 +343,7 @@ export function RuntimeInstallationControls({
                   !repairable &&
                   !switchToManaged
                 ) {
-                  install.reset();
-                  cancel.reset();
-                  check.mutate({ path: { runtimeId } });
+                  checkUpdates();
                 } else start();
               }}
             >

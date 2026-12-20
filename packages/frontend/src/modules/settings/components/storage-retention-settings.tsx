@@ -1,18 +1,11 @@
-import { useDialogFocusRestore } from "@/shared/ui/use-dialog-focus-restore";
+import { StorageConfirmation } from "./storage-confirmation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/shared/ui/button";
-import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/input";
 import { Switch } from "@/shared/ui/switch";
-import {
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectItem,
-  SelectContent,
-} from "@/shared/ui/select";
+import { SettingsSelect } from "@/shared/ui/settings-select";
 import {
   reviewChats,
   savePolicy,
@@ -41,7 +34,6 @@ function RetentionConfirm({
   onDone: () => void;
 }) {
   const { t } = useTranslation("storage");
-  const focus = useDialogFocusRestore();
   const submit = useMutation({
     mutationFn: async () => {
       const { id } = await reviewChats(decision.days);
@@ -51,47 +43,20 @@ function RetentionConfirm({
     onSuccess: onDone,
   });
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !submit.isPending) onClose();
-      }}
-    >
-      <DialogContent
-        {...focus}
-        title={t("policyTitle")}
-        description={t("policyImpact", { days: decision.days })}
-      >
-        {submit.isError ? (
-          <div className="px-6 pb-4">
-            <StorageError error={submit.error} />
-          </div>
-        ) : null}
-        <DialogFooter>
-          <Button
-            size="settings"
-            variant="settings-outline"
-            disabled={submit.isPending}
-            onClick={onClose}
-          >
-            {t(submit.isError ? "close" : "cancel")}
-          </Button>
-          {!submit.isError ? (
-            <Button
-              size="settings"
-              variant="danger"
-              disabled={disabled}
-              loading={submit.isPending}
-              onClick={() => submit.mutate()}
-            >
-              {t(
-                decision.kind === "enable" ? "enableConfirm" : "shortenConfirm",
-              )}
-            </Button>
-          ) : null}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <StorageConfirmation
+      title={t("policyTitle")}
+      description={t("policyImpact", { days: decision.days })}
+      confirm={
+        submit.isError
+          ? undefined
+          : t(decision.kind === "enable" ? "enableConfirm" : "shortenConfirm")
+      }
+      pending={submit.isPending}
+      disabled={disabled}
+      error={submit.error}
+      onConfirm={() => submit.mutate()}
+      onClose={onClose}
+    />
   );
 }
 
@@ -142,123 +107,113 @@ export function StorageRetentionSettings({
   const blocked =
     disabled || saved?.valid === false || save.isPending || Boolean(decision);
   return (
-    <>
-      <SettingsGroup title={t("policy")}>
-        {policy.isPending ? <StorageLoading /> : null}
-        {policy.isError ? (
-          <StorageError
-            error={policy.error}
-            retry={() => void policy.refetch()}
-            stale={Boolean(saved)}
-          />
-        ) : null}
-        {saved ? (
-          <SettingsCard>
-            <SettingsRow
-              grouped
-              title={t("enabled")}
-              description={
-                saved.enabled && saved.nextCheckAt
-                  ? t("nextCheck", { time: storageDate(saved.nextCheckAt) })
-                  : undefined
-              }
-            >
-              <Switch
-                aria-label={t("enabled")}
-                checked={Boolean(saved.enabled)}
-                disabled={blocked}
-                onClick={() => configure(!saved.enabled, days)}
-              />
-            </SettingsRow>
-            <SettingsRow grouped title={t("days")}>
-              <Select
-                value={
-                  custom !== undefined || !presets.includes(days)
-                    ? "custom"
-                    : String(days)
-                }
-                disabled={blocked}
-                onValueChange={(value) => {
-                  if (value === "custom") {
-                    setCustom(String(days));
-                    return;
-                  }
-                  setCustom(undefined);
-                  configure(Boolean(saved.enabled), Number(value));
-                }}
-              >
-                <SelectTrigger
-                  aria-label={t("days")}
-                  appearance="settings"
-                  size="settings"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {presets.map((value) => (
-                    <SelectItem key={value} value={String(value)}>
-                      {t("daysValue", { days: value })}
-                    </SelectItem>
-                  ))}
-                  <SelectItem value="custom">{t("custom")}</SelectItem>
-                </SelectContent>
-              </Select>
-              {custom !== undefined || !presets.includes(days) ? (
-                <label className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="sr-only">{t("customDays")}</span>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={3650}
-                    step={1}
-                    placeholder="15"
-                    aria-label={t("customDays")}
-                    value={custom ?? String(days)}
-                    disabled={blocked}
-                    onChange={(event) => setCustom(event.target.value)}
-                  />
-                  <Button
-                    size="settings"
-                    variant="settings-outline"
-                    disabled={blocked || !valid || customDays === days}
-                    onClick={() =>
-                      configure(Boolean(saved.enabled), customDays)
-                    }
-                  >
-                    {t("save")}
-                  </Button>
-                </label>
-              ) : null}
-            </SettingsRow>
-            {custom !== undefined && !valid ? (
-              <p role="alert" className="type-ui text-danger px-4 pb-3">
-                {t("range")}
-              </p>
-            ) : null}
-          </SettingsCard>
-        ) : null}
-        {saved?.valid === false ? (
-          <p role="alert" className="type-body text-danger">
-            {t("policyInvalid")}
-          </p>
-        ) : null}
-        {save.isError ? <StorageError error={save.error} /> : null}
-      </SettingsGroup>
-      {decision ? (
-        <RetentionConfirm
-          decision={decision}
-          disabled={disabled}
-          onClose={() => {
-            setDecision(undefined);
-            void policy.refetch();
-          }}
-          onDone={() => {
-            setDecision(undefined);
-            setCustom(undefined);
-            refresh();
-          }}
+    <SettingsGroup title={t("policy")}>
+      {policy.isPending ? <StorageLoading /> : null}
+      {policy.isError ? (
+        <StorageError
+          error={policy.error}
+          retry={() => void policy.refetch()}
+          stale={Boolean(saved)}
         />
       ) : null}
-    </>
+      {saved ? (
+        <SettingsCard>
+          <SettingsRow
+            grouped
+            title={t("enabled")}
+            description={
+              saved.enabled && saved.nextCheckAt
+                ? t("nextCheck", { time: storageDate(saved.nextCheckAt) })
+                : t("protectedChats")
+            }
+          >
+            <Switch
+              aria-label={t("enabled")}
+              checked={Boolean(saved.enabled)}
+              disabled={blocked}
+              onClick={() => configure(!saved.enabled, days)}
+            />
+          </SettingsRow>
+          <SettingsRow grouped title={t("days")}>
+            <SettingsSelect
+              className="ui-ss-select"
+              aria-label={t("days")}
+              options={[
+                ...presets.map((days) => ({
+                  value: String(days),
+                  label: t("daysValue", { days }),
+                })),
+                { value: "custom", label: t("custom") },
+              ]}
+              value={
+                custom !== undefined || !presets.includes(days)
+                  ? "custom"
+                  : String(days)
+              }
+              disabled={blocked}
+              onChange={(value) => {
+                if (value === "custom") {
+                  setCustom(String(days));
+                  return;
+                }
+                setCustom(undefined);
+                configure(Boolean(saved.enabled), Number(value));
+              }}
+            />
+            {custom !== undefined || !presets.includes(days) ? (
+              <div className="ui-ss-rise flex min-w-0 flex-wrap items-center gap-2">
+                <Input
+                  className="min-w-0 flex-1 basis-24"
+                  type="number"
+                  aria-invalid={custom !== undefined && !valid}
+                  min={1}
+                  max={3650}
+                  step={1}
+                  placeholder="15"
+                  aria-label={t("customDays")}
+                  value={custom ?? String(days)}
+                  disabled={blocked}
+                  onChange={(event) => setCustom(event.target.value)}
+                />
+                <Button
+                  size="settings"
+                  variant="settings-outline"
+                  disabled={blocked || !valid || customDays === days}
+                  onClick={() => configure(Boolean(saved.enabled), customDays)}
+                >
+                  {t("save")}
+                </Button>
+              </div>
+            ) : null}
+          </SettingsRow>
+          {custom !== undefined && !valid ? (
+            <p role="alert" className="type-ui text-danger px-4 pb-3">
+              {t("range")}
+            </p>
+          ) : null}
+          {decision ? (
+            <RetentionConfirm
+              decision={decision}
+              disabled={disabled}
+              onClose={() => {
+                setDecision(undefined);
+                void policy.refetch();
+              }}
+              onDone={() => {
+                setDecision(undefined);
+                setCustom(undefined);
+                refresh();
+              }}
+            />
+          ) : null}
+        </SettingsCard>
+      ) : null}
+      {saved?.valid === false ? (
+        <p role="alert" className="type-body text-danger">
+          {t("policyInvalid")}
+        </p>
+      ) : null}
+      {save.isError ? <StorageError error={save.error} /> : null}
+    </SettingsGroup>
   );
 }

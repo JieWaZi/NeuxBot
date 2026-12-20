@@ -1,22 +1,19 @@
-import { MessageCircle, Plus } from "lucide-react";
+import { Info, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import {
-  SettingsCard,
+  supportedIMPlatforms,
+  imPlatformOf,
+  imOverviewParams,
   SettingsContentShell,
   SettingsGroup,
-  SettingsNavigationRow,
+  SettingsEmptyState,
+  SettingsDisclosure,
 } from "@/modules/settings";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
-import { PageHeader } from "@/shared/ui/page-header";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/shared/ui/tooltip";
+import { StatusPill } from "@/shared/ui/status-pill";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { ConnectionDialog } from "./components/connection-dialog";
 import { ConnectionSettingsRow } from "./components/connection-settings-row";
@@ -25,29 +22,25 @@ import { IMConnectionDetailPage } from "./im-connection-detail-page";
 import { useIMBindings, useIMConnections } from "./queries";
 import type { IMPlatform } from "./types";
 
-const supportedPlatforms = ["weixin", "feishu", "wecom"] as const;
-
 export function IMPage() {
   const { t } = useTranslation("im");
   const query = useIMConnections();
   const [params, setParams] = useSearchParams();
   const requested = params.get("platform");
   const selectedPlatform =
-    supportedPlatforms.find((item) => item === requested) ??
+    imPlatformOf(requested) ??
     query.data?.resources?.find((item) => item.id === params.get("connection"))
       ?.platform;
-  const selected = supportedPlatforms.find((item) => item === selectedPlatform);
-  const bindings = useIMBindings(
-    "",
-    Boolean(selected) && !params.has("connection"),
-  );
-  const connections = useMemo(
-    () =>
-      query.data?.resources?.filter(
-        (connection) => connection.platform === selected,
-      ) ?? [],
-    [query.data?.resources, selected],
-  );
+  const selected = imPlatformOf(selectedPlatform);
+  const [collapsed, setCollapsed] = useState(false);
+  const active = selected ?? (collapsed ? undefined : supportedIMPlatforms[0]);
+  // 只有当前展开的平台有连接时才需要读取授权状态，多个连接共用一次读取。
+  const needsBindings =
+    !params.has("connection") &&
+    Boolean(
+      active && query.data?.resources?.some((item) => item.platform === active),
+    );
+  const bindings = useIMBindings("", needsBindings);
   const pendingAuthorization = useMemo(
     () =>
       new Set(
@@ -66,25 +59,36 @@ export function IMPage() {
       setParams(next, { replace: true });
     }
   }, [params, requested, selected, setParams]);
-  function openPlatform(value?: IMPlatform) {
+  function togglePlatform(item: IMPlatform, open: boolean) {
     const next = new URLSearchParams(params);
-    if (value) {
-      next.set("platform", value);
-      next.set("tab", "im");
-    } else {
-      for (const key of [
-        "platform",
-        "tab",
-        "detail",
-        "connection",
-        "binding",
-        "chat",
-      ])
-        next.delete(key);
-    }
+    if (open) next.set("platform", item);
+    else next.delete("platform");
+    setCollapsed(!open);
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
+  function openConnection(platform: IMPlatform, id: string) {
+    const next = new URLSearchParams(params);
+    next.set("tab", "im");
+    next.set("platform", platform);
+    next.set("connection", id);
     setParams(next);
   }
   const [platform, setPlatform] = useState<IMPlatform>();
+
+  function addConnection(item: IMPlatform) {
+    return (
+      <Button
+        type="button"
+        variant="settings-outline"
+        size="settings"
+        aria-label={t("addPlatformBot", { platform: t(item) })}
+        onClick={() => setPlatform(item)}
+      >
+        <Plus strokeWidth={1.5} aria-hidden="true" />
+        {t("addConnection")}
+      </Button>
+    );
+  }
 
   if (params.has("connection"))
     return (
@@ -93,12 +97,7 @@ export function IMPage() {
         initialBindingId={
           params.get("binding") || params.get("chat") || undefined
         }
-        onBack={(parent) => {
-          const next = new URLSearchParams(params);
-          for (const key of ["connection", "binding", "chat"]) next.delete(key);
-          if (parent) next.set("platform", parent);
-          setParams(next);
-        }}
+        onBack={(parent) => setParams(imOverviewParams(params, parent))}
       />
     );
 
@@ -118,127 +117,96 @@ export function IMPage() {
           </Button>
         </div>
       ) : null}
-      {selected ? (
-        <>
-          <PageHeader
-            appearance="compact"
-            layout="detail"
-            title={t(selected)}
-            backAction={{
-              label: t("backToIntegrations"),
-              onClick: () => openPlatform(),
-            }}
-            visual={
-              <div className="bg-resource-surface flex size-12 shrink-0 items-center justify-center rounded-lg">
-                <PlatformIcon platform={selected} />
-              </div>
-            }
-            description={t("platformDescription." + selected)}
-          />
-          <SettingsGroup
-            title={t("connections")}
-            trailing={
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="plain"
-                      size="icon"
-                      aria-label={t("addPlatformBot", {
-                        platform: t(selected),
-                      })}
-                      onClick={() => setPlatform(selected)}
-                    >
-                      <Plus />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {t("addPlatformBot", { platform: t(selected) })}
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            }
-          >
-            <SettingsCard
-              navigation={!query.isPending && connections.length > 1}
-            >
-              {query.isPending ? (
-                <div
-                  role="status"
-                  aria-busy="true"
-                  aria-label={t("loading")}
-                  className="grid gap-3 px-4 py-3"
-                >
-                  <Skeleton className="h-4 w-1/3" />
-                  <Skeleton className="h-row-detail w-full" />
-                </div>
-              ) : connections.length ? (
-                connections.map((connection) => (
-                  <ConnectionSettingsRow
-                    key={connection.id}
-                    connection={connection}
-                    pendingAuthorization={pendingAuthorization.has(
-                      connection.id || "",
-                    )}
-                    onView={() => {
-                      const next = new URLSearchParams(params);
-                      next.set("connection", connection.id || "");
-                      next.set("platform", selected);
-                      setParams(next);
-                    }}
-                  />
-                ))
-              ) : !query.error ? (
-                <p className="type-body text-content-secondary px-4 py-3">
-                  {t("empty.platformConnections", { platform: t(selected) })}
-                </p>
-              ) : null}
-            </SettingsCard>
-          </SettingsGroup>
-        </>
-      ) : params.has("connection") ? (
-        <>
-          <PageHeader
-            appearance="compact"
-            layout="detail"
-            title="IM"
-            visual={
-              <div className="bg-resource-surface flex size-12 shrink-0 items-center justify-center rounded-lg">
-                <MessageCircle className="size-icon-xl" />
-              </div>
-            }
-          />
-          {query.isPending ? (
-            <div
-              role="status"
-              aria-busy="true"
-              aria-label={t("loading")}
-              className="bg-resource-surface grid gap-3 rounded-lg px-4 py-3"
-            >
-              <Skeleton className="h-4 w-1/3" />
-              <Skeleton className="h-row-detail w-full" />
-            </div>
-          ) : !query.error ? (
-            <p className="type-body text-content-secondary">
-              {t("connectionNotFound")}
-            </p>
-          ) : null}
-        </>
-      ) : (
-        <SettingsCard navigation>
-          {supportedPlatforms.map((item) => (
-            <SettingsNavigationRow
+      {query.isPending ? (
+        <span
+          className="sr-only"
+          role="status"
+          aria-busy="true"
+          aria-label={t("loading")}
+        />
+      ) : null}
+      <SettingsGroup title={t("platforms")}>
+        {supportedIMPlatforms.map((item) => {
+          const items =
+            query.data?.resources?.filter(
+              (connection) => connection.platform === item,
+            ) ?? [];
+          const name = t(item);
+          const empty = query.isSuccess && !items.length;
+          const title = t("connectPlatform", { platform: name });
+          const description = t("platformDescription." + item);
+          return (
+            <SettingsDisclosure
               key={item}
-              title={t(item)}
-              ariaLabel={t("platformConnections", { platform: t(item) })}
-              description={t("platformDescription." + item)}
-              visual={<PlatformIcon platform={item} />}
-              onClick={() => openPlatform(item)}
-            />
-          ))}
-        </SettingsCard>
-      )}
-      {selected && bindings.error ? (
+              title={name}
+              visual={<PlatformIcon platform={item} compact />}
+              status={
+                query.isPending ? (
+                  <Skeleton className="h-4 w-16" />
+                ) : query.isError ? (
+                  <StatusPill tone="attention">{t("statusStale")}</StatusPill>
+                ) : (
+                  <StatusPill tone={items.length ? "connected" : "idle"}>
+                    {items.length
+                      ? t("connectionCount", { count: items.length })
+                      : t("noConnections")}
+                  </StatusPill>
+                )
+              }
+              open={active === item}
+              onOpenChange={(open) => togglePlatform(item, open)}
+            >
+              {items.map((connection) => (
+                <ConnectionSettingsRow
+                  key={connection.id}
+                  connection={connection}
+                  stale={query.isError}
+                  pendingAuthorization={
+                    active === item &&
+                    pendingAuthorization.has(connection.id || "")
+                  }
+                  onView={() => openConnection(item, connection.id || "")}
+                />
+              ))}
+              {/* 首次读取结束时保留同一添加按钮，避免丢失进行中的点击及键盘焦点。 */}
+              <div
+                className={
+                  empty || query.isPending
+                    ? "ui-sm-model flex min-w-0 items-center pe-3"
+                    : "ui-sm-model ui-sg-row"
+                }
+              >
+                <div
+                  className={
+                    empty || query.isPending ? "min-w-0 flex-1" : "ui-sg-label"
+                  }
+                >
+                  {query.isPending ? (
+                    <Skeleton className="m-3 h-24" />
+                  ) : empty ? (
+                    <SettingsEmptyState
+                      kind="connection"
+                      title={title}
+                      description={description}
+                    />
+                  ) : (
+                    <>
+                      <b>{title}</b>
+                      <small>{description}</small>
+                    </>
+                  )}
+                </div>
+                <div className="ui-sg-control">{addConnection(item)}</div>
+              </div>
+            </SettingsDisclosure>
+          );
+        })}
+        <p className="ui-spf-note">
+          <Info strokeWidth={1.5} aria-hidden="true" className="size-icon-sm" />
+          {t("authorizationNote")}
+        </p>
+      </SettingsGroup>
+      {needsBindings && bindings.error ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p role="alert" className="type-body text-destructive">
             {localApiErrorMessage(bindings.error, t("authorizationReadFailed"))}

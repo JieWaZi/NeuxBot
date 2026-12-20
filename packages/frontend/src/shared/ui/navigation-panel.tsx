@@ -7,27 +7,32 @@ import { HoverListFill } from "./hover-list-fill";
 export function NavigationPanel({
   appearance = "default",
   title,
+  action,
   className,
   children,
   ...props
 }: Omit<ComponentProps<"nav">, "title"> & {
-  appearance?: "default" | "catalog" | "settings";
+  appearance?: "default" | "catalog";
   title?: ReactNode;
+  action?: ReactNode;
 }) {
   return (
     <nav
       className={cn(
         "flex h-full min-h-0 flex-col overflow-hidden",
-        appearance === "settings"
-          ? "text-content-primary gap-4"
-          : appearance === "catalog"
-            ? "text-resource-content gap-1 px-3 pt-4 pb-3"
-            : "text-content-primary",
+        appearance === "catalog"
+          ? "text-resource-content gap-1 px-3 pt-4 pb-3"
+          : "text-content-primary",
         className,
       )}
       {...props}
     >
-      {title && <h2 className="type-label mb-3 px-2 font-semibold">{title}</h2>}
+      {title && (
+        <div className="mb-3 flex items-center justify-between pl-2">
+          <h2 className="type-label truncate pr-2 font-semibold">{title}</h2>
+          {action && <div className="-my-2 shrink-0">{action}</div>}
+        </div>
+      )}
       <div className="hover-list scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {children}
         <HoverListFill />
@@ -46,12 +51,13 @@ export function NavigationSection({
 }: Omit<ComponentProps<"section">, "title"> & {
   title?: ReactNode;
   titleClassName?: string;
-  appearance?: "default" | "catalog" | "settings";
+  appearance?: "default" | "catalog";
 }) {
   return (
     <section
       className={cn(
-        appearance !== "default" ? "min-w-0" : "px-2 py-2",
+        appearance === "catalog" ? "min-w-0" : "px-2 py-2",
+        appearance === "catalog" && Boolean(title) && "mt-4 first:mt-0",
         className,
       )}
       {...props}
@@ -59,11 +65,9 @@ export function NavigationSection({
       {title ? (
         <div
           className={cn(
-            appearance === "settings"
-              ? "text-content-secondary type-ui mb-2 px-3"
-              : appearance === "catalog"
-                ? "text-resource-muted type-resource-caption mt-4 mb-1 px-2"
-                : "text-content-caption type-caption px-2 py-1",
+            appearance === "catalog"
+              ? "text-resource-muted type-resource-caption mb-1 px-2"
+              : "text-content-caption type-caption px-2 py-1",
             titleClassName,
           )}
         >
@@ -80,7 +84,7 @@ export function NavigationSection({
 type NavigationItemProps = ComponentProps<"button"> & {
   asChild?: boolean;
   active?: boolean;
-  density?: "default" | "navigation" | "catalog" | "settings";
+  density?: "default" | "navigation" | "catalog";
   icon?: ReactNode;
   label: ReactNode;
   description?: ReactNode;
@@ -107,14 +111,12 @@ export function NavigationItem({
       aria-current={active ? "page" : undefined}
       className={cn(
         "duration-quick ease-ui focus-visible:ring-ring grid w-full grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2 rounded-md text-left transition-[background-color,color] outline-none focus-visible:ring-2",
-        density === "settings"
-          ? "[&_svg]:size-icon-md min-h-control-hit-target px-3"
-          : density === "catalog"
-            ? "[&>span:first-child>svg]:size-icon-md min-h-row-catalog px-2 focus-visible:ring-inset"
-            : density === "navigation"
-              ? "[&_svg]:size-icon-md min-h-row-navigation px-3"
-              : "[&_svg]:size-icon-md min-h-row-default px-2",
-        density === "catalog" || density === "settings"
+        density === "catalog"
+          ? "[&>span:first-child>svg]:size-icon-md min-h-row-catalog px-2 focus-visible:ring-inset"
+          : density === "navigation"
+            ? "[&_svg]:size-icon-md min-h-row-navigation px-3"
+            : "[&_svg]:size-icon-md min-h-row-default px-2",
+        density === "catalog"
           ? active
             ? "bg-selection-surface text-resource-content"
             : "text-resource-secondary hover:bg-resource-hover hover:text-resource-content"
@@ -131,12 +133,10 @@ export function NavigationItem({
         <span
           className={cn(
             "block truncate",
-            density === "settings" || density === "catalog"
+            density === "catalog"
               ? "type-resource-body"
               : "type-body font-medium",
-            (density === "catalog" || density === "settings") &&
-              active &&
-              "font-medium",
+            density === "catalog" && active && "font-medium",
           )}
         >
           {label}

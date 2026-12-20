@@ -36,17 +36,38 @@ export function storageSize(bytes: number, precision?: "lower-bound") {
   return format.format(bytes / 1024 ** index) + " " + units[index];
 }
 
-export function StorageLoading() {
+export function StorageLoading({ history = false }: { history?: boolean }) {
   const { t } = useTranslation("storage");
   return (
     <div
       role="status"
       aria-busy="true"
       aria-label={t("loading")}
-      className="grid gap-3 py-2"
+      className={history ? "ui-sb2-history" : "ui-sg-card"}
+      data-skel=""
     >
-      <Skeleton className="h-5 w-28" />
-      <Skeleton className="h-3 w-full" />
+      {history
+        ? [0, 1, 2].map((index) => (
+            <div
+              key={index}
+              className={
+                index
+                  ? "ui-sb2-history__row"
+                  : "ui-sb2-history__row ui-sb2-history__row--head"
+              }
+            >
+              <Skeleton className="h-3 w-2/3" />
+              <Skeleton className="h-3 w-1/2" />
+              <Skeleton className="h-3 w-1/2" />
+              <Skeleton className="ml-auto h-3 w-12" />
+            </div>
+          ))
+        : [0, 1].map((index) => (
+            <div key={index} className="ui-sg-row">
+              <Skeleton className="h-3 w-28" />
+              <Skeleton className="h-5 w-16" />
+            </div>
+          ))}
     </div>
   );
 }

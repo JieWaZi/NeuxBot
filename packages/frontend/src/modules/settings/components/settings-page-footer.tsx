@@ -7,10 +7,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/shared/lib/cn";
-import {
-  pageColumnClassName,
-  pageGutterClassName,
-} from "@/shared/ui/page-layout";
 
 const FooterHost = createContext<HTMLDivElement | null | undefined>(undefined);
 /** 宿主与正文同属设置pane，footer不参与正文滚动。 */
@@ -38,15 +34,11 @@ export function SettingsPageFooter({
     <footer
       data-slot="settings-page-footer"
       {...props}
-      className={cn(
-        "bg-resource-surface border-border-subtle min-h-15 shrink-0 border-t",
-        pageGutterClassName,
-        className,
-      )}
+      className={cn("settings-footer", className)}
     >
       <div
         className={cn(
-          pageColumnClassName,
+          "settings-footer-inner",
           "flex flex-wrap items-center justify-between gap-3 py-3",
         )}
       >

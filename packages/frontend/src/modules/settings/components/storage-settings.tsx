@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Navigate,
@@ -9,6 +10,7 @@ import {
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { chatHref } from "@/shared/lib/chat-navigation";
 import { Button } from "@/shared/ui/button";
+import { SegmentedControl } from "@/shared/ui/segmented-control";
 import { Avatar } from "@/shared/ui/avatar";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import {
@@ -16,13 +18,10 @@ import {
   storageEntitiesOptions,
   storageKeys,
 } from "../api/storage";
-import {
-  SettingsContentShell,
-  SettingsGroup,
-  SettingsCard,
-  SettingsNavigationRow,
-} from "./settings-section-layout";
-import { StorageError, StorageLoading, storageSize } from "./storage-feedback";
+import { SettingsEmptyState } from "./settings-empty-state";
+import { SettingsCard } from "./settings-section-layout";
+import { StorageHistory, StorageHistoryRow } from "./storage-history";
+import { StorageError, StorageLoading } from "./storage-feedback";
 import { StorageCleanup } from "./storage-cleanup-dialog";
 import { StorageRetentionSettings } from "./storage-retention-settings";
 import { StoragePartnerDetails } from "./storage-files";
@@ -46,10 +45,10 @@ function StorageWakerList({
     enabled: active,
   });
   const rows = (list.data?.pages ?? []).flatMap((page) => page.items ?? []);
-  if (!list.isPending && !list.isError && !rows.length) return null;
+
   return (
-    <SettingsGroup title={t("wakers")}>
-      {list.isPending ? <StorageLoading /> : null}
+    <>
+      {list.isPending ? <StorageLoading history /> : null}
       {list.isError ? (
         <StorageError
           error={list.error}
@@ -58,57 +57,40 @@ function StorageWakerList({
         />
       ) : null}
       {rows.length ? (
-        <SettingsCard navigation>
+        <StorageHistory
+          label={t("wakers")}
+          columns={[t("wakers"), t("files"), t("chatTab")]}
+        >
           {rows.map((row) => {
-            const id = row.id ?? "";
-            const largest = rows[0]?.bytes ?? 0;
             const title = row.title || t("wakerFallback");
-            const description = [
-              t("fileCount", { count: row.fileCount ?? 0 }),
-              t("chatCount", { count: row.chatCount ?? 0 }),
-            ].join(" · ");
+            const id = row.id;
             return (
-              <SettingsNavigationRow
+              <StorageHistoryRow
                 key={id}
                 title={title}
-                description={description}
-                visual={
+                icon={
                   <Avatar
                     name={title}
                     src={row.avatar}
-                    size="sm"
+                    size="xs"
                     animated={false}
                   />
                 }
-                onClick={() => onOpenFiles(id)}
-                trailing={
-                  <>
-                    {largest > 0 ? (
-                      <span
-                        aria-hidden="true"
-                        className="bg-muted hidden h-1.5 w-16 overflow-hidden rounded-full @[42.5rem]/settings-scene:block"
-                      >
-                        <span
-                          className="bg-accent block h-full rounded-full"
-                          style={{
-                            width:
-                              String((100 * (row.bytes ?? 0)) / largest) + "%",
-                          }}
-                        />
-                      </span>
-                    ) : null}
-                    <span className="type-body tabular-nums">
-                      {storageSize(row.bytes ?? 0)}
-                    </span>
-                  </>
-                }
+                second={t("fileCount", { count: row.fileCount ?? 0 })}
+                third={t("chatCount", { count: row.chatCount ?? 0 })}
+                bytes={row.bytes ?? 0}
+                onOpen={id ? () => onOpenFiles(id) : undefined}
               />
             );
           })}
+        </StorageHistory>
+      ) : list.isSuccess && !list.hasNextPage ? (
+        <SettingsCard>
+          <SettingsEmptyState kind="partners" title={t("noPartners")} />
         </SettingsCard>
       ) : null}
       {list.hasNextPage ? (
-        <div>
+        <div className="mt-3">
           <Button
             size="settings"
             variant="settings-outline"
@@ -119,7 +101,7 @@ function StorageWakerList({
           </Button>
         </div>
       ) : null}
-    </SettingsGroup>
+    </>
   );
 }
 
@@ -135,6 +117,8 @@ export function StorageSettings({
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const ranking = useRef<HTMLElement>(null);
+  const tab = params.get("tab") === "chats" ? "chats" : "wakers";
   const kind = params.get("files");
   const id = params.get("owner");
   function openFiles(owner: string) {
@@ -173,21 +157,50 @@ export function StorageSettings({
     );
   }
   return (
-    <SettingsContentShell title={t("title")} showHeader={false}>
+    <>
       {offline ? (
         <p role="status" className="type-body text-content-secondary">
           {t("offline")}
         </p>
       ) : null}
       <StorageOverview active={active} />
-      <StorageWakerList
-        active={active}
-        offline={offline}
-        onOpenFiles={openFiles}
-      />
-      <StorageChatList active={active} disabled={offline} />
-      <StorageCleanup active={active} disabled={offline} />
+      <header ref={ranking} className="ui-sb2-head ui-sb2-head--row">
+        <h2>{t("ranking")}</h2>
+        <SegmentedControl
+          appearance="settings"
+          ariaLabel={t("ranking")}
+          options={[
+            { value: "wakers", label: t("wakers") },
+            { value: "chats", label: t("chatTab") },
+          ]}
+          value={tab}
+          onValueChange={(value) => {
+            const next = new URLSearchParams(params);
+            if (value === "chats") next.set("tab", value);
+            else next.delete("tab");
+            setParams(next, { replace: true, state: location.state });
+          }}
+        />
+      </header>
+      {tab === "wakers" ? (
+        <StorageWakerList
+          active={active}
+          offline={offline}
+          onOpenFiles={openFiles}
+        />
+      ) : (
+        <StorageChatList
+          active={active}
+          disabled={offline}
+          fallbackFocus={() =>
+            ranking.current?.querySelector<HTMLElement>(
+              'button[role="radio"][aria-checked="true"]',
+            ) ?? null
+          }
+        />
+      )}
       <StorageRetentionSettings active={active} disabled={offline} />
-    </SettingsContentShell>
+      <StorageCleanup active={active} disabled={offline} />
+    </>
   );
 }

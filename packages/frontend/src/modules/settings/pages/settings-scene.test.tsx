@@ -15,15 +15,20 @@ import { SettingsContextSidebar } from "../components/settings-context-sidebar";
 import { SettingsScene } from "./settings-scene";
 import type { SettingsSection } from "../settings-navigation";
 import { useNativeOverlayVisible } from "@/shared/ui/native-overlay";
+import { TooltipProvider } from "@/shared/ui/tooltip";
 import "@/shared/i18n";
 
 function render(content: ReactNode) {
   const client = new QueryClient();
-  return renderView(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>{content}</MemoryRouter>
-    </QueryClientProvider>,
-  );
+  return renderView(content, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TooltipProvider>{children}</TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 const host = vi.hoisted(() => ({
@@ -76,7 +81,7 @@ vi.mock("../components/integrations-section", () => ({
 }));
 
 describe("SettingsScene", () => {
-  it("在通用设置更改通知范围和本机设置，并可发送测试", async () => {
+  it("在独立通知页更改通知范围和本机设置，并可发送测试", async () => {
     let preferences: NotificationPreferences = {
       mode: "all",
       enabled: true,
@@ -99,28 +104,34 @@ describe("SettingsScene", () => {
             activeSection={section}
             onSelect={setSection}
           />
-          <SettingsScene section={section} onClose={() => undefined} />
+          <SettingsScene section={section} />
         </>
       );
     }
     render(<Harness />);
-    expect(screen.queryByRole("button", { name: "通知" })).toBeNull();
-    expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute(
+    expect(host.get_notification_preferences).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "偏好设置" })).toHaveAttribute(
       "aria-current",
       "page",
     );
-    expect(screen.getByRole("heading", { name: "外观" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "语言与外观" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "通知" }));
     expect(screen.getByRole("heading", { name: "通知" })).toBeVisible();
-    const needsMe = await screen.findByRole("radio", { name: "需要我时" });
-    await user.click(needsMe);
-    await waitFor(() => expect(needsMe).toBeChecked());
+    const scope = await screen.findByRole("combobox", { name: "通知我" });
+    await user.click(scope);
+    await user.click(screen.getByRole("option", { name: "需要我时" }));
+    await waitFor(() => expect(scope).toHaveTextContent("需要我时"));
     const preview = screen.getByRole("switch", { name: "显示消息预览" });
+    expect(screen.getByText("桌面通知会隐藏消息正文。")).toBeVisible();
+    expect(screen.queryByText("请确认下一步操作。")).toBeNull();
     await user.click(preview);
     await waitFor(() => expect(preview).toBeChecked());
-    const desktop = screen.getByRole("switch", { name: "桌面通知" });
+    expect(screen.getByText("请确认下一步操作。")).toBeVisible();
+    const desktop = screen.getByRole("switch", { name: "发送桌面通知" });
     await user.click(desktop);
     await waitFor(() => expect(desktop).not.toBeChecked());
     expect(preview).toBeDisabled();
+    expect(screen.queryByText("通知示例")).toBeNull();
     expect(preferences).toEqual({
       mode: "needs-me",
       enabled: false,
@@ -135,7 +146,7 @@ describe("SettingsScene", () => {
     );
   });
 
-  it("集成是唯一入口并显示应用装配的 IM 内容", async () => {
+  it("消息接入独立选中并显示应用装配的 IM 内容", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(
@@ -146,24 +157,24 @@ describe("SettingsScene", () => {
         />
         <SettingsScene
           section="integrations"
-          onClose={() => undefined}
+
           imIntegrationContent={<h1>IM 平台与连接列表</h1>}
         />
       </>,
     );
-    expect(screen.getByRole("button", { name: "集成" })).toBeVisible();
-    expect(
-      screen.queryByRole("heading", { name: "设置" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "消息接入" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "设置" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "返回工作区" })).toBeNull();
+    expect(screen.queryByText("NeuxBot")).toBeNull();
     expect(
       await screen.findByRole("heading", { name: "IM 平台与连接列表" }),
     ).toBeVisible();
-    const item = screen.getByRole("button", { name: "集成" });
+    const item = screen.getByRole("button", { name: "消息接入" });
     expect(item).toHaveAttribute("aria-current", "page");
     await user.click(item);
     expect(onSelect).toHaveBeenCalledWith("integrations");
   });
-  it("通过集成分类懒加载内容，不显示独立 MCP 导航", async () => {
+  it("消息接入按需加载并与 API 和 MCP 入口分开", async () => {
     const onSelectSection = vi.fn();
     render(
       <>
@@ -171,22 +182,16 @@ describe("SettingsScene", () => {
           activeSection="integrations"
           onSelect={onSelectSection}
         />
-        <SettingsScene
-          section="integrations"
-          onClose={() => undefined}
-          onSelectSection={onSelectSection}
-        />
+        <SettingsScene section="integrations" />
       </>,
     );
     expect(screen.getByRole("navigation", { name: "设置菜单" })).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "MCP 集成" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "集成" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "API 与 MCP" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "消息接入" })).toHaveAttribute(
       "aria-current",
       "page",
     );
-    expect(screen.getByRole("button", { name: "集成" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "消息接入" })).toBeVisible();
     expect(
       await screen.findByRole("heading", { name: "集成内容" }),
     ).toBeVisible();
@@ -198,7 +203,7 @@ describe("SettingsScene", () => {
     const view = render(
       <SettingsScene
         section="agents"
-        onClose={() => undefined}
+
         onOpenRuntime={onOpenRuntime}
       />,
     );
@@ -208,7 +213,7 @@ describe("SettingsScene", () => {
       <SettingsScene
         section="agents"
         runtimeId="codex"
-        onClose={() => undefined}
+
         onRuntimeBack={onRuntimeBack}
       />,
     );
@@ -223,9 +228,7 @@ describe("SettingsScene", () => {
     const visibility = renderHook(() => useNativeOverlayVisible());
     expect(visibility.result.current).toBe(false);
 
-    const { unmount } = render(
-      <SettingsScene section="general" onClose={() => undefined} />,
-    );
+    const { unmount } = render(<SettingsScene section="general" />);
 
     await waitFor(() => expect(visibility.result.current).toBe(true));
     unmount();
@@ -234,18 +237,15 @@ describe("SettingsScene", () => {
 
   it("智能体分类选中，不再显示顶级账号入口", async () => {
     function Harness() {
-      const [open, setOpen] = useState(true);
       const [section, setSection] = useState<SettingsSection>("agents");
-      return open ? (
+      return (
         <div className="grid grid-cols-[240px_1fr]">
           <SettingsContextSidebar
             activeSection={section}
             onSelect={setSection}
           />
-          <SettingsScene section={section} onClose={() => setOpen(false)} />
+          <SettingsScene section={section} />
         </div>
-      ) : (
-        <p>伙伴页面</p>
       );
     }
     render(<Harness />);
@@ -254,22 +254,23 @@ describe("SettingsScene", () => {
     expect(
       screen.getByRole("navigation", { name: "设置菜单" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "智能体" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    const runtimeNavItem = screen.getByRole("button", { name: "智能体" });
+    expect(
+      screen.getByRole("button", { name: "智能体与模型" }),
+    ).toHaveAttribute("aria-current", "page");
+    const runtimeNavItem = screen.getByRole("button", { name: "智能体与模型" });
     expect(runtimeNavItem).toHaveClass(
-      "min-h-control-hit-target",
-      "rounded-md",
-    );
-    expect(runtimeNavItem.querySelector("span.type-resource-body")).toHaveClass(
-      "font-medium",
-    );
-    expect(runtimeNavItem).toHaveClass("bg-selection-surface");
-    expect(screen.getByRole("button", { name: "通用" })).not.toHaveClass(
+      "min-h-row-catalog",
       "bg-selection-surface",
     );
+    expect(runtimeNavItem.querySelector("svg.lucide")).toHaveAttribute(
+      "stroke-width",
+      "1.5",
+    );
+    expect(
+      screen.getByRole("button", { name: "偏好设置" }),
+    ).not.toHaveAttribute("aria-current");
+    expect(screen.getByText("个人")).toBeVisible();
+    expect(screen.getByText("工作区")).toBeVisible();
     expect(
       await screen.findByRole("heading", { name: "执行环境内容" }),
     ).toBeInTheDocument();
@@ -281,22 +282,15 @@ describe("SettingsScene", () => {
   });
 });
 
-it("设置搜索在本地筛选分类并可以清除", async () => {
+it("设置侧栏保留分组导航，把命令菜单交给顶栏", async () => {
   const user = userEvent.setup();
-  render(<SettingsContextSidebar activeSection="general" onSelect={vi.fn()} />);
-  await user.type(
-    screen.getByRole("searchbox", { name: "搜索设置" }),
-    "智能体",
+  const onSelect = vi.fn();
+  render(
+    <SettingsContextSidebar activeSection="general" onSelect={onSelect} />,
   );
-  expect(screen.getByRole("button", { name: "智能体" })).toBeVisible();
-  expect(
-    screen.queryByRole("button", { name: "集成" }),
-  ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "清除设置搜索" }));
-  expect(screen.getByRole("button", { name: "集成" })).toBeVisible();
-  await user.type(
-    screen.getByRole("searchbox", { name: "搜索设置" }),
-    "不存在",
-  );
-  expect(screen.getByRole("status")).toHaveTextContent("没有匹配的设置");
+  expect(screen.queryByRole("button", { name: "搜索设置" })).toBeNull();
+  await user.keyboard("{Control>}k{/Control}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(screen.getByText("记忆与学习"));
+  expect(onSelect).toHaveBeenCalledWith("memory");
 });

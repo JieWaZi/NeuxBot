@@ -1,22 +1,31 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import {
+  BookOpen,
+  ChevronDown,
+  Folder,
+  HardDrive,
+  MessageSquare,
+  Package,
+  RefreshCw,
+} from "lucide-react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { cn } from "@/shared/lib/cn";
+import { localizedNumberFormat } from "@/shared/i18n/format";
 import { Button } from "@/shared/ui/button";
 import { readUsage, storageKeys, storageOptions } from "../api/storage";
-import { SettingsGroup } from "./settings-section-layout";
-import {
-  StorageError,
-  StorageLoading,
-  storageDate,
-  storageSize,
-} from "./storage-feedback";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { SettingsEmptyState } from "./settings-empty-state";
+import { StorageError, storageDate, storageSize } from "./storage-feedback";
 
+const percentage = localizedNumberFormat({
+  style: "percent",
+  maximumFractionDigits: 1,
+});
 const usageGroups = {
-  workspace: "bg-accent",
-  chats: "bg-accent-secondary",
-  knowledge: "bg-success",
-  application: "bg-primary",
+  workspace: Folder,
+  chats: MessageSquare,
+  knowledge: BookOpen,
+  application: Package,
 };
 
 function usageGroup(category?: string): keyof typeof usageGroups {
@@ -35,6 +44,8 @@ function usageGroup(category?: string): keyof typeof usageGroups {
 
 export function StorageOverview({ active }: { active: boolean }) {
   const { t } = useTranslation("storage");
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const client = useQueryClient();
   const usage = useQuery({ ...storageOptions(), enabled: active });
   const scan = useMutation({
@@ -56,29 +67,148 @@ export function StorageOverview({ active }: { active: boolean }) {
   for (const row of data?.categories ?? []) {
     bytesByGroup[usageGroup(row.category)] += row.bytes ?? 0;
   }
-  const groups = (Object.keys(usageGroups) as Array<keyof typeof usageGroups>)
-    .map((group) => ({ group, bytes: bytesByGroup[group] }))
-    .filter(({ bytes }) => bytes > 0);
   const disks = (data?.disks ?? []).filter((disk) => disk.freeBytes != null);
   const total = data?.totalBytes ?? 0;
+  const groups = Object.keys(usageGroups) as Array<keyof typeof usageGroups>;
 
   return (
-    <SettingsGroup
-      title={t("usage")}
-      trailing={
-        <Button
-          type="button"
-          size="settings"
-          variant="settings-outline"
-          disabled={scan.isPending || usage.isFetching}
-          onClick={() => scan.mutate()}
-        >
-          <RefreshCw />
-          {t(scan.isPending ? "scanning" : "rescan")}
-        </Button>
-      }
-    >
-      {usage.isPending ? <StorageLoading /> : null}
+    <>
+      <section
+        className="ui-sb2-overview"
+        aria-label={t("local")}
+        aria-busy={usage.isFetching}
+      >
+        <div className="ui-sb2-overview__main">
+          <div className="ui-sb2-plan">
+            <span className="ui-sb2-plan__mark">
+              <HardDrive
+                strokeWidth={1.5}
+                aria-hidden
+                className="size-icon-lg"
+              />
+            </span>
+            <span>
+              <b>{t("local")}</b>
+              {usage.isPending && <Skeleton className="h-3 w-24" />}
+              {disks.map((disk, index) => (
+                <small key={disk.path} className="block">
+                  {t(disks.length > 1 ? "freeDisk" : "free", {
+                    index: index + 1,
+                    size: storageSize(disk.freeBytes ?? 0),
+                  })}
+                </small>
+              ))}
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="settings"
+            variant="settings-outline"
+            disabled={scan.isPending || usage.isFetching}
+            onClick={() => scan.mutate()}
+          >
+            <RefreshCw
+              strokeWidth={1.5}
+              aria-hidden
+              className={
+                scan.isPending ? "motion-safe:animate-spin" : undefined
+              }
+            />
+            {t(scan.isPending ? "scanning" : "rescan")}
+          </Button>
+        </div>
+        <div className="ui-sb2-overview__bill">
+          <div className="ui-sb2-bill__head">
+            <b>{t("usage")}</b>
+          </div>
+          {data?.scannedAt ? (
+            <small>{t("scanned", { time: storageDate(data.scannedAt) })}</small>
+          ) : null}
+          <div className="ui-sb2-bill__row flex-wrap gap-2">
+            {usage.isPending ? (
+              <Skeleton className="h-6 w-20" />
+            ) : (
+              <span className="ui-sb2-bill__total">
+                {data
+                  ? data.complete
+                    ? storageSize(total)
+                    : t("partial", { size: storageSize(total, "lower-bound") })
+                  : "—"}
+              </span>
+            )}
+            <Button
+              type="button"
+              size="settings"
+              variant="ghost"
+              className="group"
+              aria-expanded={expanded}
+              aria-controls={expanded ? detailsId : undefined}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {t("scope")}
+              <ChevronDown
+                strokeWidth={1.5}
+                aria-hidden
+                className="duration-quick group-aria-expanded:rotate-180 motion-safe:transition-transform"
+              />
+            </Button>
+          </div>
+          {expanded && (
+            <div id={detailsId} className="ui-sb2-bill__lines">
+              <p>{t("scopeDescription")}</p>
+              {data && !data.complete && <p>{t("partialDescription")}</p>}
+            </div>
+          )}
+        </div>
+        {total > 0 || usage.isPending ? (
+          <ul aria-label={t("categories")} className="ui-sb2-usage">
+            {groups.map((group) => {
+              const Icon = usageGroups[group];
+              const bytes = bytesByGroup[group];
+              const fraction = total > 0 ? bytes / total : 0;
+              return (
+                <li key={group} className="ui-sb2-usage__item">
+                  <div
+                    className="ui-sb2-usage__head"
+                    title={t(`category.${group}`)}
+                  >
+                    <Icon
+                      strokeWidth={1.5}
+                      aria-hidden
+                      className="size-icon-md shrink-0"
+                    />
+                    <b className="truncate">{t(`category.${group}`)}</b>
+                  </div>
+                  <span
+                    className="ui-sb2-usage__bar"
+                    role={usage.isPending ? undefined : "meter"}
+                    aria-hidden={usage.isPending || undefined}
+                    aria-label={t(`category.${group}`)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={fraction * 100}
+                    aria-valuetext={percentage.format(fraction)}
+                  >
+                    <i style={{ width: String(fraction * 100) + "%" }} />
+                  </span>
+                  {usage.isPending ? (
+                    <Skeleton className="h-4 w-2/3" />
+                  ) : (
+                    <span className="ui-sb2-usage__value">
+                      <b>{storageSize(bytes)}</b> ·{" "}
+                      {percentage.format(fraction)}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : usage.isSuccess && usage.data.complete ? (
+          <div className="col-span-full">
+            <SettingsEmptyState kind="files" title={t("empty")} />
+          </div>
+        ) : null}
+      </section>
       {usage.isError ? (
         <StorageError
           error={usage.error}
@@ -86,68 +216,6 @@ export function StorageOverview({ active }: { active: boolean }) {
           stale={Boolean(data)}
         />
       ) : null}
-      {data ? (
-        <div className="grid gap-3">
-          <div>
-            <p className="type-display text-content-primary font-semibold tabular-nums">
-              {data.complete
-                ? storageSize(total)
-                : t("partial", { size: storageSize(total, "lower-bound") })}
-            </p>
-            <div className="type-ui text-content-secondary flex flex-wrap gap-x-3 gap-y-1">
-              {data.scannedAt ? (
-                <p>{t("scanned", { time: storageDate(data.scannedAt) })}</p>
-              ) : null}
-              {disks.map((disk, index) => (
-                <p key={disk.path}>
-                  {t(disks.length > 1 ? "freeDisk" : "free", {
-                    index: index + 1,
-                    size: storageSize(disk.freeBytes ?? 0),
-                  })}
-                </p>
-              ))}
-            </div>
-          </div>
-          {groups.length ? (
-            <>
-              <div aria-hidden="true" className="flex h-2.5 w-full gap-0.5">
-                {groups.map(({ group, bytes }) => (
-                  <span
-                    key={group}
-                    className={cn("min-w-px rounded-xs", usageGroups[group])}
-                    style={{ flexGrow: bytes, flexBasis: 0 }}
-                  />
-                ))}
-              </div>
-              <ul
-                aria-label={t("categories")}
-                className="grid gap-x-5 @[42.5rem]/settings-scene:grid-cols-2"
-              >
-                {groups.map(({ group, bytes }) => (
-                  <li
-                    key={group}
-                    className="type-body flex items-center gap-2 py-1"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        usageGroups[group],
-                      )}
-                    />
-                    <span className="min-w-0 flex-1">
-                      {t(`category.${group}`)}
-                    </span>
-                    <span className="tabular-nums">{storageSize(bytes)}</span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : data.complete ? (
-            <p className="type-body">{t("empty")}</p>
-          ) : null}
-        </div>
-      ) : null}
-    </SettingsGroup>
+    </>
   );
 }

@@ -7,13 +7,7 @@ import {
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm, useWatch } from "react-hook-form";
 import { useId, useState } from "react";
-import { Check, Copy, Info } from "lucide-react";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/shared/ui/tooltip";
+import { Info } from "lucide-react";
 import {
   createApiKey,
   updateApiKey,
@@ -31,6 +25,8 @@ import { ApiError } from "@/shared/api/errors";
 import { Button } from "@/shared/ui/button";
 import { DatePicker, TimePicker } from "@/shared/ui/date-time-picker";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
+import { SettingsFieldGroup, SettingsFieldRow } from "./settings-field-group";
+import { SettingsCopyButton } from "./settings-copy-button";
 import { FieldLabel } from "@/shared/ui/field-label";
 import { Input } from "@/shared/ui/input";
 import { QueryState } from "@/shared/ui/query-state";
@@ -140,9 +136,10 @@ export function APIKeySecret({
 }) {
   const t = useIntegrationCopy();
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   return (
     <>
-      <div className="grid gap-3 px-6 pb-6">
+      <div className="ui-ss-rise grid gap-3 px-6 pb-6">
         <p
           id={helpId}
           role="note"
@@ -168,37 +165,32 @@ export function APIKeySecret({
               readOnly
               autoComplete="off"
             />
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="shrink-0"
-                    aria-label={t(copied ? "copied" : "copy")}
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(
-                        issuance.secret ?? "",
-                      );
-                      setCopied(true);
-                    }}
-                  >
-                    {copied ? (
-                      <Check aria-hidden="true" />
-                    ) : (
-                      <Copy aria-hidden="true" />
-                    )}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{t(copied ? "copied" : "copy")}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
+            <SettingsCopyButton
+              label={t(copied ? "copied" : "copy")}
+              copied={copied}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(issuance.secret ?? "");
+                  setCopied(true);
+                  setCopyFailed(false);
+                } catch {
+                  setCopied(false);
+                  setCopyFailed(true);
+                }
+              }}
+            />
           </div>
         )}
+        {copyFailed ? (
+          <p role="alert" className="type-body text-destructive">
+            {t("mcp.copyFailed")}
+          </p>
+        ) : null}
       </div>
       <DialogFooter>
-        <Button onClick={onClose}>{t("close")}</Button>
+        <Button size="settings" onClick={onClose}>
+          {t("close")}
+        </Button>
       </DialogFooter>
     </>
   );
@@ -315,6 +307,7 @@ export function APIKeyDialog({
       }}
     >
       <DialogContent
+        className="settings-surface ui-sg ui-ss"
         size="lg"
         title={t(issuance ? "secretTitle" : entry ? "editTitle" : "create")}
         description={issuance ? undefined : t("keysHelp")}
@@ -331,68 +324,75 @@ export function APIKeyDialog({
             className="flex min-h-0 flex-col"
             onSubmit={form.handleSubmit((value) => save.mutate(value))}
           >
-            <div className="grid gap-5 overflow-y-auto px-6 pb-6">
-              <div className="grid gap-2">
-                <FieldLabel htmlFor={`${id}-name`} required>
-                  {t("name")}
-                </FieldLabel>
-                <Input
-                  id={`${id}-name`}
-                  placeholder={t("namePlaceholder")}
-                  {...form.register("name")}
-                  maxLength={120}
-                  disabled={save.isPending}
-                />
-              </div>
-              <div className="grid gap-2">
-                <FieldLabel htmlFor={`${id}-expiry`}>{t("expiry")}</FieldLabel>
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <div className="min-w-0 flex-1">
-                    <DatePicker
-                      id={`${id}-expiry`}
-                      aria-label={t("expiryDate")}
-                      value={values.expiresAt.split("T")[0] ?? ""}
-                      onChange={(date) =>
-                        form.setValue(
-                          "expiresAt",
-                          `${date}T${values.expiresAt.split("T")[1] || "09:00"}`,
-                          { shouldValidate: true },
-                        )
-                      }
-                      disabled={save.isPending}
-                    />
+            <div className="grid min-w-0 gap-5 overflow-y-auto px-6 pb-6">
+              <SettingsFieldGroup>
+                <SettingsFieldRow
+                  label={
+                    <FieldLabel htmlFor={`${id}-name`} required>
+                      {t("name")}
+                    </FieldLabel>
+                  }
+                >
+                  <Input
+                    id={`${id}-name`}
+                    placeholder={t("namePlaceholder")}
+                    {...form.register("name")}
+                    maxLength={120}
+                    disabled={save.isPending}
+                  />
+                </SettingsFieldRow>
+                <SettingsFieldRow label={t("expiry")} htmlFor={`${id}-expiry`}>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <DatePicker
+                        id={`${id}-expiry`}
+                        aria-label={t("expiryDate")}
+                        value={values.expiresAt.split("T")[0] ?? ""}
+                        onChange={(date) =>
+                          form.setValue(
+                            "expiresAt",
+                            `${date}T${values.expiresAt.split("T")[1] || "09:00"}`,
+                            { shouldValidate: true },
+                          )
+                        }
+                        disabled={save.isPending}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <TimePicker
+                        aria-label={t("expiryTime")}
+                        value={values.expiresAt.split("T")[1] ?? ""}
+                        onChange={(time) =>
+                          form.setValue(
+                            "expiresAt",
+                            `${values.expiresAt.split("T")[0]}T${time}`,
+                            { shouldValidate: true },
+                          )
+                        }
+                        disabled={save.isPending || !values.expiresAt}
+                      />
+                    </div>
+                    {values.expiresAt && (
+                      <Button
+                        type="button"
+                        size="settings"
+                        variant="ghost"
+                        disabled={save.isPending}
+                        onClick={() =>
+                          form.setValue("expiresAt", "", {
+                            shouldValidate: true,
+                          })
+                        }
+                      >
+                        {t("noExpiry")}
+                      </Button>
+                    )}
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <TimePicker
-                      aria-label={t("expiryTime")}
-                      value={values.expiresAt.split("T")[1] ?? ""}
-                      onChange={(time) =>
-                        form.setValue(
-                          "expiresAt",
-                          `${values.expiresAt.split("T")[0]}T${time}`,
-                          { shouldValidate: true },
-                        )
-                      }
-                      disabled={save.isPending || !values.expiresAt}
-                    />
-                  </div>
-                  {values.expiresAt && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      disabled={save.isPending}
-                      onClick={() =>
-                        form.setValue("expiresAt", "", { shouldValidate: true })
-                      }
-                    >
-                      {t("noExpiry")}
-                    </Button>
-                  )}
-                </div>
-                <p className="type-ui text-content-secondary">
-                  {t("expiryHelp")}
-                </p>
-              </div>
+                  <p className="type-caption text-content-secondary mt-2">
+                    {t("expiryHelp")}
+                  </p>
+                </SettingsFieldRow>
+              </SettingsFieldGroup>
               {(["knowledge", "automatic_task"] as const).map((kind) => {
                 const field =
                   kind === "knowledge"
@@ -405,17 +405,14 @@ export function APIKeyDialog({
                     ? knowledgeCapabilities
                     : taskCapabilities;
                 return (
-                  <fieldset
-                    className="@container/grants grid min-w-0 gap-3"
+                  <SettingsFieldGroup
                     key={kind}
+                    title={t(kind === "knowledge" ? "knowledge" : "tasks")}
+                    description={t(
+                      kind === "knowledge" ? "knowledgeHelp" : "taskHelp",
+                    )}
                   >
-                    <legend className="type-body mb-2 font-medium">
-                      {t(kind === "knowledge" ? "knowledge" : "tasks")}
-                    </legend>
-                    <p className="type-ui text-content-secondary">
-                      {t(kind === "knowledge" ? "knowledgeHelp" : "taskHelp")}
-                    </p>
-                    <div className="grid min-w-0 grid-cols-1 items-start gap-3 @md/grants:grid-cols-2">
+                    <div className="grid min-w-0 grid-cols-1 items-start gap-3 px-4 py-3 @md:grid-cols-2">
                       <MultiSelect
                         variant="search"
                         size="md"
@@ -465,7 +462,7 @@ export function APIKeyDialog({
                         disabled={save.isPending}
                       />
                     </div>
-                  </fieldset>
+                  </SettingsFieldGroup>
                 );
               })}
               {Object.keys(form.formState.errors).length > 0 && (
@@ -483,14 +480,15 @@ export function APIKeyDialog({
             </div>
             <DialogFooter>
               <Button
-                variant="ghost"
+                size="settings"
+                variant="settings-outline"
                 type="button"
                 onClick={close}
                 disabled={save.isPending}
               >
                 {t("cancel")}
               </Button>
-              <Button type="submit" disabled={save.isPending}>
+              <Button type="submit" size="settings" disabled={save.isPending}>
                 {t(save.isPending ? "saving" : entry ? "save" : "create")}
               </Button>
             </DialogFooter>

@@ -9,9 +9,15 @@ export const imZh = {
   unsavedChanges: "有未保存的更改",
   dangerZone: "危险操作",
   conversationTurns: "{{count}} 轮",
-  backToPlatforms: "返回 IM",
-  backToIntegrations: "返回集成",
-  backToPlatform: "返回{{platform}}",
+  backToIntegrations: "返回消息接入",
+  platforms: "消息平台",
+  manageConnection: "管理连接",
+  manageNamedConnection: "管理连接 · {{name}}",
+  noConnections: "暂无连接",
+  authorizationNote: "添加连接后，还需要为每个聊天单独授权。",
+  showConfiguration: "查看配置",
+  hideConfiguration: "收起配置",
+  repliesBy: "由{{name}}回复",
   checkingDependencies: "正在检查工作流依赖…",
   dependencyReadFailed: "无法确认删除影响，请重新检查后再删除。",
   workflowDependencyWarning:
@@ -55,7 +61,7 @@ export const imZh = {
   title: "IM 集成",
   description: "连接微信、飞书和企业微信，在手机上与伙伴或团队协作。",
   connections: "连接",
-  connectionCount: "{{count}} 个",
+  connectionCount: "{{count}} 个连接",
   viewConnection: "查看{{name}}连接详情",
   enableConnection: "启用{{name}}",
   disableConnection: "停用{{name}}",
@@ -93,7 +99,6 @@ export const imZh = {
   addConnection: "添加连接",
   selectPlatform: "选择平台，添加机器人以接收和回复消息。",
   addBot: "添加",
-  platformConnections: "{{platform}}连接",
   addPlatformBot: "添加{{platform}}机器人",
   platformDescription: {
     weixin: "扫码连接微信机器人",
@@ -228,10 +233,15 @@ export const imZh = {
     rejected: "已撤销",
   },
   empty: {
-    platformConnections: "尚未添加{{platform}}连接，点击「添加」开始连接。",
     connections: "添加微信、飞书或企业微信连接",
     search: "未找到匹配的机器人连接",
     bindings: "尚未发现聊天",
+    disabled: "连接停用期间，机器人不会接收新消息。",
+    loginRequired: "重新登录后，机器人才能接收新消息。",
+    offline: "机器人连接成功并收到首条消息后，聊天会出现在这里。",
+    feishuFirstMessage: "在飞书中私聊机器人，或在群里 @ 机器人发送首条消息。",
+    approveFirst: "请先在「聊天接入」中授权，再新建对话。",
+    history: "任务开始执行后，可以在这里查看对应的对话。",
   },
   errors: {
     IMLoginRequired: "登录已失效，请重新扫码。",
@@ -260,9 +270,16 @@ export const imEn = {
   unsavedChanges: "Unsaved changes",
   dangerZone: "Danger zone",
   conversationTurns: "{{count}} turns",
-  backToPlatforms: "Back to IM",
-  backToIntegrations: "Back to integrations",
-  backToPlatform: "Back to {{platform}}",
+  backToIntegrations: "Back to messaging",
+  platforms: "Messaging platforms",
+  manageConnection: "Manage connection",
+  manageNamedConnection: "Manage connection · {{name}}",
+  noConnections: "No connections",
+  authorizationNote:
+    "After adding a connection, authorize each chat separately.",
+  showConfiguration: "View settings",
+  hideConfiguration: "Hide settings",
+  repliesBy: "Replies from {{name}}",
   checkingDependencies: "Checking workflow dependencies…",
   dependencyReadFailed:
     "Unable to verify deletion impact. Check again before deleting.",
@@ -309,6 +326,8 @@ export const imEn = {
     "Connect WeChat, Feishu and WeCom to work with partners or teams from your phone.",
   connections: "Connections",
   connectionCount: "{{count}} connections",
+  connectionCount_one: "{{count}} connection",
+  connectionCount_other: "{{count}} connections",
   viewConnection: "View {{name}} connection",
   enableConnection: "Enable {{name}}",
   disableConnection: "Disable {{name}}",
@@ -348,7 +367,6 @@ export const imEn = {
   selectPlatform:
     "Choose a platform and add a bot to receive and reply to messages.",
   addBot: "Add bot",
-  platformConnections: "{{platform}} connections",
   addPlatformBot: "Add {{platform}} bot",
   platformDescription: {
     weixin: "Scan to connect a WeChat bot",
@@ -489,11 +507,19 @@ export const imEn = {
     rejected: "Revoked",
   },
   empty: {
-    platformConnections:
-      "No {{platform}} connections yet. Choose Add bot to connect.",
     connections: "Add a WeChat, Feishu or WeCom connection",
     search: "No matching bot connections",
     bindings: "No chats discovered yet",
+    disabled:
+      "The bot cannot receive new messages while this connection is disabled.",
+    loginRequired: "Sign in again to let the bot receive new messages.",
+    offline:
+      "Chats appear here once the bot connects and receives its first message.",
+    feishuFirstMessage:
+      "Send the bot a direct message in Feishu or @mention it in a group.",
+    approveFirst:
+      "Approve a chat under Chat access before starting a conversation.",
+    history: "Conversations appear here when a task starts.",
   },
   errors: {
     IMLoginRequired: "Login expired. Scan again.",

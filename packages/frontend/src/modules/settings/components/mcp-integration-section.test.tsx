@@ -105,10 +105,21 @@ it("复制 HTTP 配置包含完整代理地址与 API Key 占位符", async () =
   saved = { ...defaults, enabled: true, mcpEnabled: true, available: true };
   const user = userEvent.setup();
   show();
+  expect(await screen.findByRole("textbox", { name: "连接地址" })).toHaveValue(
+    "https://example.test/proxy/mcp",
+  );
+  await user.click(screen.getByRole("button", { name: "复制 MCP 连接地址" }));
+  expect(await navigator.clipboard.readText()).toBe(
+    "https://example.test/proxy/mcp",
+  );
   await user.click(
     await screen.findByRole("button", { name: "复制 MCP 配置" }),
   );
-  expect(JSON.parse(await navigator.clipboard.readText())).toEqual({
+  const copied = await navigator.clipboard.readText();
+  expect(
+    screen.getByLabelText("HTTP MCP 配置", { selector: "pre" }).textContent,
+  ).toBe(copied);
+  expect(JSON.parse(copied)).toEqual({
     mcpServers: {
       neuxbot: {
         url: "https://example.test/proxy/mcp",
@@ -314,7 +325,7 @@ it("复制失败有反馈，重试成功后清除", async () => {
   expect(screen.getByRole("button", { name: "MCP 配置已复制" })).toBeVisible();
 });
 
-it("服务依赖和API入口归服务Card，客户端配置是独立分区", async () => {
+it("未启用 API 时显示配置入口，隐藏无效的客户端配置", async () => {
   saved = { ...defaults, enabled: false };
   const openAPI = vi.fn();
   const queryClient = new QueryClient({
@@ -332,7 +343,7 @@ it("服务依赖和API入口归服务Card，客户端配置是独立分区", asy
     within(card as HTMLElement).getByRole("button", { name: "配置 API 服务" }),
   );
   expect(openAPI).toHaveBeenCalledOnce();
-  expect(screen.getByRole("heading", { name: "HTTP MCP 配置" })).toBeVisible();
+  expect(screen.queryByText("HTTP MCP 配置")).not.toBeInTheDocument();
 });
 
 it("后台读取失败保留旧客户端代码但禁用复制与启停，重试恢复", async () => {

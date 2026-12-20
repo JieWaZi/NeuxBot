@@ -10,6 +10,7 @@ import {
 } from "react";
 import { UNSAFE_DataRouterContext, useBlocker } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { SettingsLayout } from "@/shared/ui/settings-layout";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
 
@@ -23,24 +24,35 @@ const DraftGuardContext = createContext<Guard | undefined>(undefined);
 const immediate = (action: NavigationAction) => action();
 
 function RouteDraftBlocker({
-  protectedDraft,
+  hasDraft,
   pending,
   bypass,
   request,
 }: {
-  protectedDraft: boolean;
+  hasDraft: () => boolean;
   pending: boolean;
   bypass: { current: boolean };
   request: (proceed: NavigationAction, reset?: () => void) => void;
 }) {
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    if (!protectedDraft || bypass.current) return false;
+    if (!hasDraft() || bypass.current) return false;
     if (currentLocation.pathname !== nextLocation.pathname) return true;
     const current = new URLSearchParams(currentLocation.search);
     const next = new URLSearchParams(nextLocation.search);
+    if (
+      (current.get("semanticSearch") === "1") !==
+      (next.get("semanticSearch") === "1")
+    )
+      return true;
+    if (
+      current.get("tab") !== next.get("tab") &&
+      !["/settings/memory", "/settings/services"].includes(
+        currentLocation.pathname,
+      )
+    )
+      return true;
     // 对象定位决定编辑生命周期；分页、搜索等同页读取条件不丢弃配置草稿。
     return [
-      "tab",
       "detail",
       "platform",
       "connection",
@@ -66,6 +78,13 @@ export function SettingsNavigationGuardProvider({
   const { t } = useTranslation("im");
   const dataRouter = useContext(UNSAFE_DataRouterContext);
   const drafts = useRef(new Map<string, DraftState>());
+  const hasDraft = useCallback(
+    () =>
+      [...drafts.current.values()].some(
+        (draft) => draft.dirty || draft.pending,
+      ),
+    [],
+  );
   const [state, setState] = useState<DraftState>({
     dirty: false,
     pending: false,
@@ -121,7 +140,7 @@ export function SettingsNavigationGuardProvider({
     <DraftGuardContext.Provider value={{ register, navigate }}>
       {dataRouter ? (
         <RouteDraftBlocker
-          protectedDraft={state.dirty || Boolean(state.pending)}
+          hasDraft={hasDraft}
           pending={Boolean(state.pending)}
           bypass={bypass}
           request={ask}
@@ -129,30 +148,34 @@ export function SettingsNavigationGuardProvider({
       ) : null}
       {children}
       {request ? (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (!open) reset();
-          }}
-        >
-          <DialogContent
-            title={t("unsavedTitle")}
-            description={t("unsavedDescription")}
+        <SettingsLayout value>
+          <Dialog
+            open
+            onOpenChange={(open) => {
+              if (!open) reset();
+            }}
           >
-            <DialogFooter>
-              <Button variant="secondary" onClick={reset}>
-                {t("continueEditing")}
-              </Button>
-              <Button
-                variant="danger-quiet"
-                onClick={proceed}
-                disabled={state.pending}
-              >
-                {t("discardChanges")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+            <DialogContent
+              className="settings-surface"
+              title={t("unsavedTitle")}
+              description={t("unsavedDescription")}
+            >
+              <DialogFooter variant="compact">
+                <Button size="sm" variant="secondary" onClick={reset}>
+                  {t("continueEditing")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger-quiet"
+                  onClick={proceed}
+                  disabled={state.pending}
+                >
+                  {t("discardChanges")}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </SettingsLayout>
       ) : null}
     </DraftGuardContext.Provider>
   );
@@ -180,4 +203,6 @@ export function useSettingsDraftGuard({ dirty, pending = false }: DraftState) {
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, [dirty, pending]);
+  // 保存成功的同一回调里可能立即收起表单，路由检查须同步看到该草稿已提交。
+  return () => register?.(id, undefined);
 }

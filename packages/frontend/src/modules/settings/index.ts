@@ -1,7 +1,9 @@
+export { SettingsEmptyState } from "./components/settings-empty-state";
 export { SettingsContextSidebar } from "./components/settings-context-sidebar";
 export { SettingsScene } from "./pages/settings-scene";
 export {
   SettingsCard,
+  SettingsDisclosure,
   SettingsDangerZone,
   SettingsContentShell,
   SettingsGroup,
@@ -15,6 +17,9 @@ export {
 } from "./components/settings-field-group";
 export {
   settingsNavigation,
+  supportedIMPlatforms,
+  imPlatformOf,
+  imOverviewParams,
   settingsSectionOf,
   integrationTabOf,
   type IntegrationTab,

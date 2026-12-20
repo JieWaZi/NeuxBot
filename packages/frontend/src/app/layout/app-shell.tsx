@@ -24,12 +24,13 @@ import {
   useSearchParams,
 } from "react-router-dom";
 
-import { isPartnerReviewDetail } from "@/shared/lib/partner-review-settings";
 import type { ChatRightPanel } from "@/modules/chat";
+import { cachedConnectionPlatform } from "@/modules/im/connection-cache";
 import { getChatOptions } from "@/modules/chat";
 import {
   SettingsNavigationGuardProvider,
   useSettingsNavigationGuard,
+  imOverviewParams,
   SettingsContextSidebar,
   SettingsScene,
   IntegrationBreadcrumbs,
@@ -143,8 +144,8 @@ import { AppSceneWorkspaceProvider } from "../scenes/app-scene-workspace-provide
 import { AppSceneActivity } from "../scenes/app-scene-activity";
 import type { AppSceneBackground } from "@/shared/workspace/app-scene-model";
 import {
-  legacyIMSettingsHref,
-  integrationSettingsHref,
+  isCurrentSettingsOverview,
+  legacySettingsHref,
   settingsSectionFromPath,
 } from "../scenes/settings-route";
 import {
@@ -208,6 +209,7 @@ function selectChatNavigation(data: GetChatResponse) {
     chat: chat && {
       id: chat.id,
       title: chat.title,
+      chatMode: chat.chatMode,
       wakerId: chat.wakerId,
       teamId: chat.teamId,
     },
@@ -234,9 +236,7 @@ export function AppShell({
   const navigationType = useNavigationType();
   const navigate = useNavigate();
   useEffect(() => {
-    const href =
-      legacyIMSettingsHref(location.pathname, location.search) ??
-      integrationSettingsHref(location.pathname, location.search);
+    const href = legacySettingsHref(location.pathname, location.search);
     if (href) navigate(href, { replace: true });
   }, [location.pathname, location.search, navigate]);
   return (
@@ -304,20 +304,19 @@ function AppShellContent({
     (tab) => tab.id === "settings",
   );
   const settingsSection =
-    settingsSectionFromPath(location.pathname) ??
-    settingsSectionFromPath(settingsTab?.href?.split("?")[0] || "") ??
+    settingsSectionFromPath(location.pathname, location.search) ??
+    settingsSectionFromPath(
+      settingsTab?.href?.split("?")[0] || "",
+      settingsTab?.href?.split("?")[1],
+    ) ??
     lastSettingsSection;
-  const selectSettingsSection = (section: SettingsSection) =>
+  const selectSettingsSection = (section: SettingsSection) => {
+    if (settingsOpen && isCurrentSettingsOverview(location, section)) return;
     guardSettingsNavigation(() => {
       setSettingsSection(section);
-      navigate(
-        section === "integrations" &&
-          settingsTab?.href?.startsWith("/settings/integrations")
-          ? settingsTab.href
-          : `/settings/${section}`,
-        { flushSync: true },
-      );
+      navigate(`/settings/${section}`, { flushSync: true });
     });
+  };
   const [chatRightPanel, setChatRightPanel] = useState<
     ChatRightPanel | undefined
   >(undefined);
@@ -524,7 +523,14 @@ function AppShellContent({
     !isWakerCreate && location.pathname.startsWith("/wakers/")
       ? location.pathname.split("/")[2]
       : searchParams.get("wakerId")?.trim();
-  const currentChatHint = chatLastActiveFromLocation(location);
+  const nativeChat =
+    isChat &&
+    (resolvedChat
+      ? resolvedChat.chatMode === "cli"
+      : searchParams.get("chatMode") === "cli");
+  const currentChatHint = nativeChat
+    ? undefined
+    : chatLastActiveFromLocation(location);
   const currentChat =
     currentChatId && resolvedChat?.wakerId
       ? { chatId: currentChatId, wakerId: resolvedChat.wakerId }
@@ -557,13 +563,14 @@ function AppShellContent({
     readChatLastWakerId(),
   ].find((partnerId) => partnerId && availablePartnerIds.has(partnerId));
   const activeRouteOwner = activeRouteTab?.chatOwner;
-  const selectedPartnerId =
-    currentChatQuery.data?.chat?.wakerId ||
-    (activeRouteOwner?.kind === "waker" ? activeRouteOwner.id : undefined) ||
-    (mainOwner?.kind === "waker" ? mainOwner.id : undefined) ||
-    routePartnerId ||
-    currentChat?.wakerId ||
-    (isChat && currentChatId ? "" : storedPartnerId || wakers[0]?.id || "");
+  const selectedPartnerId = nativeChat
+    ? ""
+    : currentChatQuery.data?.chat?.wakerId ||
+      (activeRouteOwner?.kind === "waker" ? activeRouteOwner.id : undefined) ||
+      (mainOwner?.kind === "waker" ? mainOwner.id : undefined) ||
+      routePartnerId ||
+      currentChat?.wakerId ||
+      (isChat && currentChatId ? "" : storedPartnerId || wakers[0]?.id || "");
   useEffect(() => {
     writePartnerNavigationPreferences(preferences);
   }, [preferences]);
@@ -717,17 +724,6 @@ function AppShellContent({
     rememberedTeamListed ||
     (lastTeamDetailQuery.isSuccess &&
       lastTeamDetailQuery.data?.channel?.id === rememberedTeamId);
-  const closeSettings = () =>
-    guardSettingsNavigation(() => {
-      setSettingsSection(settingsSection);
-      appScenes.dispatch({ type: "close", tabId: "settings" });
-      if (
-        appScenes.snapshot.tabs.length === 1 &&
-        settingsSectionFromPath(location.pathname)
-      ) {
-        navigate("/", { replace: true });
-      }
-    });
   useEffect(() => {
     const openGeneral = () =>
       guardSettingsNavigation(() => {
@@ -785,11 +781,14 @@ function AppShellContent({
       ? {
           ...tab,
           label: chat.title?.trim() || tab.label,
-          chatOwner: chat.teamId
-            ? { kind: "team" as const, id: chat.teamId }
-            : chat.wakerId
-              ? { kind: "waker" as const, id: chat.wakerId }
-              : tab.chatOwner,
+          chatOwner:
+            chat.chatMode === "cli"
+              ? undefined
+              : chat.teamId
+                ? { kind: "team" as const, id: chat.teamId }
+                : chat.wakerId
+                  ? { kind: "waker" as const, id: chat.wakerId }
+                  : tab.chatOwner,
         }
       : thread?.title?.trim()
         ? { ...tab, label: thread.title.trim() }
@@ -798,8 +797,9 @@ function AppShellContent({
   const activeRouteScene = presentedTabs.find(
     (tab) => tab.id === activeRouteSceneId,
   );
-  const activeChatOwner =
-    isChat && currentChatQuery.data?.chat?.wakerId
+  const activeChatOwner = nativeChat
+    ? undefined
+    : isChat && currentChatQuery.data?.chat?.wakerId
       ? { kind: "waker" as const, id: currentChatQuery.data.chat.wakerId }
       : chatOwnerForScene(activeRouteScene);
   const chatPanelOwner =
@@ -821,18 +821,24 @@ function AppShellContent({
             tab.kind === "workspace" && tab.ownerTabId === activeRouteSceneId,
         )
       : [];
-  const partnerReviewDetail =
-    settingsSection === "agents" && isPartnerReviewDetail(searchParams);
   const pageBack =
-    settingsOpen &&
-    settingsSection === "agents" &&
-    (searchParams.has("agent") || partnerReviewDetail)
-      ? () => navigate("/settings/agents", { flushSync: true, replace: true })
-      : settingsOpen && searchParams.has("connection")
+    settingsOpen && settingsSection === "agents" && searchParams.has("agent")
+      ? () =>
+          navigate(`/settings/${settingsSection}`, {
+            flushSync: true,
+            replace: true,
+          })
+      : settingsOpen &&
+          settingsSection === "integrations" &&
+          searchParams.has("connection")
         ? () => {
-            const next = new URLSearchParams(searchParams);
-            next.delete("connection");
-            next.delete("binding");
+            const next = imOverviewParams(
+              searchParams,
+              cachedConnectionPlatform(
+                queryClient,
+                searchParams.get("connection"),
+              ),
+            );
             navigate(`${location.pathname}${next.size ? `?${next}` : ""}`, {
               flushSync: true,
               replace: true,
@@ -1091,7 +1097,9 @@ function AppShellContent({
               onOpen={openWorkBoard}
             />
           }
-          activeChatId={mainAddress?.conversationId ?? currentChat?.chatId}
+          activeChatId={
+            mainAddress?.conversationId ?? currentChatId ?? currentChat?.chatId
+          }
           chatPanelOwner={chatPanelOwner}
           contextSidebarHidden={!hasActiveScene || !isWakerDetail}
           entityStatus={entityStatus}
@@ -1245,7 +1253,6 @@ function AppShellContent({
                 <SettingsScene
                   section={settingsSection}
                   runtimeId={searchParams.get("agent") || undefined}
-                  partnerReviewDetail={partnerReviewDetail}
                   storageOwnerId={
                     searchParams.get("files") === "wakers"
                       ? searchParams.get("owner") || undefined
@@ -1266,8 +1273,6 @@ function AppShellContent({
                       <IMSettingsBreadcrumbs />
                     ) : undefined
                   }
-                  onClose={closeSettings}
-                  onSelectSection={selectSettingsSection}
                   showSceneChrome
                 />
               </div>

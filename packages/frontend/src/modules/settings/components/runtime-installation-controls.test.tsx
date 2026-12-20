@@ -5,6 +5,8 @@ import {
 } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { SettingsLayout } from "@/shared/ui/settings-layout";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type {
@@ -97,7 +99,9 @@ function show(props: Partial<RuntimeInstallationControlsProps> = {}) {
   const input = { runtimeId: "codex", installed: false, ...props };
   const content = () => (
     <QueryClientProvider client={client}>
-      <RuntimeInstallationControls {...input} />
+      <SettingsLayout value>
+        <RuntimeInstallationControls {...input} />
+      </SettingsLayout>
     </QueryClientProvider>
   );
   const view = render(content());
@@ -118,6 +122,39 @@ function changed(runtimeId = "codex") {
   };
   for (const observer of observers) observer.onEvent(frame);
 }
+
+it("默认项首次显示只用已知安装状态，点击检查后才读取安装快照", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  clients.push(client);
+  current.snapshot = { ...current.snapshot, installed: true };
+  function Runtime() {
+    const [requested, setRequested] = useState(false);
+    const snapshot = useQuery({
+      ...runtimeInstallationOptions("codex"),
+      enabled: requested,
+    });
+    return (
+      <RuntimeInstallationControls
+        runtimeId="codex"
+        installed
+        snapshot={snapshot}
+        onRequestSnapshot={requested ? undefined : () => setRequested(true)}
+      />
+    );
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <Runtime />
+    </QueryClientProvider>,
+  );
+  expect(read).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "检查更新" }));
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  await waitFor(() => expect(check).toHaveBeenCalledOnce());
+  expect(install).not.toHaveBeenCalled();
+});
 
 it("版本行复用详情的安装快照，仍能通过安装事件更新", async () => {
   const options = runtimeInstallationOptions("codex");
@@ -199,7 +236,7 @@ it("已安装但尚未检查时只检查版本，确认最新后不显示更新�
   show({ installed: true, version: "1.0.0" });
   const button = await screen.findByRole("button", { name: "检查更新" });
   expect(install).not.toHaveBeenCalled();
-  expect(button).toHaveClass("border-resource-border");
+  expect(button).toHaveAttribute("data-variant", "secondary");
   await userEvent.click(button);
   await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
   expect(await screen.findByText("当前无需更新")).toBeVisible();

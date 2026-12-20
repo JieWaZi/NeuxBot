@@ -1,11 +1,14 @@
 import { Suspense, useSyncExternalStore, type ReactNode } from "react";
 import { createPanelLoader } from "@/shared/hooks/create-panel-loader";
 import { useScrollFadeRef } from "@/shared/hooks/use-scroll-fade";
-import { cn } from "@/shared/lib/cn";
+import { useSearchParams } from "react-router-dom";
+import { Monitor, Sun, Moon, Globe } from "lucide-react";
+import { SegmentedControl } from "@/shared/ui/segmented-control";
+import { SettingsSelect } from "@/shared/ui/settings-select";
 import { useTranslation } from "react-i18next";
 
+import { SettingsLayout } from "@/shared/ui/settings-layout";
 import {
-  SettingsContentShell,
   SettingsCard,
   SettingsGroup,
   SettingsRow,
@@ -14,7 +17,10 @@ import { DesktopNotificationSettings } from "../components/desktop-notification-
 import { SettingsPageFooterHost } from "../components/settings-page-footer";
 import { IntegrationBreadcrumbs } from "../components/integration-breadcrumbs";
 import { StorageBreadcrumbs } from "../components/storage-breadcrumbs";
-import { type SettingsSection } from "../settings-navigation";
+import {
+  settingsNavigation,
+  type SettingsSection,
+} from "../settings-navigation";
 import { useTheme } from "@/shared/theme";
 import { interfaceScales, isInterfaceScale } from "@/shared/theme/appearance";
 import {
@@ -26,19 +32,7 @@ import { isLanguageMode } from "@/shared/i18n/language";
 import { Switch } from "@/shared/ui/switch";
 import { SceneBreadcrumbs } from "@/shared/ui/scene-breadcrumbs";
 import { NativeOverlayPresence } from "@/shared/ui/native-overlay";
-import {
-  pageColumnClassName,
-  pageGutterClassName,
-  pageVerticalClassName,
-} from "@/shared/ui/page-layout";
 import { Skeleton } from "@/shared/ui/skeleton";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/select";
 
 // 配置面板仅在对应分类打开时加载，不增加工作台首屏成本。
 const useRuntimePanel = createPanelLoader(
@@ -66,38 +60,68 @@ function GeneralSettings() {
   } = useTheme();
   const language = useSyncExternalStore(subscribeLanguageMode, getLanguageMode);
   const modes = ["system", "light", "dark"] as const;
+  const icons = { system: Monitor, light: Sun, dark: Moon };
   return (
-    <SettingsContentShell title={t("general.title")} showHeader={false}>
+    <>
       <SettingsGroup title={t("general.appearance.title")}>
         <SettingsCard>
+          <SettingsRow grouped title={t("general.appearance.language")}>
+            <SettingsSelect
+              aria-label={t("general.appearance.language")}
+              className="ui-spf-lang"
+              value={language}
+              options={[
+                { value: "system", label: t("theme.languageDefault") },
+                { value: "zh-CN", label: t("common:languages.chinese") },
+                { value: "en-US", label: t("common:languages.english") },
+              ].map((item) => ({
+                ...item,
+                icon: <Globe size={16} strokeWidth={1.5} aria-hidden />,
+              }))}
+              onChange={(value) => {
+                if (isLanguageMode(value)) setLanguageMode(value);
+              }}
+            />
+          </SettingsRow>
           <SettingsRow
             grouped
             title={t("general.appearance.theme")}
             description={t("general.appearance.description")}
           >
-            <Select
+            <SegmentedControl
+              appearance="settings"
+              ariaLabel={t("theme.pickerAria")}
               value={mode}
-              onValueChange={(value) => {
-                if (value === "system" || value === "light" || value === "dark")
-                  setMode(value);
-              }}
-            >
-              <SelectTrigger
-                appearance="settings"
-                size="settings"
-                aria-label={t("theme.pickerAria")}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {modes.map((value) => (
-                  <SelectItem key={value} value={value}>
-                    {t(`theme.${value}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onValueChange={setMode}
+              options={modes.map((value) => {
+                const Icon = icons[value];
+                return {
+                  value,
+                  label: t(`theme.${value}`),
+                  icon: <Icon size={14} strokeWidth={1.5} aria-hidden />,
+                };
+              })}
+            />
           </SettingsRow>
+          <SettingsRow grouped title={t("general.appearance.scale")}>
+            <SettingsSelect
+              className="ui-spf-lang"
+              aria-label={t("general.appearance.scale")}
+              value={String(scale ?? 1)}
+              options={interfaceScales.map((value) => ({
+                value: String(value),
+                label: `${Math.round(value * 100)}%`,
+              }))}
+              onChange={(value) => {
+                const next = Number(value);
+                if (isInterfaceScale(next)) setScale(next);
+              }}
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsGroup>
+      <SettingsGroup title={t("general.appearance.window")}>
+        <SettingsCard>
           <SettingsRow
             grouped
             title={t("general.appearance.transparent")}
@@ -107,6 +131,18 @@ function GeneralSettings() {
                 : "general.appearance.transparentUnavailable",
             )}
           >
+            {transparencySupported && (
+              <div
+                className="settings-window-preview"
+                data-glass={transparent || undefined}
+                aria-hidden="true"
+              >
+                <div>
+                  <span />
+                  <span />
+                </div>
+              </div>
+            )}
             <Switch
               aria-label={t("general.appearance.transparent")}
               checked={Boolean(transparent && transparencySupported)}
@@ -114,64 +150,14 @@ function GeneralSettings() {
               onClick={() => setTransparent(!transparent)}
             />
           </SettingsRow>
-          <SettingsRow grouped title={t("general.appearance.language")}>
-            <Select
-              value={language}
-              onValueChange={(value) => {
-                if (isLanguageMode(value)) setLanguageMode(value);
-              }}
-            >
-              <SelectTrigger
-                appearance="settings"
-                size="settings"
-                aria-label={t("general.appearance.language")}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="system">{t("theme.system")}</SelectItem>
-                <SelectItem value="zh-CN">
-                  {t("common:languages.chinese")}
-                </SelectItem>
-                <SelectItem value="en-US">
-                  {t("common:languages.english")}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </SettingsRow>
-          <SettingsRow grouped title={t("general.appearance.scale")}>
-            <Select
-              value={String(scale ?? 1)}
-              onValueChange={(value) => {
-                const next = Number(value);
-                if (isInterfaceScale(next)) setScale(next);
-              }}
-            >
-              <SelectTrigger
-                appearance="settings"
-                size="settings"
-                aria-label={t("general.appearance.scale")}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {interfaceScales.map((value) => (
-                  <SelectItem key={value} value={String(value)}>
-                    {Math.round(value * 100)}%
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </SettingsRow>
         </SettingsCard>
-        {appearanceError ? (
+        {appearanceError && (
           <p role="alert" className="type-body text-danger">
             {t("general.appearance.failed")}
           </p>
-        ) : null}
+        )}
       </SettingsGroup>
-      <DesktopNotificationSettings />
-    </SettingsContentShell>
+    </>
   );
 }
 
@@ -202,17 +188,13 @@ export function SettingsScene({
   integrationBreadcrumbs,
   onOpenRuntime,
   onRuntimeBack,
-  partnerReviewDetail = false,
   runtimeId,
   storageOwnerId,
   section,
   showSceneChrome = true,
 }: {
-  onClose: () => void;
-  onSelectSection?: (section: SettingsSection) => void;
   onOpenRuntime?: (runtimeId: string) => void;
   onRuntimeBack?: () => void;
-  partnerReviewDetail?: boolean;
   runtimeId?: string;
   storageOwnerId?: string;
   section: SettingsSection;
@@ -223,99 +205,118 @@ export function SettingsScene({
   const { t } = useTranslation(["appSettings", "storage"]);
   const scrollFadeRef = useScrollFadeRef();
   const storagePartnerId = section === "storage" ? storageOwnerId : undefined;
-  const detailId = section === "storage" ? storagePartnerId : runtimeId;
-  const runtime = useRuntimePanel(section === "agents");
-  const integrations = useIntegrationsPanel(section === "integrations");
+  const [params] = useSearchParams();
+  const isIntegration = section === "integrations" || section === "services";
+  const runtime = useRuntimePanel(section === "agents" || section === "memory");
+  const integrations = useIntegrationsPanel(isIntegration);
   const storage = useStoragePanel(section === "storage");
-  const loading = (
-    <>
-      {showSceneChrome && section === "agents" ? (
-        <SceneBreadcrumbs
-          ariaLabel={t("sceneLabel")}
-          items={[{ label: t("sections.runtimeEnvironments") }]}
-        />
-      ) : null}
-      {showSceneChrome && storagePartnerId ? (
-        <StorageBreadcrumbs partnerTitle={t("storage:wakers")} />
-      ) : null}
-      <SettingsLoading />
-    </>
+  // 只在更换页面身份时重置滚动位置，筛选、分页和原位编辑继续复用当前视口。
+  const details: Partial<Record<SettingsSection, string | null | undefined>> = {
+    storage: storagePartnerId,
+    agents: runtimeId,
+    integrations: params.get("connection"),
+  };
+  const detailId = details[section];
+  const title = t(
+    settingsNavigation.find((item) => item.key === section)?.labelKey ??
+      "sections.general",
   );
-
+  const loading = <SettingsLoading />;
+  const pageStyle = {
+    general: "ui-spf",
+    notifications: "ui-sn",
+    storage: "ui-sb2",
+    agents: "ui-sm",
+    memory: "ui-sm ui-spf",
+    integrations: "ui-sm",
+    services: "ui-sm",
+  }[section];
+  const chrome = isIntegration ? (
+    <Suspense fallback={<IntegrationBreadcrumbs />}>
+      {integrationBreadcrumbs || <IntegrationBreadcrumbs />}
+    </Suspense>
+  ) : section === "storage" ? (
+    !storagePartnerId ? (
+      <StorageBreadcrumbs />
+    ) : !storage ? (
+      <StorageBreadcrumbs partnerTitle={t("storage:wakers")} />
+    ) : null
+  ) : (section === "agents" || section === "memory") && runtime ? null : (
+    <SceneBreadcrumbs ariaLabel={t("sceneLabel")} items={[{ label: title }]} />
+  );
   return (
-    <>
+    <SettingsLayout value>
       <NativeOverlayPresence />
       <section
         aria-label={t("sceneLabel")}
-        className="bg-surface-scene @container/settings-scene relative z-10 flex h-full min-h-0 flex-col overflow-hidden"
+        data-section={section}
+        className="settings-surface settings-scene relative z-10 flex h-full min-h-0 flex-col overflow-hidden"
       >
-        {showSceneChrome && section === "general" ? (
-          <SceneBreadcrumbs
-            ariaLabel={t("sceneLabel")}
-            items={[{ label: t("sections.general") }]}
-          />
-        ) : null}
-        {showSceneChrome && section === "storage" && !storagePartnerId ? (
-          <StorageBreadcrumbs />
-        ) : null}
-        {showSceneChrome && section === "integrations" ? (
-          <Suspense fallback={<IntegrationBreadcrumbs />}>
-            {integrationBreadcrumbs || <IntegrationBreadcrumbs />}
-          </Suspense>
-        ) : null}
+        {showSceneChrome && chrome}
         <SettingsPageFooterHost>
           <div
             data-slot="settings-page-viewport"
-            key={`${section}:${detailId ?? ""}:${partnerReviewDetail}`}
+            key={`${section}:${detailId ?? ""}`}
             ref={scrollFadeRef}
-            className={cn(
-              "scrollbar-hidden min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain",
-              pageGutterClassName,
-            )}
+            className="ui-as-main scrollbar-hidden min-h-0 flex-1"
           >
             <div
               data-slot="settings-page-content"
-              className={cn(pageColumnClassName, pageVerticalClassName)}
+              className={`ui-as-page ui-sg ui-ss ${pageStyle}`}
             >
+              {!detailId && (
+                <>
+                  <h1 className="ui-as-page-title">{title}</h1>
+                  <p className="ui-as-page-sub">
+                    {t(`introductions.${section}`)}
+                  </p>
+                </>
+              )}
               <Suspense fallback={loading}>
-                {section === "storage" ? (
-                  storage ? (
+                {section === "general" && <GeneralSettings />}
+                {section === "notifications" && <DesktopNotificationSettings />}
+                {section === "storage" &&
+                  (storage ? (
                     <storage.StorageSettings
                       partnerId={storagePartnerId}
                       showSceneChrome={showSceneChrome}
                     />
                   ) : (
                     loading
-                  )
-                ) : null}
-                {section === "general" ? <GeneralSettings /> : null}
-                {section === "agents" ? (
-                  runtime ? (
+                  ))}
+                {section === "agents" &&
+                  (runtime ? (
                     <runtime.RuntimeEnvironmentsSection
                       runtimeId={runtimeId}
-                      partnerReviewDetail={partnerReviewDetail}
                       onOpenRuntime={onOpenRuntime ?? (() => undefined)}
                       onBack={onRuntimeBack ?? (() => undefined)}
                       showSceneChrome={showSceneChrome}
                     />
                   ) : (
                     loading
-                  )
-                ) : null}
-                {section === "integrations" ? (
-                  integrations ? (
+                  ))}
+                {section === "memory" &&
+                  (runtime ? (
+                    <runtime.MemorySettingsSection
+                      showSceneChrome={showSceneChrome}
+                    />
+                  ) : (
+                    loading
+                  ))}
+                {isIntegration &&
+                  (integrations ? (
                     <integrations.IntegrationsSection
+                      services={section === "services"}
                       imContent={imIntegrationContent}
                     />
                   ) : (
                     loading
-                  )
-                ) : null}
+                  ))}
               </Suspense>
             </div>
           </div>
         </SettingsPageFooterHost>
       </section>
-    </>
+    </SettingsLayout>
   );
 }

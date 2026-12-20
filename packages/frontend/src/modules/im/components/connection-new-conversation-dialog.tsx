@@ -67,6 +67,7 @@ export function ConnectionNewConversationDialogContent({
       }}
     >
       <DialogContent
+        className="settings-surface ui-sg ui-ss"
         {...dialogFocus}
         size="lg"
         title={t("newConversation")}
@@ -105,13 +106,15 @@ export function ConnectionNewConversationDialogContent({
         </div>
         <DialogFooter>
           <Button
-            variant="secondary"
+            size="settings"
+            variant="settings-outline"
             disabled={create.isPending}
             onClick={onClose}
           >
             {t("cancel")}
           </Button>
           <Button
+            size="settings"
             disabled={!binding || query.isPending || query.isError}
             loading={create.isPending}
             onClick={() => create.mutate()}

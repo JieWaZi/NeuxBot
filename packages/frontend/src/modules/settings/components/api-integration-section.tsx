@@ -1,19 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { useMemo, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
+import { useTranslation } from "react-i18next";
+import { KeyRound, Pencil, Plus } from "lucide-react";
 import { deleteIntegrationKey } from "@/shared/api/integration-service";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsIntegrationKey as APIKey } from "@/shared/api/generated/types.gen";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/shared/ui/tooltip";
 import { Button } from "@/shared/ui/button";
-import { SettingsCard } from "@/modules/settings";
-import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/dialog";
+import { SettingsDangerButton } from "@/shared/ui/settings-danger-button";
+import { SettingsInlineConfirmation } from "@/shared/ui/settings-inline-confirmation";
 import { Pagination } from "@/shared/ui/pagination";
 import { StatusPill } from "@/shared/ui/status-pill";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -22,90 +17,202 @@ import {
   apiKeysQueryKey,
   type IntegrationServiceRead,
 } from "../api/integration-queries";
-import { SettingsContentShell, SettingsGroup } from "./settings-section-layout";
+import {
+  SettingsCard,
+  SettingsContentShell,
+  SettingsGroup,
+} from "./settings-section-layout";
 import { APIServiceSettings } from "./api-service-settings";
-
 import { useIntegrationCopy } from "../use-integration-copy";
-
+import { SettingsEmptyState } from "./settings-empty-state";
 import { APIKeyDialog } from "./api-key-dialog";
 
-function APIKeyDeleteDialog({
+function APIKeyItem({
   entry,
-  onClose,
+  checkedAt,
+  date,
+  onEdit,
+  fallbackFocus,
 }: {
   entry: APIKey;
-  onClose: () => void;
+  checkedAt: number;
+  date: (value: number | undefined) => string;
+  onEdit: () => void;
+  fallbackFocus: () => HTMLElement | null;
 }) {
   const t = useIntegrationCopy();
+  const id = useId();
   const client = useQueryClient();
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  // 确认期间即使列表刷新也只提交用户看到的那一版密钥。
+  const [pendingDelete, setPendingDelete] = useState<APIKey>();
   const deletion = useMutation({
     retry: false,
-    mutationFn: () => deleteIntegrationKey(entry.id ?? "", entry.revision ?? 0),
+    mutationFn: (target: APIKey) =>
+      deleteIntegrationKey(target.id ?? "", target.revision ?? 0),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: apiKeysQueryKey() });
-      onClose();
+      setPendingDelete(undefined);
     },
   });
+  function cancelDelete() {
+    if (deletion.isPending) return;
+    setPendingDelete(undefined);
+    deletion.reset();
+  }
+  const status = entry.revokedAt
+    ? "revoked"
+    : entry.expiresAt && entry.expiresAt <= checkedAt
+      ? "expired"
+      : entry.enabled === false
+        ? "inactive"
+        : entry.enabled === true
+          ? "active"
+          : "unknownValue";
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !deletion.isPending) onClose();
-      }}
-    >
-      <DialogContent title={t("deleteTitle")} description={t("deleteHelp")}>
-        <div className="grid gap-3 px-6 pb-6">
-          <p className="type-body font-medium break-all">{entry.name}</p>
-          {deletion.error && (
-            <p role="alert" className="type-body text-destructive">
-              {localApiErrorMessage(deletion.error, t("failed"))}
-            </p>
-          )}
+    <li aria-label={entry.name} className="min-w-0">
+      <div className="ui-sg-row ui-ss-domain">
+        <span className="ui-ss-domain__name">
+          <span className="ui-ss-tile">
+            <KeyRound className="size-icon-sm" aria-hidden="true" />
+          </span>
+          <b title={entry.name}>{entry.name}</b>
+          <StatusPill
+            tone={
+              status === "active"
+                ? "connected"
+                : status === "expired"
+                  ? "attention"
+                  : "unavailable"
+            }
+          >
+            {t(status)}
+          </StatusPill>
+        </span>
+        <Button
+          type="button"
+          size="settings"
+          variant="settings-outline"
+          aria-expanded={expanded}
+          aria-controls={expanded ? id : undefined}
+          disabled={deletion.isPending}
+          onClick={() => {
+            setExpanded(!expanded);
+            cancelDelete();
+          }}
+        >
+          {t(expanded ? "collapse" : "details")}
+        </Button>
+      </div>
+      {expanded ? (
+        <div className="ui-ss-rise" id={id}>
+          <div className="ui-sg-row ui-sm-model">
+            <div className="ui-sg-label">
+              <b>
+                <code className="select-text">{entry.displayPrefix}…</code>
+              </b>
+              <dl className="type-caption text-content-secondary flex flex-wrap gap-x-4 gap-y-1">
+                {(
+                  [
+                    ["created", date(entry.createdAt) || "—"],
+                    ["lastUsed", date(entry.lastUsedAt) || t("neverUsed")],
+                    ["expires", date(entry.expiresAt) || t("noExpiry")],
+                  ] as const
+                ).map(([label, value]) => (
+                  <div key={label} className="flex min-w-0 flex-wrap gap-x-2">
+                    <dt>{t(label)}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+            <div className="ui-sg-control">
+              {!entry.revokedAt ? (
+                <Button
+                  type="button"
+                  variant="settings-outline"
+                  size="settings"
+                  disabled={Boolean(pendingDelete)}
+                  onClick={onEdit}
+                >
+                  <Pencil aria-hidden="true" />
+                  {t("edit")}
+                </Button>
+              ) : null}
+              <SettingsDangerButton
+                ref={deleteButton}
+                disabled={Boolean(pendingDelete)}
+                onClick={() => setPendingDelete(entry)}
+              >
+                {t("delete")}
+              </SettingsDangerButton>
+            </div>
+          </div>
+          {pendingDelete ? (
+            <SettingsInlineConfirmation
+              title={t("deleteTitle")}
+              description={
+                <>
+                  <b>{pendingDelete.name}</b>
+                  <small>{t("deleteHelp")}</small>
+                </>
+              }
+              cancel={t("cancel")}
+              confirm={t("confirmDelete")}
+              pending={deletion.isPending}
+              error={
+                deletion.error ? (
+                  <p role="alert" className="type-body text-destructive">
+                    {localApiErrorMessage(deletion.error, t("failed"))}
+                  </p>
+                ) : null
+              }
+              onClose={cancelDelete}
+              onConfirm={() => deletion.mutate(pendingDelete)}
+              returnFocusTo={() => deleteButton.current ?? fallbackFocus()}
+            />
+          ) : null}
         </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            disabled={deletion.isPending}
-            onClick={onClose}
-          >
-            {t("cancel")}
-          </Button>
-          <Button
-            variant="danger"
-            loading={deletion.isPending}
-            onClick={() => deletion.mutate()}
-          >
-            {t("confirmDelete")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      ) : null}
+    </li>
   );
 }
 
 export function APIIntegrationSection({
   service,
-}: { service?: IntegrationServiceRead } = {}) {
+  editorRef,
+  onReady,
+}: {
+  service?: IntegrationServiceRead;
+  editorRef?: Ref<() => void>;
+  onReady?: () => void;
+} = {}) {
   const t = useIntegrationCopy();
+  const { i18n } = useTranslation();
   const [params, setParams] = useSearchParams();
+  const createButton = useRef<HTMLButtonElement>(null);
   const page = Math.max(1, Number(params.get("keysPage")) || 1);
   const requestedSize = Number(params.get("keysPageSize"));
   const size = [10, 30, 50].includes(requestedSize) ? requestedSize : 10;
   const query = useQuery(apiKeysOptions(page, size));
+  useEffect(() => {
+    if (!query.isPending && !service?.isPending) onReady?.();
+  }, [onReady, query.isPending, service?.isPending]);
   const [openedAt] = useState(Date.now);
   const checkedAt = Math.max(openedAt, query.dataUpdatedAt);
   const entries = query.data?.resources ?? [];
   const [dialog, setDialog] = useState<{
-    action: "edit" | "delete" | "create";
+    action: "edit" | "create";
     entry?: APIKey;
   }>();
   const formatter = useMemo(
     () =>
-      new Intl.DateTimeFormat(undefined, {
+      new Intl.DateTimeFormat(i18n.resolvedLanguage, {
         dateStyle: "medium",
         timeStyle: "short",
       }),
-    [],
+    [i18n.resolvedLanguage],
   );
   const date = (value: number | undefined) =>
     value ? formatter.format(value) : "";
@@ -116,25 +223,20 @@ export function APIIntegrationSection({
   }
   return (
     <SettingsContentShell showHeader={false}>
-      <APIServiceSettings service={service} />
+      <APIServiceSettings service={service} editorRef={editorRef} />
       <SettingsGroup
         title={t("keys")}
         trailing={
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  size="icon"
-                  variant="plain"
-                  aria-label={t("create")}
-                  onClick={() => setDialog({ action: "create" })}
-                >
-                  <Plus />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t("create")}</TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+          <Button
+            ref={createButton}
+            type="button"
+            size="settings"
+            variant="settings-outline"
+            onClick={() => setDialog({ action: "create" })}
+          >
+            <Plus aria-hidden="true" />
+            {t("create")}
+          </Button>
         }
       >
         <SettingsCard data-od-id="api-keys-list">
@@ -165,100 +267,35 @@ export function APIIntegrationSection({
           ) : (
             <>
               {!entries.length ? (
-                <p
-                  className="type-resource-body text-content-secondary px-4 py-3"
-                  data-od-id="api-keys-empty"
-                >
-                  {t("empty")}
-                </p>
+                query.error ? null : query.data?.totalSize ? (
+                  <p className="type-resource-body text-content-secondary px-4 py-3">
+                    {t("emptyPage")}
+                  </p>
+                ) : (
+                  <div data-od-id="api-keys-empty">
+                    <SettingsEmptyState
+                      kind="credential"
+                      title={t("empty")}
+                      description={t("emptyHelp")}
+                    />
+                  </div>
+                )
               ) : (
-                <TooltipProvider>
-                  <ul aria-label={t("keys")}>
-                    {entries.map((entry) => (
-                      <li
-                        key={entry.id}
-                        aria-label={entry.name}
-                        className="before:bg-border-subtle min-h-row-detail relative flex min-w-0 flex-wrap items-start gap-3 px-4 py-3 before:absolute before:inset-x-4 before:top-0 before:h-px first:before:hidden"
-                      >
-                        <div className="min-w-0 flex-1 basis-48">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="type-label font-medium break-all">
-                              {entry.name}
-                            </span>
-                            <code className="type-ui text-content-secondary break-all select-text">
-                              {entry.displayPrefix}…
-                            </code>
-                            {entry.revokedAt ? (
-                              <StatusPill tone="unavailable">
-                                {t("revoked")}
-                              </StatusPill>
-                            ) : entry.expiresAt &&
-                              entry.expiresAt <= checkedAt ? (
-                              <StatusPill tone="attention">
-                                {t("expired")}
-                              </StatusPill>
-                            ) : entry.enabled === false ? (
-                              <StatusPill tone="unavailable">
-                                {t("inactive")}
-                              </StatusPill>
-                            ) : null}
-                          </div>
-                          <dl className="type-ui text-content-secondary mt-1 flex min-w-0 flex-wrap gap-x-4 gap-y-1">
-                            {(
-                              [
-                                ["created", date(entry.createdAt) || "—"],
-                                [
-                                  "lastUsed",
-                                  date(entry.lastUsedAt) || t("neverUsed"),
-                                ],
-                                [
-                                  "expires",
-                                  date(entry.expiresAt) || t("noExpiry"),
-                                ],
-                              ] as const
-                            ).map(([label, value]) => (
-                              <div
-                                key={label}
-                                className="flex min-w-0 flex-wrap gap-x-2"
-                              >
-                                <dt>{t(label)}</dt>
-                                <dd>{value}</dd>
-                              </div>
-                            ))}
-                          </dl>
-                        </div>
-                        <div className="flex max-w-full flex-wrap items-center gap-1">
-                          {(["edit", "delete"] as const).map((action) =>
-                            action === "edit" && entry.revokedAt ? null : (
-                              <Tooltip key={action}>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    type="button"
-                                    size="icon"
-                                    variant={
-                                      action === "delete"
-                                        ? "danger-quiet"
-                                        : "ghost"
-                                    }
-                                    aria-label={t(action)}
-                                    onClick={() => setDialog({ action, entry })}
-                                  >
-                                    {action === "edit" ? (
-                                      <Pencil aria-hidden="true" />
-                                    ) : (
-                                      <Trash2 aria-hidden="true" />
-                                    )}
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>{t(action)}</TooltipContent>
-                              </Tooltip>
-                            ),
-                          )}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </TooltipProvider>
+                <ul
+                  aria-label={t("keys")}
+                  className="divide-border-subtle divide-y"
+                >
+                  {entries.map((entry) => (
+                    <APIKeyItem
+                      key={entry.id}
+                      entry={entry}
+                      checkedAt={checkedAt}
+                      date={date}
+                      onEdit={() => setDialog({ action: "edit", entry })}
+                      fallbackFocus={() => createButton.current}
+                    />
+                  ))}
+                </ul>
               )}
               {(query.data?.totalSize ?? 0) > 0 && (
                 <div className="min-w-0 overflow-x-auto px-4 py-3">
@@ -311,12 +348,6 @@ export function APIIntegrationSection({
       </SettingsGroup>
       {(dialog?.action === "create" || dialog?.action === "edit") && (
         <APIKeyDialog
-          entry={dialog.entry}
-          onClose={() => setDialog(undefined)}
-        />
-      )}
-      {dialog?.action === "delete" && dialog.entry && (
-        <APIKeyDeleteDialog
           entry={dialog.entry}
           onClose={() => setDialog(undefined)}
         />

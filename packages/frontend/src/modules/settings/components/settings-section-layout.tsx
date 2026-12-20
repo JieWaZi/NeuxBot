@@ -1,10 +1,51 @@
-import { ChevronRight } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import { useContext, useId, type ComponentProps, type ReactNode } from "react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { cn } from "@/shared/lib/cn";
 import { HoverListFill } from "@/shared/ui/hover-list-fill";
 import { PageHeader } from "@/shared/ui/page-header";
+
+import { SettingsLayout } from "@/shared/ui/settings-layout";
+
+export function SettingsDisclosure({
+  title,
+  visual,
+  status,
+  open,
+  onOpenChange,
+  children,
+}: {
+  title: ReactNode;
+  visual: ReactNode;
+  status?: ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className="ui-sg-card ui-sm-provider" data-open={open || undefined}>
+      <button
+        type="button"
+        className="ui-sm-provider__head"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => onOpenChange(!open)}
+      >
+        <span className="ui-ss-tile ui-sm-logo" aria-hidden>
+          {visual}
+        </span>
+        <b>{title}</b>
+        {status}
+        <ChevronDown size={15} strokeWidth={1.5} aria-hidden />
+      </button>
+      <div id={id} className="ui-sm-models" inert={!open}>
+        <div>{children}</div>
+      </div>
+    </div>
+  );
+}
 
 export function SettingsContentShell({
   actions,
@@ -22,7 +63,7 @@ export function SettingsContentShell({
   title?: ReactNode;
 }) {
   return (
-    <div className={cn("flex w-full min-w-0 flex-col gap-6", className)}>
+    <div className={cn("settings-content", className)}>
       {showHeader && title ? (
         <PageHeader
           layout="detail"
@@ -30,10 +71,54 @@ export function SettingsContentShell({
           description={description}
           actions={actions}
         />
-      ) : title ? (
-        <h1 className="sr-only">{title}</h1>
       ) : null}
       {children}
+    </div>
+  );
+}
+
+/** 说明紧随其对应的设置行，右侧图示只解释当前状态，不提供第二套设置入口。 */
+export function SettingsInset({
+  ref,
+  title,
+  description,
+  points,
+  visual,
+  actions,
+}: {
+  ref?: ComponentProps<"div">["ref"];
+  title: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  points?: readonly string[];
+  visual: ReactNode;
+}) {
+  return (
+    <div
+      ref={ref}
+      data-slot="settings-inset"
+      className="settings-inset ui-ss-rise"
+    >
+      <div className="settings-inset-panel">
+        <div className="settings-inset-text">
+          <b>{title}</b>
+          {description && <div>{description}</div>}
+          {points?.length ? (
+            <ul>
+              {points.map((point) => (
+                <li key={point}>
+                  <Check size={14} strokeWidth={1.5} aria-hidden />
+                  {point}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {actions && <div className="settings-inset-actions">{actions}</div>}
+        </div>
+        <div className="settings-inset-visual" aria-hidden="true">
+          {visual}
+        </div>
+      </div>
     </div>
   );
 }
@@ -54,6 +139,31 @@ export function SettingsRow({
   content?: ReactNode;
   title: ReactNode;
 }) {
+  const settings = useContext(SettingsLayout);
+  if (settings) {
+    const row = (
+      <div className="ui-sg-row">
+        <div className="ui-sg-label">
+          <b>{title}</b>
+          {description ? <small>{description}</small> : null}
+        </div>
+        {children ? (
+          <div className={cn("ui-sg-control", !inlineActions && "flex-wrap")}>
+            {children}
+          </div>
+        ) : null}
+      </div>
+    );
+    return (
+      <section
+        {...props}
+        className={cn("settings-row", !grouped && "ui-sg-card", className)}
+      >
+        {row}
+        {content && <div className="settings-row-content">{content}</div>}
+      </section>
+    );
+  }
   return (
     <section
       className={cn(
@@ -116,6 +226,20 @@ export function SettingsGroup({
   title: ReactNode;
   trailing?: ReactNode;
 }) {
+  if (useContext(SettingsLayout)) {
+    return (
+      <section className={cn("settings-group", className)}>
+        <header className={cn("ui-sg-head", trailing && "ui-ss-head")}>
+          <div>
+            <h2>{title}</h2>
+            {description && <p>{description}</p>}
+          </div>
+          {trailing}
+        </header>
+        {children}
+      </section>
+    );
+  }
   return (
     <section className={cn("flex min-w-0 flex-col gap-2", className)}>
       <div className="flex flex-wrap items-center gap-2">
@@ -157,14 +281,27 @@ export function SettingsNavigationRow({
   ariaLabel?: string;
 } & ({ onClick: () => void; to?: never } | { to: string; onClick?: never })) {
   const compact = density === "compact";
-  const rowClassName = cn(
-    "before:bg-border-subtle hover:bg-action-quiet-hover focus-visible:ring-ring duration-quick ease-ui relative flex w-full min-w-0 items-center text-left transition-[background-color] outline-none before:absolute before:top-0 before:h-px first:before:hidden focus-visible:ring-2 focus-visible:ring-inset",
-    compact
-      ? "min-h-row-default gap-2.5 px-3 py-2 before:inset-x-3"
-      : "min-h-row-detail gap-4 px-4 py-3 before:inset-x-4",
-    className,
-  );
-  const content = (
+  const settings = useContext(SettingsLayout);
+  const rowClassName = settings
+    ? cn("settings-link", compact && "settings-link-compact", className)
+    : cn(
+        "before:bg-border-subtle hover:bg-action-quiet-hover focus-visible:ring-ring duration-quick ease-ui relative flex w-full min-w-0 items-center text-left transition-[background-color] outline-none before:absolute before:top-0 before:h-px first:before:hidden focus-visible:ring-2 focus-visible:ring-inset",
+        compact
+          ? "min-h-row-default gap-2.5 px-3 py-2 before:inset-x-3"
+          : "min-h-row-detail gap-4 px-4 py-3 before:inset-x-4",
+        className,
+      );
+  const content = settings ? (
+    <>
+      {visual}
+      <span className="ui-sg-label">
+        <b>{title}</b>
+        {description && <small>{description}</small>}
+      </span>
+      {trailing}
+      {showChevron && <ChevronRight size={15} strokeWidth={1.5} aria-hidden />}
+    </>
+  ) : (
     <>
       {visual}
       <span className="min-w-0 flex-1">
@@ -211,13 +348,24 @@ export function SettingsNavigationRow({
   );
 }
 
-/** 设置分区唯一填充表面，子项各自拥有内缩分隔。 */
+/** 设置页用整宽细分隔线。其他场景沿用原有列表表面。 */
 export function SettingsCard({
   children,
   className,
   navigation = false,
   ...props
 }: ComponentProps<"div"> & { navigation?: boolean }) {
+  if (useContext(SettingsLayout)) {
+    return (
+      <div
+        data-slot="settings-card"
+        className={cn("ui-sg-card", className)}
+        {...props}
+      >
+        {children}
+      </div>
+    );
+  }
   return (
     <div
       data-slot="settings-card"
@@ -247,7 +395,7 @@ export function SettingsDangerZone({
   action: ReactNode;
 }) {
   return (
-    <SettingsGroup title={title}>
+    <SettingsGroup title={title} className="settings-danger-zone">
       <SettingsCard>
         <SettingsRow grouped title={actionTitle} description={description}>
           {action}

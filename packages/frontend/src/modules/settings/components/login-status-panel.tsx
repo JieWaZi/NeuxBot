@@ -1,8 +1,6 @@
 import {
-  Check,
   CircleAlert,
   CircleCheck,
-  Copy,
   ExternalLink,
   Globe,
   KeyRound,
@@ -13,12 +11,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
 import { Spinner } from "@/shared/ui/spinner";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/shared/ui/tooltip";
+import { SettingsCopyButton } from "./settings-copy-button";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 
 function subscribeVisibility(update: () => void) {
@@ -53,36 +46,32 @@ export function LoginStatusPanel({
           ? KeyRound
           : Globe;
   return (
-    <section className="flex flex-col items-center gap-4 py-6 text-center">
-      <div
-        className={cn(
-          "size-avatar-lg duration-standard relative grid place-items-center rounded-full transition-colors motion-reduce:transition-none",
-          state === "success"
-            ? "bg-status-success-surface text-status-success-content"
-            : state === "error"
-              ? "bg-status-danger-surface text-status-danger-content"
-              : "bg-status-info-surface text-status-info-content",
-        )}
-      >
-        <Icon className="size-icon-xl" strokeWidth={1.5} aria-hidden />
-        {state === "pending" ? (
-          <span className="bg-surface-raised size-icon-xl absolute -right-1 -bottom-1 grid place-items-center rounded-full">
-            {active && visible ? <Spinner aria-hidden /> : null}
+    <section className="ui-sg-card">
+      <div key={state} className="ui-sg-row ui-ss-rise">
+        <div className="flex min-w-0 items-center gap-3">
+          <span
+            className={cn(
+              "ui-ss-tile",
+              state === "success" && "text-status-success-content",
+              state === "error" && "text-status-danger-content",
+            )}
+          >
+            {state === "pending" && active && visible ? (
+              <Spinner aria-hidden />
+            ) : (
+              <Icon className="size-icon-md" strokeWidth={1.5} aria-hidden />
+            )}
           </span>
-        ) : null}
-      </div>
-      <div
-        className="space-y-2"
-        role="status"
-        aria-live="polite"
-        aria-busy={state === "pending" || undefined}
-      >
-        <h2 className="type-title text-content-primary font-semibold">
-          {title}
-        </h2>
-        {description ? (
-          <p className="type-body text-content-secondary">{description}</p>
-        ) : null}
+          <div
+            className="ui-sg-label"
+            role="status"
+            aria-live="polite"
+            aria-busy={state === "pending" || undefined}
+          >
+            <b>{title}</b>
+            {description ? <small>{description}</small> : null}
+          </div>
+        </div>
       </div>
       {children}
     </section>
@@ -104,60 +93,47 @@ export function LoginAuthorizationDetails({
   const [copyFailed, setCopyFailed] = useState(false);
   const copied = Boolean(userCode && copiedCode === userCode);
   return (
-    <TooltipProvider>
-      <div className="flex w-full flex-col gap-3">
-        {userCode ? (
-          <div className="bg-surface-tertiary flex items-center gap-3 rounded-lg p-4">
-            <output
-              aria-label={t("loginStatus.code")}
-              className="type-display min-w-0 flex-1 font-mono font-semibold tracking-wider break-all select-all"
-            >
-              {userCode}
-            </output>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  size="icon"
-                  variant="plain"
-                  aria-label={t(
-                    copied ? "common:copied" : "loginStatus.copyCode",
-                  )}
-                  onClick={async () => {
-                    setCopyFailed(false);
-                    try {
-                      await navigator.clipboard.writeText(userCode);
-                      setCopiedCode(userCode);
-                    } catch {
-                      setCopyFailed(true);
-                    }
-                  }}
-                >
-                  {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {t(copied ? "common:copied" : "loginStatus.copyCode")}
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        ) : null}
-        {verificationUrl ? (
-          <Button
-            type="button"
-            size="settings"
-            variant="settings-outline"
-            onClick={onOpen}
+    <div className="ui-spf-fields ui-ss-rise">
+      {userCode ? (
+        <div className="bg-surface-tertiary flex items-center gap-3 rounded-lg px-3 py-2">
+          <output
+            aria-label={t("loginStatus.code")}
+            className="type-title min-w-0 flex-1 font-mono font-medium tracking-wider break-all select-all"
           >
-            <ExternalLink aria-hidden />
-            {t("openAuthorization")}
-          </Button>
-        ) : null}
-        {copyFailed ? (
-          <p role="alert" className="text-destructive type-body">
-            {t("loginStatus.copyFailed")}
-          </p>
-        ) : null}
-      </div>
-    </TooltipProvider>
+            {userCode}
+          </output>
+          <SettingsCopyButton
+            label={t(copied ? "common:copied" : "loginStatus.copyCode")}
+            copied={copied}
+            onClick={async () => {
+              setCopyFailed(false);
+              try {
+                await navigator.clipboard.writeText(userCode);
+                setCopiedCode(userCode);
+              } catch {
+                setCopiedCode(undefined);
+                setCopyFailed(true);
+              }
+            }}
+          />
+        </div>
+      ) : null}
+      {verificationUrl ? (
+        <Button
+          type="button"
+          size="settings"
+          variant="settings-outline"
+          onClick={onOpen}
+        >
+          <ExternalLink aria-hidden />
+          {t("openAuthorization")}
+        </Button>
+      ) : null}
+      {copyFailed ? (
+        <p role="alert" className="text-destructive type-body">
+          {t("loginStatus.copyFailed")}
+        </p>
+      ) : null}
+    </div>
   );
 }

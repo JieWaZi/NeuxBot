@@ -321,7 +321,9 @@ it("设备码复制能力不可用时保留可手动选择的授权码并就地�
     value: undefined,
   });
   try {
-    await user.click(await screen.findByRole("button", { name: "复制授权码" }));
+    const copy = await screen.findByRole("button", { name: "复制授权码" });
+    expect(copy).toHaveClass("size-control-sm");
+    await user.click(copy);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "无法复制，请手动选择授权码。",
     );

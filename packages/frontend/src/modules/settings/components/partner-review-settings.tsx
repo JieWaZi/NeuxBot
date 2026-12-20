@@ -5,9 +5,10 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { Bot, MessagesSquare, NotebookText, UsersRound } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 
 import { SemanticSearchSettingsForm } from "@/modules/memory";
 import {
@@ -34,34 +35,28 @@ import {
   useExecutionSelection,
   type ExecutionSelection,
 } from "@/shared/hooks/use-execution-selection";
+import { useReducedMotionPreference } from "@/shared/hooks/use-reduced-motion-preference";
+import { useContentVisibility } from "@/shared/lib/content-presentation";
 import { runtimeDisplayName } from "@/shared/lib/runtime-display-name";
-import {
-  partnerReviewSettingsHref,
-  type PartnerReviewTab,
-} from "@/shared/lib/partner-review-settings";
+import type { PartnerReviewTab } from "@/shared/lib/partner-review-settings";
 import { Button } from "@/shared/ui/button";
 import { ExecutionConfigurationFields } from "@/shared/ui/execution-configuration-fields";
-import { PageHeader } from "@/shared/ui/page-header";
 import { Pagination } from "@/shared/ui/pagination";
 import { ResourcePartnerAvatar } from "@/shared/ui/resource-management-card";
 import { SceneBreadcrumbs } from "@/shared/ui/scene-breadcrumbs";
 import { SearchField } from "@/shared/ui/search-field";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/select";
+import { SettingsSelect } from "@/shared/ui/settings-select";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { StatusNotice } from "@/shared/ui/status-notice";
 import { Switch } from "@/shared/ui/switch";
+import { useSettingsNavigationGuard } from "./settings-draft-guard";
+import { SettingsEmptyState } from "./settings-empty-state";
 import {
   SettingsCard,
   SettingsContentShell,
   SettingsGroup,
-  SettingsNavigationRow,
+  SettingsInset,
   SettingsRow,
 } from "./settings-section-layout";
 
@@ -69,10 +64,14 @@ const skillModes = ["ask", "automatic"] as const;
 const reviewIntervals = [5, 10, 20, 30, 50] as const;
 const partnerPageSize = 50;
 
-export function PartnerReviewSettings() {
-  const { t } = useTranslation("memory");
-  const navigate = useNavigate();
+export function PartnerReviewSettings({
+  showSceneChrome = true,
+}: {
+  showSceneChrome?: boolean;
+}) {
+  const { t } = useTranslation(["memory", "aiAccounts"]);
   const [params, setParams] = useSearchParams();
+  const guardNavigation = useSettingsNavigationGuard();
   const embeddingOpen = params.get("semanticSearch") === "1";
   const setEmbeddingOpen = (open: boolean) => {
     setParams(
@@ -86,43 +85,101 @@ export function PartnerReviewSettings() {
     );
   };
 
+  const searchHeader = (pending: boolean) => (
+    <SettingsRow
+      grouped
+      title={t("aiAccounts:agents.searchConfig")}
+      description={
+        embeddingOpen ? undefined : t("aiAccounts:agents.searchHint")
+      }
+    >
+      <Button
+        size="settings"
+        variant="settings-outline"
+        aria-label={t("review.semanticSearch")}
+        aria-expanded={embeddingOpen}
+        disabled={pending}
+        onClick={() => {
+          if (embeddingOpen) guardNavigation(() => setEmbeddingOpen(false));
+          else setEmbeddingOpen(true);
+        }}
+      >
+        {embeddingOpen
+          ? t("aiAccounts:agents.collapse")
+          : t("review.configure")}
+      </Button>
+    </SettingsRow>
+  );
   return (
-    <SettingsGroup title={t("review.title")}>
-      <SettingsCard>
-        <ReviewAgentSettings />
-        <SettingsNavigationRow
-          title={t("review.partner")}
-          onClick={() => navigate(partnerReviewSettingsHref())}
+    <>
+      {showSceneChrome ? (
+        <SceneBreadcrumbs
+          ariaLabel={t("review.title")}
+          items={[{ label: t("review.title") }]}
         />
-        <SettingsRow
-          grouped
-          title={t("review.semanticSearch")}
-          content={
-            embeddingOpen ? (
+      ) : null}
+      <SettingsContentShell showHeader={false}>
+        <SettingsGroup title={t("aiAccounts:agents.automaticReview")}>
+          <SettingsCard>
+            <ReviewAgentSettings />
+          </SettingsCard>
+        </SettingsGroup>
+        <PartnerReviewList />
+        <SettingsGroup title={t("review.semanticSearch")}>
+          <SettingsCard>
+            {embeddingOpen ? (
               <SemanticSearchSettingsForm
+                renderHeader={searchHeader}
                 onClose={() => setEmbeddingOpen(false)}
               />
-            ) : null
-          }
-        >
-          {!embeddingOpen ? (
-            <Button
-              size="settings"
-              variant="settings-outline"
-              aria-label={t("review.semanticSearch")}
-              onClick={() => setEmbeddingOpen(true)}
-            >
-              {t("review.configure")}
-            </Button>
-          ) : null}
-        </SettingsRow>
-      </SettingsCard>
-    </SettingsGroup>
+            ) : (
+              searchHeader(false)
+            )}
+          </SettingsCard>
+        </SettingsGroup>
+      </SettingsContentShell>
+    </>
+  );
+}
+
+function ReviewInset({
+  turns,
+  dedicated,
+}: {
+  turns: number;
+  dedicated: boolean;
+}) {
+  const { t } = useTranslation("aiAccounts");
+  const Agent = dedicated ? Bot : UsersRound;
+  // 图示对读屏器隐藏，用外层说明区判断是否在视口内。
+  const ref = useRef<HTMLDivElement>(null);
+  const reduced = useReducedMotionPreference(true);
+  const visible = useContentVisibility(ref, !reduced, "viewport");
+  return (
+    <SettingsInset
+      ref={ref}
+      title={t(dedicated ? "agents.dedicatedReview" : "agents.partnerReview")}
+      description={t("agents.reviewInterval", { count: turns })}
+      visual={
+        <div className="settings-review" data-visible={visible}>
+          <span className="settings-review__tile">
+            <MessagesSquare size={18} />
+            <small>×{turns}</small>
+          </span>
+          <span className="settings-review__agent">
+            <Agent size={22} />
+          </span>
+          <span className="settings-review__tile">
+            <NotebookText size={18} />
+          </span>
+        </div>
+      }
+    />
   );
 }
 
 function ReviewAgentSettings() {
-  const { t } = useTranslation(["memory", "common"]);
+  const { t } = useTranslation(["memory", "common", "aiAccounts"]);
   const queryClient = useQueryClient();
   const options = getReviewSettingsOptions(withLocalErrorSurface({}));
   const settings = useQuery(options);
@@ -151,6 +208,7 @@ function ReviewAgentSettings() {
     },
   });
   const saved = settings.data;
+  const turns = saved?.everyTurns ?? 20;
   const source = saved?.source === "global" ? "global" : "partner";
   const execution = useExecutionSelection({
     value: draft ?? saved ?? {},
@@ -186,68 +244,73 @@ function ReviewAgentSettings() {
           ) : undefined
         }
         content={
-          <>
-            {settings.isError ? (
-              <ReviewError
-                error={settings.error}
-                onRetry={() => void settings.refetch()}
-              />
-            ) : null}
-            {draft ? (
-              <div className="mt-3 grid gap-3">
-                {execution.runtimes.length ? (
-                  <ExecutionConfigurationFields
-                    state={executionState}
-                    disabled={update.isPending}
-                    onChange={setDraft}
-                    defaults
-                    permissionHidden
-                    reasoningHidden
-                    helpHidden
-                  />
-                ) : execution.runtimesQuery.isPending ? (
-                  <ReviewLoading />
-                ) : execution.runtimesQuery.isError ? (
-                  <ReviewError
-                    error={execution.runtimesQuery.error}
-                    onRetry={() => void execution.runtimesQuery.refetch()}
-                  />
-                ) : (
-                  <p className="type-body text-content-secondary">
-                    {t("review.noEligibleRuntime")}
-                  </p>
-                )}
-                <div className="flex flex-wrap justify-end gap-2">
-                  <Button
-                    size="settings"
-                    variant="settings-outline"
-                    disabled={update.isPending}
-                    onClick={() => {
-                      setDraft(null);
-                      update.reset();
-                    }}
-                  >
-                    {t("form.cancel")}
-                  </Button>
-                  <Button
-                    size="settings"
-                    disabled={
-                      update.isPending ||
-                      !execution.valid ||
-                      !runtimeId ||
-                      !model
-                    }
-                    onClick={saveGlobal}
-                  >
-                    {t(update.isPending ? "form.saving" : "form.save")}
-                  </Button>
+          settings.isError ||
+          draft ||
+          (update.isError && update.variables?.body.source) ? (
+            <>
+              {settings.isError ? (
+                <ReviewError
+                  error={settings.error}
+                  onRetry={() => void settings.refetch()}
+                />
+              ) : null}
+              {draft ? (
+                <div className="ui-spf-fields ui-ss-rise">
+                  {execution.runtimes.length ? (
+                    <ExecutionConfigurationFields
+                      state={executionState}
+                      disabled={update.isPending}
+                      onChange={setDraft}
+                      defaults
+                      permissionHidden
+                      reasoningHidden
+                      helpHidden
+                    />
+                  ) : execution.runtimesQuery.isPending ? (
+                    <ReviewLoading />
+                  ) : execution.runtimesQuery.isError ? (
+                    <ReviewError
+                      error={execution.runtimesQuery.error}
+                      onRetry={() => void execution.runtimesQuery.refetch()}
+                    />
+                  ) : (
+                    <SettingsEmptyState
+                      kind="agents"
+                      title={t("review.noEligibleRuntime")}
+                    />
+                  )}
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button
+                      size="settings"
+                      variant="settings-outline"
+                      disabled={update.isPending}
+                      onClick={() => {
+                        setDraft(null);
+                        update.reset();
+                      }}
+                    >
+                      {t("form.cancel")}
+                    </Button>
+                    <Button
+                      size="settings"
+                      disabled={
+                        update.isPending ||
+                        !execution.valid ||
+                        !runtimeId ||
+                        !model
+                      }
+                      onClick={saveGlobal}
+                    >
+                      {t(update.isPending ? "form.saving" : "form.save")}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            ) : null}
-            {update.isError && update.variables?.body.source ? (
-              <ReviewError error={update.error} />
-            ) : null}
-          </>
+              ) : null}
+              {update.isError && update.variables?.body.source ? (
+                <ReviewError error={update.error} />
+              ) : null}
+            </>
+          ) : null
         }
       >
         {!settings.data ? (
@@ -256,34 +319,6 @@ function ReviewAgentSettings() {
           ) : null
         ) : (
           <div className="flex max-w-full min-w-0 items-center gap-2">
-            <Select
-              value={draft ? "global" : source}
-              disabled={update.isPending}
-              onValueChange={(source) => {
-                if (source === "global") beginGlobalEdit();
-                else if (saved?.source === "global")
-                  update.mutate({ body: { source: "partner" } });
-                else {
-                  setDraft(null);
-                  update.reset();
-                }
-              }}
-            >
-              <SelectTrigger
-                size="settings"
-                appearance="settings"
-                aria-label={t("review.agent")}
-                className="w-auto min-w-0"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value="partner">
-                  {t("review.followPartner")}
-                </SelectItem>
-                <SelectItem value="global">{t("review.dedicated")}</SelectItem>
-              </SelectContent>
-            </Select>
             {saved?.source === "global" && !draft ? (
               <Button
                 size="settings"
@@ -295,6 +330,25 @@ function ReviewAgentSettings() {
                 {t("review.configure")}
               </Button>
             ) : null}
+            <SettingsSelect
+              className="ui-ss-select"
+              aria-label={t("review.agent")}
+              value={draft ? "global" : source}
+              disabled={update.isPending}
+              onChange={(source) => {
+                if (source === "global") beginGlobalEdit();
+                else if (saved?.source === "global")
+                  update.mutate({ body: { source: "partner" } });
+                else {
+                  setDraft(null);
+                  update.reset();
+                }
+              }}
+              options={[
+                { value: "partner", label: t("review.followPartner") },
+                { value: "global", label: t("review.dedicated") },
+              ]}
+            />
           </div>
         )}
       </SettingsRow>
@@ -308,43 +362,32 @@ function ReviewAgentSettings() {
         }
       >
         {saved ? (
-          <Select
-            value={String(saved.everyTurns ?? 20)}
+          <SettingsSelect
+            className="ui-ss-select"
+            aria-label={t("review.frequency")}
+            value={String(turns)}
             disabled={update.isPending}
-            onValueChange={(value) =>
+            onChange={(value) =>
               update.mutate({ body: { everyTurns: Number(value) } })
             }
-          >
-            <SelectTrigger
-              size="settings"
-              appearance="settings"
-              aria-label={t("review.frequency")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              {reviewIntervals.map((count) => (
-                <SelectItem value={String(count)} key={count}>
-                  {t("review.everyTurns", { count })}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            options={reviewIntervals.map((count) => ({
+              value: String(count),
+              label: t("review.everyTurns", { count }),
+            }))}
+          />
         ) : settings.isPending ? (
           <ReviewLoading />
         ) : null}
       </SettingsRow>
+      {saved ? (
+        <ReviewInset turns={turns} dedicated={source === "global"} />
+      ) : null}
     </>
   );
 }
 
-export function PartnerReviewSettingsDetail({
-  showSceneChrome = true,
-}: {
-  showSceneChrome?: boolean;
-}) {
+function PartnerReviewList() {
   const { t } = useTranslation(["memory", "waker", "common", "aiAccounts"]);
-  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const tab: PartnerReviewTab =
     params.get("tab") === "skill" ? "skill" : "memory";
@@ -421,7 +464,6 @@ export function PartnerReviewSettingsDetail({
     setParams(
       (previous) => {
         const next = new URLSearchParams(previous);
-        next.set("detail", "partner-review");
         for (const [key, value] of Object.entries(values)) {
           if (value) next.set(key, value);
           else next.delete(key);
@@ -431,127 +473,109 @@ export function PartnerReviewSettingsDetail({
       { replace },
     );
   };
-  const title = t("review.partner");
-  const back = () => navigate("/settings/agents");
-
+  const tabs = (
+    <SegmentedControl
+      appearance="settings"
+      size="sm"
+      ariaLabel={t("aiAccounts:agents.partners")}
+      value={tab}
+      options={[
+        { value: "memory", label: t("review.memory") },
+        { value: "skill", label: t("review.skill") },
+      ]}
+      onValueChange={(value) => change({ tab: value })}
+    />
+  );
   return (
-    <>
-      {showSceneChrome && (
-        <SceneBreadcrumbs
-          ariaLabel={t("aiAccounts:agents.title")}
-          items={[
-            { label: t("aiAccounts:agents.title"), href: "/settings/agents" },
-            { label: title },
-          ]}
-        />
+    <SettingsGroup
+      title={t("aiAccounts:agents.partners")}
+      description={t(
+        tab === "memory" ? "review.memoryEvidence" : "review.skillEvidence",
       )}
-      <SettingsContentShell showHeader={false}>
-        <PageHeader
-          appearance="compact"
-          layout="detail"
-          title={title}
-          backAction={{ label: t("aiAccounts:agents.back"), onClick: back }}
+      trailing={tabs}
+    >
+      {total > partnerPageSize || search ? (
+        <SearchField
+          width="full"
+          aria-label={t("waker:search")}
+          placeholder={t("waker:search")}
+          clearLabel={t("common:clearSearch")}
+          value={search}
+          onChange={(event) =>
+            change({ query: event.target.value, page: "", wakerId: "" }, true)
+          }
         />
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-          <SegmentedControl
-            appearance="shell"
-            ariaLabel={title}
-            value={tab}
-            options={[
-              { value: "memory", label: t("review.memory") },
-              { value: "skill", label: t("review.skill") },
-            ]}
-            onValueChange={(value) => change({ tab: value })}
-          />
-          {total > partnerPageSize || search ? (
-            <SearchField
-              width="toolbar"
-              aria-label={t("waker:search")}
-              placeholder={t("waker:search")}
-              clearLabel={t("common:clearSearch")}
-              value={search}
-              onChange={(event) =>
-                change({ query: event.target.value, page: "" }, true)
+      ) : null}
+      <SettingsCard>
+        {rows.map((row) =>
+          row.wakerId ? (
+            <PartnerReviewRow
+              key={row.wakerId}
+              {...row}
+              wakerId={row.wakerId}
+              tab={tab}
+              focused={row.wakerId === focusedId}
+              onFocusChange={() =>
+                change(
+                  {
+                    wakerId: row.wakerId === focusedId ? "" : row.wakerId || "",
+                  },
+                  true,
+                )
               }
             />
-          ) : null}
-        </div>
-        <p className="type-body text-content-secondary">
-          {t(
-            tab === "memory" ? "review.memoryEvidence" : "review.skillEvidence",
-          )}
-        </p>
-        <SettingsCard>
-          {rows.map((row) =>
-            row.wakerId ? (
-              <PartnerReviewRow
-                key={row.wakerId}
-                {...row}
-                wakerId={row.wakerId}
-                tab={tab}
-                focused={row.wakerId === focusedId}
-                onFocusChange={() =>
-                  change(
-                    {
-                      wakerId:
-                        row.wakerId === focusedId ? "" : row.wakerId || "",
-                    },
-                    true,
-                  )
-                }
-              />
-            ) : null,
-          )}
-          {list.isError ||
-          (needsFocusedPartner &&
-            (focusedPartner.isError || focusedSettings.isError)) ? (
-            <div className="px-4 py-3">
-              <ReviewError
-                error={
-                  list.error ?? focusedPartner.error ?? focusedSettings.error
-                }
-                onRetry={() => {
-                  if (list.isError) void list.refetch();
-                  else if (focusedPartner.isError)
-                    void focusedPartner.refetch();
-                  else void focusedSettings.refetch();
-                }}
-              />
-            </div>
-          ) : !list.data ||
-            list.isPlaceholderData ||
-            (needsFocusedPartner && !extra) ? (
-            <div className="px-4 py-3">
-              <ReviewLoading />
-            </div>
-          ) : rows.length === 0 ? (
-            <p className="type-body text-content-secondary px-4 py-4">
-              {t(search ? "review.noMatches" : "review.noPartner")}
-            </p>
-          ) : null}
-        </SettingsCard>
-        {total > partnerPageSize ? (
-          <Pagination
-            labels={{
-              navigation: t("review.partner"),
-              previous: t("waker:picker.previous"),
-              next: t("waker:picker.next"),
-              page: (page) => t("pagination.page", { page }),
-              pageSize: (size) => t("pagination.pageSize", { size }),
-              pageSizeSelection: t("pagination.pageSizeSelection"),
-              total: (count) => t("waker:count", { count }),
-            }}
-            page={page}
-            pageSize={partnerPageSize}
-            totalItems={total}
-            pending={list.isFetching}
-            onPageChange={(value) =>
-              change({ page: value > 1 ? String(value) : "" })
-            }
+          ) : null,
+        )}
+        {list.isError ||
+        (needsFocusedPartner &&
+          (focusedPartner.isError || focusedSettings.isError)) ? (
+          <div className="px-4 py-3">
+            <ReviewError
+              error={
+                list.error ?? focusedPartner.error ?? focusedSettings.error
+              }
+              onRetry={() => {
+                if (list.isError) void list.refetch();
+                else if (focusedPartner.isError) void focusedPartner.refetch();
+                else void focusedSettings.refetch();
+              }}
+            />
+          </div>
+        ) : !list.data ||
+          list.isPlaceholderData ||
+          page > lastPage ||
+          (needsFocusedPartner && !extra) ? (
+          <div className="px-4 py-3">
+            <ReviewLoading />
+          </div>
+        ) : rows.length === 0 ? (
+          <SettingsEmptyState
+            kind={search.trim() ? "search" : "partners"}
+            title={t(search.trim() ? "review.noMatches" : "review.noPartner")}
           />
         ) : null}
-      </SettingsContentShell>
-    </>
+      </SettingsCard>
+      {total > partnerPageSize ? (
+        <Pagination
+          labels={{
+            navigation: t("aiAccounts:agents.partners"),
+            previous: t("waker:picker.previous"),
+            next: t("waker:picker.next"),
+            page: (page) => t("pagination.page", { page }),
+            pageSize: (size) => t("pagination.pageSize", { size }),
+            pageSizeSelection: t("pagination.pageSizeSelection"),
+            total: (count) => t("waker:count", { count }),
+          }}
+          page={page}
+          pageSize={partnerPageSize}
+          totalItems={total}
+          pending={list.isFetching}
+          onPageChange={(value) =>
+            change({ page: value > 1 ? String(value) : "", wakerId: "" })
+          }
+        />
+      ) : null}
+    </SettingsGroup>
   );
 }
 
@@ -632,9 +656,10 @@ function PartnerReviewRow({
       title={
         active ? (
           <Button
+            type="button"
             variant="plain"
-            size="settings"
-            className="max-w-full px-0"
+            size="row-label"
+            className="max-w-full"
             aria-expanded={focused}
             onClick={onFocusChange}
           >
@@ -645,38 +670,32 @@ function PartnerReviewRow({
         )
       }
       content={
-        <>
-          {update.isError ? <ReviewError error={update.error} /> : null}
-          {focused && active ? <PartnerReviewStatus wakerId={wakerId} /> : null}
-        </>
+        update.isError || (focused && active) ? (
+          <>
+            {update.isError ? <ReviewError error={update.error} /> : null}
+            {focused && active ? (
+              <PartnerReviewStatus wakerId={wakerId} />
+            ) : null}
+          </>
+        ) : null
       }
     >
       {tab === "skill" && skillEnabled ? (
-        <Select
+        <SettingsSelect
+          className="ui-ss-select"
+          aria-label={t("review.skillModeFor", { name })}
           value={mode}
           disabled={submitting}
-          onValueChange={(value) => {
+          onChange={(value) => {
             const next = skillModes.find((item) => item === value);
             if (next)
               update.mutate({ path, body: { memoryEnabled, skillMode: next } });
           }}
-        >
-          <SelectTrigger
-            size="settings"
-            appearance="settings"
-            className="w-auto min-w-0"
-            aria-label={t("review.skillModeFor", { name })}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end">
-            {skillModes.map((value) => (
-              <SelectItem key={value} value={value}>
-                {t(`review.modes.${value}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          options={skillModes.map((value) => ({
+            value,
+            label: t(`review.modes.${value}`),
+          }))}
+        />
       ) : null}
       <Switch
         aria-label={t(

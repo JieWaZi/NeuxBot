@@ -5,6 +5,7 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as SDK from "@/shared/api/generated/sdk.gen";
+import { SettingsLayout } from "@/shared/ui/settings-layout";
 import "@/shared/i18n";
 import {
   ConnectionConfigurationForm,
@@ -117,11 +118,13 @@ function show(
               onSaved={vi.fn()}
             />
           ) : (
-            <ConnectionDialog
-              platform={platform}
-              onClose={vi.fn()}
-              onSaved={vi.fn()}
-            />
+            <SettingsLayout value>
+              <ConnectionDialog
+                platform={platform}
+                onClose={vi.fn()}
+                onSaved={vi.fn()}
+              />
+            </SettingsLayout>
           )}
         </MemoryRouter>
       </QueryClientProvider>
@@ -152,6 +155,21 @@ it("选定微信后自动生成二维码，刷新复用同一连接且不重复�
     path: { connectionId: "new" },
   });
 });
+it("手机验证码使用设置小按钮，填写后才能提交", async () => {
+  const verification = {
+    data: { id: "login", status: "need_verifycode", qrContent: "" },
+  };
+  api.start.mockResolvedValueOnce(verification);
+  api.progress.mockResolvedValue(verification);
+  const user = userEvent.setup();
+  show("weixin");
+  const submit = await screen.findByRole("button", { name: "提交验证码" });
+  expect(submit).toHaveAttribute("data-size", "sm");
+  expect(submit).toBeDisabled();
+  await user.type(screen.getByPlaceholderText("输入手机上的验证码"), "123456");
+  expect(submit).toBeEnabled();
+});
+
 it("飞书可从扫码切换手动凭证，保存后自动启用", async () => {
   const user = userEvent.setup();
   show("feishu");

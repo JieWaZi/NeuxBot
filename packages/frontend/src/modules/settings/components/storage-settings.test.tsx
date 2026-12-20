@@ -75,11 +75,13 @@ const server = setupServer(
     }),
   ),
 );
-beforeAll(() => {
+beforeAll(async () => {
   configure({ asyncUtilTimeout: 5000 });
   client.setConfig({ baseUrl: "http://127.0.0.1:8080" });
   server.listen({ onUnhandledRequest: "error" });
-});
+  // 将两个懒加载入口的冷编译放到套件准备阶段，保留交互断言原有的超时约束。
+  await Promise.all([import("./storage-settings"), import("@/modules/chat")]);
+}, 60_000);
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
@@ -103,7 +105,6 @@ function RoutedStorageSettingsScene() {
           ? params.get("owner") || undefined
           : undefined
       }
-      onClose={() => {}}
     />
   );
 }
@@ -152,15 +153,30 @@ it("存储总览合并底层分类，只显示磁盘剩余容量", async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  openSettings(undefined, queryClient);
+  const user = openSettings(undefined, queryClient);
   const total = await screen.findByText("至少 8 KB");
   expect(total).toBeVisible();
   expect(total.closest('[data-slot="settings-card"]')).toBeNull();
   expect(screen.getByText("磁盘剩余 2 KB")).toBeVisible();
-  expect(screen.getByText("会话").parentElement).toHaveTextContent("2 KB");
-  expect(screen.getByText("应用与资源").parentElement).toHaveTextContent(
+  const categories = within(screen.getByRole("list", { name: "存储分类" }));
+  expect(categories.getByText("会话").closest("li")).toHaveTextContent("2 KB");
+  expect(categories.getByText("应用与资源").closest("li")).toHaveTextContent(
     "4 KB",
   );
+  expect(categories.getByRole("meter", { name: "应用与资源" })).toHaveAttribute(
+    "aria-valuetext",
+    "49.5%",
+  );
+  const scope = screen.getByRole("button", { name: "统计范围" });
+  expect(scope).toHaveAttribute("data-variant", "ghost");
+  expect(scope).toHaveAttribute("data-size", "sm");
+  expect(scope).toHaveAttribute("aria-expanded", "false");
+  await user.click(scope);
+  expect(scope).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText(/不含项目原目录/)).toBeVisible();
+  expect(screen.getByText(/占比按已统计的空间计算/)).toBeVisible();
+  await user.click(scope);
+  expect(screen.queryByText(/不含项目原目录/)).toBeNull();
   expect(screen.getByText("知识与记忆")).toBeVisible();
   expect(screen.getByText("工作文件")).toBeVisible();
   expect(screen.queryByText(/\/(work|data)/)).toBeNull();
@@ -173,6 +189,60 @@ it("存储总览合并底层分类，只显示磁盘剩余容量", async () => {
       .filter((query) => query.getObserversCount() > 0)
       .map((query) => query.queryKey.at(-1)),
   ).toEqual(["core"]);
+});
+
+it("统计为空时保留磁盘信息，不显示占比和未完成提示", async () => {
+  server.use(
+    http.get(root + "/usage", () =>
+      HttpResponse.json({
+        ...usage,
+        complete: true,
+        totalBytes: 0,
+        categories: [],
+        disks: [
+          { path: "/data", freeBytes: 4096 },
+          { path: "/work", freeBytes: 0 },
+        ],
+      }),
+    ),
+  );
+  const user = openSettings();
+  expect(await screen.findByText("尚无占用记录。")).toBeVisible();
+  expect(screen.getByText("磁盘 1 剩余 4 KB")).toBeVisible();
+  expect(screen.getByText("磁盘 2 剩余 0 B")).toBeVisible();
+  expect(screen.queryByRole("meter")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "统计范围" }));
+  expect(screen.queryByText(/占比按已统计的空间计算/)).toBeNull();
+});
+
+it("伙伴与会话按当前页签显示空态，处理中不宣称已无可清理项目", async () => {
+  server.use(
+    http.get(root + "/maintenance", () =>
+      HttpResponse.json({ currentRunId: "running" }),
+    ),
+    http.post(root + "/cleanup-preview", () =>
+      HttpResponse.json({
+        items: [
+          { category: "logs", available: true, complete: true, bytes: 0 },
+        ],
+      }),
+    ),
+  );
+  const user = openSettings();
+  const partners = await screen.findByText("没有伙伴。");
+  expect(partners.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "partners",
+  );
+  await user.click(screen.getByRole("radio", { name: "会话" }));
+  const chats = await screen.findByText("没有会话。");
+  expect(chats.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "history",
+  );
+  expect(partners).not.toBeInTheDocument();
+  expect(await screen.findByText("正在清理…")).toBeVisible();
+  expect(screen.queryByText("目前没有可清理的项目。")).toBeNull();
 });
 
 it("仅在确认启用后取得策略令牌并写入原版本", async () => {
@@ -262,8 +332,19 @@ it("清理区合并同类项目，显示可释放大小并隐藏空项", async (
     expect(await screen.findByText("预计可释放 3 KB")).toBeVisible();
     const button = screen.getByRole("button", { name: "清理缓存" });
     expect(button.closest("section")).toHaveTextContent("3 KB");
-    expect(button.querySelector("svg.lucide-trash-2")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "一键清理" })).toBeVisible();
+    for (const action of [
+      button,
+      screen.getByRole("button", { name: "一键清理" }),
+    ]) {
+      expect(action).toBeVisible();
+      expect(action).toHaveAttribute("data-variant", "destructive");
+      expect(action).toHaveAttribute("data-size", "sm");
+      expect(action.querySelector("svg")).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
+    }
+    expect(button).toHaveTextContent("清理缓存");
     expect(screen.queryByRole("heading", { name: "诊断日志" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "未使用的程序" })).toBeNull();
     await user.click(button);
@@ -331,7 +412,9 @@ it("仅确认后重试本次清理失败的类别", async () => {
       name: "确认清理",
     }),
   );
-  await user.click(await screen.findByRole("button", { name: "重试失败类别" }));
+  const retry = await screen.findByRole("button", { name: "重试失败类别" });
+  expect(retry).toHaveAttribute("data-variant", "destructive");
+  await user.click(retry);
   const dialog = await screen.findByRole("dialog");
   expect(dialog).toHaveTextContent("诊断日志");
   expect(reviews).not.toContainEqual({ categories: ["logs"] });
@@ -590,8 +673,20 @@ it("总览只显示占用最大的十个会话，点行直接打开会话", asyn
     }),
   );
   const user = openSettings();
+  const tabs = within(
+    await screen.findByRole("radiogroup", { name: "空间占用" }),
+  );
+  const partners = tabs.getByRole("radio", { name: "伙伴" });
+  expect(partners).toBeChecked();
+  expect(requests).toEqual([]);
+  partners.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(tabs.getByRole("radio", { name: "会话" })).toBeChecked();
   const tenth = await screen.findByText("Chat 10");
+  expect(screen.getByRole("table", { name: "占用最多的会话" })).toBeVisible();
+  expect(screen.getByLabelText("当前地址")).toHaveTextContent("tab=chats");
   const chatRow = tenth.closest("button");
+  expect(chatRow).toHaveClass("min-h-control-sm", "focus-visible:ring-inset");
   expect(chatRow).toHaveTextContent("2 个附件");
   expect(chatRow?.querySelector("svg.lucide-chevron-right")).toBeNull();
   expect(screen.queryByRole("button", { name: "查看更多" })).toBeNull();
@@ -600,6 +695,27 @@ it("总览只显示占用最大的十个会话，点行直接打开会话", asyn
   await user.click(tenth);
   expect(screen.getByLabelText("当前地址")).toHaveTextContent(
     "/chats/chat-10?wakerId=lumi",
+  );
+});
+
+it("占用排行标识原生会话并直接打开，无需伙伴", async () => {
+  server.use(
+    http.get(root + "/entities", ({ request }) => {
+      if (new URL(request.url).searchParams.get("kind") !== "chats")
+        return HttpResponse.json({ items: [], total: 0 });
+      return HttpResponse.json({
+        items: [{ id: "direct", title: "CLI task", bytes: 88, fileCount: 2 }],
+        total: 1,
+      });
+    }),
+  );
+  const user = openSettings();
+  await user.click(await screen.findByRole("radio", { name: "会话" }));
+  const row = await screen.findByText("CLI task");
+  expect(row.closest("button")).toHaveTextContent("原生会话 · 2 个附件");
+  await user.click(row);
+  expect(screen.getByLabelText("当前地址")).toHaveTextContent(
+    "/chats/direct?chatMode=cli",
   );
 });
 
@@ -790,9 +906,7 @@ it("伙伴排行直接打开可搜索的文件列表，删除须确认", async (
     "aria-current",
     "page",
   );
-  expect(await screen.findByRole("heading", { name: "lumi" })).toHaveClass(
-    "sr-only",
-  );
+  expect(await screen.findByRole("heading", { name: "lumi" })).toBeVisible();
   expect(await screen.findByText("notes.md")).toBeVisible();
   const search = screen.getByRole("searchbox", { name: "搜索文件" });
   const sort = screen.getByRole("combobox", { name: "文件排序" });
@@ -806,8 +920,8 @@ it("伙伴排行直接打开可搜索的文件列表，删除须确认", async (
   await user.click(within(dialog).getByRole("button", { name: "删除文件" }));
   expect(await screen.findByText("没有文件。")).toBeVisible();
   expect(removed).toBe(true);
-  await user.click(within(chrome).getByRole("link", { name: "存储" }));
-  expect(await screen.findByRole("heading", { name: "伙伴" })).toBeVisible();
+  await user.click(within(chrome).getByRole("link", { name: "存储空间" }));
+  expect(await screen.findByRole("radio", { name: "伙伴" })).toBeChecked();
   expect(screen.getByLabelText("当前地址")).toHaveTextContent(
     /^\/settings\/storage$/,
   );
@@ -831,7 +945,9 @@ it("直接打开伙伴会话页签时，加载前可返回总览并在读回后�
   );
   openSettings("/settings/storage?files=wakers&owner=lumi&tab=chats");
   const chrome = screen.getByRole("banner", { name: "设置顶栏" });
-  const overview = await within(chrome).findByRole("link", { name: "存储" });
+  const overview = await within(chrome).findByRole("link", {
+    name: "存储空间",
+  });
   expect(overview).toHaveAttribute("href", "/settings/storage");
   expect(within(chrome).getByText("伙伴")).toHaveAttribute(
     "aria-current",
@@ -847,8 +963,6 @@ it("直接打开伙伴会话页签时，加载前可返回总览并在读回后�
 });
 
 it("伙伴会话页签只读取本伙伴，确认删除后刷新占用列表", async () => {
-  // 让懒加载聊天模块的编译时间不占用删除弹窗的交互断言窗口。
-  await import("@/modules/chat");
   let deleted = false;
   server.use(
     http.get(root + "/files", () =>
@@ -889,6 +1003,9 @@ it("伙伴会话页签只读取本伙伴，确认删除后刷新占用列表", a
   ).toBeTruthy();
   expect(screen.queryByRole("searchbox", { name: "搜索文件" })).toBeNull();
   const opener = screen.getByRole("button", { name: /删除.*大型会话/ });
+  expect(opener).toHaveAttribute("data-variant", "destructive");
+  expect(opener).toHaveClass("size-control-sm");
+  expect(opener).toHaveTextContent(/^$/);
   await user.click(opener);
   await screen.findByRole("dialog", { name: "删除对话" });
   await user.keyboard("{Escape}");
@@ -905,6 +1022,44 @@ it("伙伴会话页签只读取本伙伴，确认删除后刷新占用列表", a
   );
   expect(deleted).toBe(true);
   expect(screen.getByLabelText("当前地址")).toHaveTextContent("tab=chats");
+});
+
+it("从总览会话深链删除末条记录后将焦点还给会话页签", async () => {
+  let deleted = false;
+  server.use(
+    http.get(root + "/entities", ({ request }) => {
+      expect(new URL(request.url).searchParams.get("kind")).toBe("chats");
+      return HttpResponse.json({
+        items: deleted
+          ? []
+          : [
+              {
+                id: "last",
+                title: "末条会话",
+                wakerId: "lumi",
+                wakerName: "Lumi",
+                bytes: 512,
+              },
+            ],
+        total: deleted ? 0 : 1,
+      });
+    }),
+    http.delete("http://127.0.0.1:8080/api/v1/chats/last", () => {
+      deleted = true;
+      return HttpResponse.json({});
+    }),
+  );
+  const user = openSettings("/settings/storage?tab=chats");
+  const opener = await screen.findByRole("button", { name: /删除.*末条会话/ });
+  opener.focus();
+  await user.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog", { name: "删除对话" });
+  await user.click(within(dialog).getByRole("button", { name: "删除对话" }));
+  expect(await screen.findByText("没有会话。")).toBeVisible();
+  await waitFor(() =>
+    expect(screen.getByRole("radio", { name: "会话" })).toHaveFocus(),
+  );
+  expect(deleted).toBe(true);
 });
 
 it("文件续页游标失效时重新获取游标并保留搜索和排序", async () => {
@@ -961,10 +1116,58 @@ it("按文件名搜索只请求停顿后的查询", async () => {
     }),
   );
   const user = openSettings("/settings/storage?files=wakers&owner=lumi");
-  await screen.findByText("没有文件。");
+  const empty = await screen.findByText("没有文件。");
+  expect(empty.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "files",
+  );
   await user.type(screen.getByRole("searchbox"), "report");
-  expect(await screen.findByText("没有匹配的文件。")).toBeVisible();
+  expect(empty).not.toBeInTheDocument();
+  const matches = await screen.findByText("没有匹配的文件。");
+  expect(matches.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "search",
+  );
   expect(searches).toEqual(["", "report"]);
+});
+
+it("文件搜索等待、失败和扫描不完整时均不显示无结果", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get(
+      root + "/files",
+      async () => {
+        await gate;
+        return HttpResponse.json(
+          { key: "StorageSnapshotExpired", message: "expired" },
+          { status: 409 },
+        );
+      },
+      { once: true },
+    ),
+    http.get(root + "/files", () =>
+      HttpResponse.json({ total: 0, complete: false, items: [] }),
+    ),
+  );
+  const user = openSettings(
+    "/settings/storage?files=wakers&owner=lumi&search=report",
+  );
+  try {
+    expect(
+      await screen.findByRole("status", { name: "正在读取存储信息" }),
+    ).toBeVisible();
+    expect(screen.queryByText("没有匹配的文件。")).toBeNull();
+  } finally {
+    release();
+  }
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.queryByText("没有匹配的文件。")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByText("部分文件暂时无法读取。")).toBeVisible();
+  expect(screen.queryByText("没有匹配的文件。")).toBeNull();
 });
 
 it("确认和读屏名称区分同名文件，取消和删除均恢复焦点", async () => {

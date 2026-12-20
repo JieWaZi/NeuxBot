@@ -14,6 +14,7 @@ export function BindingExecutorKind({
   const { t } = useTranslation("im");
   return (
     <SegmentedControl
+      appearance="settings"
       ariaLabel={t("executor")}
       value={value}
       disabled={!onChange}
@@ -44,15 +45,14 @@ export function BindingConfigurationFields({
   const { t } = useTranslation("im");
   return (
     <>
-      <SettingsFieldGroup surface="plain" title={t("runtimeConfiguration")}>
+      <SettingsFieldGroup surface="plain">
         <SettingsFieldRow label={t("executor")}>
           <div className="grid gap-3">{executor}</div>
         </SettingsFieldRow>
         <SettingsFieldRow label={t("runtimeConfiguration")}>
           <div className="flex flex-wrap items-center gap-2">{runtime}</div>
         </SettingsFieldRow>
-      </SettingsFieldGroup>
-      <SettingsFieldGroup surface="plain" title={t("permissionsAndScope")}>
+
         <SettingsFieldRow label={t("scope")}>{scope}</SettingsFieldRow>
         {controllers ? (
           <SettingsFieldRow

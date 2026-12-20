@@ -6,7 +6,10 @@ import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { useTranslation } from "react-i18next";
 import {
   SettingsCard,
+  SettingsEmptyState,
   SettingsDangerZone,
+  SettingsRow,
+  SettingsContentShell,
   SettingsFieldGroup,
   SettingsFieldRow,
   SettingsGroup,
@@ -21,12 +24,18 @@ import {
 } from "@/shared/ui/tooltip";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { ConnectionConversationsTable } from "./components/connection-conversations-table";
-import {
-  BindingStatus,
-  ConnectionStatus,
-} from "./components/connection-status";
+import { ConnectionStatus } from "./components/connection-status";
 import { useIMBindings, useIMConnections } from "./queries";
-import type { IMBinding } from "./types";
+import type { IMBinding, IMConnection } from "./types";
+
+function emptyChatHint(connection: IMConnection) {
+  if (!connection.enabled) return "empty.disabled";
+  if (connection.state === "login_required") return "empty.loginRequired";
+  if (connection.state !== "connected") return "empty.offline";
+  if (connection.platform === "feishu") return "empty.feishuFirstMessage";
+  if (connection.platform === "wecom") return "wecomFirstMessage";
+  return "waitingForChat";
+}
 
 function BindingRows({
   bindings,
@@ -54,21 +63,12 @@ function BindingRows({
     <article
       key={binding.id}
       aria-labelledby={`${actionId}-title-${binding.id}`}
-      className="before:bg-border-subtle relative grid min-w-0 gap-3 px-4 py-3 before:absolute before:inset-x-4 before:top-0 before:h-px first:before:hidden"
+      className="min-w-0"
     >
-      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <h4
-          id={`${actionId}-title-${binding.id}`}
-          className="type-body min-w-0 font-medium [overflow-wrap:anywhere]"
-        >
-          {title(binding)}
-        </h4>
-        <div className="flex shrink-0 items-center gap-2">
-          <BindingStatus binding={binding} />
-          {bindings.length === 1 ? null : editAction(binding)}
-        </div>
-      </header>
       <BindingForm
+        title={title(binding)}
+        titleId={`${actionId}-title-${binding.id}`}
+        editAction={editAction(binding)}
         binding={binding}
         executors={executors}
         readOnly={!binding.id || editingBindingId !== binding.id}
@@ -172,6 +172,7 @@ export function IMConnectionDetailsContent({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
+              type="button"
               id={`${bindingActionId}-${id}`}
               size="icon"
               variant="plain"
@@ -179,7 +180,7 @@ export function IMConnectionDetailsContent({
               disabled={editDisabled || bindingsQuery.isError}
               onClick={() => onEditBinding(id)}
             >
-              <Pencil />
+              <Pencil strokeWidth={1.5} aria-hidden="true" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>{t("editConnection")}</TooltipContent>
@@ -187,17 +188,19 @@ export function IMConnectionDetailsContent({
       </TooltipProvider>
     );
   };
-  const singleBinding = bindings.length === 1 ? bindings[0] : undefined;
   return (
-    <div className="grid min-h-0 gap-6">
+    <SettingsContentShell showHeader={false}>
       {!connection && query.isPending ? (
         <ConnectionDetailSkeleton label={t("loading")} />
+      ) : !connection && query.isError ? (
+        <QueryState error={query.error} onRetry={() => void query.refetch()} />
       ) : !connection ? (
-        <QueryState
-          error={query.error}
-          emptyLabel={t("connectionNotFound")}
-          onRetry={() => void query.refetch()}
-        />
+        <SettingsCard>
+          <SettingsEmptyState
+            kind="connection"
+            title={t("connectionNotFound")}
+          />
+        </SettingsCard>
       ) : (
         <>
           <SettingsGroup
@@ -221,41 +224,58 @@ export function IMConnectionDetailsContent({
                 </div>
               ) : null}
               {configurationContent || (
-                <SettingsFieldGroup surface="plain">
-                  <SettingsFieldRow label={t("state")}>
-                    <ConnectionStatus
-                      connection={connection}
-                      stale={query.isError}
-                      appearance="pill"
-                    />
-                  </SettingsFieldRow>
-                  <SettingsFieldRow
-                    label={t(
-                      connection.platform === "wecom"
-                        ? "wecomBotId"
-                        : connection.platform === "feishu"
-                          ? "appId"
-                          : "botAccount",
-                    )}
-                  >
-                    <p className="type-ui text-content-secondary break-all select-text">
-                      {connection.appId || t("notConnected")}
-                    </p>
-                  </SettingsFieldRow>
-                  <SettingsFieldRow label={t("createdAt")}>
-                    <p className="type-ui text-content-secondary">
-                      {connection.createdAt
-                        ? new Intl.DateTimeFormat(i18n.resolvedLanguage, {
-                            dateStyle: "medium",
-                            timeStyle: "short",
-                          }).format(new Date(connection.createdAt))
-                        : "—"}
-                    </p>
-                  </SettingsFieldRow>
-                </SettingsFieldGroup>
+                <SettingsRow
+                  grouped
+                  title={
+                    connection.platform
+                      ? t(connection.platform)
+                      : t("connectionDetail")
+                  }
+                  description={
+                    <>
+                      <span>
+                        {t(
+                          connection.platform === "wecom"
+                            ? "wecomBotId"
+                            : connection.platform === "feishu"
+                              ? "appId"
+                              : "botAccount",
+                        )}
+                      </span>{" "}
+                      <span className="break-all select-text">
+                        {connection.appId || t("notConnected")}
+                      </span>
+                      {connection.createdAt ? (
+                        <>
+                          {" · "}
+                          {t("createdAt")}{" "}
+                          <time
+                            dateTime={new Date(
+                              connection.createdAt,
+                            ).toISOString()}
+                          >
+                            {new Intl.DateTimeFormat(i18n.resolvedLanguage, {
+                              dateStyle: "medium",
+                              timeStyle: "short",
+                            }).format(new Date(connection.createdAt))}
+                          </time>
+                        </>
+                      ) : null}
+                    </>
+                  }
+                >
+                  <ConnectionStatus
+                    connection={connection}
+                    stale={query.isError}
+                    appearance="pill"
+                  />
+                </SettingsRow>
               )}
               {connection.errorCode ? (
-                <p role="alert" className="text-destructive type-body">
+                <p
+                  role="alert"
+                  className="text-destructive type-body px-4 py-3"
+                >
                   {t("errors." + connection.errorCode, {
                     defaultValue: t("needsAttention"),
                   })}
@@ -263,13 +283,8 @@ export function IMConnectionDetailsContent({
               ) : null}
             </SettingsCard>
           </SettingsGroup>
-          <SettingsGroup
-            title={t("chatAccess")}
-            trailing={
-              singleBinding ? bindingEditAction(singleBinding) : undefined
-            }
-          >
-            <SettingsCard>
+          <SettingsGroup title={t("chatAccess")}>
+            <SettingsCard className="divide-border-subtle divide-y">
               {bindingsQuery.isError ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                   <p role="alert" className="type-body text-destructive">
@@ -303,13 +318,13 @@ export function IMConnectionDetailsContent({
                   refresh={bindingsQuery.refresh}
                 />
               ) : !bindingsQuery.isError ? (
-                <p className="text-content-secondary type-body px-4 py-3">
-                  {t(
-                    connection.platform === "wecom"
-                      ? "wecomFirstMessage"
-                      : "waitingForChat",
-                  )}
-                </p>
+                <SettingsEmptyState
+                  kind="inbox"
+                  title={t("empty.bindings")}
+                  description={
+                    query.isError ? undefined : t(emptyChatHint(connection))
+                  }
+                />
               ) : null}
             </SettingsCard>
           </SettingsGroup>
@@ -332,7 +347,7 @@ export function IMConnectionDetailsContent({
           ) : null}
         </>
       )}
-    </div>
+    </SettingsContentShell>
   );
 }
 

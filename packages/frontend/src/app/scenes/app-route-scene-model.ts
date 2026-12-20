@@ -4,10 +4,7 @@ import type {
   AppSceneBackground,
   AppSceneTab,
 } from "@/shared/workspace/app-scene-model";
-import {
-  integrationSettingsHref,
-  legacyIMSettingsHref,
-} from "./settings-route";
+import { legacySettingsHref } from "./settings-route";
 
 export type RouteSceneLocation = {
   key?: string;
@@ -84,10 +81,7 @@ export function routeSceneForLocation(
   const { pathname, search } = location;
   const navigation = resolveAppNavigation(location);
   if (navigation.moduleId === "settings") {
-    const href =
-      legacyIMSettingsHref(pathname, search) ||
-      integrationSettingsHref(pathname, search) ||
-      `${pathname}${search}`;
+    const href = legacySettingsHref(pathname, search) || `${pathname}${search}`;
     const [settingsPath = "", settingsSearch = ""] = href.split("?");
     const params = new URLSearchParams(settingsSearch);
     // 临时详情仅属于当前打开动作，切回设置标签时不恢复已离开的弹窗。

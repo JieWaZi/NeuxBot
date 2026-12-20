@@ -1,6 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Badge } from "@/shared/ui/badge";
-import { SettingsCard, SettingsGroup } from "@/modules/settings";
+import { StatusPill } from "@/shared/ui/status-pill";
+import {
+  SettingsCard,
+  SettingsGroup,
+  SettingsEmptyState,
+} from "@/modules/settings";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -87,23 +91,22 @@ export function ConnectionConversationsTable({
                 binding: bindingsById.get(bindingId),
               }))
               .map(({ conversation, binding: item }) => (
-                <li
-                  key={conversation.id}
-                  className="before:bg-border-subtle min-h-row-detail relative flex min-w-0 flex-wrap items-center justify-between gap-3 px-4 py-3 before:absolute before:inset-x-4 before:top-0 before:h-px first:before:hidden"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="type-label flex flex-wrap items-center gap-2 font-medium">
-                      <span className="[overflow-wrap:anywhere]">
+                <li key={conversation.id} className="ui-sg-row">
+                  <div className="ui-sg-label">
+                    <b className="flex flex-wrap items-center gap-2">
+                      <span className="wrap-anywhere">
                         {conversation.title || t("conversationTitle")}
                       </span>
                       {conversation.id &&
                       item?.activeLinkId === conversation.id ? (
-                        <Badge role="status" variant="success">
-                          {t("currentConversation")}
-                        </Badge>
+                        <span role="status">
+                          <StatusPill tone="connected">
+                            {t("currentConversation")}
+                          </StatusPill>
+                        </span>
                       ) : null}
-                    </div>
-                    <p className="type-resource-body text-content-secondary mt-1 [overflow-wrap:anywhere]">
+                    </b>
+                    <small>
                       {[
                         item &&
                           (showChatSource
@@ -123,10 +126,10 @@ export function ConnectionConversationsTable({
                       ]
                         .filter(Boolean)
                         .join(" · ")}
-                    </p>
+                    </small>
                   </div>
                   {conversation.chatId ? (
-                    <Button asChild size="settings" variant="ghost">
+                    <Button asChild size="settings" variant="settings-outline">
                       <Link
                         to={
                           conversation.threadId && conversation.channelId
@@ -158,13 +161,22 @@ export function ConnectionConversationsTable({
             <Skeleton className="h-5 w-full" />
             <Skeleton className="h-5 w-2/3" />
           </div>
-        ) : !rows.length ? (
-          <p className="text-content-secondary type-body px-4 py-3">
-            {t("noConversations")}
-          </p>
-        ) : null}
+        ) : (
+          <SettingsEmptyState
+            kind="conversations"
+            title={t("noConversations")}
+            description={t(
+              bindings.length > 0 &&
+                !bindings.some(
+                  (binding) => binding.id && binding.state === "approved",
+                )
+                ? "empty.approveFirst"
+                : "empty.history",
+            )}
+          />
+        )}
         {rows.length ? (
-          <div className="px-4 py-3">
+          <div className="min-w-0 overflow-x-auto px-4 py-3">
             <Pagination
               page={page}
               pageSize={pageSize}

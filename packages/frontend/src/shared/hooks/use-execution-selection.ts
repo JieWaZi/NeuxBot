@@ -235,6 +235,8 @@ export function useExecutionSelection({
   runtime: fixedRuntime,
   enabled = true,
   loadNativeCatalog = true,
+  loadAccounts = true,
+  requireCatalogCredential = false,
   allowUnconfirmedConfiguration = false,
   reasoningDefault,
 }: {
@@ -242,6 +244,10 @@ export function useExecutionSelection({
   runtime?: RuntimeOption;
   enabled?: boolean;
   loadNativeCatalog?: boolean;
+  /** 系统账号读取模型能力时可按需再打开账号列表。 */
+  loadAccounts?: boolean;
+  /** 仅对自定义账号生效，未配置凭据时跳过目录请求。 */
+  requireCatalogCredential?: boolean;
   /** 聊天可将已保存的目标交给实际执行，不等待管理目录首次可用。 */
   allowUnconfirmedConfiguration?: boolean;
   reasoningDefault?: "minimum";
@@ -256,7 +262,7 @@ export function useExecutionSelection({
   const accountsQuery = useQuery({
     ...listAiAccountsOptions(withLocalErrorSurface({})),
     queryKey: listAiAccountsQueryKey(),
-    enabled,
+    enabled: enabled && loadAccounts,
   });
   const runtimes = (runtimesQuery.data?.resources ?? []).filter(
     (item) => item.id && item.enabled,
@@ -293,7 +299,8 @@ export function useExecutionSelection({
     loadNativeCatalog &&
     usesNativeCatalog &&
     runtime?.id &&
-    (accountId === "system" || account),
+    (accountId === "system" ||
+      (requireCatalogCredential ? account?.hasCredential : account)),
   );
   const catalogQuery = useQuery({ ...catalogOptions, enabled: catalogEnabled });
   const refreshCatalog = async () => {

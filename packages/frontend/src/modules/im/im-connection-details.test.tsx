@@ -19,6 +19,7 @@ import {
   vi,
 } from "vitest";
 import type * as SDK from "@/shared/api/generated/sdk.gen";
+import { SettingsLayout } from "@/shared/ui/settings-layout";
 import "@/shared/i18n";
 import { IMConnectionDetails } from "./im-connection-details";
 import { IMConnectionDetailPage } from "./im-connection-detail-page";
@@ -168,7 +169,9 @@ function show(initialBindingId?: string, page = false) {
           {location.search}
         </output>
         {page ? (
-          <IMConnectionDetailPage connectionId="connection" />
+          <SettingsLayout value>
+            <IMConnectionDetailPage connectionId="connection" />
+          </SettingsLayout>
         ) : (
           <IMConnectionDetails
             connectionId="connection"
@@ -404,23 +407,26 @@ it("同名聊天可按外部 ID 区分授权卡片、编辑入口与对话归属
   await userEvent
     .setup()
     .click(second.getByRole("button", { name: "编辑协作群 · oc-second" }));
+  await userEvent.click(first.getByRole("button", { name: "查看配置" }));
   expect(first.getByRole("switch")).toBeDisabled();
   expect(second.getByRole("switch")).toBeEnabled();
 });
 
-it("三级仅配置Card显示连接状态，空记录无表头计数，删除有完整影响说明", async () => {
+it("详情页仅在配置卡片显示连接状态，空记录无表头计数，删除有完整影响说明", async () => {
   show(undefined, true);
   await screen.findByText("bot-account");
+  expect(screen.getByRole("heading", { name: "我的微信" })).toBeVisible();
   expect(
-    screen.queryByRole("heading", { name: "我的微信" }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "返回微信" }),
-  ).not.toBeInTheDocument();
+    screen.getByRole("button", { name: "返回消息接入" }),
+  ).toBeInTheDocument();
   expect(screen.getAllByText("已连接")).toHaveLength(1);
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
   expect(screen.queryByText("0 条对话")).not.toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "危险操作" })).toBeInTheDocument();
+  const remove = screen.getByRole("button", { name: "删除" });
+  expect(remove).toHaveAttribute("data-variant", "destructive");
+  expect(remove).toHaveAttribute("data-size", "sm");
+  expect(remove.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   expect(
     screen.getByText(/删除“我的微信”及其凭据和聊天绑定/),
   ).toBeInTheDocument();
@@ -434,6 +440,118 @@ it("三级仅配置Card显示连接状态，空记录无表头计数，删除有
       '[data-slot="settings-card"]',
     ),
   ).toBeInTheDocument();
+});
+
+it.each([
+  [true, "connected", "在飞书中私聊机器人，或在群里 @ 机器人发送首条消息。"],
+  [false, "disconnected", "连接停用期间，机器人不会接收新消息。"],
+  [true, "login_required", "重新登录后，机器人才能接收新消息。"],
+  [true, "connecting", "机器人连接成功并收到首条消息后，聊天会出现在这里。"],
+] as const)(
+  "飞书连接启用状态 %s、连接状态 %s 时空聊天提示匹配当前状态",
+  async (enabled, state, hint) => {
+    api.connections.mockResolvedValue({
+      data: {
+        resources: [
+          {
+            id: "connection",
+            platform: "feishu",
+            name: "飞书助手",
+            enabled,
+            state,
+          },
+        ],
+      },
+    });
+    show(undefined, true);
+    const inbox = (await screen.findByText("尚未发现聊天")).closest(
+      '[data-slot="settings-empty"]',
+    );
+    expect(inbox).toHaveAttribute("data-kind", "inbox");
+    expect(inbox).toHaveTextContent(hint);
+    const conversations = (await screen.findByText("尚无实际对话")).closest(
+      '[data-slot="settings-empty"]',
+    );
+    expect(conversations).toHaveAttribute("data-kind", "conversations");
+    expect(screen.getByRole("button", { name: "新建对话" })).toBeDisabled();
+    expect(api.bindings).toHaveBeenCalledOnce();
+    expect(api.conversations).not.toHaveBeenCalled();
+    expect(api.selectConversation).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["pending", "rejected", "approved"])(
+  "聊天状态 %s 时只为空对话记录显示对应提示",
+  async (state) => {
+    api.bindings.mockResolvedValue({
+      data: {
+        resources: [
+          {
+            id: "binding",
+            connectionId: "connection",
+            state,
+            name: "办公群",
+            wakerId: "waker",
+          },
+        ],
+        totalSize: 1,
+      },
+    });
+    show(undefined, true);
+    expect(await screen.findByText("尚无实际对话")).toBeVisible();
+    expect(screen.queryByText("尚未发现聊天")).not.toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "办公群" })).toBeVisible();
+    const create = screen.getByRole("button", { name: "新建对话" });
+    if (state === "approved") {
+      expect(create).toBeEnabled();
+      expect(
+        screen.getByText("任务开始执行后，可以在这里查看对应的对话。"),
+      ).toBeVisible();
+    } else {
+      expect(create).toBeDisabled();
+      expect(
+        screen.getByText("请先在「聊天接入」中授权，再新建对话。"),
+      ).toBeVisible();
+    }
+    expect(api.conversations).toHaveBeenCalledOnce();
+    expect(api.selectConversation).not.toHaveBeenCalled();
+  },
+);
+
+it("聊天读取失败不会显示任一空态，重试成功后再显示", async () => {
+  api.bindings.mockRejectedValueOnce(new Error("offline"));
+  show(undefined, true);
+  await screen.findAllByRole("alert");
+  expect(screen.queryByText("尚未发现聊天")).not.toBeInTheDocument();
+  expect(screen.queryByText("尚无实际对话")).not.toBeInTheDocument();
+  const [retry] = screen.getAllByRole("button", { name: "重试读取" });
+  if (!retry) throw new Error("聊天读取失败时应提供重试入口");
+  await userEvent.click(retry);
+  expect(await screen.findByText("尚未发现聊天")).toBeVisible();
+  expect(await screen.findByText("尚无实际对话")).toBeVisible();
+  expect(api.conversations).not.toHaveBeenCalled();
+});
+
+it("读取聊天时不提前判断聊天和对话记录为空", async () => {
+  api.bindings.mockImplementation(() => new Promise(() => {}));
+  show(undefined, true);
+  expect(await screen.findByText("bot-account")).toBeVisible();
+  expect(screen.getAllByRole("status", { name: "正在读取…" })).toHaveLength(2);
+  expect(screen.queryByText("尚未发现聊天")).not.toBeInTheDocument();
+  expect(screen.queryByText("尚无实际对话")).not.toBeInTheDocument();
+});
+
+it("成功读取但连接已删除时只显示连接不存在的提示", async () => {
+  api.connections.mockResolvedValue({ data: { resources: [] } });
+  show(undefined, true);
+  const empty = await screen.findByText("找不到此连接，请返回连接列表。");
+  expect(empty.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "connection",
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByText("尚未发现聊天")).not.toBeInTheDocument();
+  expect(screen.queryByText("尚无实际对话")).not.toBeInTheDocument();
 });
 
 it("连接配置原Card内编辑，授权、记录、危险区始终保留", async () => {
@@ -474,6 +592,8 @@ it.each(["weixin", "feishu", "wecom"])(
     show(undefined, true);
     const user = userEvent.setup();
     const edit = await screen.findByRole("button", { name: "编辑协作群" });
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "查看配置" }));
     expect(screen.getByRole("switch")).toBeChecked();
     expect(screen.getByRole("switch")).toBeDisabled();
     expect(
@@ -518,6 +638,7 @@ it("只读和编辑共用运行控件，伙伴名称前显示头像", async () =
   show(undefined, true);
   const user = userEvent.setup();
   const card = within(await screen.findByRole("article", { name: "伙伴聊天" }));
+  await user.click(card.getByRole("button", { name: "查看配置" }));
   const workflow = card.getByRole("switch", {
     name: "允许工作流查询并发送到此聊天",
   });
@@ -584,13 +705,16 @@ it("待授权聊天在查看态显示未配置，编辑时填入默认运行配�
     ),
   );
   const pending = within(screen.getByRole("article", { name: "待授权聊天" }));
+  await user.click(pending.getByRole("button", { name: "查看配置" }));
   const model = pending.getByTestId("composer-model-control");
   const permission = pending.getByTestId("composer-permission-control");
   for (const control of [model, permission]) {
     expect(control).toHaveTextContent("未配置");
     expect(control).toBeDisabled();
   }
-  expect(pending.getByRole("radio", { name: "伙伴" })).not.toBeChecked();
+  const target = pending.getByRole("radiogroup", { name: "执行目标" });
+  expect(target.closest('[data-variant="tray"]')).toBeInTheDocument();
+  expect(within(target).getByRole("radio", { name: "伙伴" })).not.toBeChecked();
   expect(pending.getByRole("combobox", { name: "执行目标" })).toHaveTextContent(
     "选择伙伴或团队",
   );
@@ -710,6 +834,7 @@ it("只读态可直接重新授权已配置的聊天", async () => {
   show(undefined, true);
   const user = userEvent.setup();
   const authorize = await screen.findByRole("button", { name: "授权" });
+  await user.click(screen.getByRole("button", { name: "查看配置" }));
   expect(screen.getByRole("switch")).toBeDisabled();
   expect(api.bindingUpdate).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -745,6 +870,7 @@ it("只读态可撤销授权，编辑中取消撤销保留草稿", async () => {
   show(undefined, true);
   const user = userEvent.setup();
   const card = within(await screen.findByRole("article", { name: "协作群" }));
+  await user.click(card.getByRole("button", { name: "查看配置" }));
   const controllers = card.getByRole("textbox", {
     name: /聊天管理员的平台身份/,
   });
@@ -752,11 +878,13 @@ it("只读态可撤销授权，编辑中取消撤销保留草稿", async () => {
     /用空格或逗号分隔多个 ID.*停止工作及审批/,
   );
   const revoke = card.getByRole("button", { name: "撤销授权" });
+  expect(revoke).toBeEnabled();
+  expect(revoke).toHaveAttribute("data-variant", "destructive");
+  expect(revoke).toHaveAttribute("data-size", "sm");
+  await user.click(revoke);
   expect(
     card.getByText("撤销后，此聊天无法发起工作。已有对话保留。"),
   ).toBeVisible();
-  expect(revoke).toBeEnabled();
-  await user.click(revoke);
   expect(card.getByRole("button", { name: "确认撤销" })).toBeVisible();
   expect(api.bindingUpdate).not.toHaveBeenCalled();
   await user.click(card.getByRole("button", { name: "保留授权" }));
@@ -819,6 +947,7 @@ it("编辑中确认撤销只提交授权状态并保留草稿", async () => {
     state: "rejected",
   });
   await user.click(screen.getByRole("button", { name: "取消" }));
+  await user.click(screen.getByRole("button", { name: "查看配置" }));
   expect(screen.getByRole("switch")).toBeChecked();
   expect(screen.getByRole("switch")).toBeDisabled();
 });

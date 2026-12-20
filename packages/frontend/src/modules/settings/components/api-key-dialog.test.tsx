@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { client } from "@/shared/api/generated/client.gen";
+import { SettingsLayout } from "@/shared/ui/settings-layout";
 import { APIKeyDialog } from "./api-key-dialog";
 const origin = "http://integration-settings.test";
 const server = setupServer(
@@ -43,7 +44,9 @@ function show(key?: Parameters<typeof APIKeyDialog>[0]["entry"]) {
         })
       }
     >
-      <APIKeyDialog entry={key} onClose={() => {}} />
+      <SettingsLayout value>
+        <APIKeyDialog entry={key} onClose={() => {}} />
+      </SettingsLayout>
     </QueryClientProvider>,
   );
 }
@@ -83,6 +86,7 @@ it("签发只使用明确选定资源并在本次响应展示秘密", async () =
   ).toHaveLength(1);
   expect(screen.queryByText(/密钥主体 ID/)).not.toBeInTheDocument();
   const copy = screen.getByRole("button", { name: "复制" });
+  expect(copy).toHaveClass("size-control-sm");
   expect(copy).toHaveTextContent("");
   await user.click(copy);
   expect(await navigator.clipboard.readText()).toBe("sk-once");
@@ -170,7 +174,9 @@ it("有效期使用共享日期时间选择器，并可清空为不过期", asyn
   expect(await screen.findByRole("grid")).toBeVisible();
   await user.keyboard("{Escape}");
   expect(screen.getByRole("button", { name: "有效期时间" })).toBeEnabled();
-  await user.click(screen.getByRole("button", { name: "不过期" }));
+  const noExpiry = screen.getByRole("button", { name: "不过期" });
+  expect(noExpiry).toHaveAttribute("data-size", "sm");
+  await user.click(noExpiry);
   expect(screen.getByRole("button", { name: "有效期时间" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(submitted).toBeDefined());

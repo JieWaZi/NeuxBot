@@ -33,7 +33,7 @@ function settings() {
   return render(
     <MemoryRouter>
       <ThemeProvider>
-        <SettingsScene section="general" onClose={() => undefined} />
+        <SettingsScene section="general" />
       </ThemeProvider>
     </MemoryRouter>,
   );
@@ -69,10 +69,12 @@ it("通用设置即时应用中英文、透明窗口、主题和大小，并在�
   const view = settings();
   const transparent = screen.getByRole("switch", { name: "透明窗口" });
   await waitFor(() => expect(transparent).toBeEnabled());
+  const preview = document.querySelector(".settings-window-preview");
+  expect(preview).not.toHaveAttribute("data-glass");
   await user.click(transparent);
-  await user.click(screen.getByRole("combobox", { name: "界面主题" }));
-  await user.click(screen.getByRole("option", { name: "暗色" }));
-  await user.click(screen.getByRole("combobox", { name: "语言" }));
+  await waitFor(() => expect(preview).toHaveAttribute("data-glass"));
+  await user.click(screen.getByRole("radio", { name: "深色" }));
+  await user.click(screen.getByRole("combobox", { name: "界面语言" }));
   await user.click(screen.getByRole("option", { name: "English" }));
   expect(
     screen.getByRole("switch", { name: "Transparent window" }),
@@ -98,9 +100,7 @@ it("通用设置即时应用中英文、透明窗口、主题和大小，并在�
   expect(
     screen.getByRole("combobox", { name: "Interface size" }),
   ).toHaveTextContent("125%");
-  expect(
-    screen.getByRole("combobox", { name: "Interface theme" }),
-  ).toHaveTextContent("Dark");
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
   await act(() => {
     for (const listener of scaleListeners) listener(1.5);
   });

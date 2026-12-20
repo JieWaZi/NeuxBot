@@ -1,8 +1,8 @@
 import { useSearchParams } from "react-router-dom";
-import { IntegrationBreadcrumbs } from "@/modules/settings/components/integration-breadcrumbs";
+import { IntegrationBreadcrumbs, imOverviewParams } from "@/modules/settings";
 import { IMConnectionDetailPage, IMPage, useIMConnections } from "@/modules/im";
 
-/** 连接深链由同一 Scene 的三级页面承载。 */
+/** 连接深链在消息接入页直接打开连接详情，返回时展开所属平台。 */
 export function IMIntegrationSettingsContent() {
   const [params, setParams] = useSearchParams();
   const connectionId = params.get("connection");
@@ -12,12 +12,7 @@ export function IMIntegrationSettingsContent() {
       initialBindingId={
         params.get("binding") || params.get("chat") || undefined
       }
-      onBack={(platform) => {
-        const next = new URLSearchParams(params);
-        for (const key of ["connection", "binding", "chat"]) next.delete(key);
-        if (platform) next.set("platform", platform);
-        setParams(next);
-      }}
+      onBack={(platform) => setParams(imOverviewParams(params, platform))}
     />
   ) : (
     <IMPage />

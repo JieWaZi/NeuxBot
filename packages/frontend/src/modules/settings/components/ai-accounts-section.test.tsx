@@ -146,6 +146,38 @@ function renderAccounts(
   );
 }
 
+it("Claude 仅在成功读取后展示空密钥插图，保留内置账号和单个添加入口", async () => {
+  const user = userEvent.setup();
+  renderAccounts({ id: "claude", auth: "ok" });
+  expect(screen.queryByText("尚未添加 API 密钥。")).toBeNull();
+  const empty = await screen.findByText("尚未添加 API 密钥。");
+  expect(empty.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "credential",
+  );
+  expect(screen.getByText("内置账号")).toBeVisible();
+  expect(document.querySelector('[data-kind="account"]')).toBeNull();
+  expect(readCredential).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "添加密钥" }));
+  expect(await screen.findByLabelText("API Key")).toBeVisible();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("账号列表失败时保留重试，恢复后按真实密钥记录展示", async () => {
+  const user = userEvent.setup();
+  list.mockRejectedValueOnce(new Error("读取账号失败"));
+  accounts.current = [
+    { id: "key", name: "工作密钥", authMode: "api-key", hasCredential: true },
+  ];
+  renderAccounts({ id: "claude" });
+  expect(await screen.findByRole("alert")).toHaveTextContent("读取账号失败");
+  expect(screen.queryByText("尚未添加 API 密钥。")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByText("工作密钥")).toBeVisible();
+  expect(screen.queryByText("尚未添加 API 密钥。")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("每个账号只保存一个请求协议，API 地址不再选择格式", async () => {
   const user = userEvent.setup();
   renderAccounts();
@@ -814,6 +846,10 @@ it("订阅账号可在详情内重命名并保留原生默认模型", async () =
   renderAccounts({ id: "codex", baseRuntimeId: "codex" });
   await user.click(
     await screen.findByRole("button", { name: "个人订阅 的账号操作" }),
+  );
+  expect(await screen.findByRole("menuitem", { name: "退出登录" })).toHaveClass(
+    "text-destructive",
+    "data-[highlighted]:text-destructive",
   );
   await user.click(await screen.findByRole("menuitem", { name: "重命名" }));
   const name = screen.getByRole("textbox", { name: "账号名称" });

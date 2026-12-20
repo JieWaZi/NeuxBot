@@ -4,10 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import {
-  MemoryRouter,
+  createMemoryRouter,
+  RouterProvider,
   useLocation,
   useNavigate,
-  useSearchParams,
 } from "react-router-dom";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
@@ -15,8 +15,9 @@ import { client } from "@/shared/api/generated/client.gen";
 import { getWakerReviewSettingsQueryKey } from "@/shared/api/generated/@tanstack/react-query.gen";
 import { subscribeGlobalEvents } from "@/shared/api/global-events";
 import { TooltipProvider } from "@/shared/ui/tooltip";
-import { isPartnerReviewDetail } from "@/shared/lib/partner-review-settings";
-import { RuntimeEnvironmentsSection } from "./runtime-environments-section";
+import { SettingsLayout } from "@/shared/ui/settings-layout";
+import { SettingsNavigationGuardProvider } from "./settings-draft-guard";
+import { MemorySettingsSection } from "./runtime-environments-section";
 import "@/shared/i18n";
 
 vi.mock(import("@/shared/api/global-events"), async (load) => ({
@@ -30,6 +31,7 @@ const review = `${api}/review`;
 const partners = `${review}/wakers/settings`;
 const secondPartner = `${review}/wakers/waker-2`;
 const server = setupServer(
+  http.get(partners, () => HttpResponse.json({ resources: [], totalSize: 0 })),
   http.get(`${api}/runtimes`, () => HttpResponse.json({ resources: [] })),
   http.get(`${review}/settings`, () =>
     HttpResponse.json({ source: "partner" }),
@@ -57,7 +59,6 @@ beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false;
   Element.prototype.setPointerCapture = () => undefined;
   Element.prototype.releasePointerCapture = () => undefined;
-  Element.prototype.scrollIntoView = () => undefined;
   server.listen({ onUnhandledRequest: "error" });
 });
 afterEach(() => {
@@ -67,16 +68,11 @@ afterEach(() => {
 afterAll(() => server.close());
 
 function RoutedSettings() {
-  const [params] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
   return (
     <>
-      <RuntimeEnvironmentsSection
-        partnerReviewDetail={isPartnerReviewDetail(params)}
-        onOpenRuntime={() => undefined}
-        onBack={() => undefined}
-      />
+      <MemorySettingsSection />
       <output aria-label="当前设置地址">
         {location.pathname}
         {location.search}
@@ -89,18 +85,31 @@ function RoutedSettings() {
 }
 
 function show(
-  href = "/settings/agents",
+  href = "/settings/memory",
   queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, staleTime: 10_000 } },
   }),
 ) {
+  const router = createMemoryRouter(
+    [
+      {
+        path: "*",
+        element: (
+          <TooltipProvider>
+            <SettingsNavigationGuardProvider>
+              <SettingsLayout value>
+                <RoutedSettings />
+              </SettingsLayout>
+            </SettingsNavigationGuardProvider>
+          </TooltipProvider>
+        ),
+      },
+    ],
+    { initialEntries: [href] },
+  );
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[href]}>
-        <TooltipProvider>
-          <RoutedSettings />
-        </TooltipProvider>
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
   return userEvent.setup();
@@ -133,12 +142,12 @@ it("loads the partner list once, saves each feature independently and restores t
     }),
   );
   const user = show();
-  expect(screen.queryByRole("switch", { name: "第二位的自动记忆" })).toBeNull();
-  await user.click(await screen.findByRole("button", { name: "配置伙伴" }));
+  expect(
+    await screen.findByRole("switch", { name: "第二位的自动记忆" }),
+  ).not.toBeChecked();
+  expect(screen.queryByText("配置伙伴")).toBeNull();
   const address = screen.getByLabelText("当前设置地址");
-  expect(address).toHaveTextContent(
-    "/settings/agents?detail=partner-review&tab=memory",
-  );
+  expect(address).toHaveTextContent(/^\/settings\/memory$/);
   expect(
     await screen.findByRole("switch", { name: "第一位的自动记忆" }),
   ).not.toBeChecked();
@@ -151,7 +160,7 @@ it("loads the partner list once, saves each feature independently and restores t
     skillMode: "off",
   });
   await user.click(screen.getByRole("radio", { name: "技能学习" }));
-  expect(address).toHaveTextContent("tab=skill");
+  expect(address.textContent).toBe("/settings/memory?tab=skill");
   const skill = screen.getByRole("switch", { name: "第二位的技能学习" });
   expect(skill).not.toBeChecked();
   expect(
@@ -162,9 +171,9 @@ it("loads the partner list once, saves each feature independently and restores t
     name: "第二位的技能保存方式",
   });
   expect(mode).toHaveTextContent("先询问");
-  expect(mode.parentElement).toBe(skill.parentElement);
-  expect(mode.parentElement).toHaveClass("flex-nowrap", "justify-end");
-  expect(mode.nextElementSibling).toBe(skill);
+  expect(mode.closest(".ui-sg-control")).toBe(skill.parentElement);
+  expect(mode.parentElement).toHaveClass("ui-ss-select");
+  expect(mode.parentElement?.nextElementSibling).toBe(skill);
   expect(mode).not.toHaveClass("w-full");
   await waitFor(() => expect(mode).toBeEnabled());
   await user.click(mode);
@@ -184,9 +193,41 @@ it("loads the partner list once, saves each feature independently and restores t
   expect(
     screen.getByRole("switch", { name: "第二位的自动记忆" }),
   ).toBeChecked();
-  await user.click(screen.getByRole("button", { name: "浏览器返回" }));
-  expect(await screen.findByRole("button", { name: "配置伙伴" })).toBeVisible();
-  expect(address).toHaveTextContent(/^\/settings\/agents$/);
+  expect(address).toHaveTextContent(/^\/settings\/memory$/);
+  const partner = screen.getByRole("button", { name: "第二位" });
+  expect(partner).toHaveClass("min-h-control-sm", "focus-visible:ring-inset");
+  await user.click(partner);
+  expect(address.textContent).toBe("/settings/memory?wakerId=waker-2");
+  expect(partner).toHaveAttribute("aria-expanded", "true");
+  expect(detailReads).not.toHaveBeenCalled();
+  await user.click(partner);
+  expect(partner).toHaveAttribute("aria-expanded", "false");
+  expect(address.textContent).toBe("/settings/memory");
+});
+
+it("scrolls a direct link to the matching partner even when its feature is disabled", async () => {
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  server.use(
+    http.get(partners, () =>
+      HttpResponse.json({
+        resources: initialRows,
+        totalSize: initialRows.length,
+      }),
+    ),
+  );
+  try {
+    show("/settings/memory?tab=skill&wakerId=waker-2");
+    const feature = await screen.findByRole("switch", {
+      name: "第二位的技能学习",
+    });
+    expect(feature).not.toBeChecked();
+    await waitFor(() =>
+      expect(scroll.mock.contexts).toContain(feature.closest("section")),
+    );
+    expect(screen.getByRole("radio", { name: "技能学习" })).toBeChecked();
+  } finally {
+    scroll.mockRestore();
+  }
 });
 
 it("locates a linked partner outside the first page and retries only that partner", async () => {
@@ -215,12 +256,10 @@ it("locates a linked partner outside the first page and retries only that partne
   const user = show(
     "/settings/agents?detail=partner-review&tab=skill&wakerId=waker-120",
   );
-  const title = screen.getByRole("heading", { level: 1, name: "配置伙伴" });
-  const header = title.closest("header");
-  expect(header).toBeInTheDocument();
-  const back = screen.getByRole("button", { name: "返回智能体" });
-  expect(header).toContainElement(back);
-  expect(back.closest('[data-slot="page-header-back"]')).toBeInTheDocument();
+  expect(screen.queryByText("配置伙伴")).toBeNull();
+  expect(screen.getByRole("heading", { name: "自动整理" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "记忆语义检索" })).toBeVisible();
+  expect(screen.getByRole("radio", { name: "技能学习" })).toBeChecked();
   expect(
     await screen.findByRole("switch", { name: "第 120 位的技能学习" }),
   ).toBeChecked();
@@ -255,11 +294,10 @@ it("locates a linked partner outside the first page and retries only that partne
   });
   expect(await screen.findByRole("alert")).toBeInTheDocument();
 
-  back.focus();
-  expect(back).toHaveFocus();
-  await user.keyboard("{Enter}");
-  expect(screen.getByLabelText("当前设置地址")).toHaveTextContent(
-    /^\/settings\/agents$/,
+  await user.click(screen.getByRole("button", { name: "第 120 位" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByLabelText("当前设置地址")).not.toHaveTextContent(
+    "wakerId=",
   );
 });
 
@@ -290,14 +328,20 @@ it("loads and filters server pages without per-row diagnostic requests", async (
       });
     }),
   );
-  const user = show("/settings/agents?wakerId=");
+  const user = show();
+  await screen.findByRole("combobox", { name: "整理频率" });
   expect(
     await screen.findByRole("status", { name: "正在载入配置…" }),
   ).toBeVisible();
+  expect(screen.queryByText("暂无伙伴")).toBeNull();
   release();
   expect(
     await screen.findByRole("switch", { name: "伙伴 1的自动记忆" }),
   ).not.toBeChecked();
+  expect(
+    screen.getByRole("switch", { name: "伙伴 50的自动记忆" }),
+  ).toBeVisible();
+  expect(screen.queryByText("配置伙伴")).toBeNull();
   expect(
     screen.queryByRole("switch", { name: "尾页测试伙伴的自动记忆" }),
   ).toBeNull();
@@ -314,6 +358,43 @@ it("loads and filters server pages without per-row diagnostic requests", async (
   ).toBeVisible();
   expect(load).toHaveBeenCalledWith(1, 50, "尾页");
   expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
+  await user.paste("无匹配");
+  const matches = await screen.findByText("没有匹配的伙伴。");
+  expect(matches.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "search",
+  );
+  expect(screen.queryByText("暂无伙伴")).toBeNull();
+  expect(search).toHaveFocus();
+});
+
+it("distinguishes failed partner requests from empty partner and agent lists", async () => {
+  server.use(
+    http.get(partners, () => HttpResponse.json({}, { status: 503 }), {
+      once: true,
+    }),
+    http.get(`${api}/ai-accounts`, () => HttpResponse.json({ resources: [] })),
+  );
+  const user = show();
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.queryByText("暂无伙伴")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  const empty = await screen.findByText("暂无伙伴");
+  expect(empty.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "partners",
+  );
+  expect(screen.queryByText("没有匹配的伙伴。")).toBeNull();
+  await user.click(screen.getByRole("combobox", { name: "使用的智能体" }));
+  await user.click(screen.getByRole("option", { name: "指定智能体" }));
+  const agents = await screen.findByText("当前没有可用于临时复盘的智能体。");
+  expect(agents.closest('[data-slot="settings-empty"]')).toHaveAttribute(
+    "data-kind",
+    "agents",
+  );
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  expect(screen.queryByText("当前没有可用于临时复盘的智能体。")).toBeNull();
 });
 
 it("corrects a saved page after the partner list shrinks below it", async () => {
@@ -326,13 +407,33 @@ it("corrects a saved page after the partner list shrinks below it", async () => 
       });
     }),
   );
-  show("/settings/agents?detail=partner-review&tab=memory&page=2");
+  show("/settings/memory?tab=memory&page=2");
   expect(
     await screen.findByRole("switch", { name: "第一位的自动记忆" }),
   ).toBeVisible();
   expect(screen.getByLabelText("当前设置地址").textContent).toBe(
-    "/settings/agents?detail=partner-review&tab=memory",
+    "/settings/memory?tab=memory",
   );
+});
+
+it("plays the decorative review flow in view and pauses it offscreen", async () => {
+  const bounds = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 440, 120));
+  try {
+    show();
+    const flow = (await screen.findByText("×20")).closest(".settings-review");
+    expect(flow?.closest('[aria-hidden="true"]')).toBeInTheDocument();
+    await waitFor(() => expect(flow).toHaveAttribute("data-visible", "true"));
+    bounds.mockReturnValue(new DOMRect(0, -200, 440, 120));
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => expect(flow).toHaveAttribute("data-visible", "false"));
+    bounds.mockReturnValue(new DOMRect(0, 0, 440, 120));
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => expect(flow).toHaveAttribute("data-visible", "true"));
+  } finally {
+    bounds.mockRestore();
+  }
 });
 
 it("saves only the review frequency and displays the confirmed value", async () => {
@@ -347,6 +448,11 @@ it("saves only the review frequency and displays the confirmed value", async () 
   const user = show();
   const interval = await screen.findByRole("combobox", { name: "整理频率" });
   expect(interval).toHaveTextContent("每 20 轮");
+  expect(screen.getByText("各伙伴使用自己的智能体和模型")).toBeVisible();
+  expect(screen.getByText(/每 20 轮对话/)).toBeVisible();
+  expect(
+    screen.getByText("×20").closest('[aria-hidden="true"]'),
+  ).toBeInTheDocument();
   await user.click(interval);
   for (const turns of [5, 10, 20, 30, 50]) {
     expect(
@@ -355,10 +461,31 @@ it("saves only the review frequency and displays the confirmed value", async () 
   }
   await user.click(screen.getByRole("option", { name: "每 10 轮" }));
   await waitFor(() => expect(interval).toHaveTextContent("每 10 轮"));
+  expect(screen.getByText(/每 10 轮对话/)).toBeVisible();
+  expect(screen.getByText("×10")).toBeVisible();
+  expect(screen.queryByText("×20")).toBeNull();
   expect(save).toHaveBeenCalledExactlyOnceWith({ everyTurns: 10 });
   expect(
     screen.getByRole("combobox", { name: "使用的智能体" }),
   ).toHaveTextContent("跟随伙伴");
+});
+
+it("keeps the confirmed cadence in the illustration when a change fails", async () => {
+  server.use(
+    http.get(`${review}/settings`, () =>
+      HttpResponse.json({ source: "partner", everyTurns: 30 }),
+    ),
+    http.put(`${review}/settings`, () =>
+      HttpResponse.json({ message: "保存失败" }, { status: 400 }),
+    ),
+  );
+  const user = show();
+  await user.click(await screen.findByRole("combobox", { name: "整理频率" }));
+  await user.click(screen.getByRole("option", { name: "每 5 轮" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.getByText(/每 30 轮对话/)).toBeVisible();
+  expect(screen.getByText("×30")).toBeVisible();
+  expect(screen.queryByText("×5")).toBeNull();
 });
 
 it("opens semantic search inline from its URL and collapses it on cancel", async () => {
@@ -380,6 +507,87 @@ it("opens semantic search inline from its URL and collapses it on cancel", async
   expect(screen.getByLabelText("当前设置地址")).toHaveTextContent(
     /^\/settings\/agents$/,
   );
+});
+
+it("语义检索清除已保存密钥时提示风险，撤销后恢复普通操作和原草稿状态", async () => {
+  server.use(
+    http.get(`${api}/memory/settings`, () =>
+      HttpResponse.json({
+        baseUrl: "https://example.test/v1",
+        model: "example-model",
+        apiKeyConfigured: true,
+      }),
+    ),
+    http.get(`${api}/memory/status`, () =>
+      HttpResponse.json({ configured: true }),
+    ),
+  );
+  const user = show("/settings/memory?semanticSearch=1");
+  const clear = await screen.findByRole("button", { name: "清除" });
+  expect(clear).toHaveAttribute("data-variant", "destructive");
+  await user.click(clear);
+  const undo = screen.getByRole("button", { name: "撤销清除" });
+  expect(undo).toHaveAttribute("data-variant", "secondary");
+  expect(undo).toHaveFocus();
+  expect(screen.getByRole("button", { name: "保存设置" })).toBeEnabled();
+  await user.click(undo);
+  expect(screen.getByRole("button", { name: "清除" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
+});
+
+it("语义检索收起或取消前保护未保存的修改，确认放弃才卸载", async () => {
+  server.use(
+    http.get(`${api}/memory/settings`, () =>
+      HttpResponse.json({ baseUrl: "", model: "", apiKeyConfigured: false }),
+    ),
+    http.get(`${api}/memory/status`, () =>
+      HttpResponse.json({ configured: false }),
+    ),
+  );
+  const user = show("/settings/memory?semanticSearch=1");
+  const field = await screen.findByLabelText("模型");
+  await user.type(field, "draft");
+  await user.click(screen.getByRole("button", { name: "记忆语义检索" }));
+  await user.click(await screen.findByRole("button", { name: "继续编辑" }));
+  expect(field).toHaveValue("draft");
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  await user.click(await screen.findByRole("button", { name: "放弃更改" }));
+  await waitFor(() => expect(field).not.toBeInTheDocument());
+  expect(screen.getByLabelText("当前设置地址")).toHaveTextContent(
+    /^\/settings\/memory$/,
+  );
+});
+
+it("keeps the semantic search form mounted while its save is pending", async () => {
+  let complete!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  const config = { baseUrl: "", model: "", apiKeyConfigured: false };
+  server.use(
+    http.get(`${api}/memory/settings`, () => HttpResponse.json(config)),
+    http.get(`${api}/memory/status`, () =>
+      HttpResponse.json({ configured: false }),
+    ),
+    http.put(`${api}/memory/settings`, async () => {
+      await gate;
+      return HttpResponse.json({ ...config, model: "example-model" });
+    }),
+  );
+  const user = show("/settings/memory?semanticSearch=1");
+  const field = await screen.findByLabelText("模型");
+  await user.type(field, "example-model");
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  try {
+    const collapse = screen.getByRole("button", { name: "记忆语义检索" });
+    expect(collapse).toBeDisabled();
+    expect(screen.getByRole("button", { name: "取消" })).toBeDisabled();
+    await user.click(collapse);
+    expect(field).toBeInTheDocument();
+  } finally {
+    complete();
+  }
+  await waitFor(() => expect(field).not.toBeInTheDocument());
 });
 
 it("uses the shared runtime catalog to select and save a dedicated Codex configuration", async () => {
@@ -435,7 +643,7 @@ it("uses the shared runtime catalog to select and save a dedicated Codex configu
     }),
   );
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, staleTime: 10_000 } },
   });
   const cachedKeys = initialRows.map(({ wakerId }) =>
     getWakerReviewSettingsQueryKey({ path: { wakerId } }),
@@ -447,6 +655,7 @@ it("uses the shared runtime catalog to select and save a dedicated Codex configu
     await screen.findByRole("combobox", { name: "使用的智能体" }),
   );
   await user.click(screen.getByRole("option", { name: "指定智能体" }));
+  expect(screen.getByText("各伙伴使用自己的智能体和模型")).toBeVisible();
   await user.click(screen.getByRole("combobox", { name: "智能体" }));
   expect(await screen.findByRole("option", { name: "Claude" })).toBeVisible();
   await user.click(screen.getByRole("option", { name: "Codex" }));
@@ -464,9 +673,10 @@ it("uses the shared runtime catalog to select and save a dedicated Codex configu
   );
   const source = screen.getByRole("combobox", { name: "使用的智能体" });
   const configure = await screen.findByRole("button", { name: "配置" });
+  expect(screen.getByText("所有伙伴使用指定的智能体和模型")).toBeVisible();
   expect(source).not.toHaveClass("w-full");
-  expect(configure.parentElement).toBe(source.parentElement);
-  expect(source.parentElement).toHaveClass("items-center");
+  expect(configure.parentElement).toBe(source.parentElement?.parentElement);
+  expect(source.parentElement).toHaveClass("ui-ss-select");
   expect(screen.queryByText("复盘 CLI")).toBeNull();
   for (const key of cachedKeys) {
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);

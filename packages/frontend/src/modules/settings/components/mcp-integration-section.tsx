@@ -1,5 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy } from "lucide-react";
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useId, useState } from "react";
 import {
   integrationMcpServiceMutation,
@@ -7,10 +10,17 @@ import {
 } from "@/shared/api/integration-service";
 import { localApiErrorMessage } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
+import { Input } from "@/shared/ui/input";
 import { Switch } from "@/shared/ui/switch";
 import { Skeleton } from "@/shared/ui/skeleton";
-import { SettingsCard, SettingsGroup, SettingsRow } from "@/modules/settings";
+import {
+  SettingsCard,
+  SettingsGroup,
+  SettingsRow,
+} from "./settings-section-layout";
 import { mcpClientConfig, mcpConnection } from "../lib/mcp-connection";
+import { IntegrationCopyButton } from "./integration-copy-button";
+import { ServiceStatus } from "./integration-service-status";
 import { useIntegrationCopy } from "../use-integration-copy";
 import {
   useIntegrationService,
@@ -30,7 +40,6 @@ export function MCPIntegrationSection({
   const service = useIntegrationService(sharedService);
   const connection = mcpConnection(service.data?.publicBaseUrl);
   const config = connection ? mcpClientConfig(connection.url) : undefined;
-  const [copied, setCopied] = useState<string>();
   const [copyFailed, setCopyFailed] = useState(false);
   const enabled = service.data?.mcpEnabled;
   const apiEnabled = service.data?.enabled;
@@ -39,10 +48,13 @@ export function MCPIntegrationSection({
     typeof apiEnabled === "boolean" &&
     !service.error;
   const effective = apiEnabled === true && enabled === true;
+  // 两个入口共享读回结果，一次写入确认完毕后再接受下一次提交。
+  const mutationKey = integrationServiceQueryKey();
+  const updatingService = useIsMutating({ mutationKey }) > 0;
   const save = useMutation({
     ...integrationMcpServiceMutation(),
+    mutationKey,
     onSuccess: async () => {
-      setCopied(undefined);
       setCopyFailed(false);
       // 启停仅返回成功回执；读取失败保留旧配置，并由所属Card提供读取重试。
       await client.invalidateQueries({
@@ -50,50 +62,89 @@ export function MCPIntegrationSection({
       });
     },
   });
-  async function copy(value: string) {
-    setCopyFailed(false);
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(value);
-    } catch {
-      setCopied(undefined);
-      setCopyFailed(true);
-    }
-  }
+  const description = service.isPending ? (
+    <span role="status" aria-busy="true" aria-label={t("mcp.loading")}>
+      <Skeleton className="h-3 w-48 max-w-full" />
+    </span>
+  ) : save.isPending ? (
+    <span role="status">
+      {t(save.variables?.body.enabled ? "mcp.enabling" : "mcp.disabling")}
+    </span>
+  ) : (
+    t(known && !apiEnabled ? "mcp.requiresAPI" : "mcp.description")
+  );
   return (
-    <>
-      <SettingsGroup title={t("mcp.serviceSettings")}>
-        <SettingsCard>
+    <SettingsGroup title={t("mcp.service")}>
+      <SettingsCard>
+        <SettingsRow
+          grouped
+          title={<label htmlFor={id}>{t("mcp.switchLabel")}</label>}
+          description={description}
+        >
+          {effective && service.data?.available !== true ? (
+            <ServiceStatus tab="mcp" service={service} />
+          ) : null}
+          {known && !apiEnabled && onOpenAPI ? (
+            <Button
+              type="button"
+              size="settings"
+              variant="settings-outline"
+              disabled={updatingService}
+              onClick={onOpenAPI}
+            >
+              {t("mcp.openAPI")}
+            </Button>
+          ) : null}
+          <Switch
+            id={id}
+            aria-label={t("mcp.switchLabel")}
+            aria-busy={save.isPending}
+            checked={enabled === true}
+            disabled={
+              !known ||
+              apiEnabled !== true ||
+              service.isPending ||
+              updatingService ||
+              save.isPending
+            }
+            hitArea="comfortable"
+            onClick={() => save.mutate({ body: { enabled: !enabled } })}
+          />
+        </SettingsRow>
+        {effective && connection ? (
           <SettingsRow
             grouped
-            title={<label htmlFor={id}>{t("mcp.switchLabel")}</label>}
-            description={t("mcp.description")}
+            inlineActions
+            className="settings-mcp-address ui-ss-rise"
+            title={<label htmlFor={`${id}-address`}>{t("mcp.address")}</label>}
           >
-            <Switch
-              id={id}
-              aria-label={t("mcp.switchLabel")}
-              aria-busy={save.isPending}
-              checked={enabled === true}
-              disabled={
-                !known ||
-                apiEnabled !== true ||
-                service.isPending ||
-                save.isPending
-              }
-              hitArea="comfortable"
-              onClick={() => save.mutate({ body: { enabled: !enabled } })}
+            <Input
+              id={`${id}-address`}
+              appearance="catalog"
+              className="ui-sg-field"
+              readOnly
+              value={connection.url}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+            <IntegrationCopyButton
+              value={connection.url}
+              label={t("mcp.copyAddress")}
+              successLabel={t("mcp.copiedAddress")}
+              disabled={!known || save.isPending}
+              onErrorChange={setCopyFailed}
             />
           </SettingsRow>
-          {service.isPending ? (
-            <div
-              role="status"
-              aria-busy="true"
-              aria-label={t("mcp.loading")}
-              className="px-4 py-3"
-            >
-              <Skeleton className="h-5 w-full" />
-            </div>
-          ) : service.error ? (
+        ) : null}
+        {copyFailed ? (
+          <p
+            role="alert"
+            className="type-resource-body text-destructive px-4 py-3"
+          >
+            {t("mcp.copyFailed")}
+          </p>
+        ) : null}
+        {service.error ? (
+          sharedService ? null : (
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
               <p role="alert" className="type-resource-body text-destructive">
                 {localApiErrorMessage(service.error, t("readFailed"))}
@@ -108,120 +159,62 @@ export function MCPIntegrationSection({
                 {t("retry")}
               </Button>
             </div>
-          ) : !known ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-              <p className="type-resource-body text-content-secondary">
-                {t("mcp.configurationUnknown")}
-              </p>
-              <Button
-                type="button"
-                size="settings"
-                variant="settings-outline"
-                disabled={service.isFetching}
-                onClick={() => void service.refetch()}
-              >
-                {t("retry")}
-              </Button>
-            </div>
-          ) : apiEnabled !== true ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-              <p className="type-resource-body text-content-secondary">
-                {t("mcp.requiresAPI")}
-              </p>
-              {onOpenAPI ? (
-                <Button
-                  type="button"
-                  size="settings"
-                  variant="settings-outline"
-                  onClick={onOpenAPI}
-                >
-                  {t("mcp.openAPI")}
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-          {save.isPending ? (
-            <p
-              role="status"
-              className="type-ui text-content-secondary px-4 py-3"
-            >
-              {t(
-                save.variables?.body.enabled ? "mcp.enabling" : "mcp.disabling",
-              )}
+          )
+        ) : !service.isPending && !known ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <p className="type-resource-body text-content-secondary">
+              {t("mcp.configurationUnknown")}
             </p>
-          ) : null}
-          {save.error ? (
-            <p
-              role="alert"
-              className="type-resource-body text-destructive px-4 py-3"
-            >
-              {localApiErrorMessage(save.error, t("failed"))}
-            </p>
-          ) : null}
-        </SettingsCard>
-      </SettingsGroup>
-      <SettingsGroup
-        title={t("mcp.config")}
-        trailing={
-          effective && config ? (
             <Button
               type="button"
               size="settings"
               variant="settings-outline"
-              disabled={!known || save.isPending}
-              onClick={() => void copy(config)}
+              disabled={service.isFetching}
+              onClick={() => void service.refetch()}
             >
-              {copied === config ? (
-                <Check aria-hidden="true" />
-              ) : (
-                <Copy aria-hidden="true" />
-              )}
-              {t(copied === config ? "mcp.copiedConfig" : "mcp.copyConfig")}
+              {t("retry")}
             </Button>
-          ) : undefined
-        }
-      >
-        <SettingsCard>
-          {service.isPending ? (
-            <div
-              role="status"
-              aria-busy="true"
-              aria-label={t("mcp.config")}
-              className="px-4 py-3"
-            >
-              <Skeleton className="h-40 w-full" />
-            </div>
-          ) : effective && config ? (
-            <div className="grid min-w-0 gap-3 px-4 py-3">
-              <p className="type-ui text-content-secondary">
-                {t("mcp.configHelp")}
-              </p>
+          </div>
+        ) : null}
+        {save.error ? (
+          <p
+            role="alert"
+            className="type-resource-body text-destructive px-4 py-3"
+          >
+            {localApiErrorMessage(save.error, t("failed"))}
+          </p>
+        ) : null}
+        {effective && config ? (
+          <SettingsRow
+            grouped
+            className="ui-ss-rise"
+            title={t("mcp.config")}
+            description={t("mcp.configHelp")}
+            content={
               <pre
                 tabIndex={0}
                 aria-label={t("mcp.config")}
-                className="type-ui min-w-0 overflow-x-auto select-text"
+                className="settings-mcp-code"
               >
                 <code>{config}</code>
               </pre>
-              {copyFailed ? (
-                <p role="alert" className="type-resource-body text-destructive">
-                  {t("mcp.copyFailed")}
-                </p>
-              ) : null}
-            </div>
-          ) : (
-            <p className="type-resource-body text-content-secondary px-4 py-3">
-              {t(
-                !service.data || !known
-                  ? "mcp.configurationUnavailable"
-                  : !effective
-                    ? "mcp.configurationDisabled"
-                    : "mcp.noURL",
-              )}
-            </p>
-          )}
-        </SettingsCard>
-      </SettingsGroup>
-    </>
+            }
+          >
+            <IntegrationCopyButton
+              showLabel
+              value={config}
+              label={t("mcp.copyConfig")}
+              successLabel={t("mcp.copiedConfig")}
+              disabled={!known || save.isPending}
+              onErrorChange={setCopyFailed}
+            />
+          </SettingsRow>
+        ) : effective && known && !updatingService ? (
+          <p className="type-resource-body text-content-secondary px-4 py-3">
+            {t("mcp.noURL")}
+          </p>
+        ) : null}
+      </SettingsCard>
+    </SettingsGroup>
   );
 }

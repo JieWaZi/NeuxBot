@@ -45,6 +45,7 @@ import type { ReactElement } from "react";
 const render = (ui: ReactElement) =>
   renderView(ui, { wrapper: TooltipProvider });
 
+import { imConnectionsQueryKey } from "@/modules/im/connection-cache";
 import { useSettingsDraftGuard } from "@/modules/settings";
 import { AppShell } from "./app-shell";
 import { getChatOptions, listChatsOptions } from "@/modules/chat";
@@ -328,6 +329,12 @@ vi.mock("@/modules/chat", () => ({
         ],
       };
     },
+  }),
+  nativeChatListInfiniteOptions: () => ({
+    queryKey: ["chats", "list", { chatMode: "cli" }],
+    initialPageParam: undefined,
+    getNextPageParam: () => undefined,
+    queryFn: async () => ({ resources: [] }),
   }),
   chatListInfiniteOptions: (wakerId: string) => ({
     getNextPageParam: () => undefined,
@@ -2018,6 +2025,28 @@ describe("AppShell 伙伴导航", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("旧 IM 链接没有浏览历史时，顶栏返回实际平台并保留筛选", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(imConnectionsQueryKey, {
+      resources: [{ id: "one", platform: "wecom" }],
+    });
+    const { router } = renderDataShell(
+      "/im/one?chat=binding&filter=active",
+      TestRouteScene,
+      client,
+    );
+    await screen.findByRole("region", { name: "IM 连接详情" });
+    await userEvent.click(screen.getByRole("button", { name: "后退" }));
+    await screen.findByRole("heading", { name: "IM 平台列表" });
+    const query = new URLSearchParams(router.state.location.search);
+    expect(query.get("platform")).toBe("wecom");
+    expect(query.get("filter")).toBe("active");
+    expect(query.has("connection")).toBe(false);
+    expect(query.has("binding")).toBe(false);
+  });
+
   it("旧 IM 深链打开设置内详情，退出模块后可恢复已关闭详情的设置Scene", async () => {
     const user = userEvent.setup();
     renderShell("/im/connection-one?chat=binding-one");
@@ -2028,7 +2057,7 @@ describe("AppShell 伙伴导航", () => {
     expect(
       screen.getByRole("region", { name: "IM 连接详情" }),
     ).toHaveTextContent("connection-one/binding-one");
-    expect(screen.getByRole("button", { name: "集成" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "消息接入" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -2055,9 +2084,9 @@ describe("AppShell 伙伴导航", () => {
     renderShell("/im/connection-one?chat=binding-one");
     await screen.findByRole("region", { name: "IM 连接详情" });
     await user.click(screen.getByRole("button", { name: "关闭连接" }));
-    await user.click(screen.getByRole("button", { name: "通用" }));
+    await user.click(screen.getByRole("button", { name: "偏好设置" }));
     expect(screen.queryByRole("heading", { name: "IM 平台列表" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "集成" }));
+    await user.click(screen.getByRole("button", { name: "消息接入" }));
     expect(screen.getByRole("heading", { name: "IM 平台列表" })).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getAllByRole("region", { name: "设置 Scene" })).toHaveLength(
@@ -2065,18 +2094,20 @@ describe("AppShell 伙伴导航", () => {
     );
   });
 
-  it("主壳后退从配置伙伴二级页返回智能体设置", async () => {
-    const user = userEvent.setup();
+  it("旧配置伙伴深链直接定位记忆与学习，不产生重复详情", async () => {
     const { router } = renderDataShell(
       "/settings/agents?detail=partner-review&tab=skill&wakerId=waker-2",
       TestRouteScene,
       new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     );
-    const back = await screen.findByRole("button", { name: "后退" });
-    expect(back).toBeEnabled();
-    await user.click(back);
-    await waitFor(() => expect(router.state.location.search).toBe(""));
-    expect(router.state.location.pathname).toBe("/settings/agents");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/memory"),
+    );
+    expect(router.state.location.search).toBe("?tab=skill&wakerId=waker-2");
+    expect(
+      screen.getByRole("heading", { name: "记忆与学习", level: 1 }),
+    ).toBeVisible();
+    expect(screen.queryByText("配置伙伴")).toBeNull();
     expect(screen.getByRole("region", { name: "设置 Scene" })).toBeVisible();
   });
 
@@ -2133,7 +2164,7 @@ describe("AppShell 伙伴导航", () => {
     expect(
       await screen.findByRole("heading", { name: "IM 平台列表" }),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "集成" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "消息接入" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -2550,7 +2581,7 @@ describe("AppShell 伙伴导航", () => {
     );
     await findContent({ name: "伙伴二" });
     await user.click(screen.getByRole("button", { name: "设置" }));
-    await user.click(screen.getByRole("button", { name: "集成" }));
+    await user.click(screen.getByRole("button", { name: "消息接入" }));
     await user.click(
       within(screen.getByRole("navigation", { name: "伙伴头像栏" })).getByRole(
         "button",
@@ -2567,7 +2598,7 @@ describe("AppShell 伙伴导航", () => {
       document.querySelector('[data-route-scene-id="main:waker:waker-2"]'),
     ).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "设置" }));
-    expect(screen.getByRole("button", { name: "集成" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "消息接入" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -2849,7 +2880,7 @@ it("设置草稿阻止模块和分类离开，取消确认不卸载Scene，设�
   expect(screen.getByRole("textbox", { name: "IM配置草稿" })).toHaveValue(
     "未保存",
   );
-  await user.click(screen.getByRole("button", { name: "通用" }));
+  await user.click(screen.getByRole("button", { name: "偏好设置" }));
   await user.click(await screen.findByRole("button", { name: "继续编辑" }));
   expect(screen.getByRole("textbox", { name: "IM配置草稿" })).toHaveValue(
     "未保存",

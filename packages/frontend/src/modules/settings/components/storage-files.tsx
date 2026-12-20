@@ -5,7 +5,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { MoreHorizontal, Trash2 } from "lucide-react";
+import { Ellipsis, File, Paperclip, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useSearchParams } from "react-router-dom";
@@ -30,14 +30,7 @@ import {
   TooltipTrigger,
 } from "@/shared/ui/tooltip";
 import { useDialogFocusRestore } from "@/shared/ui/use-dialog-focus-restore";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/select";
-import { WorkspaceFileTypeIcon } from "@/shared/workspace/workspace-file-type-icon";
+import { SettingsSelect } from "@/shared/ui/settings-select";
 import {
   loadMoreStorage,
   removeStorageFile,
@@ -46,10 +39,12 @@ import {
   storageKeys,
   type StorageFileScope,
 } from "../api/storage";
+import { SettingsEmptyState } from "./settings-empty-state";
+import { SettingsCard } from "./settings-section-layout";
 import { StorageBreadcrumbs } from "./storage-breadcrumbs";
 import { StorageChatList } from "./storage-chat-list";
 import { useStorageDeleteFocus } from "./storage-delete-focus";
-import { SettingsCard, SettingsRow } from "./settings-section-layout";
+import { StorageHistory, StorageHistoryRow } from "./storage-history";
 import {
   storageDate,
   StorageError,
@@ -157,31 +152,40 @@ export function StoragePartnerDetails({
     setParams(next, { replace: true, state: location.state });
   }
   return (
-    <div ref={details} className="grid min-w-0 gap-4">
-      {showSceneChrome ? (
-        <>
-          <StorageBreadcrumbs partnerTitle={title} />
-          <h1 className="sr-only">{title}</h1>
-        </>
-      ) : (
-        <PageHeader
-          layout="detail"
-          title={title}
-          backAction={{ label: t("backToStorage"), onClick: onBack }}
-        />
-      )}
-      <SegmentedControl
-        appearance="shell"
-        ariaLabel={t("title")}
-        value={tab}
-        options={[
-          { value: "files", label: t("files") },
-          { value: "chats", label: t("chatTab") },
-        ]}
-        onValueChange={(value) =>
-          changeFilter("tab", value === "files" ? "" : value)
-        }
+    <div ref={details} className="min-w-0">
+      {showSceneChrome && <StorageBreadcrumbs partnerTitle={title} />}
+      <PageHeader
+        layout="detail"
+        title={title}
+        backAction={{ label: t("backToStorage"), onClick: onBack }}
       />
+      <header className="ui-sb2-head ui-sb2-head--row">
+        <div>
+          <h2>{t("ranking")}</h2>
+          {tab === "files" && first ? (
+            <p>
+              {t("fileCount", { count: first.total ?? 0 })} ·{" "}
+              {first.complete
+                ? storageSize(first.totalBytes ?? 0)
+                : t("partial", {
+                    size: storageSize(first.totalBytes ?? 0, "lower-bound"),
+                  })}
+            </p>
+          ) : null}
+        </div>
+        <SegmentedControl
+          appearance="settings"
+          ariaLabel={t("title")}
+          value={tab}
+          options={[
+            { value: "files", label: t("files") },
+            { value: "chats", label: t("chatTab") },
+          ]}
+          onValueChange={(value) =>
+            changeFilter("tab", value === "files" ? "" : value)
+          }
+        />
+      </header>
       {disabled ? (
         <p role="status" className="type-body text-content-secondary">
           {t("offline")}
@@ -192,28 +196,27 @@ export function StoragePartnerDetails({
           active={active}
           disabled={disabled}
           wakerId={scope.id}
+          wakerName={title}
           fallbackFocus={selectedTab}
         />
       ) : (
         <>
-          <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
-            <Select
+          <div className="ui-ss-rise mt-3 flex min-w-0 flex-wrap items-center gap-2">
+            <SettingsSelect
+              className="ui-ss-select"
+              aria-label={t("fileSort")}
               value={sort}
-              onValueChange={(text) =>
+              options={[
+                { value: "latest", label: t("latestFiles") },
+                { value: "largest", label: t("largestFiles") },
+              ]}
+              onChange={(text) =>
                 changeFilter("sort", text === "latest" ? "" : text)
               }
-            >
-              <SelectTrigger size="md" aria-label={t("fileSort")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="latest">{t("latestFiles")}</SelectItem>
-                <SelectItem value="largest">{t("largestFiles")}</SelectItem>
-              </SelectContent>
-            </Select>
+            />
             <Input
               size="md"
-              className="min-w-0"
+              className="min-w-0 flex-1 basis-36"
               type="search"
               aria-label={t("searchFiles")}
               placeholder={t("searchFiles")}
@@ -222,7 +225,9 @@ export function StoragePartnerDetails({
               onChange={(event) => changeFilter("search", event.target.value)}
             />
           </div>
-          {files.isPending || waitingForSearch ? <StorageLoading /> : null}
+          {files.isPending || waitingForSearch ? (
+            <StorageLoading history />
+          ) : null}
           {files.isError && !waitingForSearch ? (
             <StorageError
               error={files.error}
@@ -230,18 +235,12 @@ export function StoragePartnerDetails({
               stale={rows.length > 0}
             />
           ) : null}
-          {first ? (
-            <p className="type-ui text-content-secondary">
-              {t("fileCount", { count: first.total ?? 0 })} ·{" "}
-              {first.complete
-                ? storageSize(first.totalBytes ?? 0)
-                : t("partial", {
-                    size: storageSize(first.totalBytes ?? 0, "lower-bound"),
-                  })}
-            </p>
-          ) : null}
           {rows.length ? (
-            <SettingsCard ref={fileList}>
+            <StorageHistory
+              ref={fileList}
+              label={t("files")}
+              columns={[t("files"), t("source"), t("modified")]}
+            >
               <TooltipProvider>
                 {rows.map((file) => {
                   const name = nameOf(file);
@@ -253,82 +252,95 @@ export function StoragePartnerDetails({
                           file.relativePath.lastIndexOf("/"),
                         )
                       : undefined;
-                  const description = [
-                    folder,
-                    storageSize(file.bytes ?? 0),
+                  const source =
                     file.chatTitle ||
-                      t(
-                        file.source === "attachment"
-                          ? "attachmentFile"
-                          : "workspaceFile",
-                      ),
-                    file.modifiedAt ? storageDate(file.modifiedAt) : undefined,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
+                    t(
+                      file.source === "attachment"
+                        ? "attachmentFile"
+                        : "workspaceFile",
+                    );
+                  const FileIcon =
+                    file.source === "attachment" ? Paperclip : File;
                   return (
-                    <SettingsRow
+                    <StorageHistoryRow
                       key={file.id}
-                      grouped
-                      title={
-                        <span className="flex items-center gap-2">
-                          <WorkspaceFileTypeIcon
-                            name={name}
-                            isDirectory={false}
-                          />
-                          <span className="min-w-0 wrap-anywhere">{name}</span>
-                        </span>
+                      title={name}
+                      subtitle={folder}
+                      icon={
+                        <FileIcon
+                          size={16}
+                          strokeWidth={1.5}
+                          aria-hidden
+                          className="shrink-0"
+                        />
                       }
-                      description={description}
-                    >
-                      <DropdownMenu>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                aria-label={t("fileActions", {
-                                  name: fileLabel(file),
-                                })}
-                                data-storage-delete-action={file.id}
-                                disabled={disabled || remove.isPending}
-                              >
-                                <MoreHorizontal aria-hidden="true" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t("fileActions", { name })}
-                          </TooltipContent>
-                        </Tooltip>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            variant="destructive"
-                            onSelect={() => {
-                              if (!file.id) return;
-                              deleteFocus.capture(fileList.current, file.id);
-                              remove.reset();
-                              setSelected(file);
-                            }}
-                          >
-                            <Trash2 />
-                            {t("deleteFile")}
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </SettingsRow>
+                      second={source}
+                      third={
+                        file.modifiedAt ? storageDate(file.modifiedAt) : "—"
+                      }
+                      bytes={file.bytes ?? 0}
+                      action={
+                        <DropdownMenu>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  aria-label={t("fileActions", {
+                                    name: fileLabel(file),
+                                  })}
+                                  data-storage-delete-action={file.id}
+                                  disabled={disabled || remove.isPending}
+                                >
+                                  <Ellipsis strokeWidth={1.5} aria-hidden />
+                                </Button>
+                              </DropdownMenuTrigger>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {t("fileActions", { name })}
+                            </TooltipContent>
+                          </Tooltip>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              variant="destructive"
+                              onSelect={() => {
+                                if (!file.id) return;
+                                deleteFocus.capture(fileList.current, file.id);
+                                remove.reset();
+                                setSelected(file);
+                              }}
+                            >
+                              <Trash2 strokeWidth={1.5} aria-hidden />
+                              {t("deleteFile")}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      }
+                    />
                   );
                 })}
               </TooltipProvider>
-            </SettingsCard>
-          ) : first && !files.isError ? (
-            <p className="type-body text-content-secondary">
-              {t(value ? "noFileMatches" : "noFiles")}
-            </p>
+            </StorageHistory>
+          ) : first && files.isSuccess && !files.hasNextPage ? (
+            !first.complete ? (
+              <p
+                role="status"
+                className="type-body text-content-secondary mt-3"
+              >
+                {t("filesIncomplete")}
+              </p>
+            ) : (
+              <SettingsCard>
+                <SettingsEmptyState
+                  kind={value ? "search" : "files"}
+                  title={t(value ? "noFileMatches" : "noFiles")}
+                />
+              </SettingsCard>
+            )
           ) : null}
           {first && files.hasNextPage ? (
-            <div>
+            <div className="mt-3">
               <Button
                 size="settings"
                 variant="settings-outline"
@@ -352,6 +364,7 @@ export function StoragePartnerDetails({
         >
           <DialogContent
             {...focus}
+            className="settings-surface"
             title={t("deleteFileTitle")}
             description={t(
               selected.source === "attachment"
@@ -365,7 +378,7 @@ export function StoragePartnerDetails({
                 <StorageError error={remove.error} />
               </div>
             ) : null}
-            <DialogFooter>
+            <DialogFooter variant="compact">
               <Button
                 size="settings"
                 variant="settings-outline"

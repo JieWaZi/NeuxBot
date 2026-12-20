@@ -73,16 +73,16 @@ export function ConnectionStatus({
 export function BindingStatus({ binding }: { binding: IMBinding }) {
   const { t } = useTranslation("im");
   return (
-    <Badge
-      variant={
+    <StatusPill
+      tone={
         binding.state === "approved"
-          ? "success"
+          ? "connected"
           : binding.state === "rejected"
-            ? "secondary"
-            : "warning"
+            ? "unavailable"
+            : "attention"
       }
     >
       {t("bindingState." + (binding.state || "pending"))}
-    </Badge>
+    </StatusPill>
   );
 }

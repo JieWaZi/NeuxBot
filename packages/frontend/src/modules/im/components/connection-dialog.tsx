@@ -431,7 +431,7 @@ export function ConnectionConfigurationForm({
           disabled={start.isPending}
           onClick={() => begin()}
         >
-          <RefreshCw />
+          <RefreshCw strokeWidth={1.5} aria-hidden="true" />
         </Button>
       ) : null}
       {current?.status === "need_verifycode" ? (
@@ -452,6 +452,7 @@ export function ConnectionConfigurationForm({
                 />
                 <Button
                   type="button"
+                  size="settings"
                   disabled={!code || verify.isPending}
                   onClick={() => verify.mutate()}
                 >
@@ -656,7 +657,7 @@ export function ConnectionConfigurationForm({
         className={
           host === "dialog"
             ? "grid min-h-0 gap-6 overflow-y-auto px-6 pb-6"
-            : "min-h-0"
+            : "ui-ss-rise min-h-0"
         }
       >
         {host === "page" ? (
@@ -681,7 +682,8 @@ export function ConnectionConfigurationForm({
         ) : null}
         <Button
           type="button"
-          variant="secondary"
+          variant="settings-outline"
+          size="settings"
           disabled={save.isPending || (confirmed && !value.name?.trim())}
           onClick={close}
         >
@@ -696,6 +698,7 @@ export function ConnectionConfigurationForm({
         {manual || connection ? (
           <Button
             type="submit"
+            size="settings"
             form={id + "-form"}
             aria-busy={save.isPending}
             disabled={
@@ -712,7 +715,7 @@ export function ConnectionConfigurationForm({
   );
 }
 
-/** 新增连接保留扫码弹窗，已有连接由三级页面承载。 */
+/** 新增连接保留扫码弹窗，已有连接由详情页承载。 */
 export function ConnectionDialog(
   props: Pick<
     Parameters<typeof ConnectionConfigurationForm>[0],
@@ -731,6 +734,7 @@ export function ConnectionDialog(
     >
       <DialogContent
         {...dialogFocus}
+        className="settings-surface ui-sg ui-ss"
         size="lg"
         title={t("connectPlatform", {
           platform: t(props.platform || "weixin"),

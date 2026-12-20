@@ -61,6 +61,7 @@ export function ConnectionDeleteDialog({
       }}
     >
       <DialogContent
+        className="settings-surface ui-sg ui-ss"
         {...dialogFocus}
         title={t("deleteConnection")}
         description={t("deleteConnectionHint", { name: connection.name })}
@@ -80,13 +81,15 @@ export function ConnectionDeleteDialog({
         ) : null}
         <DialogFooter>
           <Button
-            variant="secondary"
+            size="settings"
+            variant="settings-outline"
             disabled={remove.isPending}
             onClick={onClose}
           >
             {t("cancel")}
           </Button>
           <Button
+            size="settings"
             variant="danger"
             disabled={
               dependencies.isPending ||

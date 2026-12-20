@@ -1,15 +1,11 @@
-import { Pencil } from "lucide-react";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/shared/ui/tooltip";
+import { Pencil, Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { SettingsContentShell } from "@/modules/settings";
+import { PageHeader } from "@/shared/ui/page-header";
 import { Button } from "@/shared/ui/button";
+import { SettingsDangerButton } from "@/shared/ui/settings-danger-button";
 import { ConnectionConfigurationForm } from "./components/connection-dialog";
 import { ConnectionNewConversationDialogContent } from "./components/connection-new-conversation-dialog";
 import { ConnectionDeleteDialog } from "./components/connection-delete-dialog";
@@ -77,6 +73,18 @@ function ConnectionPage({
   const back = () => onBack(connection?.platform || undefined);
   return (
     <SettingsContentShell showHeader={false}>
+      {connection ? (
+        <PageHeader
+          appearance="compact"
+          layout="detail"
+          title={connection.name || t("connectionDetail")}
+          description={t("connectionDetailDescription")}
+          backAction={{
+            label: t("backToIntegrations"),
+            onClick: back,
+          }}
+        />
+      ) : null}
       <IMConnectionDetailsContent
         connectionId={connectionId}
         connectionsQuery={query}
@@ -102,22 +110,15 @@ function ConnectionPage({
         }
         configurationAction={
           connection && !editing ? (
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    id={editTriggerId}
-                    variant="plain"
-                    size="icon"
-                    aria-label={t("editConnection")}
-                    onClick={() => setAction("edit")}
-                  >
-                    <Pencil />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{t("editConnection")}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
+            <Button
+              id={editTriggerId}
+              variant="settings-outline"
+              size="settings"
+              onClick={() => setAction("edit")}
+            >
+              <Pencil strokeWidth={1.5} aria-hidden="true" />
+              {t("editConnection")}
+            </Button>
           ) : undefined
         }
         conversationAction={
@@ -130,18 +131,17 @@ function ConnectionPage({
             }
             onClick={() => setAction("new")}
           >
+            <Plus strokeWidth={1.5} aria-hidden="true" />
             {t("newConversation")}
           </Button>
         }
         deleteAction={
-          <Button
-            variant="danger-quiet"
-            size="settings"
+          <SettingsDangerButton
             disabled={editing}
             onClick={() => setAction("delete")}
           >
             {t("delete")}
-          </Button>
+          </SettingsDangerButton>
         }
       />
       {!hasAuthorizedChat ? (

@@ -6,10 +6,12 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { delay, http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { client } from "@/shared/api/generated/client.gen";
+import { SettingsLayout } from "@/shared/ui/settings-layout";
 import {
   integrationServiceOptions,
   integrationServiceQueryKey,
 } from "@/shared/api/integration-service";
+import { apiKeysOptions } from "../api/integration-queries";
 import { APIIntegrationSection } from "./api-integration-section";
 const origin = "http://integration-scene.test";
 const server = setupServer(
@@ -40,7 +42,9 @@ function show() {
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <APIIntegrationSection />
+        <SettingsLayout value>
+          <APIIntegrationSection />
+        </SettingsLayout>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -53,15 +57,54 @@ it("连接配置只读展示已保存地址，编辑入口不折叠主要配置"
   expect(
     await screen.findByText("https://example.test/proxy/api/v1"),
   ).toBeVisible();
-  expect(screen.getByRole("button", { name: "复制访问地址" })).toBeVisible();
+  const copy = screen.getByRole("button", { name: "复制访问地址" });
+  expect(copy).toBeVisible();
+  expect(copy).toHaveClass("size-control-sm");
   expect(screen.getByRole("button", { name: "编辑连接配置" })).toBeVisible();
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+  expect(screen.getByText("127.0.0.1")).toBeVisible();
   expect(screen.getByText("8431")).toBeVisible();
   expect(
     screen.queryByRole("heading", { name: "API 文档" }),
   ).not.toBeInTheDocument();
-  expect(await screen.findByText("尚未创建 API Key。")).toBeVisible();
+  const inset = (await screen.findByText("尚未创建 API Key。")).closest(
+    '[data-slot="settings-inset"]',
+  );
+  expect(inset).toHaveTextContent("为每个应用分配独立的密钥");
+  expect(inset?.querySelector('[aria-hidden="true"]')).toHaveTextContent(/^$/);
+  expect(screen.getAllByRole("button", { name: "创建 API Key" })).toHaveLength(
+    1,
+  );
 });
+it("密钥列表上一次为空，刷新失败时只显示错误和重试操作", async () => {
+  const { queryClient } = show();
+  await screen.findByText("尚未创建 API Key。");
+  server.use(
+    http.get(`${origin}/api/v1/integrations/keys`, () =>
+      HttpResponse.json({ message: "unavailable" }, { status: 503 }),
+    ),
+  );
+  await queryClient.refetchQueries({
+    queryKey: apiKeysOptions(1, 10).queryKey,
+  });
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.queryByText("尚未创建 API Key。")).toBeNull();
+  expect(document.querySelector('[data-kind="credential"]')).toBeNull();
+  expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
+});
+
+it("只有本页为空时保留分页，不显示未创建密钥的说明", async () => {
+  server.use(
+    http.get(`${origin}/api/v1/integrations/keys`, () =>
+      HttpResponse.json({ resources: [], totalSize: 12 }),
+    ),
+  );
+  show();
+  expect(await screen.findByText("当前页没有密钥。")).toBeVisible();
+  expect(screen.queryByText("尚未创建 API Key。")).not.toBeInTheDocument();
+  expect(screen.getByRole("navigation")).toBeVisible();
+});
+
 it("监听切换失败保留有效地址与草稿，并可就近重试", async () => {
   server.use(
     http.put(`${origin}/api/v1/integrations/service`, () =>
@@ -127,6 +170,14 @@ it("密钥只提供修改和删除，删除后列表移除该密钥", async () =
   expect(await screen.findByText("团队检索")).toBeVisible();
   expect(screen.queryByText("团队知识库")).not.toBeInTheDocument();
   expect(screen.getByRole("list", { name: "访问密钥" })).toBeVisible();
+  const details = screen.getByRole("button", { name: "详情" });
+  expect(details).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByText("有效")).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "修改" }),
+  ).not.toBeInTheDocument();
+  await user.click(details);
+  expect(details).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByRole("button", { name: "修改" })).toBeVisible();
   expect(
     screen.queryByRole("button", { name: "启用" }),
@@ -137,12 +188,29 @@ it("密钥只提供修改和删除，删除后列表移除该密钥", async () =
   expect(
     screen.queryByRole("button", { name: "轮换" }),
   ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "删除" }));
+  const remove = screen.getByRole("button", { name: "删除" });
+  expect(remove).toHaveAttribute("data-variant", "destructive");
+  expect(remove).toHaveAttribute("data-size", "sm");
+  await user.click(remove);
+  const approval = screen.getByRole("dialog", { name: "删除 API Key" });
+  expect(approval).toHaveTextContent("立即失效");
+  expect(within(approval).getByRole("button", { name: "取消" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(remove).toHaveFocus());
+  expect(deleted).toBe(false);
+  await user.keyboard("{Enter}");
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(remove).toHaveFocus());
+  expect(deleted).toBe(false);
+  await user.click(remove);
   await user.click(await screen.findByRole("button", { name: "确认删除" }));
   expect(await screen.findByText("尚未创建 API Key。")).toBeVisible();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "创建 API Key" })).toHaveFocus(),
+  );
 });
 
-it("API 详情只挂载 API 服务和密钥，不挂载 MCP 配置", async () => {
+it("API 分组仅挂载 API 服务和密钥，不重复加载 MCP 配置", async () => {
   const read = vi.fn();
   server.use(
     http.get(`${origin}/api/v1/integrations/service`, () => {
@@ -269,6 +337,7 @@ it("密钥使用Card行保留撤销/到期/日期且10-30-50服务端分页仍�
   expect(card).not.toBeNull();
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
   expect(within(card as HTMLElement).getByText("已撤销")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "详情" }));
   for (const label of ["创建时间", "最近使用", "失效时间"])
     expect(within(card as HTMLElement).getByText(label)).toBeVisible();
   expect(

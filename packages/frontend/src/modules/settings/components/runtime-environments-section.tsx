@@ -1,25 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Power, RefreshCw } from "lucide-react";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 
-import {
-  listRuntimesOptions,
-  nativeModelCatalogQueryKey,
-} from "@/shared/api/runtime-queries";
+import { listRuntimesOptions } from "@/shared/api/runtime-queries";
 import {
   withLocalErrorMutation,
   withLocalErrorSurface,
 } from "@/shared/api/local-error-surface";
 import {
   listRuntimesQueryKey,
-  refreshRuntimesMutation,
   restartRuntimeMutation,
-  updateRuntimeEnvironmentMutation,
 } from "@/shared/api/generated/@tanstack/react-query.gen";
 import type { GithubComJieWaZiNeuxBotServerApisRuntimeOptionsRuntimeOption as RuntimeOption } from "@/shared/api/generated/types.gen";
-import { useExecutionSelection } from "@/shared/hooks/use-execution-selection";
+import { RuntimeOverview } from "./runtime-overview";
+import {
+  accountDefaults,
+  RuntimeModelFields,
+  useRuntimeSelection,
+} from "./runtime-model-settings";
 import {
   runtimeDisplayName,
   runtimeDisplayVersion,
@@ -27,24 +26,17 @@ import {
 import { StatusPill } from "@/shared/ui/status-pill";
 import { runtimeHeaderState } from "../lib/runtime-status";
 import { Button } from "@/shared/ui/button";
-import { FieldLabel } from "@/shared/ui/field-label";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/shared/ui/tooltip";
 import { ExecutionPermissionPicker } from "@/shared/ui/execution-permission-picker";
 import { RuntimeCliIcon } from "@/shared/ui/runtime-cli-icon";
 import { SceneBreadcrumbs } from "@/shared/ui/scene-breadcrumbs";
 import { PageHeader } from "@/shared/ui/page-header";
-import { SearchField } from "@/shared/ui/search-field";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/select";
+import { SettingsSelect } from "@/shared/ui/settings-select";
+import { SettingsEmptyState } from "./settings-empty-state";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Switch } from "@/shared/ui/switch";
 import { permissionLevelOf } from "@/shared/lib/runtime-permissions";
-import { runtimeSettingsBody } from "../lib/runtime-settings";
+import { useRuntimeUpdate, type RuntimePatch } from "./runtime-settings-update";
 import { AIAccountsSection } from "./ai-accounts-section";
 import {
   RuntimeInstallationControls,
@@ -52,30 +44,21 @@ import {
 } from "./runtime-installation-controls";
 import { runtimeAuthenticationOptions } from "./runtime-authentication-controls";
 import { RuntimeProgramRemoval } from "./runtime-program-removal";
-import {
-  PartnerReviewSettings,
-  PartnerReviewSettingsDetail,
-} from "./partner-review-settings";
+import { PartnerReviewSettings } from "./partner-review-settings";
 import {
   SettingsCard,
   SettingsContentShell,
   SettingsGroup,
-  SettingsNavigationRow,
   SettingsRow,
 } from "./settings-section-layout";
-
-type RuntimePatch = Partial<ReturnType<typeof runtimeSettingsBody>> & {
-  installationPath?: string;
-};
 
 function RuntimeSkeleton() {
   const { t } = useTranslation("aiAccounts");
   return (
-    <div
+    <SettingsCard
       role="status"
       aria-label={t("agents.loading")}
       aria-busy="true"
-      className="bg-resource-surface overflow-hidden rounded-lg"
     >
       {[0, 1, 2].map((index) => (
         <div
@@ -90,15 +73,17 @@ function RuntimeSkeleton() {
           </div>
         </div>
       ))}
-    </div>
+    </SettingsCard>
   );
 }
 
 function RuntimeDetail({
   runtime,
+  readFailed,
   onBack,
 }: {
   runtime: RuntimeOption;
+  readFailed: boolean;
   onBack: () => void;
 }) {
   const { t } = useTranslation(["aiAccounts", "common"]);
@@ -106,30 +91,7 @@ function RuntimeDetail({
   const readRuntime = useRouteSceneActive() && Boolean(runtime.id);
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: listRuntimesQueryKey() });
-  const update = useMutation({
-    ...withLocalErrorMutation(updateRuntimeEnvironmentMutation()),
-    onSuccess: async (_data, variables) => {
-      await invalidate();
-      if (variables.body.installationPath) {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: runtimeInstallationOptions(runtime.id ?? "").queryKey,
-          }),
-          queryClient.invalidateQueries({
-            queryKey: runtimeAuthenticationOptions(runtime.id ?? "").queryKey,
-          }),
-        ]);
-      }
-      if (
-        variables.body.installationPath ||
-        variables.body.defaultAccountId !== runtime.defaultAccountId
-      ) {
-        void queryClient.invalidateQueries({
-          queryKey: nativeModelCatalogQueryKey({ runtimeId: runtime.id }),
-        });
-      }
-    },
-  });
+  const update = useRuntimeUpdate([runtime], readFailed);
   const restart = useMutation({
     ...withLocalErrorMutation(restartRuntimeMutation()),
     onSuccess: invalidate,
@@ -161,40 +123,29 @@ function RuntimeDetail({
     installing ||
     restart.isPending ||
     (authenticatingSystem && !runtime.defaultAccountId);
-  const selection = useExecutionSelection({
+  const selection = useRuntimeSelection(
     runtime,
-    enabled: Boolean(programInstalled),
-    value: {
-      runtimeId: runtime.id,
-      accountId: runtime.defaultAccountId || "system",
-      model: runtime.defaultModel,
-      reasoning: runtime.defaultReasoning,
-      fast: runtime.defaultFast,
-      permissionLevel: runtime.defaultPermissionLevel,
-    },
-  });
-  const save = async (patch: RuntimePatch) => {
-    await update.mutateAsync({
-      path: { runtimeId: runtime.id ?? "" },
-      body: { ...runtimeSettingsBody(runtime), ...patch },
-    });
-  };
+    readRuntime && Boolean(programInstalled),
+  );
+  const save = (patch: RuntimePatch) => update.save(runtime, patch);
+  const errorShownInline = Boolean(
+    update.variables?.body.installationPath ||
+    update.variables?.body.defaultAccountId !==
+      (runtime.defaultAccountId ?? ""),
+  );
   const name = runtimeDisplayName(runtime);
   const status = runtimeHeaderState(
     runtime,
     installation.data,
     authentication.data,
   );
-  const modelValue = selection.selection.model || "__native_default";
-  const reasoningValue = selection.selection.reasoning || "__native_default";
-  const fastValue =
-    selection.selection.fast === undefined
-      ? "__native_default"
-      : selection.selection.fast
-        ? "on"
-        : "off";
-  const modelDisabled =
-    modelPending || selection.loading || selection.models.length === 0;
+  const modelProps = {
+    runtime,
+    selection,
+    disabled:
+      modelPending || selection.loading || selection.models.length === 0,
+    onSave: (patch: RuntimePatch) => void save(patch).catch(() => undefined),
+  };
   const version = runtimeDisplayVersion(
     installation.data?.version || runtime.version,
   );
@@ -251,7 +202,7 @@ function RuntimeDetail({
         backAction={{ label: t("agents.back"), onClick: onBack }}
         description={runtime.isDefault ? t("agents.defaultHint") : undefined}
         visual={
-          <div className="bg-resource-surface flex size-12 shrink-0 items-center justify-center rounded-lg">
+          <div className="ui-ss-tile">
             <RuntimeCliIcon
               runtimeId={runtime.baseRuntimeId || runtime.id}
               size={24}
@@ -292,7 +243,12 @@ function RuntimeDetail({
       />
       {!programInstalled ? (
         <SettingsGroup title={t("login")}>
-          <SettingsRow title={t("agents.status.notInstalled")} />
+          <SettingsCard>
+            <SettingsEmptyState
+              kind="account"
+              title={t("agents.installForLogin", { name })}
+            />
+          </SettingsCard>
         </SettingsGroup>
       ) : null}
       {programInstalled ? (
@@ -301,17 +257,54 @@ function RuntimeDetail({
           runtime={runtime}
           disabled={pending}
           onSelectAccount={(defaultAccountId) =>
-            save({
-              defaultAccountId,
-              defaultModel: "",
-              defaultReasoning: "",
-              defaultFast: undefined,
-            })
+            save(accountDefaults(defaultAccountId))
           }
         />
       ) : null}
+      {programInstalled ? (
+        <SettingsGroup
+          title={t("agents.models")}
+          trailing={
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  size="icon"
+                  variant="plain"
+                  disabled={selection.catalogRefreshing || modelPending}
+                  aria-label={t("agents.refreshModels")}
+                  onClick={() => void selection.refreshCatalog()}
+                >
+                  <RefreshCw
+                    className={
+                      selection.catalogRefreshing
+                        ? "motion-safe:animate-spin"
+                        : undefined
+                    }
+                  />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("agents.refreshModels")}</TooltipContent>
+            </Tooltip>
+          }
+        >
+          <SettingsCard>
+            {selection.loading ? (
+              <div
+                role="status"
+                aria-busy="true"
+                className="px-4 py-3"
+                aria-label={t("loadingNativeModels")}
+              >
+                <Skeleton className="h-control-md w-full" />
+              </div>
+            ) : (
+              <RuntimeModelFields {...modelProps} />
+            )}
+          </SettingsCard>
+        </SettingsGroup>
+      ) : null}
       <SettingsGroup title={t("agents.runtime")}>
-        <div className="bg-resource-surface overflow-hidden rounded-lg">
+        <SettingsCard>
           <SettingsRow
             grouped
             title={t("agents.version")}
@@ -322,27 +315,24 @@ function RuntimeDetail({
             }
           >
             {multipleInstallations ? (
-              <Select
+              <SettingsSelect
+                className="ui-sm-pick"
+                aria-label={t("agents.version")}
+                placeholder={versionDescription}
                 value={runtime.resolvedBinary}
                 disabled={pending}
-                onValueChange={(installationPath) =>
+                onChange={(installationPath) =>
                   void save({ installationPath }).catch(() => undefined)
                 }
-              >
-                <SelectTrigger
-                  aria-label={t("agents.version")}
-                  className="w-64"
-                >
-                  <SelectValue>{versionDescription}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {installations.map((item) => (
-                    <SelectItem key={item.path} value={item.path}>
-                      {item.version || t("agents.versionUnknown")} · {item.path}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={installations.map((item) => ({
+                  value: item.path,
+                  label:
+                    runtime.resolvedBinary === item.path
+                      ? versionDescription
+                      : item.version || t("agents.versionUnknown"),
+                  description: item.path,
+                }))}
+              />
             ) : null}
             <RuntimeInstallationControls
               snapshot={installation}
@@ -350,7 +340,7 @@ function RuntimeDetail({
               baseRuntimeId={runtime.baseRuntimeId}
               installed={programInstalled ?? false}
               version={runtime.version}
-              disabled={restart.isPending}
+              disabled={update.isPending || restart.isPending}
             />
           </SettingsRow>
           {update.error && update.variables?.body.installationPath ? (
@@ -400,180 +390,8 @@ function RuntimeDetail({
               </Tooltip>
             </SettingsRow>
           ) : null}
-        </div>
+        </SettingsCard>
       </SettingsGroup>
-      {programInstalled ? (
-        <SettingsGroup
-          title={t("agents.models")}
-          trailing={
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  size="icon"
-                  variant="plain"
-                  disabled={selection.catalogRefreshing || modelPending}
-                  aria-label={t("agents.refreshModels")}
-                  onClick={() => void selection.refreshCatalog()}
-                >
-                  <RefreshCw
-                    className={
-                      selection.catalogRefreshing
-                        ? "motion-safe:animate-spin"
-                        : undefined
-                    }
-                  />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t("agents.refreshModels")}</TooltipContent>
-            </Tooltip>
-          }
-        >
-          <fieldset
-            aria-label={t("agents.models")}
-            className="border-field-border bg-resource-surface @container/runtime-models min-w-0 rounded-lg border p-4"
-          >
-            {selection.loading ? (
-              <div
-                role="status"
-                aria-busy="true"
-                aria-label={t("loadingNativeModels")}
-              >
-                <Skeleton className="h-control-md w-full" />
-              </div>
-            ) : (
-              <div className="grid min-w-0 grid-cols-1 gap-4 @min-[20rem]/runtime-models:grid-cols-2">
-                <div className="grid min-w-0 gap-2">
-                  <FieldLabel htmlFor="runtime-default-model">
-                    {t("agents.defaultModel")}
-                  </FieldLabel>
-                  <Select
-                    value={modelValue}
-                    disabled={modelDisabled}
-                    onValueChange={(model) =>
-                      void save({
-                        defaultModel: model === "__native_default" ? "" : model,
-                        defaultReasoning: "",
-                        defaultFast: undefined,
-                      }).catch(() => undefined)
-                    }
-                  >
-                    <SelectTrigger
-                      id="runtime-default-model"
-
-                      aria-label={t("agents.defaultModel")}
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__native_default">
-                        {t("nativeDefault")}
-                      </SelectItem>
-                      {selection.models
-                        .filter((model) => model.id)
-                        .map((model) => (
-                          <SelectItem key={model.id} value={model.id ?? ""}>
-                            {model.name || model.id}
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {selection.reasoningOptions.length ? (
-                  <div className="grid min-w-0 gap-2">
-                    <FieldLabel htmlFor="runtime-default-reasoning">
-                      {t("agents.reasoning")}
-                    </FieldLabel>
-                    <Select
-                      value={reasoningValue}
-                      disabled={modelDisabled}
-                      onValueChange={(defaultReasoning) =>
-                        void save({
-                          defaultReasoning:
-                            defaultReasoning === "__native_default"
-                              ? ""
-                              : defaultReasoning,
-                        }).catch(() => undefined)
-                      }
-                    >
-                      <SelectTrigger
-                        id="runtime-default-reasoning"
-
-                        aria-label={t("agents.reasoning")}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__native_default">
-                          {t("nativeDefault")}
-                        </SelectItem>
-                        {selection.reasoningOptions
-                          .filter((option) => option.id)
-                          .map((option) => (
-                            <SelectItem key={option.id} value={option.id ?? ""}>
-                              {option.name || option.id}
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                ) : null}
-                {selection.fastSupported ? (
-                  <div className="grid min-w-0 gap-2">
-                    <FieldLabel htmlFor="runtime-default-fast">
-                      {t("agents.fast")}
-                    </FieldLabel>
-                    <Select
-                      value={fastValue}
-                      disabled={modelDisabled}
-                      onValueChange={(value) =>
-                        void save({
-                          defaultFast:
-                            value === "__native_default"
-                              ? undefined
-                              : value === "on",
-                        }).catch(() => undefined)
-                      }
-                    >
-                      <SelectTrigger
-                        id="runtime-default-fast"
-
-                        aria-label={t("agents.fast")}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__native_default">
-                          {t("nativeDefault")}
-                        </SelectItem>
-                        <SelectItem value="off">
-                          {t("common:executionSelection.fastOff")}
-                        </SelectItem>
-                        <SelectItem value="on">
-                          {t("common:executionSelection.fastOn")}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </fieldset>
-          {selection.catalogIssue ? (
-            <p role="status" className="type-body text-content-secondary">
-              {runtime.auth === "missing"
-                ? t("agents.modelsRequireLogin")
-                : (runtime.baseRuntimeId || runtime.id) === "pi" &&
-                    selection.catalogIssue === "catalogEmpty"
-                  ? t("aiAccounts:systemModelsUnconfigured")
-                  : t(`common:executionSelection.${selection.catalogIssue}`)}
-            </p>
-          ) : selection.error ? (
-            <p role="alert" className="type-body text-destructive">
-              {t("agents.catalogFailed")}
-            </p>
-          ) : null}
-        </SettingsGroup>
-      ) : null}
       {installation.data?.canUninstall || programInstalled ? (
         <RuntimeProgramRemoval
           runtimeId={runtime.id ?? ""}
@@ -582,7 +400,7 @@ function RuntimeDetail({
           disabled={pending}
         />
       ) : null}
-      {update.error ? (
+      {update.error && !errorShownInline ? (
         <p role="alert" className="type-body text-destructive">
           {update.error.message}
         </p>
@@ -593,91 +411,50 @@ function RuntimeDetail({
 
 type RuntimeEnvironmentsSectionProps = {
   runtimeId?: string;
-  partnerReviewDetail?: boolean;
   onOpenRuntime: (runtimeId: string) => void;
   onBack: () => void;
   showSceneChrome?: boolean;
 };
 
-export function RuntimeEnvironmentsSection(
-  props: RuntimeEnvironmentsSectionProps,
-) {
-  if (!props.runtimeId && props.partnerReviewDetail) {
-    return (
-      <PartnerReviewSettingsDetail showSceneChrome={props.showSceneChrome} />
-    );
-  }
-  return <RuntimeEnvironmentsContent {...props} />;
+export function MemorySettingsSection({
+  showSceneChrome,
+}: {
+  showSceneChrome?: boolean;
+}) {
+  return <PartnerReviewSettings showSceneChrome={showSceneChrome} />;
 }
 
-function RuntimeEnvironmentsContent({
+export function RuntimeEnvironmentsSection({
   runtimeId,
   onOpenRuntime,
   onBack,
   showSceneChrome = true,
 }: RuntimeEnvironmentsSectionProps) {
   const { t } = useTranslation(["aiAccounts", "common"]);
-  const queryClient = useQueryClient();
-  const [search, setSearch] = useState("");
   const runtimesQuery = useQuery(
     listRuntimesOptions(withLocalErrorSurface({})),
   );
-  const update = useMutation({
-    ...withLocalErrorMutation(updateRuntimeEnvironmentMutation()),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: listRuntimesQueryKey() }),
-  });
-  const refresh = useMutation({
-    ...withLocalErrorMutation(refreshRuntimesMutation()),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: listRuntimesQueryKey() }),
-  });
   const runtimes = runtimesQuery.data?.resources ?? [];
   const selected = runtimes.find((runtime) => runtime.id === runtimeId);
-  const currentDefault = runtimes.find((runtime) => runtime.isDefault);
-  const status = (runtime: RuntimeOption) =>
-    t(`agents.status.${runtimeHeaderState(runtime).label}`);
-  const filtered = runtimes.filter((runtime) =>
-    `${runtimeDisplayName(runtime)} ${status(runtime)}`
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
-  );
-  const row = (runtime: RuntimeOption) => (
-    <SettingsNavigationRow
-      key={runtime.id}
-      ariaLabel={t("agents.open", { name: runtimeDisplayName(runtime) })}
-      title={runtimeDisplayName(runtime)}
-      description={status(runtime)}
-      onClick={() => onOpenRuntime(runtime.id ?? "")}
-      visual={
-        <RuntimeCliIcon
-          runtimeId={runtime.baseRuntimeId || runtime.id}
-          size={24}
-        />
-      }
-      trailing={
-        runtime.installed && runtime.auth === "missing" ? (
-          <StatusPill tone="attention">{t("needsLogin")}</StatusPill>
-        ) : undefined
-      }
-    />
-  );
   return (
     <>
       {showSceneChrome ? (
         <SceneBreadcrumbs
-          ariaLabel={t("agents.title")}
+          ariaLabel={t("appSettings:sections.runtimeEnvironments")}
           items={
             runtimeId
               ? [
-                  { label: t("agents.title"), href: "/settings/agents" },
+                  {
+                    label: t("appSettings:sections.runtimeEnvironments"),
+                    href: "/settings/agents",
+                  },
                   {
                     label: selected
                       ? runtimeDisplayName(selected)
                       : t("agents.detail"),
                   },
                 ]
-              : [{ label: t("agents.title") }]
+              : [{ label: t("appSettings:sections.runtimeEnvironments") }]
           }
         />
       ) : null}
@@ -698,132 +475,40 @@ function RuntimeEnvironmentsContent({
         ) : null}
         {runtimeId ? (
           selected ? (
-            <RuntimeDetail key={runtimeId} runtime={selected} onBack={onBack} />
+            <RuntimeDetail
+              readFailed={runtimesQuery.isRefetchError}
+              key={runtimeId}
+              runtime={selected}
+              onBack={onBack}
+            />
           ) : runtimesQuery.isPending ? (
             <RuntimeSkeleton />
           ) : runtimesQuery.isError ? null : (
-            <div className="space-y-3">
-              <p className="type-body text-content-secondary">
-                {t("agents.notFound")}
-              </p>
-              <Button
-                size="settings"
-                variant="settings-outline"
-                onClick={onBack}
-              >
-                {t("agents.back")}
-              </Button>
-            </div>
-          )
-        ) : (
-          <>
             <SettingsCard>
-              <SettingsRow
-                grouped
-                title={t("agents.defaultAgent")}
-                description={t("agents.defaultHint")}
-              >
-                <Select
-                  value={currentDefault?.id ?? ""}
-                  disabled={update.isPending}
-                  onValueChange={(id) => {
-                    const runtime = runtimes.find((item) => item.id === id);
-                    if (runtime)
-                      update.mutate({
-                        path: { runtimeId: id },
-                        body: {
-                          ...runtimeSettingsBody(runtime),
-                          isDefault: true,
-                        },
-                      });
-                  }}
-                >
-                  <SelectTrigger
+              <SettingsEmptyState
+                kind="agents"
+                title={t("agents.notFound")}
+                actions={
+                  <Button
                     size="settings"
-                    appearance="settings"
-                    aria-label={t("agents.defaultAgent")}
+                    variant="settings-outline"
+                    onClick={onBack}
                   >
-                    <SelectValue placeholder={t("agents.chooseAgent")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {runtimes
-                      .filter(
-                        (runtime) =>
-                          runtime.isDefault ||
-                          (runtime.enabled && runtime.state === "ready"),
-                      )
-                      .map((runtime) => (
-                        <SelectItem key={runtime.id} value={runtime.id ?? ""}>
-                          {runtimeDisplayName(runtime)}
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-              </SettingsRow>
+                    {t("agents.back")}
+                  </Button>
+                }
+              />
             </SettingsCard>
-            <PartnerReviewSettings />
-            <SettingsGroup
-              title={t("agents.installed")}
-              trailing={
-                <div className="flex max-w-full flex-auto flex-wrap items-center justify-end gap-2">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        size="icon"
-                        variant="plain"
-                        disabled={refresh.isPending}
-                        aria-label={t("agents.check")}
-                        onClick={() => refresh.mutate({})}
-                      >
-                        <RefreshCw
-                          className={
-                            refresh.isPending
-                              ? "motion-safe:animate-spin"
-                              : undefined
-                          }
-                        />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t("agents.check")}</TooltipContent>
-                  </Tooltip>
-                  <SearchField
-                    width="toolbar"
-                    aria-label={t("agents.search")}
-                    placeholder={t("agents.search")}
-                    clearLabel={t("clearSearch")}
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                  />
-                </div>
-              }
-            >
-              {runtimesQuery.isPending ? (
-                <RuntimeSkeleton />
-              ) : (
-                <SettingsCard navigation>
-                  {filtered.filter((runtime) => runtime.installed).map(row)}
-                  {!filtered.some((runtime) => runtime.installed) ? (
-                    <p className="type-body text-content-secondary px-4 py-5">
-                      {t(search ? "agents.noMatches" : "agents.noneInstalled")}
-                    </p>
-                  ) : null}
-                </SettingsCard>
-              )}
-            </SettingsGroup>
-            {filtered.some((runtime) => !runtime.installed) ? (
-              <SettingsGroup title={t("agents.other")}>
-                <SettingsCard navigation>
-                  {filtered.filter((runtime) => !runtime.installed).map(row)}
-                </SettingsCard>
-              </SettingsGroup>
-            ) : null}
-            {update.error || refresh.error ? (
-              <p role="alert" className="type-body text-destructive">
-                {(update.error ?? refresh.error)?.message}
-              </p>
-            ) : null}
-          </>
-        )}
+          )
+        ) : runtimesQuery.isPending ? (
+          <RuntimeSkeleton />
+        ) : runtimesQuery.data ? (
+          <RuntimeOverview
+            readFailed={runtimesQuery.isRefetchError}
+            runtimes={runtimes}
+            onOpenRuntime={onOpenRuntime}
+          />
+        ) : null}
       </SettingsContentShell>
     </>
   );

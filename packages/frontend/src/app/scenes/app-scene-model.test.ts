@@ -147,16 +147,14 @@ describe("应用 Scene 模型", () => {
       ]);
     },
   );
-  it("旧 MCP 设置保留 Scene 身份并归一到服务详情 URL", () => {
+  it("旧 MCP 设置保留 Scene 身份并归一到服务分组 URL", () => {
     const scene = routeSceneForLocation({
       pathname: "/settings/integration-mcp",
       search: "?search=demo",
     });
     expect(scene.id).toBe("settings");
     expect(scene.mountKey).toBe("settings");
-    expect(scene.href).toBe(
-      "/settings/integrations?search=demo&tab=mcp&detail=service",
-    );
+    expect(scene.href).toBe("/settings/services?search=demo&tab=mcp");
   });
 
   it.each([

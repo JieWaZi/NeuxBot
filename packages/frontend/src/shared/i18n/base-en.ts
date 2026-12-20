@@ -1,3 +1,4 @@
+import { runtimeSettingsEn } from "./runtime-settings";
 import { mainConversationEn } from "./main-conversation";
 // 工作台领域的英文基线文案；基础文案由 common.ts 拥有。
 export const baseEn = {
@@ -624,7 +625,6 @@ export const baseEn = {
         "The agent, account, or model used for memory and learning is unavailable. Check the Agent setting or the partner’s defaults.",
       runtimeUnsupported:
         "This agent cannot review chats in the background. Choose another configuration in the Agent setting.",
-      partner: "Configure partners",
       noPartner: "No partners available",
       noMatches: "No matching partners.",
       memory: "Automatic memory",
@@ -724,6 +724,7 @@ export const baseEn = {
       copyFailed: "Could not copy. Select the authorization code manually.",
     },
     agents: {
+      ...runtimeSettingsEn,
       removal: {
         danger: "Danger zone",
         title: "Delete {{name}}",
@@ -1004,27 +1005,44 @@ export const baseEn = {
     clearSearch: "Clear settings search",
     noResults: "No matching settings",
     loading: "Loading settings",
-    groups: {
-      app: "Application",
-      ai: "AI",
-      integration: "Integrations",
-    },
+    groups: { personal: "Personal", workspace: "Workspace" },
     sections: {
-      general: "General",
-      storage: "Storage",
+      general: "Preferences",
       notifications: "Notifications",
-      runtimeEnvironments: "Agent",
-      integrations: "Integrations",
+      runtimeEnvironments: "Agents & models",
+      memory: "Memory & learning",
+      integrations: "Messaging",
+      services: "API & MCP",
+      storage: "Storage",
       integrationAPI: "API integration",
       integrationIM: "IM integration",
     },
+    introductions: {
+      general: "Choose the language and appearance for this device.",
+      notifications: "Choose when to get notified and what notifications show.",
+      agents: "Choose the agent for new chats and manage accounts and models.",
+      memory: "Choose how partners organize memories and learn skills.",
+      integrations:
+        "Let partners receive and reply to messages in chats you authorize.",
+      services: "Manage local services and access credentials.",
+      storage:
+        "See how much space NeuxBot uses on this device and manage files and chats.",
+    },
+    keywords: {
+      general: "language scale size transparent window theme appearance",
+      notifications: "desktop messages previews alerts",
+      agents: "accounts login default versions Codex Claude Gemini",
+      memory: "automatic organize partners skills semantic search",
+      integrations: "IM WeChat WeCom Feishu authorization",
+      services: "service keys port credentials",
+      storage: "usage cleanup files chats partners retention",
+    },
     general: {
-      title: "General",
-      description: "Manage general interface preferences on this device.",
       appearance: {
-        title: "Appearance",
-        theme: "Topic",
-        description: "Light or dark. System follows your device's appearance.",
+        title: "Language and appearance",
+        window: "Desktop window",
+        theme: "Appearance",
+        description: "System follows your device’s display settings.",
         transparent: "Transparent window",
         transparentHelp:
           "Show the blurred desktop behind the window. Websites and native menus follow the app theme.",
@@ -1038,6 +1056,7 @@ export const baseEn = {
     theme: {
       pickerAria: "Interface theme",
       system: "System",
+      languageDefault: "Use system",
       light: "Light",
       dark: "Dark",
     },

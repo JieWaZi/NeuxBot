@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "@/shared/api/errors";
 import type { GetRuntimeInstallationResponse } from "@/shared/api/generated/types.gen";
+import { SettingsLayout } from "@/shared/ui/settings-layout";
 import { RuntimeProgramRemoval } from "./runtime-program-removal";
 import "@/shared/i18n";
 
@@ -29,23 +30,32 @@ function show(
         new QueryClient({ defaultOptions: { mutations: { retry: false } } })
       }
     >
-      <RuntimeProgramRemoval
-        runtimeId="codex:work"
-        name="Codex"
-        installation={{
-          installed: true,
-          canUninstall,
-          installationPath: "/example/cli/codex",
-          ...snapshot,
-        }}
-      />
+      <SettingsLayout value>
+        <RuntimeProgramRemoval
+          runtimeId="codex:work"
+          name="Codex"
+          installation={{
+            installed: true,
+            canUninstall,
+            installationPath: "/example/cli/codex",
+            ...snapshot,
+          }}
+        />
+      </SettingsLayout>
     </QueryClientProvider>,
   );
 }
 
 it("确认后仅按智能体身份卸载程序，不提交账号或目录删除参数", async () => {
   show();
-  await userEvent.click(screen.getByRole("button", { name: "删除" }));
+  const opener = screen.getByRole("button", { name: "删除" });
+  expect(opener.closest('[data-slot="settings-card"]')).toHaveTextContent(
+    "账号、登录和伙伴配置会保留",
+  );
+  expect(opener).toHaveAttribute("data-variant", "destructive");
+  expect(opener).toHaveAttribute("data-size", "sm");
+  expect(opener.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  await userEvent.click(opener);
   expect(screen.getByRole("dialog")).toHaveTextContent(
     "账号、登录和伙伴配置会保留",
   );

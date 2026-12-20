@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useId, useState, type FormEvent } from "react";
+import { ChevronDown, ChevronUp, ShieldOff } from "lucide-react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { getProjectOptions, useWorkspaceProjects } from "@/modules/project";
 import { updateImBinding } from "@/shared/api/generated/sdk.gen";
@@ -13,29 +14,25 @@ import {
   type ExecutionSelection,
 } from "@/shared/hooks/use-execution-selection";
 import { Button } from "@/shared/ui/button";
+import { SettingsDangerButton } from "@/shared/ui/settings-danger-button";
 import { StaticAvatar } from "@/shared/ui/avatar";
 import { FormFooter } from "./form-footer";
 import { ExecutionConfigurationControls } from "@/shared/ui/execution-configuration-controls";
 import { WorkspaceScopePicker } from "@/shared/ui/workspace-scope-picker";
 import { FieldControlTrigger } from "@/shared/ui/field-control-trigger";
 import { Input } from "@/shared/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/select";
+import { SettingsSelect } from "@/shared/ui/settings-select";
 import { Switch } from "@/shared/ui/switch";
 import type { useWorkExecutors } from "@/shared/hooks/use-work-executors";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
-import { useSettingsDraftGuard, SettingsRow } from "@/modules/settings";
+import { useSettingsDraftGuard } from "@/modules/settings";
 import type { IMBinding } from "../types";
 import { canAuthorizeWithoutConfiguration } from "../model/binding-authorization";
 import {
   BindingConfigurationFields,
   BindingExecutorKind,
 } from "./binding-configuration-fields";
+import { BindingStatus } from "./connection-status";
 import { useBindingAuthorization } from "./use-binding-authorization";
 
 function bindingDraft(binding: IMBinding) {
@@ -61,6 +58,9 @@ type BindingEditor = {
 };
 
 export function BindingForm({
+  title,
+  titleId,
+  editAction,
   binding: currentBinding,
   executors,
   onClose,
@@ -69,6 +69,9 @@ export function BindingForm({
   readOnly = false,
   authorizationDisabled = false,
 }: {
+  title: string;
+  titleId: string;
+  editAction: ReactNode;
   binding: IMBinding;
   executors: ReturnType<typeof useWorkExecutors>;
   onClose: () => void;
@@ -80,6 +83,7 @@ export function BindingForm({
   const { t } = useTranslation("im");
   const active = useRouteSceneActive();
   const id = useId();
+  const [expanded, setExpanded] = useState(false);
   // 查看态展示已保存设置。编辑开始时初始化草稿，后续读取保留用户输入。
   const [editor, setEditor] = useState<BindingEditor>();
   if (!readOnly && !editor) {
@@ -207,6 +211,35 @@ export function BindingForm({
       : undefined;
   const executorName =
     (kind === "team" ? team?.channel?.name : waker?.name) || target;
+  const executorOptions =
+    kind === "waker"
+      ? executors.data?.wakers.flatMap((item) =>
+          item.id
+            ? [
+                {
+                  value: item.id,
+                  label: item.name || item.id,
+                  icon: (
+                    <StaticAvatar
+                      name={item.name || item.id}
+                      src={item.avatar}
+                      size="xs"
+                    />
+                  ),
+                },
+              ]
+            : [],
+        )
+      : executors.data?.teams.flatMap(({ channel }) =>
+          channel?.id
+            ? [
+                {
+                  value: channel.id,
+                  label: channel.name || channel.id,
+                },
+              ]
+            : [],
+        );
   useSettingsDraftGuard({
     dirty: !readOnly && dirty,
     pending: busy,
@@ -239,7 +272,8 @@ export function BindingForm({
       ) : null}
       <Button
         type="button"
-        variant="secondary"
+        variant="settings-outline"
+        size="settings"
         disabled={busy}
         onClick={() => {
           save.reset();
@@ -250,6 +284,7 @@ export function BindingForm({
       </Button>
       <Button
         type="submit"
+        size="settings"
         form={id + "-form"}
         aria-busy={busy}
         disabled={!canSubmit}
@@ -259,210 +294,263 @@ export function BindingForm({
     </>
   );
   return (
-    <form id={id + "-form"} className="contents" onSubmit={submit}>
-      <fieldset disabled={controlsDisabled} className="grid min-h-0 gap-6">
-        <BindingConfigurationFields
-          executor={
-            <>
-              <BindingExecutorKind
-                value={readOnly && !target ? "" : kind}
-                onChange={
-                  controlsDisabled
-                    ? undefined
-                    : (value) =>
-                        changeDraft({
-                          kind: value,
-                          target: "",
-                          projectID: "",
-                          directory: "",
-                        })
-                }
-              />
-              <Select
-                value={target}
-                onValueChange={(value) =>
-                  changeDraft({ target: value, projectID: "", directory: "" })
-                }
-                disabled={controlsDisabled}
-              >
-                <SelectTrigger
-                  appearance="settings"
-                  size="settings"
-                  aria-label={t("executor")}
-                >
-                  <SelectValue placeholder={t("chooseExecutor")}>
-                    {target ? (
-                      <span className="flex items-center gap-2">
-                        {kind === "waker" ? (
-                          <StaticAvatar
-                            name={executorName}
-                            src={waker?.avatar}
-                            size="xs"
-                          />
-                        ) : null}
-                        <span className="min-w-0 truncate">{executorName}</span>
-                      </span>
-                    ) : null}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {kind === "waker"
-                    ? executors.data?.wakers
-                        .filter((item) => item.id)
-                        .map((item) => (
-                          <SelectItem key={item.id} value={item.id || ""}>
-                            <span className="flex items-center gap-2">
-                              <StaticAvatar
-                                name={item.name || item.id || ""}
-                                src={item.avatar}
-                                size="xs"
-                              />
-                              <span className="min-w-0 truncate">
-                                {item.name || item.id}
-                              </span>
-                            </span>
-                          </SelectItem>
-                        ))
-                    : executors.data?.teams
-                        .filter((item) => item.channel?.id)
-                        .map((item) => (
-                          <SelectItem
-                            key={item.channel?.id}
-                            value={item.channel?.id || ""}
-                          >
-                            {item.channel?.name}
-                          </SelectItem>
-                        ))}
-                </SelectContent>
-              </Select>
-            </>
-          }
-          runtime={
-            kind === "waker" ? (
+    <form id={id + "-form"} onSubmit={submit}>
+      <header className="ui-sg-row">
+        <div className="ui-sg-label">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 id={titleId} className="type-ui font-medium wrap-anywhere">
+              {title}
+            </h4>
+            <BindingStatus binding={currentBinding} />
+          </div>
+          <small>
+            {executorName
+              ? approved && readOnly
+                ? t("repliesBy", { name: executorName })
+                : executorName
+              : t("notConfigured")}
+          </small>
+        </div>
+        <div className="ui-sg-control flex-wrap">
+          {canApproveSaved ? (
+            <Button
+              type="button"
+              size="settings"
+              variant="settings-outline"
+              aria-busy={authorization.isPending}
+              disabled={busy || authorizationDisabled}
+              onClick={authorization.approve}
+            >
+              {t("authorize")}
+            </Button>
+          ) : canRevoke ? (
+            <SettingsDangerButton
+              icon={ShieldOff}
+              disabled={
+                busy ||
+                authorizationDisabled ||
+                authorization.confirmingRevocation
+              }
+              onClick={authorization.startRevocation}
+            >
+              {t("revoke")}
+            </SettingsDangerButton>
+          ) : null}
+          {editAction}
+          {readOnly ? (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label={t(
+                expanded ? "hideConfiguration" : "showConfiguration",
+              )}
+              title={t(expanded ? "hideConfiguration" : "showConfiguration")}
+              aria-expanded={expanded}
+              aria-controls={id + "-configuration"}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? (
+                <ChevronUp strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <ChevronDown strokeWidth={1.5} aria-hidden="true" />
+              )}
+            </Button>
+          ) : null}
+        </div>
+      </header>
+      {authorizationError}
+      {canRevoke && authorization.confirmingRevocation ? (
+        <div className="ui-sg-confirm">
+          <div className="ui-sg-label">
+            <small>{t("revokeHint")}</small>
+          </div>
+          <div className="ui-sg-control">
+            <Button
+              type="button"
+              size="settings"
+              variant="settings-outline"
+              disabled={busy}
+              onClick={authorization.cancelRevocation}
+            >
+              {t("keepAuthorization")}
+            </Button>
+            <Button
+              type="button"
+              size="settings"
+              variant="danger"
+              loading={authorization.isPending}
+              disabled={save.isPending || authorizationDisabled}
+              onClick={authorization.confirmRevocation}
+            >
+              {t("confirmRevoke")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <div
+        id={id + "-configuration"}
+        hidden={readOnly && !expanded}
+        className="ui-ss-rise"
+      >
+        <fieldset disabled={controlsDisabled} className="min-w-0">
+          <BindingConfigurationFields
+            executor={
               <>
-                <ExecutionConfigurationControls
-                  state={execution}
-                  onChange={(value) => changeDraft({ options: value })}
-                  presentation="settings"
-                  savedSelection={
-                    readOnly
-                      ? { value: options, placeholder: t("notConfigured") }
-                      : undefined
+                <BindingExecutorKind
+                  value={readOnly && !target ? "" : kind}
+                  onChange={
+                    controlsDisabled
+                      ? undefined
+                      : (value) =>
+                          changeDraft({
+                            kind: value,
+                            target: "",
+                            projectID: "",
+                            directory: "",
+                          })
+                  }
+                />
+                <SettingsSelect
+                  className="ui-ss-select"
+                  value={target}
+                  options={executorOptions ?? []}
+                  aria-label={t("executor")}
+                  placeholder={executorName || t("chooseExecutor")}
+                  onChange={(value) =>
+                    changeDraft({ target: value, projectID: "", directory: "" })
                   }
                   disabled={controlsDisabled}
                 />
-                {executionError ? (
-                  <div className="flex w-full flex-wrap items-center gap-2">
-                    <p role="alert" className="text-destructive type-caption">
-                      {localApiErrorMessage(
-                        executionError,
-                        t("common:executionSelection.loadError"),
-                      )}
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={
-                        execution.runtimesQuery.isFetching ||
-                        execution.accountsQuery.isFetching ||
-                        execution.catalogRefreshing
-                      }
-                      onClick={() => {
-                        if (execution.runtimesQuery.isError)
-                          void execution.runtimesQuery.refetch();
-                        if (execution.accountsQuery.isError)
-                          void execution.accountsQuery.refetch();
-                        if (execution.catalogIssue)
-                          void execution.refreshCatalog();
-                      }}
-                    >
-                      {t("reload")}
-                    </Button>
-                  </div>
-                ) : null}
               </>
-            ) : (
-              <p className="text-content-secondary type-caption">
-                {t("teamDefaults")}
-              </p>
-            )
-          }
-          scope={
-            <WorkspaceScopePicker
-              ownerId={owner}
-              projects={
-                selectedProject.data?.id && !listedProject
-                  ? [...projects, selectedProject.data]
-                  : projects
-              }
-              projectId={projectID}
-              onSelectManaged={() =>
-                changeDraft({ projectID: "", directory: "" })
-              }
-              onSelectProject={(value) =>
-                changeDraft({ projectID: value, directory: "" })
-              }
-              onPickDirectory={async () => {
-                try {
-                  const path = await selectDirectory();
-                  if (path) changeDraft({ directory: path, projectID: "" });
-                } catch (error) {
-                  setEditor((current) =>
-                    current && current.initial === editor?.initial
-                      ? { ...current, directoryError: error }
-                      : current,
-                  );
+            }
+            runtime={
+              kind === "waker" ? (
+                <>
+                  <ExecutionConfigurationControls
+                    state={execution}
+                    onChange={(value) => changeDraft({ options: value })}
+                    presentation="settings"
+                    savedSelection={
+                      readOnly
+                        ? { value: options, placeholder: t("notConfigured") }
+                        : undefined
+                    }
+                    disabled={controlsDisabled}
+                  />
+                  {executionError ? (
+                    <div className="flex w-full flex-wrap items-center gap-2">
+                      <p role="alert" className="text-destructive type-caption">
+                        {localApiErrorMessage(
+                          executionError,
+                          t("common:executionSelection.loadError"),
+                        )}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={
+                          execution.runtimesQuery.isFetching ||
+                          execution.accountsQuery.isFetching ||
+                          execution.catalogRefreshing
+                        }
+                        onClick={() => {
+                          if (execution.runtimesQuery.isError)
+                            void execution.runtimesQuery.refetch();
+                          if (execution.accountsQuery.isError)
+                            void execution.accountsQuery.refetch();
+                          if (execution.catalogIssue)
+                            void execution.refreshCatalog();
+                        }}
+                      >
+                        {t("reload")}
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <p className="text-content-secondary type-caption">
+                  {t("teamDefaults")}
+                </p>
+              )
+            }
+            scope={
+              <WorkspaceScopePicker
+                ownerId={owner}
+                projects={
+                  selectedProject.data?.id && !listedProject
+                    ? [...projects, selectedProject.data]
+                    : projects
                 }
-              }}
-              trigger={
-                <FieldControlTrigger
-                  aria-label={t("scope")}
-                  title={scope || undefined}
-                  disabled={controlsDisabled}
-                >
-                  <span>{scope || t("scopePlaceholder")}</span>
-                </FieldControlTrigger>
-              }
-            />
-          }
-          controllers={
-            currentBinding.kind === "group"
-              ? {
-                  id: id + "-controllers",
-                  control: (
-                    <Input
-                      appearance="catalog"
-                      id={id + "-controllers"}
-                      aria-describedby={id + "-controllers-hint"}
-                      required
-                      placeholder={
-                        currentBinding.controllerIds?.join(", ") ||
-                        t("controllers")
-                      }
-                      value={controllers}
-                      onChange={(e) =>
-                        changeDraft({ controllers: e.target.value })
-                      }
-                    />
-                  ),
+                projectId={projectID}
+                onSelectManaged={() =>
+                  changeDraft({ projectID: "", directory: "" })
                 }
-              : undefined
-          }
-          workflow={{
-            id: id + "-workflow",
-            control: (
-              <Switch
-                id={id + "-workflow"}
-                checked={allowWorkflow}
-                onClick={() => changeDraft({ allowWorkflow: !allowWorkflow })}
+                onSelectProject={(value) =>
+                  changeDraft({ projectID: value, directory: "" })
+                }
+                onPickDirectory={async () => {
+                  try {
+                    const path = await selectDirectory();
+                    if (path) changeDraft({ directory: path, projectID: "" });
+                  } catch (error) {
+                    setEditor((current) =>
+                      current && current.initial === editor?.initial
+                        ? { ...current, directoryError: error }
+                        : current,
+                    );
+                  }
+                }}
+                trigger={
+                  <FieldControlTrigger
+                    aria-label={t("scope")}
+                    title={scope || undefined}
+                    disabled={controlsDisabled}
+                  >
+                    <span>{scope || t("scopePlaceholder")}</span>
+                  </FieldControlTrigger>
+                }
               />
-            ),
-          }}
-        />
-      </fieldset>
+            }
+            controllers={
+              currentBinding.kind === "group"
+                ? {
+                    id: id + "-controllers",
+                    control: (
+                      <Input
+                        appearance="catalog"
+                        id={id + "-controllers"}
+                        aria-describedby={id + "-controllers-hint"}
+                        required
+                        placeholder={
+                          currentBinding.controllerIds?.join(", ") ||
+                          t("controllers")
+                        }
+                        value={controllers}
+                        onChange={(e) =>
+                          changeDraft({ controllers: e.target.value })
+                        }
+                      />
+                    ),
+                  }
+                : undefined
+            }
+            workflow={{
+              id: id + "-workflow",
+              control: (
+                <Switch
+                  id={id + "-workflow"}
+                  checked={allowWorkflow}
+                  onClick={() => changeDraft({ allowWorkflow: !allowWorkflow })}
+                />
+              ),
+            }}
+          />
+        </fieldset>
+      </div>
       {fieldError ? (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 px-4 py-3">
           <p role="alert" className="text-destructive type-caption">
             {localApiErrorMessage(fieldError, t("operationFailed"))}
           </p>
@@ -484,70 +572,20 @@ export function BindingForm({
           ) : null}
         </div>
       ) : null}
-      {canRevoke ? (
-        <SettingsRow grouped title={t("revoke")} description={t("revokeHint")}>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {authorizationError}
-            {authorization.confirmingRevocation ? (
-              <>
-                <Button
-                  type="button"
-                  size="settings"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={authorization.cancelRevocation}
-                >
-                  {t("keepAuthorization")}
-                </Button>
-                <Button
-                  type="button"
-                  size="settings"
-                  variant="danger-quiet"
-                  loading={authorization.isPending}
-                  disabled={save.isPending || authorizationDisabled}
-                  onClick={authorization.confirmRevocation}
-                >
-                  {t("confirmRevoke")}
-                </Button>
-              </>
-            ) : (
-              <Button
-                type="button"
-                size="settings"
-                variant="danger-quiet"
-                disabled={busy || authorizationDisabled}
-                onClick={authorization.startRevocation}
-              >
-                {t("revoke")}
-              </Button>
-            )}
+      {inlineApproval || canApproveSaved ? (
+        <div className="ui-sg-confirm">
+          <div className="ui-sg-label">
+            <small>
+              {t(
+                currentBinding.kind === "group"
+                  ? "groupAuthorization"
+                  : "directAuthorization",
+              )}
+            </small>
           </div>
-        </SettingsRow>
-      ) : inlineApproval || canApproveSaved ? (
-        <p className="type-body text-content-secondary px-4">
-          {t(
-            currentBinding.kind === "group"
-              ? "groupAuthorization"
-              : "directAuthorization",
-          )}
-        </p>
-      ) : null}
-      {canApproveSaved ? (
-        <div className="flex flex-wrap items-center justify-end gap-2 px-4">
-          {authorizationError}
-          <Button
-            type="button"
-            aria-busy={authorization.isPending}
-            disabled={busy || authorizationDisabled}
-            onClick={authorization.approve}
-          >
-            {t("authorize")}
-          </Button>
-        </div>
-      ) : inlineApproval ? (
-        <div className="flex flex-wrap items-center justify-end gap-2 px-4">
-          {authorizationError}
-          {actions}
+          {inlineApproval ? (
+            <div className="ui-sg-control">{actions}</div>
+          ) : null}
         </div>
       ) : !readOnly ? (
         <FormFooter host="page">{actions}</FormFooter>

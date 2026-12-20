@@ -91,7 +91,7 @@ describe("应用模块归属", () => {
       "/settings/integration-mcp?search=demo",
       "settings",
       "settings",
-      "/settings/integrations",
+      "/settings/services",
     ],
     ["/settings/unknown", "settings", "settings", "/settings/general"],
     [
@@ -126,7 +126,7 @@ describe("模块入口目标", () => {
       resolveAppModuleHref("settings", {
         settingsHref: "/settings/integration-mcp?search=demo",
       }),
-    ).toBe("/settings/integrations?search=demo&tab=mcp&detail=service");
+    ).toBe("/settings/services?search=demo&tab=mcp");
     expect(
       resolveAppModuleHref("settings", {
         settingsHref: "/im/conn%20one?chat=binding1&search=demo",
