@@ -1324,11 +1324,12 @@ describe("PartnerNavigationLayout", () => {
     );
   });
 
-  it("顶栏将历史箭头靠左，侧栏开关、全局搜索和通知靠右", () => {
+  it("顶栏左侧依次显示侧栏开关、全局搜索和通知，右侧显示后退和前进", async () => {
+    const user = userEvent.setup();
     renderLayout({
       sidebarToolbar: (
         <>
-          <button>后退</button>
+          <button disabled>后退</button>
           <button>前进</button>
         </>
       ),
@@ -1337,20 +1338,29 @@ describe("PartnerNavigationLayout", () => {
     const bell = screen.getByRole("button", { name: "通知入口" });
     const toolbar = bell.closest("[data-app-sidebar-toolbar]") as HTMLElement;
     expect(toolbar).toHaveClass("justify-between");
+    expect(toolbar).toHaveAttribute("data-desktop-drag-region");
     const back = screen.getByRole("button", { name: "后退" });
     const forward = screen.getByRole("button", { name: "前进" });
     const toggle = screen.getByRole("button", { name: "收起左侧栏" });
-    expect(back.parentElement).toBe(toolbar.firstElementChild);
+    const search = screen.getByRole("button", { name: "全局搜索" });
+    expect(back.parentElement).toBe(toolbar.lastElementChild);
+    expect(back.parentElement).toHaveAttribute("data-desktop-no-drag-region");
     expect(forward.parentElement).toBe(back.parentElement);
-    expect(toggle.parentElement).toBe(toolbar.lastElementChild);
+    expect(toggle.parentElement).toBe(toolbar.firstElementChild);
+    expect(toggle.parentElement).toHaveAttribute("data-desktop-no-drag-region");
     expect(bell.parentElement).toBe(toggle.parentElement);
     expect(within(toolbar).getAllByRole("button")).toEqual([
+      toggle,
+      search,
+      bell,
       back,
       forward,
-      toggle,
-      screen.getByRole("button", { name: "全局搜索" }),
-      bell,
     ]);
+    act(() => toggle.focus());
+    for (const button of [search, bell, forward]) {
+      await user.tab();
+      expect(button).toHaveFocus();
+    }
     expect(
       screen.getByRole("navigation", { name: "模块导航" }),
     ).not.toContainElement(bell);
@@ -1398,6 +1408,11 @@ describe("PartnerNavigationLayout", () => {
       renderLayout();
       expect(document.querySelector("[data-app-workspace-frame]")).toHaveStyle({
         "--shell-sidebar-header-height": "38px",
+        "--shell-navigation-leading-inset": "72px",
+        "--shell-sidebar-header-inset":
+          nativeWindowControls === "darwin"
+            ? "max(24px, var(--shell-navigation-leading-inset) / var(--interface-scale, 1) - var(--shell-rail-width))"
+            : "12px",
       });
       expect(document.querySelector("[data-scene-chrome-host]")).toHaveClass(
         "h-(--shell-titlebar-height)",

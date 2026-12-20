@@ -69,7 +69,7 @@ export function PartnerResourcesPane({
                   </Button>
                 </DropdownMenuTrigger>
               </TooltipTrigger>
-              <TooltipContent>{t("addResource")}</TooltipContent>
+              <TooltipContent>{t("addResourceHint")}</TooltipContent>
             </Tooltip>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => setAdding("skill")}>
@@ -105,9 +105,8 @@ function PartnerInstalledResources({ wakerId }: { wakerId: string }) {
       {empty ? (
         <EmptyState
           density="compact"
-          scene="plugins"
+          scene="installed-resources"
           title={t("partnerResourcesEmpty")}
-          description={t("partnerResourcesEmptyHint")}
         />
       ) : (
         <>

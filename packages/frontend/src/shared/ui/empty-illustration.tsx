@@ -1,5 +1,4 @@
 import { EmptyCalendar } from "#affectui/empty-calendar";
-import { GlassFolder } from "#affectui/glass-folder";
 import {
   Bot,
   ChartNoAxesColumn,
@@ -28,6 +27,7 @@ import { useTranslation } from "react-i18next";
 import { useReducedMotionPreference } from "@/shared/hooks/use-reduced-motion-preference";
 import { useContentVisibility } from "@/shared/lib/content-presentation";
 import { ContentVisibility } from "@/shared/lib/content-visibility";
+import { EmptyGlassPreview } from "./empty-glass-preview";
 import { EmptyProductPreview } from "./empty-product-preview";
 import { EmptyResourcePreview } from "./empty-resource-preview";
 import { ModelWheel } from "./model-wheel";
@@ -39,6 +39,7 @@ const KNOWLEDGE_TAB_OVERLOAD = true;
 export type IllustrationKind =
   | "account"
   | "agents"
+  | "automatic-tasks"
   | "connection"
   | "connectors"
   | "conversations"
@@ -48,6 +49,7 @@ export type IllustrationKind =
   | "graph"
   | "history"
   | "inbox"
+  | "installed-resources"
   | "knowledge"
   | "models"
   | "partners"
@@ -163,15 +165,9 @@ export function EmptyIllustration({
     case "knowledge":
     case "documents":
     case "projects":
-      return (
-        <div
-          className="empty-art empty-folder"
-          data-art={kind}
-          aria-hidden="true"
-        >
-          <GlassFolder label="" />
-        </div>
-      );
+    case "installed-resources":
+    case "automatic-tasks":
+      return <EmptyGlassPreview kind={kind} />;
     default:
       return <FieldPreview kind={kind} />;
   }

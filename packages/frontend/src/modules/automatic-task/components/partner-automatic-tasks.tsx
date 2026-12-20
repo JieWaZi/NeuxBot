@@ -12,6 +12,7 @@ import {
 } from "@/shared/api/local-error-surface";
 import { useQueryEvents } from "@/shared/api/use-query-events";
 import { DropdownMenuItem } from "@/shared/ui/dropdown-menu";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { Pagination } from "@/shared/ui/pagination";
 import { QueryRefreshError, QueryState } from "@/shared/ui/query-state";
 import {
@@ -114,14 +115,15 @@ export function PartnerAutomaticTasks({
     run.mutate({ path: { wakerId: owner, taskId }, body: { clientRequestId } });
   };
   const error = toggle.error ?? run.error;
-  const keepPageInRange = () => {
-    const total = client.getQueryData(
-      channelId ? teamOptions.queryKey : partnerOptions.queryKey,
-    )?.totalSize;
-    if (total === undefined) return;
-    const lastPage = Math.max(1, Math.ceil(total / pageSize));
-    setPage((current) => Math.min(current, lastPage));
-  };
+  // 本地删除和其他窗口的变更都可能让当前页消失。等刷新完成后再按最新总数翻页。
+  const totalSize = query.data?.totalSize;
+  const lastPage =
+    totalSize === undefined
+      ? page
+      : Math.max(1, Math.ceil(totalSize / pageSize));
+  if (query.isSuccess && !query.isFetching && page > lastPage) {
+    setPage(lastPage);
+  }
 
   const closeForm = () => setForm(undefined);
   if (form !== undefined) {
@@ -159,6 +161,7 @@ export function PartnerAutomaticTasks({
     );
   }
 
+  const noResults = Boolean(search.trim());
   const rows = query.data?.resources?.map((task) => {
     const taskId = task.id;
     if (!taskId) return null;
@@ -179,7 +182,6 @@ export function PartnerAutomaticTasks({
         taskId={taskId}
         wakerId={owner}
         onEdit={onEdit}
-        onDeleted={keepPageInRange}
       >
         {task.trigger !== "event" ? (
           <DropdownMenuItem
@@ -317,9 +319,21 @@ export function PartnerAutomaticTasks({
             <QueryState
               dense
               loadingLayout="rows"
-              pending={query.isPending}
+              pending={query.isPending || (query.isFetching && page > lastPage)}
               error={query.error}
-              emptyLabel={t(search ? "noResults" : "empty")}
+              emptyState={
+                <EmptyState
+                  density="compact"
+                  scene={noResults ? "search" : "automatic-tasks"}
+                  title={t(
+                    noResults
+                      ? "noResults"
+                      : channelId
+                        ? "teamEmpty"
+                        : "partnerEmpty",
+                  )}
+                />
+              }
               onRetry={() => void query.refetch()}
             />
           )}
@@ -330,12 +344,12 @@ export function PartnerAutomaticTasks({
               onRetry={() => void query.refetch()}
             />
           ) : null}
-          {(query.data?.totalSize ?? 0) > pageSize ? (
+          {totalSize !== undefined && totalSize > pageSize ? (
             <Pagination
               labels={labels}
               page={page}
               pageSize={pageSize}
-              totalItems={query.data?.totalSize ?? 0}
+              totalItems={totalSize}
               onPageChange={setPage}
             />
           ) : null}

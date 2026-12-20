@@ -586,3 +586,29 @@
   --success-foreground: var(--ref-neutral-1000);
   --warning-foreground: var(--ref-neutral-1000);
 }
+
+/* 取自 Glass Folder 的背板、纸页与磨砂前盖，仅用于插画内部。 */
+.glass-object {
+  --glass-base: #5bb7ea;
+  --glass-paper: #fff;
+  --glass-paper-end: #eaf2f8;
+  --glass-ink: #21628e;
+  --glass-light: rgb(132 214 248 / 45%);
+  --glass-mid: rgb(69 170 220 / 45%);
+  --glass-shade: rgb(0 40 75 / 28%);
+  --glass-edge: rgb(255 255 255 / 78%);
+  --glass-shadow: rgb(60 130 180 / 28%);
+  --glass-contact: rgb(60 130 180 / 16%);
+}
+[data-theme="dark"] .glass-object {
+  --glass-base: #3d8fc6;
+  --glass-paper: #34363c;
+  --glass-paper-end: #26292f;
+  --glass-ink: #e0f5ff;
+  --glass-light: rgb(100 190 235 / 42%);
+  --glass-mid: rgb(45 130 190 / 50%);
+  --glass-shade: rgb(0 20 40 / 40%);
+  --glass-edge: rgb(255 255 255 / 40%);
+  --glass-shadow: rgb(0 0 0 / 45%);
+  --glass-contact: rgb(0 0 0 / 30%);
+}

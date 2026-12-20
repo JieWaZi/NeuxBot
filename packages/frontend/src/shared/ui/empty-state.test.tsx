@@ -370,3 +370,29 @@ it("每个文件夹独立引用自己的纸页、蒙版和光影", () => {
     }
   }
 });
+
+it("项目、已安装资源和自动任务共用紧凑玻璃插画布局，图层引用在各自实例内解析", () => {
+  const { container } = render(
+    <>
+      <EmptyState scene="projects" density="compact" title="项目" />
+      <EmptyState scene="installed-resources" density="compact" title="资源" />
+      <EmptyState scene="automatic-tasks" density="compact" title="自动任务" />
+    </>,
+  );
+  const scenes = container.querySelectorAll(
+    '[data-illustrated="compact"] .empty-glass',
+  );
+  expect(scenes).toHaveLength(3);
+  expect(scenes[0]?.querySelector(".ui-fd-front")).toBeInTheDocument();
+  expect(scenes[1]?.querySelectorAll(".glass-tile")).toHaveLength(3);
+  expect(scenes[2]?.querySelector(".glass-hands")).toBeInTheDocument();
+  for (const art of scenes) {
+    expect(art).toHaveAttribute("aria-hidden", "true");
+    expect(art.querySelector("button, a, [tabindex]")).toBeNull();
+    for (const [, id] of art.innerHTML.matchAll(
+      /(?:url\(#|href="#)([^)"]+)/g,
+    )) {
+      expect(art).toContainElement(document.getElementById(id ?? ""));
+    }
+  }
+});

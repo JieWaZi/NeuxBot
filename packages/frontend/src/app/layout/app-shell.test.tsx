@@ -574,8 +574,8 @@ vi.mock("./partner-navigation-layout", async () => {
     }) => (
       <SceneChromePortalProvider>
         <div data-app-sidebar-toolbar>
-          {sidebarToolbar}
           {notificationBell}
+          {sidebarToolbar}
         </div>
         <SceneChromeHost>{renderTitlebar?.(null)}</SceneChromeHost>
         <AppModuleRail
@@ -2220,8 +2220,9 @@ describe("AppShell 伙伴导航", () => {
       const toolbar = activeBell.closest("[data-app-sidebar-toolbar]");
       expect(toolbar).not.toBeNull();
       const toolbarButtons = toolbar?.querySelectorAll("button");
-      expect(toolbarButtons?.[1]).toHaveAccessibleName("前进");
-      expect(toolbarButtons?.[2]).toBe(activeBell);
+      expect(toolbarButtons?.[0]).toBe(activeBell);
+      expect(toolbarButtons?.[1]).toHaveAccessibleName("后退");
+      expect(toolbarButtons?.[2]).toHaveAccessibleName("前进");
       await user.click(activeBell);
       expect(
         document.querySelectorAll('[data-route-scene-id="work-board"]'),

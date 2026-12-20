@@ -1,0 +1,47 @@
+.glass-object {
+  display: block;
+  width: 100%;
+  color: var(--glass-ink);
+}
+.glass-tile,
+.glass-hands {
+  filter: drop-shadow(0 0.7px 0.8px var(--glass-contact));
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .glass-body,
+  .glass-tile,
+  .glass-pocket,
+  .glass-minute,
+  .glass-hour {
+    transition: transform var(--duration-slow) var(--ease-ui);
+  }
+  .glass-hour {
+    transform-box: fill-box;
+    transform-origin: bottom right;
+  }
+  .glass-minute {
+    transform-box: fill-box;
+    transform-origin: bottom left;
+  }
+  .glass-body:hover {
+    transform: scale(1.03);
+  }
+  .glass-body:hover .glass-tile {
+    transform: translateY(-3px);
+  }
+  .glass-body:hover .glass-tile[data-side="left"] {
+    transform: translate(-2px, -2px) rotate(-6deg);
+  }
+  .glass-body:hover .glass-tile[data-side="right"] {
+    transform: translate(2px, -2px) rotate(6deg);
+  }
+  .glass-body:hover .glass-pocket {
+    transform: translateY(1.5px) scale(1.02, 0.94);
+  }
+  .glass-body:hover .glass-minute {
+    transform: rotate(60deg);
+  }
+  .glass-body:hover .glass-hour {
+    transform: rotate(5deg);
+  }
+}

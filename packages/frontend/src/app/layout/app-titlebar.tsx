@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
@@ -64,8 +64,8 @@ export function AppNavigationHistoryControls({
     <div className="flex shrink-0 items-center" data-desktop-no-drag-region>
       {(
         [
-          ["back", ArrowLeft, Boolean(back || onPageBack), onGoBack],
-          ["forward", ArrowRight, Boolean(forward), onGoForward],
+          ["back", ChevronLeft, Boolean(back || onPageBack), onGoBack],
+          ["forward", ChevronRight, Boolean(forward), onGoForward],
         ] as const
       ).map(([key, Icon, enabled, onClick]) => (
         <Tooltip key={key}>
@@ -78,7 +78,7 @@ export function AppNavigationHistoryControls({
               disabled={!enabled}
               onClick={onClick}
             >
-              <Icon />
+              <Icon aria-hidden="true" strokeWidth={1.5} />
             </Button>
           </TooltipTrigger>
           <TooltipContent>{t(`titlebar.${key}`)}</TooltipContent>

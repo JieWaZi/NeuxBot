@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -77,6 +77,7 @@ function show(content: ReactNode, url = "/automatic-tasks") {
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return client;
 }
 
 function showDetail(params = "") {
@@ -94,6 +95,7 @@ function showDetail(params = "") {
 it("没有任务时保留活动、工具栏和可翻页的空日历，页头新建按钮能打开任务表单", async () => {
   const user = userEvent.setup();
   show(<AutomaticTaskPage />);
+  await act(async () => vi.dynamicImportSettled());
   expect(await screen.findByRole("button", { name: "下一时段" })).toBeEnabled();
   expect(screen.getByRole("heading", { name: "自动任务" })).toBeVisible();
   const create = screen.getByRole("button", { name: "新建自动任务" });
@@ -102,7 +104,7 @@ it("没有任务时保留活动、工具栏和可翻页的空日历，页头新�
   expect(screen.getByLabelText("搜索任务…")).toBeVisible();
   expect(screen.getByRole("button", { name: "筛选" })).toBeEnabled();
   expect(screen.getByRole("group", { name: "选择日期" })).toBeVisible();
-  expect(screen.queryByText("还没有自动任务")).toBeNull();
+  expect(screen.queryByText(/还没有自动任务/)).toBeNull();
   expect(screen.queryByText("没有匹配的任务")).toBeNull();
   expect(screen.queryByText("这段时间没有触发记录或排期")).toBeNull();
   expect(document.querySelector("[data-illustrated]")).toBeNull();
@@ -160,7 +162,7 @@ it("日历读取失败时保留页头操作与重试，不展示无匹配提示"
   calendar.mockRejectedValue(new Error("offline"));
   show(<AutomaticTaskPage />);
   await screen.findAllByRole("alert");
-  expect(screen.queryByText("还没有自动任务")).toBeNull();
+  expect(screen.queryByText(/还没有自动任务/)).toBeNull();
   expect(screen.queryByText("没有匹配的任务")).toBeNull();
   expect(screen.getByRole("button", { name: "新建自动任务" })).toBeEnabled();
 });
@@ -179,7 +181,7 @@ it("已有任务但当前时段无排期时保留日历和日期导航", async (
     screen.getByRole("button", { name: "新建自动任务" }).closest("header"),
   ).not.toBeNull();
   expect(screen.getByRole("button", { name: "下一时段" })).toBeEnabled();
-  expect(screen.queryByText("还没有自动任务")).toBeNull();
+  expect(screen.queryByText(/还没有自动任务/)).toBeNull();
 });
 
 it("所选日期返回空列表，活动窗口仍有运行记录时保留活动入口", async () => {
@@ -195,7 +197,7 @@ it("所选日期返回空列表，活动窗口仍有运行记录时保留活动�
   show(<AutomaticTaskPage />, "/automatic-tasks?period=day");
   expect(await screen.findByRole("button", { name: /^日报 · / })).toBeEnabled();
   expect(screen.getByRole("group", { name: "选择日期" })).toBeVisible();
-  expect(screen.queryByText("还没有自动任务")).toBeNull();
+  expect(screen.queryByText(/还没有自动任务/)).toBeNull();
 });
 
 it("搜索输入有焦点时收到空列表保留原编辑框", async () => {
@@ -214,7 +216,7 @@ it("搜索输入有焦点时收到空列表保留原编辑框", async () => {
   complete?.();
   await screen.findByText("任务活动");
   expect(input).toHaveFocus();
-  expect(screen.queryByText("还没有自动任务")).toBeNull();
+  expect(screen.queryByText(/还没有自动任务/)).toBeNull();
   await user.click(screen.getByRole("heading", { name: "自动任务" }));
   expect(input).toBeVisible();
   expect(screen.getByRole("button", { name: "下一时段" })).toBeEnabled();
@@ -226,7 +228,7 @@ it("部分排期无法载入时不将日历标为没有任务", async () => {
   expect(
     await screen.findByText("排期显示不完整，请缩小时间范围或筛选任务。"),
   ).toBeVisible();
-  expect(screen.queryByText("还没有自动任务")).toBeNull();
+  expect(screen.queryByText(/还没有自动任务/)).toBeNull();
 });
 
 it.each([undefined, "team-a"])(
@@ -241,16 +243,77 @@ it.each([undefined, "team-a"])(
         onBack={vi.fn()}
       />,
     );
-    expect(await screen.findByText("还没有自动任务")).toBeVisible();
-    expect(document.querySelector("[data-illustrated]")).toBeNull();
+    const title = channelId
+      ? "这个团队还没有自动任务。"
+      : "这个伙伴还没有自动任务。";
+    expect(await screen.findByText(title)).toBeVisible();
+    const clock = '[data-illustrated="compact"] [data-art="automatic-tasks"]';
+    expect(document.querySelector(clock)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "新建自动任务" })).toBeEnabled();
     expect(channelId ? partner : team).not.toHaveBeenCalled();
     const input = screen.getByLabelText("搜索任务…");
     await user.type(input, "日报");
     await user.tab();
     expect(await screen.findByText("没有匹配的任务")).toBeVisible();
-    expect(document.querySelector("[data-illustrated]")).toBeNull();
-    expect(screen.queryByText("还没有自动任务")).toBeNull();
+    expect(document.querySelector(clock)).toBeNull();
+    expect(document.querySelector('[data-art="search"]')).toBeInTheDocument();
+    expect(screen.queryByText(/还没有自动任务/)).toBeNull();
+    await user.clear(input);
+    await user.tab();
+    expect(await screen.findByText(title)).toBeVisible();
+    expect(document.querySelector(clock)).toBeInTheDocument();
+    expect(document.querySelector('[data-art="search"]')).toBeNull();
+  },
+);
+
+it.each([
+  { channelId: undefined, remaining: 20 },
+  { channelId: "team-a", remaining: 0 },
+])(
+  "侧栏刷新后从 21 条减至 $remaining 条时返回有效页",
+  async ({ channelId, remaining }) => {
+    const user = userEvent.setup();
+    const list = channelId ? team : partner;
+    let totalSize = 21;
+    list.mockImplementation(({ query: { pageNum, pageSize } }) => {
+      const offset = (pageNum - 1) * pageSize;
+      const resources = Array.from(
+        { length: Math.min(pageSize, totalSize - offset) },
+        (_, index) => ({
+          id: String(offset + index + 1),
+          name: `任务 ${offset + index + 1}`,
+          wakerId: "owner",
+          trigger: "api",
+        }),
+      );
+      return { data: { resources, totalSize } };
+    });
+    const client = show(
+      <PartnerAutomaticTasks
+        wakerId="owner"
+        channelId={channelId}
+        title="自动任务"
+        onBack={vi.fn()}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("任务 21")).toBeVisible();
+    totalSize = remaining;
+    await act(async () => client.invalidateQueries());
+    await waitFor(() =>
+      expect(list).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          query: expect.objectContaining({ pageNum: 1 }),
+        }),
+      ),
+    );
+    expect(
+      await screen.findByText(
+        remaining ? "任务 20" : "这个团队还没有自动任务。",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("没有匹配的任务")).toBeNull();
+    expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
   },
 );
 
@@ -260,9 +323,9 @@ it("侧栏读取失败时保留重试，恢复后才展示空状态", async () =
     <PartnerAutomaticTasks wakerId="owner" title="自动任务" onBack={vi.fn()} />,
   );
   expect(await screen.findByRole("alert")).toBeVisible();
-  expect(screen.queryByText("还没有自动任务")).toBeNull();
+  expect(screen.queryByText(/还没有自动任务/)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "重试" }));
-  expect(await screen.findByText("还没有自动任务")).toBeVisible();
+  expect(await screen.findByText("这个伙伴还没有自动任务。")).toBeVisible();
 });
 
 it("首次运行前仅显示历史提示，已停用任务仍不可运行", async () => {

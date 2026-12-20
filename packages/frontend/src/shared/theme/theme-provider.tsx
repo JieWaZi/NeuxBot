@@ -102,6 +102,7 @@ export function ThemeProvider({ children }: PropsWithChildren) {
     let active = true;
     if (!configure) {
       document.documentElement.style.zoom = String(appearance.scale);
+      document.documentElement.style.removeProperty("--interface-scale");
       delete document.documentElement.dataset.windowTransparent;
       return;
     }
@@ -112,6 +113,10 @@ export function ThemeProvider({ children }: PropsWithChildren) {
         if (!active) return;
         setAppearanceError(false);
         setTransparencySupported(supported);
+        document.documentElement.style.setProperty(
+          "--interface-scale",
+          String(appearance.scale),
+        );
         document.documentElement.dataset.windowTransparent = String(
           supported && transparent,
         );

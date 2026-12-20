@@ -762,7 +762,10 @@ function PartnerNavigationLayoutContent({
                 ? "var(--shell-sidebar-compact-width)"
                 : "var(--shell-context-width)",
               "--shell-navigation-leading-inset": `${navigationInset}px`,
-              "--shell-sidebar-header-inset": nativeDarwin ? "24px" : "12px",
+              // 原生窗口按钮不随页面缩放。扣除模块栏后，给顶栏首个按钮留足空间。
+              "--shell-sidebar-header-inset": nativeDarwin
+                ? "max(24px, var(--shell-navigation-leading-inset) / var(--interface-scale, 1) - var(--shell-rail-width))"
+                : "12px",
               "--shell-sidebar-header-height": "38px",
             } as CSSProperties
           }
@@ -777,13 +780,6 @@ function PartnerNavigationLayoutContent({
               data-app-sidebar-toolbar
               data-desktop-drag-region
             >
-              <div
-                data-sidebar-history-slot
-                className="flex shrink-0 items-center"
-                data-desktop-no-drag-region
-              >
-                {sidebarToolbar}
-              </div>
               <div
                 className="flex shrink-0 items-center"
                 data-desktop-no-drag-region
@@ -847,6 +843,13 @@ function PartnerNavigationLayoutContent({
                   </TooltipContent>
                 </Tooltip>
                 {notificationBell}
+              </div>
+              <div
+                data-sidebar-history-slot
+                className="flex shrink-0 items-center"
+                data-desktop-no-drag-region
+              >
+                {sidebarToolbar}
               </div>
             </div>
             <div

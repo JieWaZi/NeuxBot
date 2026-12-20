@@ -27,7 +27,11 @@ export function GlassFolder({
   const id = "ui-fd" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
 
   return (
-    <div className={["ui-fd", className].filter(Boolean).join(" ")} role="img" aria-label={label}>
+    <div
+      className={["ui-fd", className].filter(Boolean).join(" ")}
+      role="img"
+      aria-label={label}
+    >
       {/* React 19 hoists this into <head> once, no matter how many instances render */}
       <style href="ui-glass-folder" precedence="default">
         {css}
@@ -36,10 +40,23 @@ export function GlassFolder({
         {/* Back of the folder with its tab */}
         <svg className="ui-fd-layer ui-fd-back" viewBox="0 0 600 500">
           <defs>
-            <filter id={`${id}-hl`} x="-10%" y="-10%" width="120%" height="120%">
+            <filter
+              id={`${id}-hl`}
+              x="-10%"
+              y="-10%"
+              width="120%"
+              height="120%"
+            >
               <feGaussianBlur in="SourceAlpha" stdDeviation="4" result="blur" />
               <feOffset in="blur" dy="3" result="offset" />
-              <feComposite in="blur" in2="offset" operator="arithmetic" k2="1" k3="-1" result="diff" />
+              <feComposite
+                in="blur"
+                in2="offset"
+                operator="arithmetic"
+                k2="1"
+                k3="-1"
+                result="diff"
+              />
               <feFlood floodColor="#fff" floodOpacity="0.65" />
               <feComposite in2="diff" operator="in" result="light" />
               <feComposite in="light" in2="SourceAlpha" operator="in" />
@@ -54,12 +71,35 @@ export function GlassFolder({
           <defs>
             <linearGradient id={`${id}-paper`} x1="0" y1="0" x2="0" y2="1">
               <stop className="ui-fd-paper-top" offset="0%" stopColor="#fff" />
-              <stop className="ui-fd-paper-bottom" offset="100%" stopColor="#eaf2f8" />
+              <stop
+                className="ui-fd-paper-bottom"
+                offset="100%"
+                stopColor="#eaf2f8"
+              />
             </linearGradient>
             <symbol id={`${id}-doc`} overflow="visible">
-              <rect className="ui-fd-paper" x="0.6" y="0.6" width="278.8" height="348.8" rx="19.4" fill={`url(#${id}-paper)`} stroke="rgba(0,0,0,0.12)" strokeWidth="1.2" />
+              <rect
+                className="ui-fd-paper"
+                x="0.6"
+                y="0.6"
+                width="278.8"
+                height="348.8"
+                rx="19.4"
+                fill={`url(#${id}-paper)`}
+                stroke="rgba(0,0,0,0.12)"
+                strokeWidth="1.2"
+              />
               {LINES.map((w, i) => (
-                <rect key={i} className="ui-fd-line" x="30" y={87 + i * 28} width={w} height="9" rx="4.5" fill="rgba(0,0,0,0.12)" />
+                <rect
+                  key={i}
+                  className="ui-fd-line"
+                  x="30"
+                  y={87 + i * 28}
+                  width={w}
+                  height="9"
+                  rx="4.5"
+                  fill="rgba(0,0,0,0.12)"
+                />
               ))}
             </symbol>
           </defs>
@@ -99,9 +139,7 @@ const css = /* css */ `
   perspective: 220cqw;
   perspective-origin: 50% 60%;
   transform: translate(-50%, -48%);
-  transition: transform 0.6s var(--ui-fd-ease);
 }
-.ui-fd-icon:hover { transform: translate(-50%, -48%) scale(1.03); }
 
 .ui-fd-layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .ui-fd-back {
@@ -115,14 +153,10 @@ const css = /* css */ `
   transform-box: fill-box;
   transform-origin: center;
   filter: drop-shadow(0 3px 4px rgba(0, 30, 60, 0.18));
-  transition: transform 0.55s var(--ui-fd-ease);
 }
 .ui-fd-doc--left   { transform: translate(40px, 80px) rotate(6deg); }
 .ui-fd-doc--right  { transform: translate(280px, 80px) rotate(6deg); }
 .ui-fd-doc--middle { transform: translate(160px, 66px) rotate(-4deg); }
-.ui-fd-icon:hover .ui-fd-doc--left   { transform: translate(32px, 70px) rotate(9deg); }
-.ui-fd-icon:hover .ui-fd-doc--right  { transform: translate(286px, 76px) rotate(5deg); }
-.ui-fd-icon:hover .ui-fd-doc--middle { transform: translate(166px, 52px) rotate(-7deg); }
 
 /* Pocket: top edge at 108 of 500, corners 38; on hover it drops to 124 and tips forward */
 .ui-fd-front {
@@ -136,12 +170,6 @@ const css = /* css */ `
   -webkit-backdrop-filter: blur(3.3cqw) saturate(1.1);
   backdrop-filter: blur(3.3cqw) saturate(1.1);
   transform-origin: 50% 100%;
-  transition: top 0.6s var(--ui-fd-ease), border-radius 0.6s var(--ui-fd-ease), transform 0.6s var(--ui-fd-ease);
-}
-.ui-fd-icon:hover .ui-fd-front {
-  top: 24.8%;
-  border-radius: 3cqw 3cqw 6.333cqw 6.333cqw;
-  transform: translateZ(2.33cqw) rotateX(-9deg);
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html>.
@@ -164,7 +192,20 @@ const css = /* css */ `
   box-shadow: inset 0 0 0 0.67cqw rgba(255, 255, 255, 0.14), inset 0 0.25cqw 0 rgba(255, 255, 255, 0.3);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ui-fd-icon, .ui-fd-doc, .ui-fd-front { transition: none; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .ui-fd-icon { transition: transform 0.6s var(--ui-fd-ease); }
+  .ui-fd-doc { transition: transform 0.55s var(--ui-fd-ease); }
+  .ui-fd-front {
+    transition: top 0.6s var(--ui-fd-ease), border-radius 0.6s var(--ui-fd-ease), transform 0.6s var(--ui-fd-ease);
+  }
+  .ui-fd-icon:hover { transform: translate(-50%, -48%) scale(1.03); }
+  .ui-fd-icon:hover .ui-fd-doc--left   { transform: translate(32px, 70px) rotate(9deg); }
+  .ui-fd-icon:hover .ui-fd-doc--right  { transform: translate(286px, 76px) rotate(5deg); }
+  .ui-fd-icon:hover .ui-fd-doc--middle { transform: translate(166px, 52px) rotate(-7deg); }
+  .ui-fd-icon:hover .ui-fd-front {
+    top: 24.8%;
+    border-radius: 3cqw 3cqw 6.333cqw 6.333cqw;
+    transform: translateZ(2.33cqw) rotateX(-9deg);
+  }
 }
 `;

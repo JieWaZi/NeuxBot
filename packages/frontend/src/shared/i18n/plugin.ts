@@ -113,8 +113,8 @@ export const pluginZh = {
   connectors: "连接器",
   catalogStale: "暂时无法获取最新插件，当前显示缓存内容。",
   partnerResources: "已安装资源",
-  partnerResourcesEmpty: "这个伙伴还没有安装资源",
-  partnerResourcesEmptyHint: "点击右上角的「＋」添加技能或连接器。",
+  partnerResourcesEmpty: "这个伙伴还没有安装资源。",
+  addResourceHint: "添加技能或连接器",
   search: "搜索资源…",
   searchPlugins: "搜索插件",
   clearSearch: "清除搜索",
@@ -343,9 +343,8 @@ export const pluginEn: { [K in keyof typeof pluginZh]: string } = {
   catalogStale:
     "Latest plugins are unavailable. Cached content may be out of date.",
   partnerResources: "Installed resources",
-  partnerResourcesEmpty: "This partner has no installed resources",
-  partnerResourcesEmptyHint:
-    "Use + in the top-right corner to add a skill or connector.",
+  partnerResourcesEmpty: "This partner has no installed resources.",
+  addResourceHint: "Add a skill or connector",
   search: "Search resources…",
   searchPlugins: "Search plugins",
   clearSearch: "Clear search",

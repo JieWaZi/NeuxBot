@@ -26,6 +26,7 @@ afterEach(() => {
   localStorage.clear();
   setLanguageMode("system");
   document.documentElement.style.removeProperty("zoom");
+  document.documentElement.style.removeProperty("--interface-scale");
   delete document.documentElement.dataset.windowTransparent;
 });
 
@@ -90,6 +91,9 @@ it("通用设置即时应用中英文、透明窗口、主题和大小，并在�
     }),
   );
   expect(document.documentElement.dataset.windowTransparent).toBe("true");
+  expect(
+    document.documentElement.style.getPropertyValue("--interface-scale"),
+  ).toBe("1.25");
   view.unmount();
   settings();
   await waitFor(() =>
@@ -114,6 +118,14 @@ it("通用设置即时应用中英文、透明窗口、主题和大小，并在�
       transparent: true,
       scale: 1.5,
     }),
+  );
+  await act(() => {
+    for (const listener of scaleListeners) listener(0.8);
+  });
+  await waitFor(() =>
+    expect(
+      document.documentElement.style.getPropertyValue("--interface-scale"),
+    ).toBe("0.8"),
   );
 });
 

@@ -29,6 +29,18 @@ function Harness() {
   );
 }
 describe("应用页面历史", () => {
+  it("后退和前进分别使用左右单折线图标", () => {
+    render(
+      <MemoryRouter>
+        <Harness />
+      </MemoryRouter>,
+    );
+    const back = screen.getByRole("button", { name: "后退" });
+    const forward = screen.getByRole("button", { name: "前进" });
+    expect(back.querySelector(".lucide-chevron-left")).toBeInTheDocument();
+    expect(forward.querySelector(".lucide-chevron-right")).toBeInTheDocument();
+  });
+
   it("跳过同地址重复记录，并以前进恢复替换后的页面", async () => {
     render(
       <MemoryRouter initialEntries={["/chat/main/waker/one"]}>

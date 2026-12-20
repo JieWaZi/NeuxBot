@@ -64,7 +64,7 @@
 :is(.empty-inspect, .empty-product) + .empty-copy .empty-description {
   margin-top: 4px;
 }
-.empty-panel > .empty-folder {
+.empty-panel > .empty-glass {
   width: min(100%, 360px, 54vh);
   margin-block: -18px -12px;
 }

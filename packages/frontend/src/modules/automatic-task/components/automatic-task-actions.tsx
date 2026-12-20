@@ -31,7 +31,7 @@ export function AutomaticTaskActions({
   taskId: string;
   wakerId: string;
   onEdit?: () => void;
-  onDeleted: () => void;
+  onDeleted?: () => void;
   children?: ReactNode;
 }) {
   const { t } = useTranslation("automaticTask");
@@ -103,7 +103,7 @@ export function AutomaticTaskActions({
           onClose={closeDialog}
           onDeleted={() => {
             closeDialog();
-            onDeleted();
+            onDeleted?.();
           }}
           restoreFocus={restoreFocus}
         />

@@ -634,7 +634,9 @@ it.each([false, true])(
 
     expect(await pane.findByRole("link", { name: /编辑插件/ })).toBeVisible();
     expect(await pane.findByRole("link", { name: /写作技能/ })).toBeVisible();
-    expect(pane.queryByText("这个伙伴还没有安装资源")).not.toBeInTheDocument();
+    expect(
+      pane.queryByText("这个伙伴还没有安装资源。"),
+    ).not.toBeInTheDocument();
     expect(pane.getAllByRole("link", { name: /写作技能/ })).toHaveLength(1);
     expect(pane.getByRole("heading", { name: "插件", level: 3 })).toBeVisible();
     expect(pane.getByRole("heading", { name: "技能", level: 3 })).toBeVisible();
@@ -690,7 +692,7 @@ it("伙伴连接器管理地址保留内置连接器的启停入口", async () =
   expect(router.state.location.pathname).toBe("/wakers/waker-1/connectors");
 });
 
-it("伙伴资源读取失败时保留重试，确认全空后才显示添加提示", async () => {
+it("伙伴资源读取失败时保留重试，确认全空后显示资源盒，聚焦加号时提示可添加的资源", async () => {
   let finishRead!: (value: { data: [] }) => void;
   const retryRead = new Promise<{ data: [] }>((resolve) => {
     finishRead = resolve;
@@ -710,14 +712,24 @@ it("伙伴资源读取失败时保留重试，确认全空后才显示添加提�
   fireEvent.click(await pane.findByRole("button", { name: "资源" }));
 
   const retry = await pane.findByRole("button", { name: "重试" });
-  expect(pane.queryByText("这个伙伴还没有安装资源")).not.toBeInTheDocument();
+  expect(pane.queryByText("这个伙伴还没有安装资源。")).not.toBeInTheDocument();
   fireEvent.click(retry);
-  expect(pane.queryByText("这个伙伴还没有安装资源")).not.toBeInTheDocument();
+  expect(pane.queryByText("这个伙伴还没有安装资源。")).not.toBeInTheDocument();
   await act(async () => finishRead({ data: [] }));
 
-  expect(await pane.findByText("这个伙伴还没有安装资源")).toBeVisible();
-  expect(pane.getByText("点击右上角的「＋」添加技能或连接器。")).toBeVisible();
-  expect(pane.getByRole("button", { name: "添加资源" })).toBeEnabled();
+  const empty = await pane.findByText("这个伙伴还没有安装资源。");
+  expect(empty).toBeVisible();
+  const panel = empty.closest('[data-illustrated="compact"]');
+  expect(
+    panel?.querySelector('[data-art="installed-resources"]'),
+  ).toBeInTheDocument();
+  expect(panel?.querySelector(".empty-description")).toBeNull();
+  const add = pane.getByRole("button", { name: "添加资源" });
+  expect(add).toBeEnabled();
+  act(() => add.focus());
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "添加技能或连接器",
+  );
   expect(pane.queryByRole("heading", { level: 3 })).not.toBeInTheDocument();
 });
 
