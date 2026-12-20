@@ -2,8 +2,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import type * as Router from "react-router-dom";
-import { HashRouter, MemoryRouter, type LinkProps } from "react-router-dom";
+import {
+  HashRouter,
+  MemoryRouter,
+  useLocation,
+  type LinkProps,
+} from "react-router-dom";
 import { expect, it, vi } from "vitest";
+import "@/shared/i18n";
+import { ChatPanelContext } from "./use-chat-panel-navigation";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import type { NavigationEntity } from "./entity-navigation";
 import {
@@ -33,8 +40,21 @@ vi.mock("react-router-dom", async (original) => {
 vi.mock("@/modules/chat", async () => ({
   ...(await import("@/modules/chat/components/chat-group-header")),
   ...(await import("@/modules/chat/components/chat-history-navigation")),
-  ChatTaskDialog: () => null,
+  ...(await import("@/modules/chat/model/selectable-runtimes")),
+  ChatTaskDialog: ({
+    onDeleted,
+    chatId,
+  }: {
+    onDeleted: (id: string) => void;
+    chatId: string;
+  }) => <button onClick={() => onDeleted(chatId)}>确认删除</button>,
   ChatForkMenuItem: () => null,
+}));
+vi.mock("@/shared/api/runtime-queries", () => ({
+  listRuntimesOptions: () => ({
+    queryKey: ["runtimes"],
+    queryFn: async () => ({ resources: [] }),
+  }),
 }));
 vi.mock("@/modules/chat/api/main-conversation", () => ({}));
 vi.mock("@/modules/work-board", () => ({
@@ -81,7 +101,33 @@ vi.mock("./use-sidebar-task-history", () => {
     },
   ];
   return {
-    useSidebarConversationHistory: () => histories,
+    useSidebarConversationHistory: (owners: NavigationEntity[]) =>
+      owners.length
+        ? histories
+        : [
+            {
+              id: "",
+              key: "cli",
+              owner: "cli",
+              queryKey: ["native"],
+              result: {
+                data: {
+                  pages: [
+                    {
+                      resources: [
+                        {
+                          id: "native",
+                          title: "原生测试",
+                          chatMode: "cli",
+                          lastRuntimeId: "codex",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          ],
     useSidebarProjects: () => ({ projects, projectsPending: false }),
   };
 });
@@ -107,6 +153,13 @@ it("同名的本地目录按完整路径分组，并保留已登记项目的归�
       { id: "later", additionalWorkingDirectories: ["/a/site"], activityAt: 2 },
       { id: "other", additionalWorkingDirectories: ["/b/site"] },
       {
+        id: "native",
+        chatMode: "cli",
+        workspaceDirectory: "/a/site",
+        additionalWorkingDirectories: ["/a/site"],
+        activityAt: 3,
+      },
+      {
         id: "named",
         projectId: "site",
         additionalWorkingDirectories: ["/a/site"],
@@ -124,7 +177,7 @@ it("同名的本地目录按完整路径分组，并保留已登记项目的归�
   expect(
     groups.map(({ key, tasks }) => [key, tasks.map(({ id }) => id)]),
   ).toEqual([
-    ["directory:/a/site", ["later", "first"]],
+    ["directory:/a/site", ["native", "later", "first"]],
     ["directory:/b/site", ["other"]],
     ["project:site", ["named"]],
     ["folder:temporary", ["managed"]],
@@ -235,3 +288,44 @@ it("原生会话链接保留 HashRouter 的基路径", () => {
     window.history.replaceState(previousState, "", previous);
   }
 });
+
+it.each([null, { kind: "team" as const, id: "team" }])(
+  "删除当前原生会话后新草稿留在原页签栏 %j",
+  async (panel) => {
+    function Location() {
+      const location = useLocation();
+      return (
+        <output data-state={JSON.stringify(location.state)}>
+          {location.pathname + location.search}
+        </output>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={["/chats/native?chatMode=cli"]}>
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <ChatPanelContext.Provider value={panel}>
+              <Location />
+              <SidebarTaskList
+                owners={[]}
+                activeChatId="native"
+                onPreferencesChange={vi.fn()}
+              />
+            </ChatPanelContext.Provider>
+          </TooltipProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.keyDown(screen.getByRole("button", { name: /原生测试/ }), {
+      key: "Enter",
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+    const route = screen.getByRole("status");
+    expect(route).toHaveTextContent(/chatMode=cli&runtimeId=codex/);
+    expect(route).toHaveAttribute(
+      "data-state",
+      JSON.stringify({ chatPanelOwner: panel }),
+    );
+  },
+);

@@ -2,8 +2,6 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { NavigationType } from "react-router-dom";
 import { usePageMotion } from "@/shared/hooks/use-page-motion";
 import { pluginBrowseCategoryFromParam } from "@/modules/plugin";
-import { integrationTabOf } from "@/modules/settings";
-import { isPartnerReviewDetail } from "@/shared/lib/partner-review-settings";
 import { resourceCategoryFromParams } from "../pages/resources-navigation";
 import {
   resolveAppNavigation,
@@ -13,16 +11,9 @@ import {
 function settingsPage(group: string, params: URLSearchParams) {
   let page = "";
   if (group === "/settings/agents") {
-    page = isPartnerReviewDetail(params)
-      ? "partner-review"
-      : params.get("agent") || "";
+    page = params.get("agent") || "";
   } else if (group === "/settings/integrations") {
-    const tab = integrationTabOf(group, params);
-    const connection = params.get("connection");
-    if (tab === "im" && connection)
-      return { group, page: connection, depth: 2 };
-    if (tab === "im") page = params.get("platform") || "";
-    else if (params.get("detail") === "service") page = tab;
+    page = params.get("connection") || "";
   } else if (
     group === "/settings/storage" &&
     params.get("files") === "wakers"

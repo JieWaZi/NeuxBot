@@ -426,7 +426,9 @@ describe("团队导航菜单", () => {
     expect(slot).toContainElement(dot);
     expect(row).toHaveAccessibleDescription(/未读消息/);
     view.rerender(sidebar([], 0));
-    expect(slot).toBeEmptyDOMElement();
+    expect(row.firstElementChild).toBe(slot);
+    expect(slot).not.toBeEmptyDOMElement();
+    expect(row.querySelector("[data-conversation-attention]")).toBeNull();
     expect(row).not.toHaveAccessibleDescription(/未读消息/);
   });
 

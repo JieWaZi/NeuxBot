@@ -3,7 +3,7 @@ export {
   PluginResourceCollection,
   usePartnerPluginResources,
 } from "./pages/plugin-resource-collection";
-export { resourceCategory } from "./model/plugin-view";
+export { pluginLocale, resourceCategory } from "./model/plugin-view";
 
 export { PluginDetailPage } from "./pages/plugin-detail-page";
 export { PluginCatalogDetailPage } from "./pages/plugin-catalog-detail-page";

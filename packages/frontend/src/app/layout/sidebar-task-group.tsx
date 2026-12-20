@@ -9,6 +9,7 @@ import { fileName } from "@/shared/workspace/file-reference";
 type SidebarTask = {
   id?: string;
   rowKey?: string;
+  chatMode?: string;
   projectId?: string;
   projectName?: string;
   additionalWorkingDirectories?: readonly string[];
@@ -86,7 +87,8 @@ export function groupSidebarTasks<T extends SidebarTask>(
     const primaryDirectory = task.additionalWorkingDirectories?.[0];
     // 默认会话会把受管空间保存在同一个字段中。
     const directory =
-      !projectId && primaryDirectory !== task.workspaceDirectory
+      !projectId &&
+      (task.chatMode === "cli" || primaryDirectory !== task.workspaceDirectory)
         ? primaryDirectory
         : undefined;
     const label = projectId

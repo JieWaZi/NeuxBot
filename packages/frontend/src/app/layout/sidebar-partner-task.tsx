@@ -25,7 +25,11 @@ import type { useChatPanelNavigation } from "./use-chat-panel-navigation";
 function taskStatus(chat: Chat, attention?: ChatAttention) {
   if (chat.waitingApproval || chat.waitingElicitation) return "waiting";
   if (chat.activeExecutionId) return "running";
-  if (attention?.lastStatus === "failed") return "failed";
+  if (
+    attention?.lastStatus === "failed" ||
+    (chat.chatMode === "cli" && chat.lastEndedExecutionStatus === "failed")
+  )
+    return "failed";
   return "idle";
 }
 
@@ -93,6 +97,7 @@ export const SidebarPartnerTask = memo(function SidebarPartnerTask({
       title={chat.title || t("partnerNavigation.untitledChat")}
       timestamp={activityAt}
       avatar={avatar}
+      nativeChat={chat.chatMode === "cli"}
       description={ownerName}
       runtimeId={chat.lastRuntimeId}
       modelId={chat.lastModel}
@@ -107,7 +112,7 @@ export const SidebarPartnerTask = memo(function SidebarPartnerTask({
       }
       status={status}
       requestKinds={requestKinds}
-      unreadCount={attention?.unreadMessageCount}
+      unreadCount={attention?.unreadMessageCount ?? chat.unreadMessageCount}
       resolvedHref={`${anchorPrefix}${href.slice(1)}`}
       onOpen={(event) => {
         openChatLink(event, href, () =>

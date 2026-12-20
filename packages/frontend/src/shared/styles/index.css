@@ -474,7 +474,7 @@
   --shell-sidebar-toolbar-end-inset: 4px;
   --shell-sidebar-compact-width: calc(
     var(--shell-sidebar-header-inset) + var(--shell-titlebar-history-width) +
-      2 * var(--spacing-control-md) + var(--shell-sidebar-toolbar-end-inset)
+      3 * var(--spacing-control-md) + var(--shell-sidebar-toolbar-end-inset)
   );
   padding-inline-end: calc(var(--shell-inset) + 1px);
   padding-block-end: calc(var(--shell-inset) + 1px);

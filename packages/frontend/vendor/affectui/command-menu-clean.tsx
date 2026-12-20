@@ -38,6 +38,7 @@ export type CommandMenuProps = {
   openLabel: string;
   moveLabel: string;
   clearLabel: string;
+  icons?: { search: ReactNode; enter: ReactNode; clear: ReactNode };
   close: ReactNode;
   children: ReactNode;
 };
@@ -160,6 +161,7 @@ export function CommandMenu({
   openLabel,
   moveLabel,
   clearLabel,
+  icons,
   close,
   children,
 }: CommandMenuProps) {
@@ -304,10 +306,12 @@ export function CommandMenu({
 
       <div className="ui-cmc__card">
         <div className="ui-cmc__search">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <circle cx="7.25" cy="7.25" r="4.75" />
-            <path d="m13.5 13.5-2.9-2.9" />
-          </svg>
+          {icons?.search ?? (
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="7.25" cy="7.25" r="4.75" />
+              <path d="m13.5 13.5-2.9-2.9" />
+            </svg>
+          )}
           <input
             ref={input}
             value={query}
@@ -329,9 +333,11 @@ export function CommandMenu({
             }}
           />
           <kbd className="ui-cmc__enter" aria-hidden="true">
-            <svg viewBox="0 0 16 16">
-              <path d="M12.5 4v3a2 2 0 0 1-2 2h-7M6 6.5 3.5 9 6 11.5" />
-            </svg>
+            {icons?.enter ?? (
+              <svg viewBox="0 0 16 16">
+                <path d="M12.5 4v3a2 2 0 0 1-2 2h-7M6 6.5 3.5 9 6 11.5" />
+              </svg>
+            )}
           </kbd>
           {query && (
             <IconButton
@@ -345,9 +351,11 @@ export function CommandMenu({
                 input.current?.focus();
               }}
               icon={
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
-                  <path d="m4 4 8 8m0-8-8 8" />
-                </svg>
+                icons?.clear ?? (
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                    <path d="m4 4 8 8m0-8-8 8" />
+                  </svg>
+                )
               }
             />
           )}

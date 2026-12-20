@@ -42,6 +42,7 @@ export function PartnerPicker({
   selectionMode = "multiple",
   label,
   actionTrigger,
+  renderFirstAction,
   triggerContent,
   triggerProps,
   disabled = false,
@@ -51,6 +52,7 @@ export function PartnerPicker({
   disabled?: boolean;
   label?: string;
   actionTrigger?: ReactElement;
+  renderFirstAction?: (close: () => void) => ReactNode;
   triggerContent?: ReactNode;
   triggerProps?: Pick<
     FieldControlTriggerProps,
@@ -118,6 +120,8 @@ export function PartnerPicker({
     );
   }, [onlyPartner, owner.data, library.data, onNames]);
   if (actionTrigger) {
+    const firstAction =
+      !search.trim() && renderFirstAction?.(() => changeOpen(false));
     const showSearch =
       Boolean(search) || (library.data?.totalSize ?? 0) > actionChoiceLimit;
     return (
@@ -129,7 +133,7 @@ export function PartnerPicker({
         trigger={actionTrigger}
         align="start"
         width="compact"
-        aria-label={t("picker.title")}
+        aria-label={label ?? t("picker.title")}
       >
         {showSearch ? (
           <PickerSearch
@@ -142,6 +146,7 @@ export function PartnerPicker({
           />
         ) : null}
         <PickerList>
+          {firstAction}
           {query.data ? (
             partners.length ? (
               partners.slice(0, actionChoiceLimit).map((partner) => (
@@ -168,7 +173,7 @@ export function PartnerPicker({
                   </span>
                 </PickerOption>
               ))
-            ) : (
+            ) : firstAction ? null : (
               <PickerEmpty>
                 {t(
                   search.trim() ? "collection.noResults" : "picker.noPartners",

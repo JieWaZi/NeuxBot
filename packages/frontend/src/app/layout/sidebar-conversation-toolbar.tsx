@@ -1,5 +1,5 @@
-import { Filter, Plus, Search } from "lucide-react";
-import type { MouseEvent, ReactNode, SyntheticEvent } from "react";
+import { Filter, Plus, type LucideIcon } from "lucide-react";
+import type { MouseEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { CleanMenu, IconButton } from "@/shared/ui/clean-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
@@ -28,16 +28,11 @@ export function SidebarConversationAction({
   icon: Icon,
   label,
   onClick,
-  opensDialog,
 }: {
-  icon: typeof Search;
+  icon: LucideIcon;
   label: string;
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
-  opensDialog?: boolean;
 }) {
-  const clearRestoredFocus = (event: SyntheticEvent<HTMLButtonElement>) => {
-    delete event.currentTarget.dataset.sidebarSearchRestored;
-  };
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -45,15 +40,6 @@ export function SidebarConversationAction({
           label={label}
           title=""
           icon={<Icon strokeWidth={1.5} />}
-          aria-haspopup={opensDialog ? "dialog" : undefined}
-          onFocus={(event) => {
-            if (
-              event.currentTarget.hasAttribute("data-sidebar-search-restored")
-            )
-              event.preventDefault();
-          }}
-          onBlur={clearRestoredFocus}
-          onKeyDown={clearRestoredFocus}
           onClick={onClick}
         />
       </TooltipTrigger>
@@ -67,13 +53,11 @@ export function SidebarConversationToolbar({
   filter,
   onFilterChange,
   onManageEntities,
-  onOpenSearch,
 }: {
   counts?: Partial<Record<Exclude<SidebarConversationFilter, "all">, number>>;
   filter: SidebarConversationFilter;
   onFilterChange: (filter: SidebarConversationFilter) => void;
   onManageEntities: (kind: "waker" | "team") => void;
-  onOpenSearch: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { t, i18n } = useTranslation("common");
   const filterLabel = t("partnerNavigation.filterChats");
@@ -93,12 +77,6 @@ export function SidebarConversationToolbar({
 
   return (
     <SidebarConversationHeader title={t("partnerNavigation.partnerList")}>
-      <SidebarConversationAction
-        icon={Search}
-        label={t("partnerNavigation.sidebarSearch")}
-        opensDialog
-        onClick={onOpenSearch}
-      />
       <CleanMenu
         icon={<Filter strokeWidth={1.5} />}
         label={filterLabel}

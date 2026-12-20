@@ -51,6 +51,7 @@ import type { ExecutorAttention } from "@/modules/workspaceattention";
 import { platform } from "@/shared/platform/provider";
 import { AppModuleRail } from "./app-module-rail";
 import { resolveAppNavigation, type AppModuleId } from "./app-navigation-model";
+import { NativeTaskChoice } from "./native-task-choice";
 import { SidebarTaskList } from "./sidebar-task-list";
 import { sidebarProjectGroupKey } from "./sidebar-task-group";
 import { useSidebarWorkMotion } from "./sidebar-work-motion";
@@ -507,13 +508,6 @@ function PartnerNavigationLayoutContent({
     () => [...navigationEntityByKey.values()],
     [navigationEntityByKey],
   );
-  const historyOwner =
-    chatHistoryItem ??
-    navigationEntityByKey.get(
-      (conversationFilter === "all"
-        ? (railItems.waker[0] ?? railItems.team[0])
-        : railItems[conversationFilter][0]) ?? "",
-    );
   const startProjectTask = useCallback(
     (owner: NavigationEntity, projectId: string) =>
       openNewOwnerChat(owner, chatPanelOwner, projectId),
@@ -544,13 +538,13 @@ function PartnerNavigationLayoutContent({
     },
     [setSidebarSearchOpen],
   );
-  const searchAvailable =
+  const showConversationSidebar =
     partnerContext && !pageSidebar && !showPartnerSettingsNavigation;
   // 外层按钮、裁切和 inert 由即时展开状态控制，逐主体恢复查询在随后提交。
   const showWorkRows = useDeferredValue(
     sidebarExpanded && sidebarView === "partners",
   );
-  const workVisible = searchAvailable && showWorkRows;
+  const workVisible = showConversationSidebar && showWorkRows;
   const { viewport: workViewport, capture: captureWorkLayout } =
     useSidebarWorkMotion(workVisible);
   const workScope = useMemo(
@@ -694,7 +688,6 @@ function PartnerNavigationLayoutContent({
     ),
     [canMove, conversationFilter, groups, migrationResolved, sidebarEntityName],
   );
-  if (!searchAvailable && sidebarSearchOpen) setSidebarSearchOpen(false);
   const restoreSearchFocus = (restore: boolean) => {
     const origin = sidebarSearchOrigin.current;
     sidebarSearchOrigin.current = null;
@@ -704,13 +697,17 @@ function PartnerNavigationLayoutContent({
     origin.element.focus({ preventScroll: true });
   };
   useEffect(() => {
-    if (!searchAvailable) return;
     const focusSearch = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
         event.isComposing ||
+        event.repeat ||
         !(event.metaKey || event.ctrlKey) ||
-        event.key.toLowerCase() !== "k"
+        event.key.toLowerCase() !== "k" ||
+        (!sidebarSearchOpen &&
+          document.querySelector(
+            '[role="dialog"][data-state="open"],[role="alertdialog"]',
+          ))
       )
         return;
       event.preventDefault();
@@ -719,7 +716,7 @@ function PartnerNavigationLayoutContent({
     };
     window.addEventListener("keydown", focusSearch);
     return () => window.removeEventListener("keydown", focusSearch);
-  }, [openSidebarSearch, searchAvailable, sidebarSearchOpen]);
+  }, [openSidebarSearch, sidebarSearchOpen]);
   const navigationInset = platform().chrome?.navigationInset ?? 8;
   const nativeDarwin =
     platform().kind === "desktop" &&
@@ -811,6 +808,44 @@ function PartnerNavigationLayoutContent({
                     <TooltipContent>{sidebarToggleLabel}</TooltipContent>
                   </Tooltip>
                 ) : null}
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label={t("partnerNavigation.sidebarSearch")}
+                      aria-keyshortcuts="Meta+K Control+K"
+                      aria-haspopup="dialog"
+                      aria-expanded={sidebarSearchOpen}
+                      size="icon"
+                      variant="ghost"
+                      type="button"
+                      onFocus={(event) => {
+                        if (
+                          event.currentTarget.hasAttribute(
+                            "data-sidebar-search-restored",
+                          )
+                        )
+                          event.preventDefault();
+                      }}
+                      onBlur={(event) => {
+                        delete event.currentTarget.dataset
+                          .sidebarSearchRestored;
+                      }}
+                      onKeyDown={(event) => {
+                        delete event.currentTarget.dataset
+                          .sidebarSearchRestored;
+                      }}
+                      onClick={openSidebarSearch}
+                    >
+                      <Search aria-hidden strokeWidth={1.5} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {t("partnerNavigation.sidebarSearch")}{" "}
+                    {/Mac|iPhone|iPad/.test(navigator.platform)
+                      ? "⌘K"
+                      : "Ctrl K"}
+                  </TooltipContent>
+                </Tooltip>
                 {notificationBell}
               </div>
             </div>
@@ -860,7 +895,6 @@ function PartnerNavigationLayoutContent({
                           }))
                         }
                         onManageEntities={onManageEntities}
-                        onOpenSearch={openSidebarSearch}
                       />
                       <SidebarWorkScope value={workScope}>
                         <div
@@ -919,7 +953,7 @@ function PartnerNavigationLayoutContent({
                           {taskOwnerPagination &&
                             sidebarView === "partners" &&
                             sidebarExpanded &&
-                            searchAvailable && (
+                            showConversationSidebar && (
                               <ResourceInfiniteScroll
                                 {...taskOwnerPagination}
                                 pendingContent={<EntityRowSkeleton />}
@@ -943,7 +977,6 @@ function PartnerNavigationLayoutContent({
                           ownerPagination={taskOwnerPagination}
                           onPreferencesChange={onPreferencesChange}
                           preferences={preferences}
-                          onOpenSearch={openSidebarSearch}
                           onOpenProjects={openProjectCatalog}
                           projectFocus={projectFocus}
                           onStartProjectTask={startProjectTask}
@@ -1060,11 +1093,10 @@ function PartnerNavigationLayoutContent({
           </section>
         </div>
         <SidebarConversationSearch
-          open={searchAvailable && sidebarSearchOpen}
+          open={sidebarSearchOpen}
           onOpenChange={setSidebarSearchOpen}
           owners={allConversationItems}
-          ownerPagination={taskOwnerPagination}
-          currentOwner={historyOwner}
+          settingsOpen={settingsOpen}
           onSelectOwner={({ kind, id }) => {
             if (kind === "waker") onSelectPartner(id);
             else onSelectTeam(id);
@@ -1131,7 +1163,6 @@ function ChatHistoryPanel({
   ownerPagination,
   onPreferencesChange,
   preferences,
-  onOpenSearch,
   onOpenProjects,
   onNewTask,
   projectFocus,
@@ -1143,7 +1174,6 @@ function ChatHistoryPanel({
   onPreferencesChange: Dispatch<SetStateAction<PartnerNavigationPreferences>>;
   preferences: PartnerNavigationPreferences;
   teamContext?: { channelId: string; threadId?: string };
-  onOpenSearch: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onOpenProjects: (origin: HTMLElement) => void;
   onNewTask: (wakerId: string) => void;
   projectFocus?: { key: string };
@@ -1154,12 +1184,6 @@ function ChatHistoryPanel({
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <SidebarConversationHeader title={t("partnerNavigation.sidebarTasks")}>
         <SidebarConversationAction
-          icon={Search}
-          label={t("partnerNavigation.sidebarSearch")}
-          opensDialog
-          onClick={onOpenSearch}
-        />
-        <SidebarConversationAction
           icon={FolderPlus}
           label={t("partnerNavigation.newSidebarProject")}
           onClick={(event) => onOpenProjects(event.currentTarget)}
@@ -1167,6 +1191,8 @@ function ChatHistoryPanel({
         <Tooltip>
           <PartnerPicker
             selected={[]}
+            label={t("partnerNavigation.newSidebarTask")}
+            renderFirstAction={(close) => <NativeTaskChoice close={close} />}
             onChange={([wakerId]) => {
               if (wakerId) onNewTask(wakerId);
             }}

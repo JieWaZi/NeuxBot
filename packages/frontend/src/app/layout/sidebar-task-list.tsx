@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -22,13 +23,17 @@ import {
 import { mainConversationOptions } from "@/modules/chat/api/main-conversation";
 import type { GithubComJieWaZiNeuxBotServerRepositoriesModelsChat as Chat } from "@/shared/api/generated/types.gen";
 import { useQueryEvents } from "@/shared/api/use-query-events";
-import { chatDraftHref } from "@/shared/lib/chat-navigation";
+import {
+  chatDraftHref,
+  nativeChatDraftHref,
+} from "@/shared/lib/chat-navigation";
 import { mainConversationHref } from "@/shared/lib/main-conversation-navigation";
 import { Button } from "@/shared/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -41,7 +46,12 @@ import { ResourceInfiniteScroll } from "@/shared/ui/resource-infinite-scroll";
 import { useOptionalAppSceneWorkspace } from "@/shared/workspace/app-scene-workspace";
 import type { NavigationEntity } from "./entity-navigation";
 import type { PartnerNavigationPreferences } from "./partner-navigation-preferences";
+import { NativeTaskChoice } from "./native-task-choice";
 import { SidebarPartnerTask } from "./sidebar-partner-task";
+import {
+  ChatPanelContext,
+  withChatPanelOwner,
+} from "@/shared/workspace/chat-panel-navigation";
 import { useChatPanelNavigation } from "./use-chat-panel-navigation";
 import {
   groupSidebarTasks,
@@ -73,6 +83,7 @@ type TaskAction = {
   id: string;
   title: string;
   mode: "rename" | "delete";
+  nativeRuntime?: string;
   teamId?: string;
   publicTeamId?: string;
 };
@@ -84,7 +95,7 @@ function TaskHistoryEvents({
   id,
   queryKey,
 }: {
-  owner: NavigationEntity["kind"];
+  owner: NavigationEntity["kind"] | "cli";
   id: string;
   queryKey: QueryKey;
 }) {
@@ -95,8 +106,10 @@ function TaskHistoryEvents({
     eventTypes: ["entities.activity.changed"],
     eventFilter: ({ resource }) =>
       resource.kind === "global" ||
-      (resource.kind === (owner === "team" ? "channel" : "waker") &&
-        resource.id === id),
+      (owner === "cli"
+        ? resource.kind === "chat"
+        : resource.kind === (owner === "team" ? "channel" : "waker") &&
+          resource.id === id),
   });
   return null;
 }
@@ -122,6 +135,7 @@ export const SidebarTaskList = memo(function SidebarTaskList({
   const navigate = useNavigate();
   const client = useQueryClient();
   const { openChatLink } = useChatPanelNavigation();
+  const panel = useContext(ChatPanelContext);
   const rootHref = useHref("/");
   const anchorPrefix = rootHref.endsWith("/") ? rootHref : `${rootHref}/`;
   const appScenes = useOptionalAppSceneWorkspace();
@@ -262,6 +276,8 @@ export const SidebarTaskList = memo(function SidebarTaskList({
         mode,
         ownerId,
         teamId: chat.teamId,
+        nativeRuntime:
+          chat.chatMode === "cli" ? (chat.lastRuntimeId ?? "") : undefined,
         publicTeamId: chat.teamConversation ? chat.teamId : undefined,
         id: chat.id,
         title: chat.title ?? "",
@@ -380,7 +396,7 @@ export const SidebarTaskList = memo(function SidebarTaskList({
       ) : null}
       <ResourceInfiniteScroll
         hasMore={nextPages.length > 0}
-        pending={statuses.some(({ isFetching }) => isFetching)}
+        pending={nextPages.some(({ isFetching }) => isFetching)}
         error={nextError}
         onLoadMore={() => {
           for (const result of nextPages) {
@@ -402,6 +418,13 @@ export const SidebarTaskList = memo(function SidebarTaskList({
           }}
           onDeleted={(chatId) => {
             if (chatId !== activeChatId) return;
+            if (taskAction.nativeRuntime !== undefined) {
+              navigate(nativeChatDraftHref(taskAction.nativeRuntime), {
+                replace: true,
+                state: withChatPanelOwner(undefined, panel),
+              });
+              return;
+            }
             if (taskAction.publicTeamId) {
               navigate(
                 mainConversationHref({
@@ -460,7 +483,7 @@ const SidebarConversationGroup = memo(function SidebarConversationGroup({
       emptyLabel={emptyLabel}
       renderTask={(task) => renderTask(task, task.id === activeChatId)}
       action={
-        onStartProjectTask && available.length && owners.length ? (
+        onStartProjectTask && available.length ? (
           <StartProjectTask
             name={group.label}
             projects={available}
@@ -519,12 +542,17 @@ function ProjectTaskChoices({
   onSelect: (owner: NavigationEntity, projectId: string) => void;
 }) {
   const { t } = useTranslation("project");
-  const ownerItems = (id: string) =>
-    owners.map((owner) => (
-      <DropdownMenuItem key={owner.key} onSelect={() => onSelect(owner, id)}>
-        {owner.kind === "waker" ? owner.waker.name : owner.team.channel?.name}
-      </DropdownMenuItem>
-    ));
+  const ownerItems = (id: string) => (
+    <>
+      <NativeTaskChoice projectId={id} />
+      {owners.length > 0 && <DropdownMenuSeparator />}
+      {owners.map((owner) => (
+        <DropdownMenuItem key={owner.key} onSelect={() => onSelect(owner, id)}>
+          {owner.kind === "waker" ? owner.waker.name : owner.team.channel?.name}
+        </DropdownMenuItem>
+      ))}
+    </>
+  );
   return (
     <>
       {projects.length === 1

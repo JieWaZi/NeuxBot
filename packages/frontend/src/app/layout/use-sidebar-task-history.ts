@@ -8,6 +8,7 @@ import {
 import { useMemo, useSyncExternalStore } from "react";
 import {
   chatListInfiniteOptions,
+  nativeChatListInfiniteOptions,
   teamChatListInfiniteOptions,
 } from "@/modules/chat";
 import { listProjectsOptions } from "@/modules/project";
@@ -46,7 +47,18 @@ function createHistorySubscription(
         observer: new InfiniteQueryObserver(client, options),
       };
     });
-  const observers = [...partners, ...teams];
+  const native = nativeChatListInfiniteOptions(query);
+  const observers = [
+    ...partners,
+    ...teams,
+    {
+      key: "cli",
+      id: "",
+      owner: "cli" as const,
+      queryKey: native.queryKey,
+      observer: new InfiniteQueryObserver(client, native),
+    },
+  ];
   let latest = observers.map((history) => ({
     ...history,
     result: history.observer.getCurrentResult(),
@@ -81,7 +93,7 @@ function createHistorySubscription(
   };
 }
 
-/** 任务列表和搜索共用会话历史的分页缓存，搜索词使用独立的分页键。 */
+/** 任务列表按主体订阅会话历史的分页缓存。 */
 export function useSidebarConversationHistory(
   owners: readonly NavigationEntity[],
   query?: string,
