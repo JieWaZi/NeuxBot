@@ -329,3 +329,27 @@ func TestBrowseAuthorizationUsesOnlyKnownMatchingCachedIdentity(t *testing.T) {
 		t.Fatal("available shared identity did not clear reauthorization")
 	}
 }
+
+func TestBrowseSnapshotTracksContentsAndIsolatesCallers(t *testing.T) {
+	ctx := pluginAPIContext(t)
+	browseCatalog(t, "first")
+	source := global.PluginCatalogSource()
+	items, _ := catalog.Snapshot(source)
+	if len(items) != 1 {
+		t.Fatal("missing first snapshot")
+	}
+	items[0].Package.Presentation.DisplayNames["zh-CN"] = "mutated"
+	if got := readBrowse(t, ctx, BrowsePlugins{Locale: "zh-CN"}); len(got.Entries) != 1 || got.Entries[0].Name != "目录first" {
+		t.Fatal(got)
+	}
+	browseCatalog(t, "other")
+	if got := readBrowse(t, ctx, BrowsePlugins{Query: "other"}); len(got.Entries) != 1 || got.Entries[0].CatalogKey != "other" {
+		t.Fatal(got)
+	}
+	if err := os.WriteFile(filepath.Join(source, "catalog.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rows, state := catalog.Snapshot(source); rows != nil || state.State != "unavailable" {
+		t.Fatal("invalid snapshot reused old entries")
+	}
+}

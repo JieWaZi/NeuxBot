@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -229,15 +231,48 @@ func readSnapshot(source string) ([]Entry, SourceState, error) {
 		}
 		directory = index.directory
 	}
-	entries, err := parseIndex(data)
-	if err != nil {
-		return nil, SourceState{}, err
+	entries, err := snapshotEntries(data, source, directory)
+	return entries, state, err
+}
+
+// 只缓存最近一份已校验目录。每次仍读取实际来源状态，目录替换和损坏立即生效。
+var parsedSnapshot struct {
+	// mu 保护单个缓存槽，同批搜索只解析一次。
+	mu sync.Mutex
+	// digest 对应完整轻量索引内容。
+	digest [sha256.Size]byte
+	// source 参与插件身份计算。
+	source string
+	// directory 决定公开资料与归档的缓存根。
+	directory string
+	// entries 只保存通过校验的公开条目。
+	entries []Entry
+}
+
+func snapshotEntries(data []byte, source, directory string) ([]Entry, error) {
+	digest := sha256.Sum256(data)
+	cache := &parsedSnapshot
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.entries == nil || cache.digest != digest || cache.source != source || cache.directory != directory {
+		entries, err := parseIndex(data)
+		if err != nil {
+			return nil, err
+		}
+		for i := range entries {
+			entries[i].SourceKey = SourceKey(source, entries[i].Key)
+			entries[i].cacheRoot = directory
+		}
+		cache.digest, cache.source, cache.directory, cache.entries = digest, source, directory, entries
 	}
+	// 调用方可以排序或补齐展示资料，不能修改后续读取的快照。
+	entries := slices.Clone(cache.entries)
 	for i := range entries {
-		entries[i].SourceKey = SourceKey(source, entries[i].Key)
-		entries[i].cacheRoot = directory
+		presentation := &entries[i].Package.Presentation
+		presentation.DisplayNames = maps.Clone(presentation.DisplayNames)
+		presentation.LocalizedDescriptions = maps.Clone(presentation.LocalizedDescriptions)
 	}
-	return entries, state, nil
+	return entries, nil
 }
 
 func sourceErrorCode(err error) string {
