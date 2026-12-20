@@ -13,6 +13,7 @@ import {
   DropdownMenuItem,
 } from "@/shared/ui/dropdown-menu";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { FileTreeRow } from "@/shared/ui/file-tree-row";
 import { SearchField } from "@/shared/ui/search-field";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
@@ -142,6 +143,8 @@ export function KnowledgeWikiTree({
   }
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const search = query.trim();
+  const showIndex =
+    tab === "knowledge" && (!search || t("index").includes(search));
   const { index, contents, articles, summaries } = useMemo(() => {
     const contents: WikiPageEntry[] = [];
     const articles: WikiPageEntry[] = [];
@@ -390,26 +393,25 @@ export function KnowledgeWikiTree({
               aria-label={t("directory")}
               onKeyDown={keyboard}
             >
-              {tab === "knowledge" &&
-                (!search || t("index").includes(search)) && (
-                  <FileTreeRow
-                    className="w-full"
-                    aria-label={t("index")}
-                    selected={!selectedPage || selectedPage === index?.id}
-                    icon={
-                      <WorkspaceFileTypeIcon
-                        isDirectory={false}
-                        name="index.md"
-                      />
-                    }
-                    onClick={() => {
-                      onFolder("");
-                      onPage(index?.id ?? "");
-                    }}
-                  >
-                    <span className="truncate">{t("index")}</span>
-                  </FileTreeRow>
-                )}
+              {showIndex && (
+                <FileTreeRow
+                  className="w-full"
+                  aria-label={t("index")}
+                  selected={!selectedPage || selectedPage === index?.id}
+                  icon={
+                    <WorkspaceFileTypeIcon
+                      isDirectory={false}
+                      name="index.md"
+                    />
+                  }
+                  onClick={() => {
+                    onFolder("");
+                    onPage(index?.id ?? "");
+                  }}
+                >
+                  <span className="truncate">{t("index")}</span>
+                </FileTreeRow>
+              )}
               {tab === "summaries" ? (
                 rows.map((p) => pageRow(p, 0))
               ) : (
@@ -418,10 +420,12 @@ export function KnowledgeWikiTree({
                   {directory?.rootPages.map((page) => pageRow(page, 0))}
                 </>
               )}
-              {!rows.length && search && (
-                <p className="type-body text-muted-foreground p-3">
-                  {t("noMatch")}
-                </p>
+              {!rows.length && search && !showIndex && (
+                <EmptyState
+                  scene="search"
+                  density="compact"
+                  title={t("noMatch")}
+                />
               )}
             </div>
           ))}

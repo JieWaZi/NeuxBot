@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import { KnowledgeWikiTree } from "./knowledge-wiki-tree";
@@ -43,6 +44,37 @@ it("系统未分类随内容出现和消失，保留普通空目录", () => {
 
   rerender(view([]));
   expect(screen.getAllByRole("treeitem", { name: "未分类" })).toHaveLength(1);
+});
+
+it("目录搜索命中索引时不误报无结果，清除查询后保留创建入口", async () => {
+  const user = userEvent.setup();
+  const onCreate = vi.fn();
+  const { container } = render(
+    <TooltipProvider>
+      <KnowledgeWikiTree
+        pages={[]}
+        themes={[]}
+        selectedPage=""
+        onPage={vi.fn()}
+        onFolder={vi.fn()}
+        onCreate={onCreate}
+        onFolderAction={vi.fn()}
+        writable
+      />
+    </TooltipProvider>,
+  );
+  const search = screen.getByRole("searchbox");
+  await user.type(search, "索引");
+  expect(screen.getByRole("treeitem", { name: "索引" })).toBeVisible();
+  expect(screen.queryByText("没有匹配的 Wiki 页面")).toBeNull();
+  await user.type(search, "外");
+  expect(screen.getByRole("status")).toHaveTextContent("没有匹配的 Wiki 页面");
+  expect(container.querySelector('[data-art="search"]')).toBeInTheDocument();
+  await user.clear(search);
+  expect(screen.getByRole("treeitem", { name: "索引" })).toBeVisible();
+  expect(container.querySelector('[data-art="search"]')).toBeNull();
+  await user.click(screen.getByRole("button", { name: "新建页面" }));
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith("page");
 });
 
 it("按父目录建立索引并保留孤立页面", () => {

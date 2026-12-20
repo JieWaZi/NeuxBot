@@ -128,7 +128,12 @@ export function KnowledgeWikiIndexContent({
         />
       ))}
       {!groups.length && !data.intro && (
-        <EmptyState title={t("empty")} description={t("emptyHelp")} />
+        <EmptyState
+          scene="knowledge"
+          previewOnly
+          title={t("empty")}
+          description={t("emptyHelp")}
+        />
       )}
     </div>
   );

@@ -172,7 +172,16 @@ it("包含独立当前版本，默认比较最近改动，历史支持增量、�
 });
 it("首版以空内容为基准，缺失上一版本明确提示，不能显示伪造的版本范围", async () => {
   show({ page: { ...current, version: 1 } });
+  server.use(
+    http.get(`${root}/pages/one/revisions`, () =>
+      HttpResponse.json({ items: [], total: 0 }),
+    ),
+  );
   await screen.findByText("首次创建");
+  const empty = await screen.findByText("暂无历史版本");
+  expect(
+    empty.closest('[role="dialog"]')?.querySelector('[data-art="history"]'),
+  ).toBeInTheDocument();
   expect(
     screen.getAllByLabelText("比较前").every((node) => node.textContent === ""),
   ).toBe(true);
@@ -301,6 +310,7 @@ it("历史读取失败保留当前版本，全局报告并在重新读取后恢�
     ),
   );
   await expectGlobalReadError();
+  expect(screen.queryByText("暂无历史版本")).toBeNull();
   expect(
     screen.getByRole("button", { name: /版本 3.*当前版本/ }),
   ).toBeVisible();

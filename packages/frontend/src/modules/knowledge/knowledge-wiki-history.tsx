@@ -4,6 +4,7 @@ import { knowledgeAdapter } from "@/shared/api/knowledge";
 import { withLocalErrorSurface } from "@/shared/api/local-error-surface";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
 import {
   KnowledgeWikiContentLoading,
@@ -227,11 +228,15 @@ export function KnowledgeWikiHistory({
                   {t("loadMore")}
                 </Button>
               )}
-              {!revisions.isPending && !revisions.error && !history.length && (
-                <p className="type-body text-content-secondary">
-                  {t("historyEmpty")}
-                </p>
-              )}
+              {revisions.isSuccess &&
+                !revisions.hasNextPage &&
+                !history.length && (
+                  <EmptyState
+                    scene="history"
+                    density="compact"
+                    title={t("historyEmpty")}
+                  />
+                )}
             </div>
             <KnowledgeWikiRevision
               resource={resource}

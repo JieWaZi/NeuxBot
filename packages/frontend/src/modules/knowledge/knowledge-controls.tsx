@@ -3,7 +3,6 @@ import type { LucideIcon } from "lucide-react";
 import { CircleHelp } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { Badge } from "@/shared/ui/badge";
-import { EmptyState } from "@/shared/ui/empty-state";
 import { FieldLabel } from "@/shared/ui/field-label";
 import {
   Select,
@@ -66,27 +65,6 @@ export function Pill({
           ? "destructive"
           : "secondary";
   return <Badge variant={variant}>{children}</Badge>;
-}
-export function Empty({
-  icon: Icon,
-  title,
-  description,
-  children,
-}: {
-  icon: LucideIcon;
-  title: string;
-  description: string;
-  children?: ReactNode;
-}) {
-  return (
-    <EmptyState
-      className="min-h-0 py-8"
-      icon={Icon}
-      title={title}
-      description={description}
-      actions={children}
-    />
-  );
 }
 function FieldLabelTip({ tip }: { tip: string }) {
   return (

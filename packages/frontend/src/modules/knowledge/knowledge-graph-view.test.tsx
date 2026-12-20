@@ -159,7 +159,7 @@ it("空图谱读取失败进入全局通知，内容不伪装空库也不展示�
       },
     ),
   );
-  const { queryClient } = show();
+  const { queryClient, container } = show();
   expect(
     await screen.findByRole("status", { name: "正在读取内容…" }),
   ).toHaveAttribute("aria-busy", "true");
@@ -182,8 +182,38 @@ it("空图谱读取失败进入全局通知，内容不伪装空库也不展示�
     screen.queryByRole("button", { name: "重试" }),
   ).not.toBeInTheDocument();
   await queryClient.invalidateQueries({ queryKey: ["knowledge"] });
-  await screen.findByText("还没有知识图谱");
+  const caption = await screen.findByText("还没有知识图谱");
+  expect(caption.closest(".sr-only")).toHaveTextContent(
+    "整理文档或创建 Wiki 页面",
+  );
+  expect(container.querySelector('[data-art="graph"]')).toBeInTheDocument();
+  await userEvent.type(
+    screen.getByRole("searchbox", { name: "搜索图谱页面…" }),
+    "不存在",
+  );
+  expect(await screen.findByText("没有匹配的页面")).toBeVisible();
+  expect(container.querySelector('[data-art="search"]')).toBeNull();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("隐藏全部页面类型后展示筛选空状态，恢复类型即可回到图谱", async () => {
+  server.use(
+    http.get("http://bot.test/api/v1/knowledge/libraries/kb/pages", () =>
+      HttpResponse.json({
+        items: [{ slug: "a", title: "知识节点", pageType: "concept" }],
+        total: 1,
+      }),
+    ),
+  );
+  const { container } = show();
+  const toggle = await screen.findByRole("button", { name: "概念" });
+  await userEvent.click(toggle);
+  expect(await screen.findByText("没有匹配的页面")).toBeVisible();
+  expect(container.querySelector('[data-art="search"]')).toBeInTheDocument();
+  expect(container.querySelector('[data-art="graph"]')).toBeNull();
+  await userEvent.click(toggle);
+  expect(await screen.findByRole("button", { name: "知识节点" })).toBeVisible();
+  expect(container.querySelector('[data-art="search"]')).toBeNull();
 });
 
 it("键盘选择真实孤立节点，刷新失败保留图谱且不显示无关系空态", async () => {
@@ -433,6 +463,27 @@ it("远端搜索区分请求中、全局失败通知与真实空结果，重新�
   await queryClient.invalidateQueries({ queryKey: ["knowledge"] });
   await screen.findByText("找到的页面");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("图谱搜索列表无匹配时保留原画布，清除查询恢复可选页面", async () => {
+  server.use(
+    http.get("http://bot.test/api/v1/knowledge/libraries/kb/pages", () =>
+      HttpResponse.json({
+        items: [{ slug: "a", title: "已有页面" }],
+        total: 1,
+      }),
+    ),
+  );
+  const { container } = show();
+  const canvas = await screen.findByRole("group", { name: "知识关系图" });
+  const search = screen.getByRole("searchbox", { name: "搜索图谱页面…" });
+  await userEvent.type(search, "不存在");
+  expect(await screen.findByText("没有匹配的页面")).toBeVisible();
+  expect(container.querySelector('[data-art="search"]')).toBeInTheDocument();
+  expect(canvas).toBeInTheDocument();
+  await userEvent.clear(search);
+  expect((await screen.findByText("已有页面")).closest("button")).toBeVisible();
+  expect(container.querySelector('[data-art="search"]')).toBeNull();
 });
 
 it("图谱接入第三方拖动结束事件并固定真实引擎坐标", async () => {

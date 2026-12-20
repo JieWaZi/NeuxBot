@@ -289,7 +289,13 @@ it.each(["raw", "summaries"] as const)(
 );
 it("摘要 Tab 不显示索引，知识 Tab 将索引列为第一个文件", async () => {
   show("?view=wiki&wikiTab=summaries");
-  await screen.findByText("还没有摘要");
+  const empty = await screen.findByText("还没有摘要");
+  expect(empty.closest(".sr-only")).toHaveTextContent(
+    "整理原件后可在这里查看摘要",
+  );
+  expect(
+    empty.closest("article")?.querySelector('[data-art="documents"]'),
+  ).toBeInTheDocument();
   expect(screen.getByRole("radio", { name: /^摘要/ })).toBeChecked();
   expect(
     screen.queryByRole("treeitem", { name: "索引" }),
@@ -302,6 +308,40 @@ it("摘要 Tab 不显示索引，知识 Tab 将索引列为第一个文件", asy
     "wikiTab=knowledge",
   );
 });
+it("摘要目录读取失败不显示空摘要提示", async () => {
+  show("?view=wiki&wikiTab=summaries");
+  server.use(
+    http.get(
+      `${root}/page-directory`,
+      () => new HttpResponse(null, { status: 503 }),
+    ),
+  );
+  await expectGlobalReadError();
+  expect(screen.queryByText("还没有摘要")).toBeNull();
+  expect(screen.getByRole("radio", { name: /^摘要/ })).toBeChecked();
+});
+
+it("空 Wiki 索引保留工具和目录入口", async () => {
+  show();
+  server.use(
+    http.get(`${root}/page-directory`, () =>
+      HttpResponse.json({ items: [], total: 0 }),
+    ),
+    http.get(`${root}/wiki/index`, () =>
+      HttpResponse.json({ intro: "", groups: [] }),
+    ),
+  );
+  const empty = await screen.findByText("还没有 Wiki 页面");
+  expect(empty.closest(".sr-only")).toHaveTextContent("整理文档或新建页面");
+  expect(
+    empty.closest("article")?.querySelector('[data-art="knowledge"]'),
+  ).toBeInTheDocument();
+  expect(await screen.findByRole("treeitem", { name: "索引" })).toBeVisible();
+  expect(
+    screen.getByRole("searchbox", { name: "搜索 Wiki 页面…" }),
+  ).toBeEnabled();
+});
+
 it("Wiki 目录读取全部分页，摘要与空目录均可见", async () => {
   show("?view=wiki");
   server.use(
@@ -689,10 +729,9 @@ it("页面操作属于正文标题，正文展示类型标签和更新时间", a
   if (!header) throw new Error("缺少正文标题行");
   for (const name of ["编辑页面", "历史版本", "删除页面"])
     expect(within(header).getByRole("button", { name })).toBeVisible();
-  expect(within(article).getByText("概念")).toHaveAttribute(
-    "data-slot",
-    "badge",
-  );
+  expect(
+    within(article).getByText("概念").closest('[data-slot="badge"]'),
+  ).toBeVisible();
   expect(article.querySelector("time")).toHaveAttribute(
     "dateTime",
     new Date(1792479600000).toISOString(),

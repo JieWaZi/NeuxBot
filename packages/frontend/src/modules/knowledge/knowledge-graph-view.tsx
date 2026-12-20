@@ -8,15 +8,15 @@ import {
   useState,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ListFilter, Network } from "lucide-react";
+import { ListFilter } from "lucide-react";
 import { useRouteSceneActive } from "@/shared/workspace/app-scene-workspace";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { RetainedPresence } from "@/shared/ui/retained-presence";
 import { cn } from "@/shared/lib/cn";
 import { Card, CardContent } from "@/shared/ui/card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { ResourcePageSearchField } from "@/shared/ui/resource-page";
-import { Empty } from "./knowledge-controls";
 import {
   KnowledgeGraphCanvas,
   type KnowledgeGraphCanvasControls,
@@ -167,6 +167,10 @@ export function KnowledgeGraphView({
     [selectedSlug, query.data, merged],
   );
   const remoteSearch = remoteGraph && deferredSearch.length >= 2;
+  const showResults =
+    searchFocused &&
+    query.data &&
+    Boolean(graph?.nodes.length || search.trim());
   const matches = useMemo(() => {
     const results: { slug: string; title: string }[] = [];
     if (!searchFocused) return results;
@@ -196,6 +200,10 @@ export function KnowledgeGraphView({
     search,
     hiddenTypes,
   ]);
+  const noResults =
+    !matches.length &&
+    deferredSearch === search.trim() &&
+    (!remoteSearch || searchQuery.isSuccess);
   const adjacency = useMemo(
     () => (graph ? graphAdjacency(graph) : new Map<string, Set<string>>()),
     [graph],
@@ -289,10 +297,11 @@ export function KnowledgeGraphView({
           showArrows={showArrows}
           controlsRef={controls}
         />
-      ) : query.data ? (
-        <div className="grid min-h-0 flex-1 place-items-center">
-          <Empty
-            icon={Network}
+      ) : query.isSuccess ? (
+        <div className="grid min-h-0 flex-1 place-items-center overflow-y-auto py-16 @[42rem]/graph:pr-56">
+          <EmptyState
+            scene={query.data.nodes.length ? "search" : "graph"}
+            previewOnly={!query.data.nodes.length}
             title={t(query.data.nodes.length ? "noMatch" : "empty")}
             description={t(
               query.data.nodes.length ? "noMatchHelp" : "emptyHelp",
@@ -322,7 +331,7 @@ export function KnowledgeGraphView({
               }
             }}
           />
-          {searchFocused && query.data && (
+          {showResults && (
             <Card
               variant="floating"
               className="absolute top-full left-0 z-20 mt-2 w-full"
@@ -352,24 +361,33 @@ export function KnowledgeGraphView({
                     }
                   />
                 )}
-                {matches.length ? (
-                  matches.map((node) => (
-                    <Button
-                      key={node.slug}
-                      variant="ghost"
-                      className="w-full justify-start"
-                      onClick={() => {
-                        jump(node.slug);
-                        setSearch("");
-                        setSearchFocused(false);
-                      }}
-                    >
-                      <span className="truncate">{node.title}</span>
-                    </Button>
-                  ))
-                ) : !remoteSearch || searchQuery.isSuccess ? (
-                  <p className="type-body text-content-muted">{t("noMatch")}</p>
-                ) : null}
+                {matches.map((node) => (
+                  <Button
+                    key={node.slug}
+                    variant="ghost"
+                    className="w-full justify-start"
+                    onClick={() => {
+                      jump(node.slug);
+                      setSearch("");
+                      setSearchFocused(false);
+                    }}
+                  >
+                    <span className="truncate">{node.title}</span>
+                  </Button>
+                ))}
+                {noResults &&
+                  (graph?.nodes.length ? (
+                    <EmptyState
+                      scene="search"
+                      density="compact"
+                      className="min-h-0"
+                      title={t("noMatch")}
+                    />
+                  ) : (
+                    <p role="status" className="type-body text-content-muted">
+                      {t("noMatch")}
+                    </p>
+                  ))}
               </CardContent>
             </Card>
           )}

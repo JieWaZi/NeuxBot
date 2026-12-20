@@ -1,3 +1,4 @@
+import { EmptyState } from "@/shared/ui/empty-state";
 import { KnowledgeReadFeedback } from "./knowledge-read-feedback";
 import { KnowledgeDocumentsLoading } from "./knowledge-loading";
 import { KnowledgeSourceList } from "./knowledge-source-list";
@@ -27,6 +28,7 @@ export function RawView({
   onLoadMore: () => void;
 }) {
   const t = useCopy();
+  const searching = Boolean(route.sourceQuery.trim());
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <KnowledgeReadFeedback
@@ -34,10 +36,14 @@ export function RawView({
         hasData={Boolean(rows.length)}
         loading={<KnowledgeDocumentsLoading />}
       />
-      {!readState.pending && !readState.error && !rows.length && (
-        <p className="type-body text-content-secondary">
-          {route.sourceQuery ? t("noMatchingSources") : t("rawEmpty")}
-        </p>
+      {!readState.pending && !readState.error && !rows.length && !hasMore && (
+        <EmptyState
+          scene={searching ? "search" : "files"}
+          previewOnly={!searching}
+          density="compact"
+          className="min-h-0 overflow-y-auto"
+          title={t(searching ? "noMatchingSources" : "rawEmpty")}
+        />
       )}
       <KnowledgeSourceList
         rows={rows}

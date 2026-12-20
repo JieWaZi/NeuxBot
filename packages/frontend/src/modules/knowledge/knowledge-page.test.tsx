@@ -563,9 +563,24 @@ it("空文档页不以固定最小高度撑开内容", async () => {
     ),
   );
   show();
+  await vi.dynamicImportSettled();
   const empty = await screen.findByText("还没有原始资料");
-  expect(empty.parentElement?.parentElement).toHaveClass("min-h-0");
-  expect(empty.parentElement?.parentElement).not.toHaveClass("min-h-64");
+  expect(empty.closest(".sr-only")).toBeInTheDocument();
+  expect(
+    empty.closest("aside")?.querySelector('[data-art="files"]'),
+  ).toBeInTheDocument();
+  const container = empty.closest('[data-illustrated="compact"]');
+  expect(container).toHaveClass("min-h-0");
+  expect(container).not.toHaveClass("min-h-64");
+  const search = screen.getByRole("searchbox", { name: "搜索原件…" });
+  fireEvent.change(search, { target: { value: "不存在" } });
+  const filtered = await screen.findByText("没有匹配的原件");
+  expect(filtered.closest(".empty-copy")).toBeVisible();
+  expect(
+    filtered.closest("aside")?.querySelector('[data-art="search"]'),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("还没有原始资料")).toBeNull();
+  expect(search).toHaveValue("不存在");
 });
 
 it.each(["relations", "history", "source", "project", "chat"])(

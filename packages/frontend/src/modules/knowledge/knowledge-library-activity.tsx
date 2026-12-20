@@ -10,6 +10,7 @@ import { ChevronDown, ListFilter, RefreshCw } from "lucide-react";
 import { knowledgeAdapter } from "@/shared/api/knowledge";
 import type { ListLibraryActivityResponse } from "@/shared/api/generated/types.gen";
 import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { Badge } from "@/shared/ui/badge";
 import {
   Table,
@@ -106,6 +107,7 @@ export function KnowledgeLibraryActivity({ library }: { library: Library }) {
     enabled: active,
   });
   const rows = query.data?.pages.flatMap((page) => page.data ?? []) ?? [];
+  const filtered = Boolean(action || outcome);
   const actionLabel = (value: string) => {
     const found = actions.find(([key]) => key === value);
     return found ? t(found[1]) : value;
@@ -347,13 +349,21 @@ export function KnowledgeLibraryActivity({ library }: { library: Library }) {
               </TableRow>
             );
           })}
-          {!rows.length && !query.error && (
+          {!rows.length && !query.error && !query.hasNextPage && (
             <TableRow>
               <TableCell
                 colSpan={5}
                 className="text-content-secondary py-8 text-center"
               >
-                {t(query.isPending ? "activityLoading" : "activityEmpty")}
+                {query.isPending ? (
+                  t("activityLoading")
+                ) : (
+                  <EmptyState
+                    density="compact"
+                    scene={filtered ? "search" : "history"}
+                    title={t(filtered ? "activityNoMatches" : "activityEmpty")}
+                  />
+                )}
               </TableCell>
             </TableRow>
           )}

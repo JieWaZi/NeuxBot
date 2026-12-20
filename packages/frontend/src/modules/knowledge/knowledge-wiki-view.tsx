@@ -551,8 +551,10 @@ export function KnowledgeWikiView({
                         {t("backIndex")}
                       </Button>
                     </>
-                  ) : summaryMode && !selectedId && !pages.isPending ? (
+                  ) : summaryMode && !selectedId && pages.isSuccess ? (
                     <EmptyState
+                      scene="documents"
+                      previewOnly
                       title={t("emptySummaries")}
                       description={t("emptySummariesHelp")}
                     />
@@ -629,6 +631,8 @@ export function KnowledgeWikiView({
                     />
                   ) : !pages.isPending && !failed ? (
                     <EmptyState
+                      scene="knowledge"
+                      previewOnly
                       title={t("empty")}
                       description={t("emptyHelp")}
                     />

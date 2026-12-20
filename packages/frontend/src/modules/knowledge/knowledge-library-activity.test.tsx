@@ -125,6 +125,10 @@ it("当前任务显示真实文档范围，事件到达后以持久终态承接�
   );
   const state = harness();
   const current = await screen.findByRole("region", { name: "当前任务" });
+  const noActivity = await screen.findByText("暂无活动记录");
+  expect(
+    noActivity.closest("td")?.querySelector('[data-art="history"]'),
+  ).toBeInTheDocument();
   expect(within(current).getByText("整理文档")).toBeVisible();
   expect(within(current).getByText("涉及 2 份文档")).toBeVisible();
   expect(within(current).getByText("处理中")).toBeVisible();
@@ -133,6 +137,7 @@ it("当前任务显示真实文档范围，事件到达后以持久终态承接�
   completed = true;
   change();
   await screen.findByText("成功");
+  expect(noActivity).not.toBeInTheDocument();
   await waitFor(() =>
     expect(screen.queryByRole("region", { name: "当前任务" })).toBeNull(),
   );
